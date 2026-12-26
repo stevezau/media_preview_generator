@@ -22,11 +22,11 @@ from media_preview_generator import utils
 from media_preview_generator.audio_jobs import fingerprint as fingerprint_mod
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import LoudnessPlexDb, RemoteLoudnessDb
-from media_preview_generator.markers.publishers import plex_remote
-from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from media_preview_generator.plex_db import codec, locks
+from media_preview_generator.plex_db import codec, errors, locks
+from media_preview_generator.plex_db import remote as remote_mod
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE, PLEX_ANALYSED
 from tests.markers.plex_db_fixture import _mountinfo, linux_mount_table
 from tests.nodes import plex_db_harness
@@ -116,7 +116,7 @@ class TestWritesAreTheLocalWrites:
             conn.execute("UPDATE media_parts SET hash = 'replaced' WHERE id = 1")
         conn.close()
         # The type survives the trip: the job retries a changed source later instead of failing the file.
-        with pytest.raises(fingerprint_mod.SourceChangedError, match="source changed"):
+        with pytest.raises(errors.SourceChangedError, match="source changed"):
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline(), expected=stream)
         assert _extra(folder, "media_streams", 11) == BEFORE
 
@@ -151,7 +151,7 @@ class TestWritesAreTheLocalWrites:
             )
         conn.close()
         loudness_db.write_stream(db, 20, FIELDS, deadline=_deadline())
-        with pytest.raises(fingerprint_mod.SourceChangedError, match="versions changed"):
+        with pytest.raises(errors.SourceChangedError, match="versions changed"):
             loudness_db.mark_item(db, 1, deadline=_deadline(), expected=snapshot)
         assert _extra(folder, "metadata_items", 1) is None
 
@@ -162,7 +162,7 @@ class TestWritesAreTheLocalWrites:
         fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
         # A different size: Windows may not move the modified time for a rewrite within the same clock tick.
         source.write_bytes(b"replaced")
-        with pytest.raises(fingerprint_mod.SourceChangedError):
+        with pytest.raises(errors.SourceChangedError):
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline(), source=fingerprint)
         assert "/v1/loudness/write" not in session.paths
         assert _extra(folder, "media_streams", 11) == BEFORE
@@ -413,8 +413,8 @@ class TestTheCodec:
             loudness_db.stream_from_json(raw)
 
     def test_a_changed_source_keeps_its_type_across_the_wire(self):
-        error = plex_remote.error_from_json(plex_remote.error_to_json(fingerprint_mod.SourceChangedError("changed")))
-        assert type(error) is fingerprint_mod.SourceChangedError and str(error) == "changed"
+        error = remote_mod.error_from_json(remote_mod.error_to_json(errors.SourceChangedError("changed")))
+        assert type(error) is errors.SourceChangedError and str(error) == "changed"
 
 
 _UNDO_RECORD_PLACES = pytest.mark.parametrize(
@@ -680,7 +680,7 @@ class TestAWriteWaitsForPlexInSlices:
             return False
 
         try:
-            with pytest.raises(fingerprint_mod.SourceChangedError):
+            with pytest.raises(errors.SourceChangedError):
                 loudness_db.write_stream(
                     db, 11, FIELDS, deadline=time.monotonic() + 60, source=fingerprint, cancel_check=cancel_check
                 )

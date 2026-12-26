@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.ffprobe import MediaProbe
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import intro_passes, pipeline_context, pipeline_detectors
 from media_preview_generator.markers.audio import (
     POINT_S,
@@ -41,13 +42,6 @@ from media_preview_generator.markers.decide_model import (
 )
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.importers import imported_detail
-from media_preview_generator.markers.models import (
-    Candidate,
-    FileIdentity,
-    Marker,
-    MarkerType,
-    Source,
-)
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS

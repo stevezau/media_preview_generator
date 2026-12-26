@@ -14,8 +14,8 @@ import pytest
 
 from media_preview_generator.jobs import admission, lifecycle
 from media_preview_generator.jobs.parking import JobParked
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers import job_runner, triggers
-from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.outcomes import FILE_BUSY, NOT_IN_LIBRARY, PLEX_DB_BUSY, PLEX_PASS_UNKNOWN
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.processing.types import ProcessableItem
@@ -298,6 +298,31 @@ class TestHowAChainEnds:
         assert [job.status for job in world.retries(head)] == [JobStatus.COMPLETED, JobStatus.FAILED]
         assert head.status is JobStatus.COMPLETED
         assert head.error.startswith("1 file(s) still not in a server's library after 1 retry.")
+
+    def test_a_chain_whose_retry_has_no_files_left_to_check_ends(self, world, monkeypatch):
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        monkeypatch.setattr(job_runner, "build_items", lambda cfg, **kwargs: ([], [], {}))
+        retry = world.run(world.retries(head)[0])
+        head = world.jm.get_job(head.id)
+        assert retry.status is JobStatus.COMPLETED
+        assert (head.status, head.error) == (JobStatus.COMPLETED, None)
+        assert world.outcome(head) == {PUBLISHED: 1}
+
+    @pytest.mark.parametrize("meanwhile", ["the app is stopping", "another retry is queued"])
+    def test_an_empty_retry_leaves_a_chain_that_still_has_work(self, world, monkeypatch, meanwhile):
+        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        (retry,) = world.retries(head)
+        if meanwhile == "another retry is queued":
+            world.jm.create_job(library_name="Retry", config=dict(retry.config), kind="intro_credits")
+        else:
+            monkeypatch.setattr(job_runner, "is_shutting_down", lambda: True)
+        monkeypatch.setattr(job_runner, "build_items", lambda cfg, **kwargs: ([], [], {}))
+        world.run(retry)
+        head = world.jm.get_job(head.id)
+        # As the retry's start left it: not ended.
+        assert head.status is JobStatus.RUNNING
 
     def test_running_the_job_again_inherits_nothing_of_its_chain(self, world):
         from media_preview_generator.markers.job_results import CHAIN_BASELINE

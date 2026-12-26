@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import IMPLAUSIBLE_LENGTH_MS, Chapter, MediaProbe, ProbeError
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MediaIds, Source
 from media_preview_generator.markers import (
     intro_passes,
     pipeline,
@@ -22,7 +23,6 @@ from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.detector_due import cut_short_reason
 from media_preview_generator.markers.decide import decide as decide_mod
 from media_preview_generator.markers.decide_model import DecisionStatus, FittedCandidates
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MediaIds, Source
 from media_preview_generator.markers.outcomes import (
     FileOutcome,
     ServerStatus,

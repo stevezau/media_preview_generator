@@ -10,8 +10,8 @@ from __future__ import annotations
 import threading
 from collections.abc import Mapping
 
+from ..marker_types import SERVER_SOURCES, Marker, MarkerType, Source
 from .decide_model import DecisionStatus, TypeDecision
-from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .store import MarkerStore
 
 _SERVER_SOURCE_IDS = frozenset(source.value for source in SERVER_SOURCES)

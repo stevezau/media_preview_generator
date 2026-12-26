@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter
+from media_preview_generator.marker_types import Marker
 from media_preview_generator.markers import (
     pipeline,
     pipeline_context,
@@ -21,20 +22,14 @@ from media_preview_generator.markers import (
     pipeline_item,
     pipeline_setup,
 )
-from media_preview_generator.markers.models import Marker
 from media_preview_generator.markers.outcomes import (
     LOOKUP_FAILED,
     FileOutcome,
     ServerStatus,
 )
 from media_preview_generator.markers.pipeline import check_item
-from media_preview_generator.markers.publishers.base import (
-    Capability,
-    CapabilityReport,
-    ItemNotFoundError,
-    PublishError,
-)
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, ItemNotFoundError, PublishError
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import (
     FakeClient,

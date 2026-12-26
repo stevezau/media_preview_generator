@@ -7,10 +7,9 @@ import threading
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
 from media_preview_generator.markers.source_counts import (
     DecidedByTally,
     decided_groups,
@@ -18,6 +17,7 @@ from media_preview_generator.markers.source_counts import (
     stored_groups,
 )
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import (

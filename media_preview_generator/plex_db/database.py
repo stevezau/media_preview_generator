@@ -20,17 +20,7 @@ from collections.abc import Callable, Iterator
 from loguru import logger
 
 from ..filesystem import PROC_MOUNTINFO, filesystem_type, is_local_filesystem, is_network_filesystem
-from ..markers.models import Marker, MarkerType
-from ..markers.publishers.base import (
-    NEXT_RUN,
-    Capability,
-    CapabilityReport,
-    DatabaseBusyError,
-    PublishError,
-    Shown,
-    compare_shown,
-    wait_cancelled,
-)
+from ..marker_types import Marker, MarkerType
 from ..utils import log_swallowed
 from . import locks
 from .codec import (
@@ -50,14 +40,33 @@ from .codec import (
     served_with_final,
     stored_row,
 )
-from .errors import plex_busy_error, publish_error_from_sqlite, report_of_failure, unwritable_message
-from .locks import WAIT_CANCELLED, db_lock, linux_plex_on_a_mac, load_winplatform, lock_key, thread_state
+from .errors import (
+    NEXT_RUN,
+    Capability,
+    CapabilityReport,
+    DatabaseBusyError,
+    PublishError,
+    plex_busy_error,
+    publish_error_from_sqlite,
+    report_of_failure,
+    unwritable_message,
+)
+from .locks import (
+    WAIT_CANCELLED,
+    db_lock,
+    linux_plex_on_a_mac,
+    load_winplatform,
+    lock_key,
+    thread_state,
+    wait_cancelled,
+)
 from .plan import (
     ItemRead,
     Part,
     Plan,
     PlannedItem,
     RemoveOwnRequest,
+    Shown,
     ShownAnswer,
     ShownAsk,
     ShownBatch,
@@ -65,6 +74,7 @@ from .plan import (
     WriteRequest,
     WriteResult,
     borrowed_markers,
+    compare_shown,
     files_of_versions,
     fit_to_server_length,
     nothing_to_write,
@@ -88,6 +98,12 @@ trust_guard = threading.Lock()
 READ_BACK_PAUSE_S = 0.001
 # What a Plex database node advertises when it can run ``PlexDatabase.remove_own_rows``.
 REMOVE_OWN_CAPABILITY = "remove_own_markers"
+# What a Plex database node advertises when it can run the reads and writes below on Plex's machine.
+LOUDNESS_CAPABILITY = "loudness_v1"
+# What a Plex database node advertises when it can run the reads and writes below on Plex's machine.
+VOICE_CAPABILITY = "voice_v1"
+# What a Plex database node advertises when it can run these queries.
+LIBRARY_HEALTH_CAPABILITY = "library_health_v1"
 # The node build that first reads Plex's own part length (``Part.duration_ms``, ``size``) and sends it, so a publish
 # clamps markers to the part of a cut-short file. An older node sends none, so no clamp happens there.
 PART_LENGTH_AGENT_VERSION = "1.3.1"
@@ -116,7 +132,7 @@ class PlexDatabase(ABC):
     """Everything one Plex server's library database is asked for, wherever that file actually is.
 
     Two implementations: :class:`LocalPlexDb` opens the file this process can see, and
-    ``plex_remote.RemotePlexDb`` asks the Plex database node to run :class:`LocalPlexDb` on Plex's own machine. The
+    ``plex_db.remote.RemotePlexDb`` asks the Plex database node to run :class:`LocalPlexDb` on Plex's own machine. The
     rules live in this module and run in one place either way — the schema guards, the marker tag row, the
     ``taggings`` + ``media_parts.extra_data`` pair, the ±2 s serving shifts, kept and locked types. A transport moves
     arguments and answers; it never decides anything, and it never takes a database path from its caller.

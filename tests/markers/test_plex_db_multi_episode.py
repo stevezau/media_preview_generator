@@ -7,15 +7,13 @@ import sqlite3
 
 import pytest
 
-from media_preview_generator.markers.models import Marker
+from media_preview_generator.marker_types import Marker
 from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.base import (
-    PublishError,
-    Shown,
-)
 from media_preview_generator.plex_db import locks
 from media_preview_generator.plex_db import plan as plan_mod
 from media_preview_generator.plex_db.codec import encode_extra_data
+from media_preview_generator.plex_db.errors import PublishError
+from media_preview_generator.plex_db.plan import Shown
 from tests.markers.plex_db_fixture import (
     CREDITS_FINAL_ROW_EXTRA,
     CREDITS_ROW_EXTRA,

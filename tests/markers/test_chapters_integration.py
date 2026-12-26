@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from media_preview_generator.ffprobe import probe_media
-from media_preview_generator.markers.models import MarkerType
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers.sources.chapters import chapter_candidates
 from tests.helpers.skips import needs_ffmpeg
 

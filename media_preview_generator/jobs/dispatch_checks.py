@@ -8,6 +8,7 @@ from loguru import logger
 
 from ..job_kinds import JOB_KIND_PREVIEWS, KindHandlers
 from ..utils import redact_secrets
+from . import worker as jobs_worker
 from .dispatch_state import DispatcherState
 from .job_tracker import CHECK_STAGE_WORKER_NAME, JobTracker, pick_order
 from .routing import file_requirement
@@ -145,7 +146,6 @@ class CheckMixin(DispatcherState):
 
     def _run_check_and_release(self, tracker: JobTracker, item: "ProcessableItem") -> None:
         """Run one check then release its in-flight slot + wake the loop."""
-        from .worker import unregister_job_thread
 
         try:
             self._run_check(tracker, item)
@@ -157,7 +157,7 @@ class CheckMixin(DispatcherState):
             # Mirror the processing worker's per-thread cleanup so this
             # short-lived check thread's ident doesn't linger in the per-job
             # log-routing map after it exits.
-            unregister_job_thread()
+            jobs_worker.unregister_job_thread()
             self._on_check_done(tracker.kind)
             with self._trackers_lock:
                 tracker.active_checks = max(0, tracker.active_checks - 1)
@@ -214,12 +214,11 @@ class CheckMixin(DispatcherState):
         from ..processing.failures import failure_scope
         from ..processing.multi_server import process_canonical_path
         from ..processing.publish_results import MultiServerStatus
-        from .worker import register_job_thread, resolve_per_item_pin, resolve_per_item_regenerate
 
         # Register under the job so the per-job log captures the check's
         # Dispatch / Owners-resolved lines (mirrors the processing worker).
-        register_job_thread(tracker.job_id)
-        per_item_pin = resolve_per_item_pin(tracker.config, item, tracker.registry)
+        jobs_worker.register_job_thread(tracker.job_id)
+        per_item_pin = jobs_worker.resolve_per_item_pin(tracker.config, item, tracker.registry)
         # ``failure_scope`` (NOT register_job_thread) is what routes
         # ``notify_file_result`` rows + ``record_failure`` to this job — the
         # processing worker wraps process_canonical_path the same way
@@ -237,7 +236,7 @@ class CheckMixin(DispatcherState):
                     progress_callback=None,
                     cancel_check=tracker.is_cancelled,
                     server_id_filter=per_item_pin,
-                    regenerate=resolve_per_item_regenerate(tracker.config, item),
+                    regenerate=jobs_worker.resolve_per_item_regenerate(tracker.config, item),
                     check_only=True,
                 )
 
@@ -332,9 +331,8 @@ class CheckMixin(DispatcherState):
             item: The :class:`ProcessableItem` to check.
         """
         from ..processing.failures import failure_scope
-        from .worker import register_job_thread
 
-        register_job_thread(tracker.job_id)
+        jobs_worker.register_job_thread(tracker.job_id)
         with failure_scope(tracker.job_id):
             try:
                 outcome = cast(KindHandlers, tracker.handlers).check_fn(item, cancel_check=tracker.is_cancelled)

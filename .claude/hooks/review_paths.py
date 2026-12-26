@@ -46,6 +46,7 @@ SAFETY_PATHS = (
     f"{PACKAGE}/web/system_info.py",
     f"{PACKAGE}/web/routes/",
     f"{PACKAGE}/allowed_paths.py",
+    f"{PACKAGE}/path_mapping.py",
     f"{PACKAGE}/gpu/",
     f"{PACKAGE}/jobs/",
     "Dockerfile",

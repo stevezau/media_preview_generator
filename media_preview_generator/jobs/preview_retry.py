@@ -22,10 +22,15 @@ from .job_messages import (
     retry_reason_text,
     server_wait_reason,
 )
+from .lifecycle import RetryStart, start_one_retry
 from .orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 
 if TYPE_CHECKING:
     from ..web.settings_manager import SettingsManager
+
+
+class RetryNotStartedError(Exception):
+    """A retry job was saved but its thread couldn't be started: the job is failed. The message is its error."""
 
 
 @dataclass(frozen=True)
@@ -297,6 +302,9 @@ def queue_retry(
 
     Returns:
         The retry job's id, or None when no retry is left.
+
+    Raises:
+        RetryNotStartedError: The retry couldn't be started; ``end_unstarted_retry_chain`` then ends the chain.
     """
     # One source for both the WARNING log line and the retry job's persisted ``config["retry_reason"]``, so the two
     # can't drift, and the modal can show "Retried Nx because…" after the chain succeeds (when the live publishers
@@ -376,12 +384,18 @@ def _spawn_retry_job(
 ) -> str:
     """Create and start the retry job for ``paths``, and put its chain's head into the scheduled state.
 
+    The job is saved with everything it runs with, so Resume or a restart runs it on the same files and servers even
+    when its thread never got that far.
+
     ``retry_reason`` is persisted on the retry's config so the modal's "Retried Nx because…" banner survives chain
     success: the live ``publishers`` snapshot gets refreshed by ``merge_chain_publishers_best_per_path`` once the
     chain succeeds, and no longer shows what was pending.
 
     Returns:
         The retry job's id; an already live one for this attempt is returned and left alone.
+
+    Raises:
+        RetryNotStartedError: The job was saved but couldn't be started, and is failed.
     """
     job_config = (current_job.config or {}) if current_job else {}
     parent_id = job_config.get("parent_job_id") or job_id
@@ -409,19 +423,61 @@ def _spawn_retry_job(
     # A retry of a results versions redo belongs to it: the chain's last job marks it done.
     if job_config.get(REDO_MARKER):
         child_config[REDO_MARKER] = job_config[REDO_MARKER]
-    # One live retry per parent and attempt: a second one would run the same files twice.
-    with job_manager.retry_slot(parent_id, attempt) as existing:
-        if existing is not None:
-            return existing.id
-        retry_job = job_manager.create_job(
+    overrides = _retry_overrides(job_config, budget, paths, owed_by_path, input_by_canonical)
+
+    def create() -> Job:
+        return job_manager.create_job(
             library_name=retry_job_label(parent_library, paths),
-            config=child_config,
+            config={**child_config, **overrides},
             priority=current_job.priority if current_job else 2,
             server_id=server_id,
             server_name=server_name,
             server_type=server_type,
         )
-    overrides = _retry_overrides(job_config, budget, paths, owed_by_path, input_by_canonical)
+
+    def mark_scheduled_and_start(retry_id: str) -> None:
+        # Marked before the start: a retry that runs at once must find the head already waiting for it.
+        _mark_chain_scheduled(
+            job_manager,
+            job_id,
+            current_job,
+            budget,
+            parent_id=parent_id,
+            attempt=attempt,
+            basename=parent_library,
+            scheduled_at=scheduled_at,
+            wait_seconds=backoff_delay,
+        )
+        head = job_manager.get_job(parent_id)
+        if head is None or head.status is JobStatus.CANCELLED:
+            # Cancelled before it was a chain, so the cancel didn't reach this retry.
+            job_manager.cancel_job(retry_id)
+            return
+        start(retry_id, overrides)
+
+    retry_job, started = start_one_retry(job_manager, parent_id, attempt, create=create, start=mark_scheduled_and_start)
+    if started is RetryStart.NOT_STARTED:
+        failed = job_manager.get_job(retry_job.id)
+        raise RetryNotStartedError(str(failed.error if failed else "The retry job was deleted before it started"))
+    return retry_job.id
+
+
+def _mark_chain_scheduled(
+    job_manager: JobManager,
+    job_id: str,
+    current_job: Job | None,
+    budget: RetryBudget,
+    *,
+    parent_id: str,
+    attempt: int,
+    basename: str,
+    scheduled_at: str,
+    wait_seconds: int,
+) -> None:
+    """Put the chain's head into the scheduled state. Never raises."""
+    server_id = current_job.server_id if current_job else None
+    server_name = current_job.server_name if current_job else None
+    server_type = current_job.server_type if current_job else None
     # Put the head into chain mode so the user-visible row shows the "Retry N/M" chip and countdown. The retry job
     # itself is hidden by /api/jobs's is_retry filter. The states:
     #   scheduled -> head PENDING + retry_eta
@@ -433,11 +489,11 @@ def _spawn_retry_job(
     head = job_manager.get_job(parent_id) if parent_id != job_id else current_job
     try:
         job_manager.upsert_retry_chain_job(
-            basename=parent_library,
+            basename=basename,
             attempt=attempt,
             max_attempts=budget.max_retries,
             next_run_at=scheduled_at,
-            wait_seconds=backoff_delay,
+            wait_seconds=wait_seconds,
             outcome="scheduled",
             originating_job_id=parent_id,
             server_id=server_id,
@@ -454,8 +510,6 @@ def _spawn_retry_job(
             type(exc).__name__,
             exc,
         )
-    start(retry_job.id, overrides)
-    return retry_job.id
 
 
 def _retry_parent_title(current_job: Job | None, paths: list[str], basenames: list[str]) -> str:
@@ -516,6 +570,40 @@ def _retry_overrides(
         if retained:
             overrides["webhook_item_id_hints"] = retained
     return overrides
+
+
+def end_unstarted_retry_chain(job_manager: JobManager, job_id: str, budget: RetryBudget, reason: str) -> None:
+    """End a run whose retry couldn't be started, and its chain's head with it.
+
+    Args:
+        job_manager: The job manager.
+        job_id: The job that just ran.
+        budget: Where it stands in its retries.
+        reason: The error of the retry that didn't start.
+    """
+    message = f"A retry of this job failed: {reason}"
+    job_manager.add_log(job_id, f"ERROR - {message}")
+    if budget.is_retry:
+        # The head words it from this job's error.
+        job_manager.complete_job(job_id, error=reason)
+        settle_ended_retry_chain(job_manager, job_id)
+        return
+    head = job_manager.get_job(job_id)
+    if head is None:
+        return
+    # Ends the run's own bookkeeping: left counted as running, the job can't be deleted until a restart.
+    job_manager.complete_job(job_id, error=message)
+    job_manager.upsert_retry_chain_job(
+        basename=head.library_name or "",
+        attempt=1,
+        max_attempts=budget.max_retries,
+        next_run_at=None,
+        wait_seconds=None,
+        outcome="exhausted",
+        originating_job_id=job_id,
+        reason=message,
+        successes=count_successes(head.progress.outcome),
+    )
 
 
 def end_retry_chain(
@@ -613,6 +701,16 @@ def _chain_publishers(job_manager: JobManager, head_id: str) -> tuple[list[dict]
     return publishers, truncated
 
 
+def another_retry_is_live(job_manager: JobManager, head_id: str, job_id: str) -> bool:
+    """Whether a retry of the chain other than ``job_id`` is still pending or running."""
+    return any(
+        other.id != job_id
+        and (other.config or {}).get("parent_job_id") == head_id
+        and other.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        for other in job_manager.get_all_jobs()
+    )
+
+
 def settle_ended_retry_chain(job_manager: JobManager, job_id: str) -> None:
     """Finish a retry chain's head row when its retry job failed outright, or cancel it with a cancelled retry.
 
@@ -632,12 +730,7 @@ def settle_ended_retry_chain(job_manager: JobManager, job_id: str) -> None:
     head = job_manager.get_job(cfg.get("parent_job_id") or "") if cfg.get("is_retry") else None
     if head is None or not is_live_retry_chain(head.config):
         return
-    if any(
-        other.id != job_id
-        and (other.config or {}).get("parent_job_id") == head.id
-        and other.status in (JobStatus.PENDING, JobStatus.RUNNING)
-        for other in job_manager.get_all_jobs()
-    ):
+    if another_retry_is_live(job_manager, head.id, job_id):
         return
     if child.status == JobStatus.CANCELLED:
         job_manager.cancel_job(head.id)

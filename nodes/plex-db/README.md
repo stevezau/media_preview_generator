@@ -261,7 +261,7 @@ network filesystem, an unknown schema, a missing marker tag row, Plex busy), a p
 `wrong_node`, `413` (plain text) a body over 512 KB, `429` `rate_limited` with `Retry-After`: too many wrong keys
 came from that address, so the key isn't checked until then.
 
-The payload shapes live in `media_preview_generator/markers/publishers/plex_remote.py`. One codec serves both
+The payload shapes live in `media_preview_generator/plex_db/remote.py`. One codec serves both
 sides, so they can't disagree about a field.
 
 ### Optional capabilities

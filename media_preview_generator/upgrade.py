@@ -28,6 +28,7 @@ from dotenv import load_dotenv
 from loguru import logger
 
 from . import utils
+from . import utils as utils_module
 from .config import PREVIEW_WIDTH
 from .config.limits import SETTING_INT_RANGES, VALID_LOG_LEVELS
 from .config.paths import legacy_settings_to_path_mappings, path_mapping_counts_differ
@@ -1473,9 +1474,8 @@ def _migrate_to_v12(sm) -> list:
                 # key-iteration bug above kept ``n`` at 0; fixing that made it
                 # live, and a truncating open(..., "w") here would risk losing
                 # every schedule to a disk-full mid-dump (see v14's note).
-                from .utils import atomic_json_save_with_backup
 
-                atomic_json_save_with_backup(str(schedules_file), data)
+                utils_module.atomic_json_save_with_backup(str(schedules_file), data)
                 runtime_notes.append(f"schedules.json: rewrote {n} entries")
         except Exception as exc:
             logger.warning(
@@ -1494,9 +1494,7 @@ def _migrate_to_v12(sm) -> list:
                         h["server_id"] = new_id
                         n += 1
             if n:
-                from .utils import atomic_json_save_with_backup
-
-                atomic_json_save_with_backup(str(webhook_history), history)
+                utils_module.atomic_json_save_with_backup(str(webhook_history), history)
                 runtime_notes.append(f"webhook_history.json: rewrote {n} entries")
         except Exception as exc:
             logger.warning(
@@ -1663,9 +1661,8 @@ def _migrate_to_v14(sm) -> list:
         # open(..., "w") truncates first, so a disk-full or container kill
         # mid-dump leaves a partial file and the next boot loads ZERO
         # schedules — losing every schedule to make a cosmetic priority edit.
-        from .utils import atomic_json_save_with_backup
 
-        atomic_json_save_with_backup(str(schedules_file), data)
+        utils_module.atomic_json_save_with_backup(str(schedules_file), data)
     except Exception as exc:
         logger.error(
             "v14: could not write schedules.json ({}). Your Recently Added schedules were NOT "

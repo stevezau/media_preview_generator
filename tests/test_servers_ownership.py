@@ -14,6 +14,13 @@ import unicodedata
 
 import pytest
 
+from media_preview_generator.path_mapping import (
+    apply_inverse_path_mappings,
+    apply_path_mappings,
+    apply_webhook_prefixes,
+    library_local_folders,
+    path_mapping_candidates,
+)
 from media_preview_generator.servers import (
     Library,
     OwnershipMatch,
@@ -28,13 +35,6 @@ from media_preview_generator.servers.ownership import (
     library_index,
     only_in_photo_libraries,
     webhook_path_candidates,
-)
-from media_preview_generator.servers.path_mapping import (
-    apply_inverse_path_mappings,
-    apply_path_mappings,
-    apply_webhook_prefixes,
-    library_local_folders,
-    path_mapping_candidates,
 )
 
 

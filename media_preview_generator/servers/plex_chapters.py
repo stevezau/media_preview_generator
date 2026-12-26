@@ -2,8 +2,6 @@
 
 from ..markers.publishers.plex_chapters import (
     Chapter,
-    ChapterCode,
-    ChapterError,
     ChapterTarget,
     chapter_capability,
     chapter_image_path,
@@ -15,6 +13,7 @@ from ..markers.publishers.plex_chapters import (
     resolve_chapter_target,
     verify_chapters,
 )
+from ..plex_db.errors import ChapterCode, ChapterError
 
 __all__ = [
     "Chapter",

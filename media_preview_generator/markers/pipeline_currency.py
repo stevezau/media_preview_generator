@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from ..marker_types import SERVER_SOURCES, Candidate, MarkerType, Source
 from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
 from .decide import (
     DECIDE_RULES,
@@ -16,7 +17,6 @@ from .decide_model import DecisionStatus, TypeDecision
 from .decide_sources import without_audio_openings
 from .decision_rules import RowState, Rule
 from .missing import gone_now
-from .models import SERVER_SOURCES, Candidate, MarkerType, Source
 from .pipeline_context import ONLINE_LABELS, LocalDetectorSpec, PipelineContext
 from .pipeline_facts import Owning, answer_from_another_version, answered_at_this_version, decision_order, rests_only_on
 from .pipeline_item import ItemServers

@@ -10,7 +10,7 @@ import pytest
 import requests
 from plexapi.exceptions import BadRequest, Unauthorized
 
-from media_preview_generator.markers.publishers.base import Capability, PublishError
+from media_preview_generator.plex_db.errors import Capability, PublishError
 from media_preview_generator.voice import guard
 
 PART = SimpleNamespace(metadata_item_id=1, part_id=1, file="/m/x.mkv")

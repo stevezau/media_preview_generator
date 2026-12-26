@@ -11,7 +11,7 @@ import os
 from loguru import logger
 
 from .disk import DiskLook
-from .markers_db import path_key
+from .markers_db import nfc_path
 from .models import Feature
 from .store import HealthStore, default_store
 
@@ -44,7 +44,7 @@ def unreadable_paths(store: HealthStore) -> dict[Feature, frozenset[str]]:
     """Per feature, the recorded paths whose file still has the size and mtime it had when it failed.
 
     Only the few recorded paths are stat'ed (and their folders listed), never the library. Paths come back as
-    ``path_key``s. A record whose file is gone or has changed is deleted; one that couldn't be looked at is kept, and
+    ``nfc_path``s. A record whose file is gone or has changed is deleted; one that couldn't be looked at is kept, and
     so is one whose folder lists nothing, as an unmounted share's does (``disk``).
     """
     still_failing: dict[Feature, set[str]] = {}
@@ -61,7 +61,7 @@ def unreadable_paths(store: HealthStore) -> dict[Feature, frozenset[str]]:
             logger.debug("Could not look at {}: {}", path, exc)
             continue
         if (info.st_size, info.st_mtime_ns) == (size, mtime_ns):
-            still_failing.setdefault(feature, set()).add(path_key(path))
+            still_failing.setdefault(feature, set()).add(nfc_path(path))
         else:
             stale.append((feature, path, size, mtime_ns))
     if stale:

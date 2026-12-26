@@ -13,7 +13,7 @@ from typing import Any, cast
 import requests
 from loguru import logger
 
-from ..models import Candidate, MarkerType, Source
+from ...marker_types import Candidate, MarkerType, Source
 from .ratelimit import Acquire, SourceLimiter
 
 REQUEST_TIMEOUT_S = 15

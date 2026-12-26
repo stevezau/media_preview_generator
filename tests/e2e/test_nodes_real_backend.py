@@ -22,7 +22,7 @@ import pytest
 from flask import Flask, jsonify, request
 from playwright.sync_api import BrowserContext, Locator, Page, expect
 
-from media_preview_generator.markers.publishers.plex_remote import MIN_AGENT_VERSION
+from media_preview_generator.plex_db.remote import MIN_AGENT_VERSION
 
 from ._helpers import _switch_tab, expect_modal_shown, open_add_node, serve_flask, watch_modal_shown
 from ._mocks import save_evidence

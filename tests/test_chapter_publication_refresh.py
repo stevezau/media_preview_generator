@@ -10,6 +10,7 @@ import pytest
 
 from media_preview_generator.markers.publishers import plex_chapters
 from media_preview_generator.output.plex_hash import SourceFileChangedError, get_source_fingerprint
+from media_preview_generator.plex_db import errors
 from tests.helpers.plex_chapter_db import MACHINE, VERSION, images, mutate, read, rows
 from tests.helpers.plex_chapter_db import backend as _backend_fixture
 
@@ -97,7 +98,7 @@ def test_timestamp_refresh_never_overwrites_a_real_concurrent_change(publication
     mutate(p.backend, sql)
     before = rows(p.backend)
 
-    with pytest.raises(plex_chapters.ChapterError, match=field) as caught:
+    with pytest.raises(errors.ChapterError, match=field) as caught:
         plex_chapters.register_chapters(p.server, p.target, p.revisions, verify_source=p.verify)
 
     assert caught.value.code == "source_changed"
@@ -138,7 +139,7 @@ def test_second_concurrent_timestamp_change_is_bounded_and_keeps_guard(publicati
         return original(target, revisions, version, **kwargs)
 
     p.register.side_effect = change_again
-    with pytest.raises(plex_chapters.ChapterError) as caught:
+    with pytest.raises(errors.ChapterError) as caught:
         plex_chapters.register_chapters(p.server, p.target, p.revisions, verify_source=p.verify)
 
     assert caught.value.code == "source_changed"
@@ -151,7 +152,7 @@ def test_timestamp_refresh_requires_source_verifier(publication):
     p = publication
     mutate(p.backend, "UPDATE media_parts SET updated_at=101")
     before = rows(p.backend)
-    with pytest.raises(plex_chapters.ChapterError) as caught:
+    with pytest.raises(errors.ChapterError) as caught:
         plex_chapters.register_chapters(p.server, p.target, p.revisions)
     assert caught.value.code == "source_changed"
     assert rows(p.backend) == before
@@ -164,7 +165,7 @@ def test_committed_refresh_is_not_success_without_native_api_readback(publicatio
     original = p.api.query.side_effect
     p.api.query.side_effect = lambda path: original(path) if path == "/identity" else ET.Element("MediaContainer")
 
-    with pytest.raises(plex_chapters.ChapterError, match="verification") as caught:
+    with pytest.raises(errors.ChapterError, match="verification") as caught:
         plex_chapters.register_chapters(p.server, p.target, p.revisions, verify_source=p.verify)
 
     assert caught.value.code == "registration"

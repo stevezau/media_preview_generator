@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import decide, decide_chapters, intro_passes, pipeline, pipeline_item, pipeline_log
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION
@@ -18,7 +19,6 @@ from media_preview_generator.markers.decide_chapters import AUDIO_OVER_CHAPTER_R
 from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
 from media_preview_generator.markers.importers import imported_detail
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FILE_BUSY, FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline_context import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.sources.online import LookupResult
@@ -1097,7 +1097,7 @@ class TestContradictionsAreSettledLast:
 def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the_file(node_wording):
     """Plex database nodes 1.2.1 and older still say "next run"; the row must promise the retry this job queues."""
     from media_preview_generator.markers.pipeline_publish import _busy_wording
-    from media_preview_generator.markers.publishers.base import RETRY_SOON
+    from media_preview_generator.plex_db.errors import RETRY_SOON
 
     ctx = SimpleNamespace(promise_busy_retry=lambda _path: True)
     message = f"Plex's database is busy; {node_wording}"

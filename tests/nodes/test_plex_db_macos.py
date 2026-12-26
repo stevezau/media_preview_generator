@@ -24,12 +24,12 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator import filesystem
-from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.nodes import protocol
-from media_preview_generator.nodes.server import identity, macplatform
+from media_preview_generator.nodes.server import identity
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.plex_db import database as database_mod
-from media_preview_generator.plex_db import locks
+from media_preview_generator.plex_db import locks, macplatform
+from media_preview_generator.plex_db.errors import Capability
 from tests.nodes.macos_sh import needs_bash, run_bash
 from tests.nodes.plex_db_harness import entry_point
 
@@ -394,7 +394,7 @@ def test_a_package_spec_bundles_the_shared_lists_and_its_own_platform_module(sys
     bundle = runpy.run_path(str(REPO_ROOT / "nodes" / "standalone" / "bundle.py"))
 
     assert analysed["excludes"] == bundle["EXCLUDES"]
-    assert analysed["hiddenimports"] == [*bundle["HIDDEN"], f"media_preview_generator.nodes.server.{module}"]
+    assert analysed["hiddenimports"] == [*bundle["HIDDEN"], f"media_preview_generator.plex_db.{module}"]
     assert [os.path.realpath(path) for path in analysed["scripts"]] == [
         str(REPO_ROOT / "nodes" / "standalone" / "plex_db_node.py")
     ]

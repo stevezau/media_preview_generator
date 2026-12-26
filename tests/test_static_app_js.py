@@ -104,8 +104,8 @@ reprocessJob('old');
 
 
 def test_every_marker_source_has_a_card_name_a_sentence_name_and_an_explanation() -> None:
+    from media_preview_generator.marker_types import Source
     from media_preview_generator.markers.carry_over import CARRIED_OVER
-    from media_preview_generator.markers.models import Source
 
     table = re.search(r"^const MARKER_SOURCE_INFO = \{.*?^\};$", APP_JS.read_text(), re.DOTALL | re.MULTILINE)
     assert table

@@ -20,27 +20,26 @@ import requests
 from urllib3.exceptions import ProtocolError
 from urllib3.response import HTTPResponse
 
-from media_preview_generator.markers.decide_model import FileLimits
-from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers import plex_remote
-from media_preview_generator.markers.publishers.base import (
+from media_preview_generator.marker_types import FileLimits, Marker, MarkerType
+from media_preview_generator.markers import settings as settings_mod
+from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
+from media_preview_generator.markers.settings import ServerMarkersSettings
+from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, RELAY_LINE_MAX
+from media_preview_generator.plex_db import remote as remote_mod
+from media_preview_generator.plex_db.database import LocalPlexDb, PlexDatabase
+from media_preview_generator.plex_db.errors import (
     Capability,
     CapabilityReport,
     DatabaseBusyError,
     ItemNotFoundError,
     PublishError,
-    Shown,
 )
-from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
-from media_preview_generator.markers.publishers.plex_remote import AgentError, RemotePlexDb, plex_database
-from media_preview_generator.markers.settings import ServerMarkersSettings
-from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, RELAY_LINE_MAX
-from media_preview_generator.plex_db.database import LocalPlexDb, PlexDatabase
 from media_preview_generator.plex_db.plan import (
     ItemRead,
     ItemRecord,
     Part,
     RemoveOwnRequest,
+    Shown,
     ShownAnswer,
     ShownAsk,
     ShownBatch,
@@ -49,6 +48,7 @@ from media_preview_generator.plex_db.plan import (
     WriteRequest,
     WriteResult,
 )
+from media_preview_generator.plex_db.remote import AgentError, RemotePlexDb, plex_database
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.nodes.recording import recording
 from tests.nodes.slow_answers import answering_late, dripping_server, headers_dripping_server
@@ -140,7 +140,7 @@ def _remote(*answers) -> tuple[RemotePlexDb, FakeSession]:
     """A node that answered before (its version is known, so a request goes straight to its route)."""
     session = FakeSession(*answers)
     remote = RemotePlexDb(URL, TOKEN, session=session)
-    remote._client.version = plex_remote.MIN_AGENT_VERSION
+    remote._client.version = remote_mod.MIN_AGENT_VERSION
     return remote, session
 
 
@@ -149,7 +149,7 @@ class TestCodec:
 
     @pytest.mark.parametrize("marker", [INTRO, CREDITS, Marker(T.CREDITS, 0, 1, ())])
     def test_a_marker_round_trips(self, marker):
-        assert plex_remote.marker_from_json(plex_remote.marker_to_json(marker)) == marker
+        assert remote_mod.marker_from_json(remote_mod.marker_to_json(marker)) == marker
 
     @pytest.mark.parametrize(
         "part",
@@ -157,14 +157,14 @@ class TestCodec:
         ids=["json-extra", "optimized-copy", "url-form-extra"],
     )
     def test_a_part_round_trips(self, part):
-        assert plex_remote.part_from_json(plex_remote.part_to_json(part)) == part
+        assert remote_mod.part_from_json(remote_mod.part_to_json(part)) == part
 
     @pytest.mark.parametrize(
         ("to_json", "from_json", "value"),
         [
             pytest.param(
-                plex_remote.write_request_to_json,
-                plex_remote.write_request_from_json,
+                remote_mod.write_request_to_json,
+                remote_mod.write_request_from_json,
                 WriteRequest(
                     rating_key=7,
                     parts=[FULL_PART],
@@ -181,14 +181,14 @@ class TestCodec:
                 id="write-request",
             ),
             pytest.param(
-                plex_remote.remove_request_to_json,
-                plex_remote.remove_request_from_json,
+                remote_mod.remove_request_to_json,
+                remote_mod.remove_request_from_json,
                 RemoveOwnRequest(7, [FULL_PART], frozenset({T.INTRO}), [CREDITS]),
                 id="remove-request",
             ),
             pytest.param(
-                plex_remote.write_result_to_json,
-                plex_remote.write_result_from_json,
+                remote_mod.write_result_to_json,
+                remote_mod.write_result_from_json,
                 WriteResult(
                     True,
                     [INTRO],
@@ -200,24 +200,24 @@ class TestCodec:
                 id="write-result",
             ),
             pytest.param(
-                plex_remote.item_read_to_json,
-                plex_remote.item_read_from_json,
+                remote_mod.item_read_to_json,
+                remote_mod.item_read_from_json,
                 ItemRead(True, [FULL_PART], frozenset({T.INTRO}), (8, 9)),
                 id="item-read",
             ),
             pytest.param(
-                plex_remote.shown_ask_to_json,
-                plex_remote.shown_ask_from_json,
+                remote_mod.shown_ask_to_json,
+                remote_mod.shown_ask_from_json,
                 ShownAsk(7, [INTRO], frozenset({T.CREDITS}), ("/a.mkv",)),
                 id="shown-ask",
             ),
             pytest.param(
-                plex_remote.shown_batch_to_json,
-                plex_remote.shown_batch_from_json,
+                remote_mod.shown_batch_to_json,
+                remote_mod.shown_batch_from_json,
                 ShownBatch([ShownAnswer(Shown.OURS, ("/a.mkv",), (8,))], True),
                 id="shown-batch",
             ),
-            pytest.param(plex_remote.part_to_json, plex_remote.part_from_json, FULL_PART, id="part"),
+            pytest.param(remote_mod.part_to_json, remote_mod.part_from_json, FULL_PART, id="part"),
         ],
     )
     def test_every_field_survives_the_round_trip(self, to_json, from_json, value):
@@ -230,7 +230,7 @@ class TestCodec:
 
     def test_a_write_request_with_nothing_set_round_trips(self):
         request = WriteRequest(7, [], [], [], None, [], (), frozenset(), False)
-        assert plex_remote.write_request_from_json(plex_remote.write_request_to_json(request)) == request
+        assert remote_mod.write_request_from_json(remote_mod.write_request_to_json(request)) == request
 
     def test_the_files_limits_travel_with_a_write(self):
         # The agent runs "Keep Plex's": a kept Plex marker must fit the same limits the app checks.
@@ -238,18 +238,18 @@ class TestCodec:
             7, [PART], [INTRO], [], 2_498_304, [], (1,), frozenset(), True, FileLimits(2_498_304, 1_500_000_000)
         )
 
-        body = plex_remote.write_request_to_json(request)
+        body = remote_mod.write_request_to_json(request)
 
         assert body["limits"] == {"duration_ms": 2_498_304, "size": 1_500_000_000}
-        assert plex_remote.write_request_from_json(body) == request
+        assert remote_mod.write_request_from_json(body) == request
 
     def test_limits_from_an_older_app_have_no_size(self):
-        assert plex_remote._limits_from_json({"duration_ms": 5}) == FileLimits(5, None)
+        assert remote_mod._limits_from_json({"duration_ms": 5}) == FileLimits(5, None)
 
     def test_a_write_from_an_app_without_limits_checks_nothing(self):
-        body = plex_remote.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
+        body = remote_mod.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
         body.pop("limits", None)
-        assert plex_remote.write_request_from_json(body).limits is None
+        assert remote_mod.write_request_from_json(body).limits is None
 
     @pytest.mark.parametrize(
         "limits",
@@ -257,88 +257,88 @@ class TestCodec:
         ids=["not-an-object", "text-number", "no-duration", "bool-for-int"],
     )
     def test_limits_that_arent_limits_are_refused(self, limits):
-        body = plex_remote.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
+        body = remote_mod.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
         with pytest.raises(ValueError):
-            plex_remote.write_request_from_json({**body, "limits": limits})
+            remote_mod.write_request_from_json({**body, "limits": limits})
 
     @pytest.mark.parametrize("stale", [frozenset(), frozenset({T.INTRO}), frozenset({T.INTRO, T.CREDITS})])
     def test_an_item_reads_stale_types_and_file_times(self, stale):
         item = ItemRead(True, [PART._replace(updated_at=1_790_207_382)], stale, ())
-        body = plex_remote.item_read_to_json(item)
+        body = remote_mod.item_read_to_json(item)
         assert body["stale_types"] == sorted(t.value for t in stale)
         assert body["parts"][0]["updated_at"] == 1_790_207_382
-        assert plex_remote.item_read_from_json(body) == item
+        assert remote_mod.item_read_from_json(body) == item
 
     @pytest.mark.parametrize("updated_at", ["2026-09-23", True, 1.5, {}], ids=["text", "bool", "float", "object"])
     def test_a_file_time_that_isnt_a_number_reads_as_unknown(self, updated_at):
-        body = plex_remote.part_to_json(PART)
+        body = remote_mod.part_to_json(PART)
         body["updated_at"] = updated_at
-        assert plex_remote.part_from_json(body).updated_at is None
+        assert remote_mod.part_from_json(body).updated_at is None
 
     def test_a_write_result_says_which_stale_types_it_replaced(self):
         result = WriteResult(True, [INTRO], frozenset(), frozenset(), frozenset({T.INTRO}))
-        body = plex_remote.write_result_to_json(result)
+        body = remote_mod.write_result_to_json(result)
         assert body["replaced_stale"] == ["intro"]
-        assert plex_remote.write_result_from_json(body) == result
+        assert remote_mod.write_result_from_json(body) == result
 
     @pytest.mark.parametrize("missing", ["parts", "stale_types", "siblings"])
     def test_an_answer_that_leaves_something_out_isnt_an_item(self, missing):
-        body = plex_remote.item_read_to_json(ItemRead(True, [PART], frozenset({T.INTRO}), ()))
+        body = remote_mod.item_read_to_json(ItemRead(True, [PART], frozenset({T.INTRO}), ()))
         body.pop(missing)
         with pytest.raises(ValueError):
-            plex_remote.item_read_from_json(body)
+            remote_mod.item_read_from_json(body)
 
     @pytest.mark.parametrize("files", [None, (), ("/a.mkv", "/b.mkv")], ids=["not-recorded", "empty", "two"])
     def test_a_read_back_ask_round_trips(self, files):
         ask = ShownAsk(7, [INTRO], frozenset({T.CREDITS}), files)
-        assert plex_remote.shown_ask_from_json(plex_remote.shown_ask_to_json(ask)) == ask
+        assert remote_mod.shown_ask_from_json(remote_mod.shown_ask_to_json(ask)) == ask
 
     def test_the_records_of_the_items_sharing_its_file_travel_with_a_write(self):
         request = WriteRequest(
             7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True,
             siblings=(SiblingState(8, [INTRO], frozenset({T.CREDITS})), SiblingState(9, [], frozenset())),
         )  # fmt: skip
-        body = plex_remote.write_request_to_json(request)
-        assert body["siblings"][0] == {"rating_key": 8, "prior": [plex_remote.marker_to_json(INTRO)],
+        body = remote_mod.write_request_to_json(request)
+        assert body["siblings"][0] == {"rating_key": 8, "prior": [remote_mod.marker_to_json(INTRO)],
                                        "kept_types": ["credits"]}  # fmt: skip
-        assert plex_remote.write_request_from_json(body) == request
+        assert remote_mod.write_request_from_json(body) == request
         body.pop("siblings")  # an app older than this field
-        assert plex_remote.write_request_from_json(body).siblings == ()
+        assert remote_mod.write_request_from_json(body).siblings == ()
 
     def test_a_write_result_says_what_each_item_sharing_its_file_was_left_with(self):
         result = WriteResult(
             True, [INTRO], frozenset(), frozenset(),
             siblings=(SiblingResult(8, True, [INTRO], frozenset()), SiblingResult(9, False, [], frozenset({T.INTRO}))),
         )  # fmt: skip
-        body = plex_remote.write_result_to_json(result)
-        assert plex_remote.write_result_from_json(body) == result
+        body = remote_mod.write_result_to_json(result)
+        assert remote_mod.write_result_from_json(body) == result
 
     def test_an_item_read_names_the_items_sharing_its_file(self):
         item = ItemRead(True, [PART], frozenset(), (8, 9))
-        body = plex_remote.item_read_to_json(item)
+        body = remote_mod.item_read_to_json(item)
         assert body["siblings"] == [8, 9]
-        assert plex_remote.item_read_from_json(body) == item
+        assert remote_mod.item_read_from_json(body) == item
 
     def test_a_read_back_answer_names_the_items_sharing_its_file(self):
         batch = ShownBatch([ShownAnswer(Shown.OURS, ("/a.mkv",), (8,)), ShownAnswer(None, ())], False)
-        body = plex_remote.shown_batch_to_json(batch)
-        assert plex_remote.shown_batch_from_json(body) == batch
+        body = remote_mod.shown_batch_to_json(batch)
+        assert remote_mod.shown_batch_from_json(body) == batch
 
     @pytest.mark.parametrize("siblings", ["8", [{"rating_key": "x", "prior": []}], [{"prior": []}]])
     def test_sibling_records_that_arent_records_are_refused(self, siblings):
-        body = plex_remote.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
+        body = remote_mod.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
         with pytest.raises(ValueError):
-            plex_remote.write_request_from_json({**body, "siblings": siblings})
+            remote_mod.write_request_from_json({**body, "siblings": siblings})
 
     @pytest.mark.parametrize("shown", list(Shown) + [None])
     def test_a_read_back_batch_round_trips_every_answer(self, shown):
         batch = ShownBatch([ShownAnswer(shown, ("/a.mkv",)), ShownAnswer(None, ())], True)
-        assert plex_remote.shown_batch_from_json(plex_remote.shown_batch_to_json(batch)) == batch
+        assert remote_mod.shown_batch_from_json(remote_mod.shown_batch_to_json(batch)) == batch
 
     @pytest.mark.parametrize("state", list(Capability))
     def test_a_capability_report_round_trips_every_state(self, state):
         report = CapabilityReport(state, "message", {"db_path": "/p/db", "lock_holder": True})
-        assert plex_remote.report_from_json(plex_remote.report_to_json(report)) == report
+        assert remote_mod.report_from_json(remote_mod.report_to_json(report)) == report
 
     @pytest.mark.parametrize(
         ("error", "kind", "state"),
@@ -362,7 +362,7 @@ class TestCodec:
         ids=["publish-with-state", "item-not-found", "schema", "stateless", "plex-db-busy"],
     )  # fmt: skip
     def test_a_refusal_comes_back_as_the_very_same_exception(self, error, kind, state):
-        rebuilt = plex_remote.error_from_json(plex_remote.error_to_json(error))
+        rebuilt = remote_mod.error_from_json(remote_mod.error_to_json(error))
         assert type(rebuilt) is kind
         assert str(rebuilt) == str(error)
         assert rebuilt.state is state
@@ -375,18 +375,16 @@ class TestCodec:
     )  # fmt: skip
     def test_a_marker_that_isnt_one_is_refused(self, raw):
         with pytest.raises(ValueError):
-            plex_remote.marker_from_json(raw)
+            remote_mod.marker_from_json(raw)
 
     @pytest.mark.parametrize("raw", [None, [], {"rating_key": 7}, {"rating_key": "7", "parts": [], "wanted": []}])
     def test_a_write_request_that_isnt_one_is_refused(self, raw):
         with pytest.raises(ValueError):
-            plex_remote.write_request_from_json(raw)
+            remote_mod.write_request_from_json(raw)
 
 
 def _every_refusal() -> list[PublishError]:
-    from media_preview_generator.audio_jobs.fingerprint import SourceChangedError
-    from media_preview_generator.loudness.plex_db import NotAnalysedError
-    from media_preview_generator.markers.publishers.plex_chapters import ChapterCode, ChapterError
+    from media_preview_generator.plex_db.errors import ChapterCode, ChapterError, NotAnalysedError, SourceChangedError
 
     state = Capability.UNREACHABLE
     return [
@@ -395,26 +393,26 @@ def _every_refusal() -> list[PublishError]:
         ChapterError("no chapters", code=ChapterCode.UNSUPPORTED, state=state),
         ItemNotFoundError("gone", state=state),
         DatabaseBusyError("busy", state=state),
-        plex_remote.NodeFullError("full", state=state),
+        remote_mod.NodeFullError("full", state=state),
     ]
 
 
 @pytest.mark.parametrize("error", _every_refusal(), ids=lambda error: type(error).__name__)
 def test_every_kind_of_refusal_keeps_its_type_and_fields_over_the_wire(error):
-    wire = json.loads(json.dumps(plex_remote.error_to_json(error)))
-    rebuilt = plex_remote.error_from_json(wire)
+    wire = json.loads(json.dumps(remote_mod.error_to_json(error)))
+    rebuilt = remote_mod.error_from_json(wire)
     assert type(rebuilt) is type(error)
     assert (str(rebuilt), vars(rebuilt)) == (str(error), vars(error))
 
 
 def test_the_wire_table_has_no_refusal_the_round_trip_misses():
     tested = {type(error) for error in _every_refusal()}
-    assert {cls for cls, _name, _fields in plex_remote._error_kinds()} <= tested
+    assert {cls for cls, _name, _fields in remote_mod._error_kinds()} <= tested
 
 
 @pytest.mark.parametrize("plex_type", [None, "12", True], ids=["missing", "text", "bool"])
 def test_a_not_analysed_refusal_without_a_whole_number_type_is_a_plain_one(plex_type):
-    rebuilt = plex_remote.error_from_json({"kind": "not_analysed", "plex_type": plex_type, "message": "an extra"})
+    rebuilt = remote_mod.error_from_json({"kind": "not_analysed", "plex_type": plex_type, "message": "an extra"})
     assert type(rebuilt) is PublishError
 
 
@@ -427,7 +425,7 @@ def test_a_saved_server_type_in_any_case_names_its_node(monkeypatch):
         "media_preview_generator.web.settings_manager.get_settings_manager",
         lambda *_a: SimpleNamespace(get=lambda key, default=None: settings.get(key, default)),
     )
-    assert plex_remote.saved_server_node_id("p1") == "n1"
+    assert settings_mod.saved_server_node_id("p1") == "n1"
 
 
 class TestOneClientForAJobsThreads:
@@ -455,7 +453,7 @@ class TestOneClientForAJobsThreads:
             client._set_address("http://new:9494", "new-key")
             return real_monotonic()
 
-        monkeypatch.setattr(plex_remote, "time", SimpleNamespace(monotonic=edited_meanwhile))
+        monkeypatch.setattr(remote_mod, "time", SimpleNamespace(monotonic=edited_meanwhile))
         client.ping(timeout=1)
 
         sent = session.calls[0]
@@ -469,8 +467,8 @@ class TestOneClientForAJobsThreads:
             sessions.append((session, threading.get_ident()))
             return session
 
-        monkeypatch.setattr(plex_remote, "new_session", session_for_this_thread)
-        client = plex_remote.AgentClient(URL, TOKEN)
+        monkeypatch.setattr(remote_mod, "new_session", session_for_this_thread)
+        client = remote_mod.AgentClient(URL, TOKEN)
         client.ping(timeout=1)
         client.ping(timeout=1)
         other = threading.Thread(target=client.ping, kwargs={"timeout": 1})
@@ -501,7 +499,7 @@ class TestVersionSkew:
         ids=lambda v: repr(v)[:12],
     )
     def test_only_a_lower_readable_version_counts_as_too_old(self, version, too_old):
-        assert plex_remote.agent_too_old(version) is too_old
+        assert remote_mod.agent_too_old(version) is too_old
 
     @pytest.mark.parametrize(
         ("version", "needed", "older"),
@@ -526,14 +524,14 @@ class TestVersionSkew:
         ],
     )
     def test_a_dev_or_local_build_is_ordered_by_its_release(self, version, needed, older):
-        assert plex_remote.agent_older_than(version, needed) is older
+        assert remote_mod.agent_older_than(version, needed) is older
 
     def test_an_agent_ahead_of_this_app_says_to_update_the_app(self):
         remote, _ = _remote(FakeResponse(409, {"agent": {"version": "2.0.0", "protocols": [2]}, "error": {}}))
         with pytest.raises(AgentError) as ei:
             remote.read_item(7, deadline=_deadline())
         message = str(ei.value)
-        assert "2.0.0" in message and "protocol 2" in message and f"speaks {plex_remote.AGENT_PROTOCOL}" in message
+        assert "2.0.0" in message and "protocol 2" in message and f"speaks {remote_mod.AGENT_PROTOCOL}" in message
         assert "Update this app" in message and "Update the node" not in message
         assert ei.value.state is Capability.AGENT_UNAVAILABLE
 
@@ -556,19 +554,19 @@ class TestVersionSkew:
         remote, _ = _remote(FakeResponse(409, {"agent": {"version": "0.3.0", "protocols": [1]}, "error": {}}))
         with pytest.raises(AgentError) as ei:
             remote.read_item(7, deadline=_deadline())
-        assert "0.3.0" in str(ei.value) and plex_remote.MIN_AGENT_VERSION in str(ei.value)
+        assert "0.3.0" in str(ei.value) and remote_mod.MIN_AGENT_VERSION in str(ei.value)
         assert "Update the node." in str(ei.value)
 
     def test_an_agent_older_than_this_app_is_refused_even_when_it_answers(self):
         remote, _ = _remote(_envelope({"item": NO_PARTS}, version="0.3.0"))
         with pytest.raises(AgentError) as ei:
             remote.read_item(7, deadline=_deadline())
-        assert "0.3.0" in str(ei.value) and plex_remote.MIN_AGENT_VERSION in str(ei.value)
+        assert "0.3.0" in str(ei.value) and remote_mod.MIN_AGENT_VERSION in str(ei.value)
 
     def test_every_request_says_which_protocol_it_speaks(self):
         remote, session = _remote(_envelope({"item": NO_PARTS}))
         remote.read_item(7, deadline=_deadline())
-        assert session.calls[0]["headers"][plex_remote.PROTOCOL_HEADER] == str(plex_remote.AGENT_PROTOCOL)
+        assert session.calls[0]["headers"][remote_mod.PROTOCOL_HEADER] == str(remote_mod.AGENT_PROTOCOL)
 
     def test_a_skewed_agent_reads_as_a_capability_problem_not_a_crash(self):
         remote, _ = _remote(FakeResponse(409, {"agent": {"version": "0.1.0", "protocols": [1]}, "error": {}}))
@@ -728,7 +726,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         remote, _ = _remote(requests.ConnectionError("connection refused"))
         # The node answered earlier, so each request goes straight to its route.
         remote._client.capabilities = ["loudness_v1", "library_health_v1"]
-        with pytest.raises(plex_remote.AgentUnreachableError) as ei:
+        with pytest.raises(remote_mod.AgentUnreachableError) as ei:
             call(remote)
         assert ei.value.state is Capability.AGENT_UNAVAILABLE
         assert str(ei.value).startswith(f"Can't reach the Plex database node at {URL} (ConnectionError). {says}")
@@ -762,7 +760,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
 
     def test_a_node_asking_this_apps_address_to_wait_is_a_wait_not_a_refused_key(self):
         remote, _ = _remote(FakeResponse(429, {"ok": False, "error": {"kind": "rate_limited"}}))
-        with pytest.raises(plex_remote.AgentUnreachableError) as ei:
+        with pytest.raises(remote_mod.AgentUnreachableError) as ei:
             remote.read_item(7, deadline=_deadline())
         assert "too many wrong keys" in str(ei.value) and "Markers wait here until it answers again" in str(ei.value)
         assert remote._client.state == "unreachable"
@@ -810,7 +808,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         remote = RemotePlexDb("", TOKEN, session=session)
         report = remote.file_checks(deadline=_deadline())
         assert session.calls == []
-        assert report.message == plex_remote.NO_NODE_REFUSAL.message
+        assert report.message == remote_mod.NO_NODE_REFUSAL.message
         assert report.details["node_refused"] is True
         assert report.state is Capability.AGENT_UNAVAILABLE
 
@@ -839,7 +837,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         assert big.closed
 
     def test_library_health_rows_read_past_1_mb_up_to_their_own_cap(self, monkeypatch):
-        monkeypatch.setattr(plex_remote, "MAX_ANSWER_BYTES", 2 * 1024 * 1024)
+        monkeypatch.setattr(remote_mod, "MAX_ANSWER_BYTES", 2 * 1024 * 1024)
         rows = {"capability": "library_health_v1", "rows": {"parts": []}}
         assert _library_health_rows(_answering(_answer_of(2 * 1024 * 1024, rows))) == {"parts": []}
         with pytest.raises(AgentError, match="too large"):
@@ -857,7 +855,7 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         # Read whole and then parsed, a 24 MB answer of tiny rows took ~550 MB (JSON of "[]," parses into ~25x its
         # size), so one under the 512 MB cap could take ~12 GB. Rows are now parsed as they arrive and counted.
         budget = 2 * 1024 * 1024
-        monkeypatch.setattr(plex_remote, "MAX_ROWS_MEMORY_BYTES", budget)
+        monkeypatch.setattr(remote_mod, "MAX_ROWS_MEMORY_BYTES", budget)
         count = 6 * 1024 * 1024 // (len(row) + 1)
         remote = _answering(FakeResponse(200, {}, body=self.ROWS_HEAD + b",".join([row] * count) + self.ROWS_TAIL))
         tracemalloc.start()
@@ -873,12 +871,12 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
         rows = [[1, i, 4, i, f"/tv/{i}.mkv", f"{i:040x}", None, "T", "S", "Show", 1, 1, i] for i in range(5000)]
         body = self.ROWS_HEAD + json.dumps(rows, separators=(",", ":")).encode()[1:-1] + self.ROWS_TAIL
         assert _library_health_rows(_answering(FakeResponse(200, {}, body=body))) == {"parts": rows}
-        monkeypatch.setattr(plex_remote, "MAX_ROWS_MEMORY_BYTES", 1024 * 1024)
+        monkeypatch.setattr(remote_mod, "MAX_ROWS_MEMORY_BYTES", 1024 * 1024)
         with pytest.raises(AgentError, match="too large"):
             _library_health_rows(_answering(FakeResponse(200, {}, body=body)))
 
     def test_everything_but_library_health_rows_is_held_to_1_mb(self, monkeypatch):
-        monkeypatch.setattr(plex_remote, "MAX_SMALL_ANSWER_BYTES", 64 * 1024)
+        monkeypatch.setattr(remote_mod, "MAX_SMALL_ANSWER_BYTES", 64 * 1024)
         filler = b'"filler":[' + b",".join([b"[]"] * (40 * 1024)) + b"],"
         body = self.ROWS_HEAD.replace(b'"result"', filler + b'"result"') + b"[1,2]" + self.ROWS_TAIL
         with pytest.raises(AgentError, match="too large"):
@@ -907,9 +905,9 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
     def test_an_answer_dripped_a_byte_at_a_time_is_given_up_on_at_its_deadline(self, monkeypatch, call, deadline_s):
         # requests' read timeout is the longest wait for the next byte: an answer sent a byte a second held a marker
         # write, a loudness job or Library Health for as long as the sender liked.
-        monkeypatch.setattr(plex_remote, "CONNECT_TIMEOUT_S", 0.5)
-        monkeypatch.setattr(plex_remote, "ANSWER_GRACE_S", 0.5)
-        monkeypatch.setattr(plex_remote, "ROWS_ANSWER_S", 1.5)
+        monkeypatch.setattr(remote_mod, "CONNECT_TIMEOUT_S", 0.5)
+        monkeypatch.setattr(remote_mod, "ANSWER_GRACE_S", 0.5)
+        monkeypatch.setattr(remote_mod, "ROWS_ANSWER_S", 1.5)
         agent = {"version": "1.3.0", "protocols": [1], "capabilities": _CAPABILITIES}
         body = json.dumps({"ok": True, "agent": agent, "result": {}}).encode()
         with dripping_server(body, drip_s=60, gap_s=0.05) as url:
@@ -918,10 +916,10 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
             remote = RemotePlexDb(url, TOKEN, session=session)
             remote._client.capabilities = list(_CAPABILITIES)
             started = time.monotonic()
-            with pytest.raises(plex_remote.AgentUnreachableError, match="Can't reach the Plex database node"):
+            with pytest.raises(remote_mod.AgentUnreachableError, match="Can't reach the Plex database node"):
                 call(remote)
             took = time.monotonic() - started
-        assert remote._client.state == plex_remote.AGENT_UNREACHABLE
+        assert remote._client.state == remote_mod.AGENT_UNREACHABLE
         assert deadline_s - 0.1 <= took < 30  # the answer drips for 60 s
 
     @pytest.mark.parametrize(
@@ -934,8 +932,8 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
     )
     def test_headers_dripped_a_byte_at_a_time_are_given_up_on_by_the_deadline(self, monkeypatch, call, deadline_s):
         # Only the body had a deadline: headers sent a byte at a time, each inside the read timeout, held the call.
-        monkeypatch.setattr(plex_remote, "CONNECT_TIMEOUT_S", 0.5)
-        monkeypatch.setattr(plex_remote, "ANSWER_GRACE_S", 0.5)
+        monkeypatch.setattr(remote_mod, "CONNECT_TIMEOUT_S", 0.5)
+        monkeypatch.setattr(remote_mod, "ANSWER_GRACE_S", 0.5)
         # The client's own session, as the app uses it, with no proxy between it and 127.0.0.1.
         for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
             monkeypatch.delenv(name, raising=False)
@@ -946,16 +944,16 @@ class TestANodesFailureRaisesWhatALocalDatabaseDoes:
             remote = RemotePlexDb(url, TOKEN)
             remote._client.capabilities = list(_CAPABILITIES)
             started = time.monotonic()
-            with pytest.raises(plex_remote.AgentUnreachableError, match="Can't reach the Plex database node"):
+            with pytest.raises(remote_mod.AgentUnreachableError, match="Can't reach the Plex database node"):
                 call(remote)
             took = time.monotonic() - started
-        assert remote._client.state == plex_remote.AGENT_UNREACHABLE
+        assert remote._client.state == remote_mod.AGENT_UNREACHABLE
         assert took < 8  # the headers drip for 10 s
 
     def test_a_slow_start_leaves_the_body_its_whole_time(self, monkeypatch):
         # The default deadline counted from the request, so an answer whose headers took 0.9 s had 0.6 s for its body.
         # Here the body ends about 0.9 s after 0.9 s of headers: past a 1.5 s deadline counted from the request.
-        monkeypatch.setattr(plex_remote, "CONNECT_TIMEOUT_S", 0.5)
+        monkeypatch.setattr(remote_mod, "CONNECT_TIMEOUT_S", 0.5)
         agent = {"version": "1.3.0", "protocols": [1], "capabilities": _CAPABILITIES}
         body = json.dumps({"ok": True, "agent": agent, "result": {"machine_identifier": "m1"}}).encode()
         pieces = [b" ", b" ", b" ", body]
@@ -1049,7 +1047,7 @@ class TestWhatIsSent:
         request = WriteRequest(7, [PART], [INTRO], [CREDITS], 1_320_000, [], (1,), frozenset({T.CREDITS}), True)
         remote.write_item(request, deadline=_deadline())
         body = session.calls[0]["json"]
-        assert plex_remote.write_request_from_json(body["write"]) == request
+        assert remote_mod.write_request_from_json(body["write"]) == request
         assert body["deadline_s"] > 0
         assert "db_path" not in str(body) and "plex_config_folder" not in str(body)
 
@@ -1084,7 +1082,7 @@ class TestWhatIsSent:
         assert len(batch.answers) == 55 and batch.unreadable is False
         assert [len(c["json"]["items"]) for c in session.calls] == [50, 5]
         assert session.calls[0]["json"]["timeout_s"] == 30.0
-        assert session.calls[0]["json"]["budget_s"] == plex_remote.READ_BACK_BUDGET_S
+        assert session.calls[0]["json"]["budget_s"] == remote_mod.READ_BACK_BUDGET_S
 
     def test_a_cancel_between_chunks_stops_asking_and_leaves_the_rest_unread(self):
         answers = [
@@ -1147,7 +1145,7 @@ class TestTheNodesSavedId:
         session = FakeSession(*answers)
         told: list = []
         remote = RemotePlexDb(URL, TOKEN, session=session, node_uid=lambda: uid, wrong_node=lambda: told.append(1))
-        remote._client.version = plex_remote.MIN_AGENT_VERSION
+        remote._client.version = remote_mod.MIN_AGENT_VERSION
         return remote, session, told
 
     @staticmethod
@@ -1159,24 +1157,24 @@ class TestTheNodesSavedId:
         assert remote.item_exists(7, deadline=_deadline()) is True
         headers = session.calls[0]["headers"]
         assert headers[NODE_UID_HEADER] == "uid-a"
-        assert headers[plex_remote.PROTOCOL_HEADER] == str(plex_remote.AGENT_PROTOCOL_NODE_UID)
+        assert headers[remote_mod.PROTOCOL_HEADER] == str(remote_mod.AGENT_PROTOCOL_NODE_UID)
 
     def test_before_an_id_is_saved_none_is_named_and_an_old_helper_keeps_protocol_1(self):
         remote, session, _ = self._remote(_envelope({"exists": True}), uid="")
         assert remote.item_exists(7, deadline=_deadline()) is True
         headers = session.calls[0]["headers"]
         assert NODE_UID_HEADER not in headers
-        assert headers[plex_remote.PROTOCOL_HEADER] == str(plex_remote.AGENT_PROTOCOL)
+        assert headers[remote_mod.PROTOCOL_HEADER] == str(remote_mod.AGENT_PROTOCOL)
 
     def test_another_machine_at_the_address_is_a_wait_and_a_recheck_never_a_failed_write(self):
         wrong = _refusal({"kind": KIND_WRONG_NODE, "message": "another id"}, version="1.3.0", protocols=(1, 2))
         remote, _, told = self._remote(wrong)
-        with pytest.raises(plex_remote.AgentUnreachableError) as ei:
+        with pytest.raises(remote_mod.AgentUnreachableError) as ei:
             remote.write_item(self._write(), deadline=_deadline())
         assert "isn't the Plex database node saved there" in str(ei.value)
-        assert plex_remote.MARKERS_WAIT_FOR_THE_NODE in str(ei.value)
+        assert remote_mod.MARKERS_WAIT_FOR_THE_NODE in str(ei.value)
         assert ei.value.state is Capability.AGENT_UNAVAILABLE
-        assert remote.agent_details()["state"] == plex_remote.AGENT_UNREACHABLE
+        assert remote.agent_details()["state"] == remote_mod.AGENT_UNREACHABLE
         assert told == [1]
 
     def test_a_node_from_before_the_check_refuses_the_request_and_is_to_be_updated(self):
@@ -1186,10 +1184,10 @@ class TestTheNodesSavedId:
         with pytest.raises(AgentError) as ei:
             remote.write_item(self._write(), deadline=_deadline())
         message = str(ei.value)
-        assert not isinstance(ei.value, plex_remote.AgentUnreachableError)
+        assert not isinstance(ei.value, remote_mod.AgentUnreachableError)
         assert "protocol 1" in message and "needs 2" in message and "Update the node." in message
         assert "Update this app" not in message
-        assert remote.agent_details()["state"] == plex_remote.AGENT_INCOMPATIBLE
+        assert remote.agent_details()["state"] == remote_mod.AGENT_INCOMPATIBLE
         assert told == []
 
     def test_an_id_dropped_on_the_way_is_the_nodes_refusal_and_the_badge_says_so(self):
@@ -1204,17 +1202,17 @@ class TestTheNodesSavedId:
         remote, _, told = self._remote(stripped)
         with pytest.raises(AgentError) as ei:
             remote.write_item(self._write(), deadline=_deadline())
-        assert not isinstance(ei.value, plex_remote.AgentUnreachableError)
+        assert not isinstance(ei.value, remote_mod.AgentUnreachableError)
         assert str(ei.value) == said
         assert ei.value.state is Capability.AGENT_UNAVAILABLE
-        assert remote.agent_details()["state"] == plex_remote.AGENT_INCOMPATIBLE
+        assert remote.agent_details()["state"] == remote_mod.AGENT_INCOMPATIBLE
         assert told == []
 
     def test_the_id_is_read_for_each_request(self):
         uids = iter(["uid-a", ""])
         session = FakeSession(_envelope({"exists": True}, protocols=(1, 2)), _envelope({"exists": True}))
         remote = RemotePlexDb(URL, TOKEN, session=session, node_uid=lambda: next(uids))
-        remote._client.version = plex_remote.MIN_AGENT_VERSION
+        remote._client.version = remote_mod.MIN_AGENT_VERSION
         remote.item_exists(7, deadline=_deadline())
         remote.item_exists(7, deadline=_deadline())  # the key typed again cleared the saved id
         assert [c["headers"].get(NODE_UID_HEADER) for c in session.calls] == ["uid-a", None]
@@ -1274,7 +1272,7 @@ class TestARefusalCallsTheNodeByItsName:
         if isinstance(answer, FakeResponse):
             answer = answer.unread()
         remote = RemotePlexDb(URL, TOKEN, name=name, session=FakeSession(answer), node_uid=lambda: "uid-a")
-        remote._client.version = plex_remote.MIN_AGENT_VERSION
+        remote._client.version = remote_mod.MIN_AGENT_VERSION
 
         with pytest.raises(PublishError) as ei:
             remote.item_exists(7, deadline=_deadline())
@@ -1750,29 +1748,29 @@ class TestRemoveOwnRows:
     )
 
     def test_a_request_round_trips(self):
-        raw = plex_remote.remove_request_to_json(self.REQUEST)
-        assert plex_remote.remove_request_from_json(json.loads(json.dumps(raw))) == self.REQUEST
+        raw = remote_mod.remove_request_to_json(self.REQUEST)
+        assert remote_mod.remove_request_from_json(json.loads(json.dumps(raw))) == self.REQUEST
 
     def test_no_record_and_a_record_of_nothing_stay_apart(self):
         none = self.REQUEST._replace(prior=None)
         empty = self.REQUEST._replace(prior=[])
         for request in (none, empty):
-            raw = json.loads(json.dumps(plex_remote.remove_request_to_json(request)))
-            assert plex_remote.remove_request_from_json(raw) == request
-        assert plex_remote.remove_request_to_json(none)["prior"] is None
-        assert plex_remote.remove_request_to_json(empty)["prior"] == []
+            raw = json.loads(json.dumps(remote_mod.remove_request_to_json(request)))
+            assert remote_mod.remove_request_from_json(raw) == request
+        assert remote_mod.remove_request_to_json(none)["prior"] is None
+        assert remote_mod.remove_request_to_json(empty)["prior"] == []
 
     def test_an_old_body_without_the_key_is_no_record(self):
-        raw = plex_remote.remove_request_to_json(self.REQUEST)
+        raw = remote_mod.remove_request_to_json(self.REQUEST)
         del raw["prior"]
-        assert plex_remote.remove_request_from_json(raw).prior is None
+        assert remote_mod.remove_request_from_json(raw).prior is None
 
     @pytest.mark.parametrize(
         "raw", [None, [], {}, {"rating_key": 7}, {"rating_key": "x", "parts": [], "types": [], "prior": []}]
     )
     def test_a_body_that_is_not_a_request_is_refused(self, raw):
         with pytest.raises(ValueError):
-            plex_remote.remove_request_from_json(raw)
+            remote_mod.remove_request_from_json(raw)
 
     def test_a_node_with_the_capability_is_sent_the_request(self):
         remote, session = _remote(_envelope({"removed": ["intro"]}))
@@ -1782,7 +1780,7 @@ class TestRemoveOwnRows:
 
         assert removed == {T.INTRO}
         assert session.calls[0]["url"].endswith("/v1/item/remove-own")
-        assert session.calls[0]["json"]["remove"] == plex_remote.remove_request_to_json(self.REQUEST)
+        assert session.calls[0]["json"]["remove"] == remote_mod.remove_request_to_json(self.REQUEST)
 
     def test_an_answer_without_the_removed_list_is_unreadable(self):
         remote, _ = _remote(_envelope({}))
@@ -1796,7 +1794,7 @@ class TestRemoveOwnRows:
             return FakeResponse(200, {"ok": True, "agent": agent, "result": result})
 
         remote, session = _remote(
-            answer({"item": {**NO_PARTS, "parts": [plex_remote.part_to_json(PART)]}}),
+            answer({"item": {**NO_PARTS, "parts": [remote_mod.part_to_json(PART)]}}),
             answer({"removed": ["intro"]}),
         )
         remote.file_checks = lambda *, deadline: CapabilityReport(Capability.READY, "")  # type: ignore[method-assign]

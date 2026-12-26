@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from media_preview_generator.markers.publishers.plex_remote import MIN_AGENT_VERSION
+from media_preview_generator.plex_db.remote import MIN_AGENT_VERSION
 
 from ._helpers import (
     _AGENT_BLOCKS,

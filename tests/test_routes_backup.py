@@ -387,8 +387,8 @@ class TestBackupRestore:
     def test_a_backup_from_before_an_upgrade_is_brought_up_to_this_version(self, client):
         """Run as it was, a 5.1.0 backup's Plex helper is refused "no Plex database node" until a restart, and a
         save of its server meanwhile drops the helper's address and key for good."""
-        from media_preview_generator.markers.publishers.plex_remote import node_refusal
         from media_preview_generator.markers.settings import load_server
+        from media_preview_generator.plex_db.remote import node_refusal
         from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION, run_migrations
         from media_preview_generator.web.settings_manager import SettingsManager, get_settings_manager
 

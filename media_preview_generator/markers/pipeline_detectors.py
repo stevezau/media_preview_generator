@@ -7,9 +7,9 @@ from collections.abc import Callable
 
 from loguru import logger
 
+from ..marker_types import MarkerType, Source
 from .decide import rests_on_a_disagreement, rests_on_an_intro_chapter
 from .decide_model import DecisionStatus, TypeDecision
-from .models import MarkerType, Source
 from .pipeline_context import DetectorUnavailableError, LocalDetectorSpec, PipelineContext
 from .pipeline_currency import CHAPTERS_AND_SERVERS
 from .pipeline_facts import answer_counts_as_current, answer_from_another_version, rests_only_on

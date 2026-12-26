@@ -27,7 +27,7 @@ class TestMigrateToV25:
     @staticmethod
     def _store_with(config_dir, *answers):
         """A markers.db holding ``(source, version, locked)`` answers, one file each."""
-        from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
+        from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType
         from media_preview_generator.markers.store import MarkerStore
 
         store = MarkerStore(str(config_dir / "markers.db"))
@@ -62,8 +62,8 @@ class TestMigrateToV25:
         assert all(entry["since"] and entry["redone"] is None for entry in entries.values())
 
     def test_stale_markers_store_makes_intro_credits_pending(self, settings_manager, config_dir):
+        from media_preview_generator.marker_types import Source
         from media_preview_generator.markers.credits import detector_due
-        from media_preview_generator.markers.models import Source
         from media_preview_generator.upgrade import _migrate_to_v25
 
         self._store_with(config_dir, (Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1, False))
@@ -77,8 +77,8 @@ class TestMigrateToV25:
         )
 
     def test_locked_only_stale_answers_do_not_offer(self, settings_manager, config_dir):
+        from media_preview_generator.marker_types import Source
         from media_preview_generator.markers.credits import detector_due
-        from media_preview_generator.markers.models import Source
         from media_preview_generator.upgrade import _migrate_to_v25
 
         self._store_with(config_dir, (Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1, True))
@@ -106,8 +106,8 @@ class TestMigrateToV25:
         assert not (config_dir / "markers.db").exists()
 
     def test_migration_is_idempotent_and_keeps_existing_entry(self, settings_manager, config_dir):
+        from media_preview_generator.marker_types import Source
         from media_preview_generator.markers.credits import detector_due
-        from media_preview_generator.markers.models import Source
         from media_preview_generator.upgrade import _migrate_to_v25
 
         kept = {"seen": [1], "since": "2026-01-01T00:00:00+00:00", "offer": "keep", "redone": None}

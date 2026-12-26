@@ -16,9 +16,9 @@ from loguru import logger
 from PIL import Image
 from pymediainfo import MediaInfo
 
-from media_preview_generator.markers.publishers.base import Capability
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
+from media_preview_generator.plex_db.errors import Capability
 from media_preview_generator.processing import chapters, ffmpeg_runner, multi_server, preview_publish
 from media_preview_generator.processing.ffmpeg_exits import CancellationError
 from media_preview_generator.processing.multi_server import process_canonical_path
@@ -597,7 +597,7 @@ def test_existing_bif_chapter_backfill_does_not_extract_or_pack_bif(
     generate = MagicMock(side_effect=AssertionError("BIF extraction must not run"))
     pack = MagicMock(side_effect=AssertionError("BIF packing must not run"))
     monkeypatch.setattr("media_preview_generator.processing.preview_frames.generate_images", generate)
-    monkeypatch.setattr("media_preview_generator.processing.bif_writer.generate_bif", pack)
+    monkeypatch.setattr("media_preview_generator.output.bif_writer.generate_bif", pack)
     progress = []
     previews = preview_publish.process_canonical_path_previews
 

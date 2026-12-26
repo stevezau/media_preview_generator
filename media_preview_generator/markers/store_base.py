@@ -14,10 +14,10 @@ from typing import cast
 
 from loguru import logger
 
+from ..marker_types import MarkerType
 from ..sqlite_maintenance import add_missing_columns
 from . import store_schema
 from .decision_rules import Rule
-from .models import MarkerType
 from .store_rows import decision_said
 from .store_schema import (
     ADDED_COLUMNS,

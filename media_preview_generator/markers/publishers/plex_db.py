@@ -19,16 +19,26 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ...filesystem import PROC_MOUNTINFO
+from ...marker_types import FileLimits, Marker, MarkerType
 from ...plex_db import locks
 from ...plex_db.codec import numeric_rating_key, shown_by_plex
 from ...plex_db.database import LOCAL_CHECK_TRUST_S, LocalPlexDb, PlexDatabase, trust_guard
-from ...plex_db.errors import beside_another_plex, node_wording, raise_unless_ready
+from ...plex_db.errors import (
+    Capability,
+    CapabilityReport,
+    ItemNotFoundError,
+    PublishError,
+    beside_another_plex,
+    node_wording,
+    raise_unless_ready,
+)
 from ...plex_db.locks import plex_db_path
 from ...plex_db.plan import (
     ItemRead,
     ItemRecord,
     Part,
     RemoveOwnRequest,
+    Shown,
     ShownAsk,
     SiblingState,
     WriteRequest,
@@ -36,19 +46,12 @@ from ...plex_db.plan import (
 )
 from ...plex_versions import is_optimized_copy
 from ...utils import log_swallowed
-from ..decide_model import FileLimits
-from ..models import Marker, MarkerType
 from .base import (
     SERVER_MARKERS_OFF,
     UNREADABLE_IN_A_ROW,
-    Capability,
-    CapabilityReport,
-    ItemNotFoundError,
     MarkerPublisher,
-    PublishError,
     PublishResult,
     ReadBackItem,
-    Shown,
     agreed_across_versions,
 )
 
@@ -111,7 +114,7 @@ class PlexMarkerPublisher(MarkerPublisher):
                 ``BUSY_TIMEOUT_S``. The Inspector's publish-now path shortens it, since a job's wait alone outlasts the
                 deadline a web request may take.
             db: Where the database work runs. The default opens the file this process can see; a server with a Plex
-                Plex database node gets ``plex_remote.RemotePlexDb`` instead (``publishers.factory``).
+                Plex database node gets ``plex_db.remote.RemotePlexDb`` instead (``publishers.factory``).
         """
         self._server = server
         self._config = config
@@ -293,7 +296,7 @@ class PlexMarkerPublisher(MarkerPublisher):
     def _local_candidates(self, plex_path: str) -> list[str]:
         # Imported here, not at module level: the server layer pulls in the whole app, and the database half of
         # this module (``LocalPlexDb``) runs in the Plex database node's small image, which has none of it.
-        from ...servers.path_mapping import apply_path_mappings
+        from ...path_mapping import apply_path_mappings
 
         return apply_path_mappings(plex_path, list(self._config.path_mappings or [])) or [plex_path]
 
@@ -536,7 +539,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         Read from Plex's database with the same lock proof and read-only connection as a write, locally or through the
         Plex database node, waiting at most :data:`STALE_READ_WAIT_S` for its locks, or this publisher's
         ``db_timeout_s`` when that is shorter (the Inspector's), and less once the job is cancelled
-        (``base.cancellable_waits``).
+        (``cancellable_waits``).
 
         Args:
             item_id: Plex rating key.

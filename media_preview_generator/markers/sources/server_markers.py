@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from ...marker_types import Candidate, MarkerType, Source
 from ...servers.base import ServerType
 from ...servers.emby import NOTHING_STORED
-from ..models import Candidate, MarkerType, Source
 from ..publishers.emby import MARKERS_FEATURE, OwnVersion, own_version, without_plugin_rows
 from ..publishers.jellyfin import bridge_key, core_key, segment_times
 

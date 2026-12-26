@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers import store as store_mod
 from media_preview_generator.markers import store_rows, store_schema
 from media_preview_generator.markers.decide_model import (
@@ -14,7 +15,6 @@ from media_preview_generator.markers.decide_model import (
     TypeDecision,
 )
 from media_preview_generator.markers.decision_rules import Rule
-from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.store import MarkerStore
 
 T = MarkerType

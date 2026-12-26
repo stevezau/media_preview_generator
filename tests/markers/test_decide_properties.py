@@ -8,6 +8,14 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import (
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    Candidate,
+    Marker,
+    resolve_end_ms,
+    spans_problem,
+)
 from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers.decide import (
     decide,
@@ -21,7 +29,6 @@ from media_preview_generator.markers.decide_model import (
     DecisionContext,
     DecisionStatus,
     independence_group,
-    resolve_end_ms,
     sanity_problem,
 )
 from media_preview_generator.markers.decide_refine import (
@@ -29,13 +36,6 @@ from media_preview_generator.markers.decide_refine import (
 )
 from media_preview_generator.markers.decide_sources import (
     SHARED_PART_REASON,
-)
-from media_preview_generator.markers.models import (
-    SEASON_AUDIO_SOURCES,
-    SERVER_SOURCES,
-    Candidate,
-    Marker,
-    spans_problem,
 )
 from tests.markers.decision_helpers import ORDER, S, T, _can_answer
 

@@ -32,7 +32,9 @@ from ..jobs.job_messages import retry_job_label
 from ..jobs.lifecycle import (
     FILES_SEALED,
     POLL_S,
+    RETRY_WITHOUT_FILES,
     WEBHOOK_FILES,
+    RetryStart,
     SlotWait,
     add_job_log,
     has_ended,
@@ -42,7 +44,7 @@ from ..jobs.lifecycle import (
     restart_if_resume_was_missed,
     seal_if_due,
     server_pin,
-    start_created_job,
+    start_one_retry,
     take_start_slot,
     wait_for_retry_time,
     wait_for_tracker,
@@ -50,7 +52,9 @@ from ..jobs.lifecycle import (
 )
 from ..jobs.orchestrator import build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
+from ..jobs.preview_retry import another_retry_is_live
 from ..jobs.worker import JOB_LOG_SKIP, job_thread, register_job_thread, unregister_job_thread
+from ..marker_types import Source
 from ..processing.failures import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
@@ -61,7 +65,7 @@ from ..shutdown import is_shutting_down
 from ..utils import log_swallowed, redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.job_logs import wait_for_job_log
-from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, JobStatus
+from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, Job, JobStatus
 from ..web.jobs import get_job_manager
 from ..web.settings_manager import get_settings_manager
 from . import share
@@ -71,7 +75,6 @@ from .credits import decode_check
 from .job_log import start_line
 from .job_results import CHAIN_BASELINE, NOT_DECIDED_OUTCOMES, ChainResults, CountedFile, job_verdict
 from .missing import MISSING_LINE
-from .models import Source
 from .outcomes import (
     FILE_BUSY,
     LOOKUP_FAILED,
@@ -403,10 +406,8 @@ def _queue_retry(
         delay = scaled_backoff_delay(attempt, delay_setting)
         # A retry's own retry joins the same chain; any other job heads one.
         head_id = cfg.get("parent_job_id") or job.id
-        # One live retry per parent and attempt: a second one would run the same files twice.
-        with jm.retry_slot(head_id, attempt) as existing:
-            if existing is not None:
-                return list((existing.config or {}).get("file_paths") or paths)
+
+        def create() -> Job:
             retry = create_intro_credits_job(
                 library_name=_later_job_name("Retry: ", job, paths),
                 priority=job.priority,
@@ -430,8 +431,12 @@ def _queue_retry(
                 jm.merge_job_config(retry.id, {CHAIN_BASELINE: results.without(again_counted).to_baseline()})
             head_paths = {sent: path for path in waiting_paths if (sent := sender_paths.get(path, path)) in listed}
             jm.merge_job_config(retry.id, {RETRY_HEAD_PATHS: head_paths})
-        # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
-        if not start_created_job(jm, retry.id, start_intro_credits_job_async):
+            return retry
+
+        retry, started = start_one_retry(jm, head_id, attempt, create=create, start=start_intro_credits_job_async)
+        if started is RetryStart.ALREADY_QUEUED:
+            return list((retry.config or {}).get("file_paths") or paths)
+        if started is RetryStart.NOT_STARTED:
             jm.add_log(job.id, f"WARNING - {len(paths)} file(s) {reason}; their retry couldn't be started, so {again}")
             return []
         _upsert_chain(
@@ -1186,6 +1191,12 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
     remove_job_log(handler_id, lambda: logger.debug("Could not remove the job log handler for {}", job_id))
 
 
+def _chain_has_more_to_run(jm, head_id: str, job_id: str) -> bool:
+    """Whether a retry with no files of its own must leave the chain open: a stop leaves it to be revived, and another
+    retry may still be on its way."""
+    return is_shutting_down() or another_retry_is_live(jm, head_id, job_id)
+
+
 def _end_chain_of_ended_retry(jm, job_id: str, cfg: dict) -> None:
     """Give the chain head its final status when its retry ended without doing so: it failed, or was cancelled.
 
@@ -1650,6 +1661,11 @@ def _run_job(
         live_priority: The job's current priority.
     """
     cfg = state.cfg
+    # Saved without its files it would list every library.
+    if cfg.get("is_retry") and not cfg.get("file_paths") and not cfg.get("parked_checkpoint"):
+        jm.add_log(job_id, f"ERROR - {RETRY_WITHOUT_FILES}")
+        jm.complete_job(job_id, error=RETRY_WITHOUT_FILES)
+        return
     if not _wait_for_job_slot(jm, job_id, job, cfg, state, cancel_check, live_priority):
         return
     # The job's own start line (start_line) follows once its files are listed.
@@ -1733,6 +1749,12 @@ def _run_job(
             jm.complete_job(job_id, warning=" | ".join(warnings) or None)
         else:
             jm.complete_job(job_id, warning=" ".join(["No files to check.", *warnings]))
+        chain_head = cfg.get("parent_job_id")
+        if chain_head and not _chain_has_more_to_run(jm, chain_head, job_id):
+            # A retry whose files all dropped out: nothing is left to wait.
+            own = ChainResults({}, ctx.decided_by.snapshot(), warnings)
+            _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})
+            state.chain_settled = True
         state.sweep_store = ctx.store
         return
     sent_files = _sends_files(cfg)
@@ -1760,7 +1782,7 @@ def _run_job(
         jm.set_job_outcome(job_id, carried)
         completion_warnings = [*warnings, *_share_step(jm, job_id, ctx, cancel_check)]
         finish_job(jm, job_id, carried, completion_warnings, ctx)
-        if chain_head:
+        if chain_head and not _chain_has_more_to_run(jm, chain_head, job_id):
             # A retry revived after a restart that had settled all its files: nothing is left to wait.
             own = ChainResults(carried, ctx.decided_by.snapshot(), completion_warnings)
             _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})

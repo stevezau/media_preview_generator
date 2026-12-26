@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 
 from ...ffprobe import Chapter, MediaProbe
-from ..models import Candidate, MarkerType, Source
+from ...marker_types import Candidate, MarkerType, Source
 
 # Bump whenever a change here -- or to `external_ids.ids_from_path`'s episode rule, which callers pass as
 # `is_episode` -- changes the candidates a file's chapters give, so files probed before are read again.

@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers import pipeline_publish
 from media_preview_generator.markers.decide_model import DecisionStatus
-from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.outcomes import ServerStatus
 from media_preview_generator.markers.pipeline_publish import PUBLISH_NOW_DB_WAIT_S
 from media_preview_generator.markers.publishers.emby import (
@@ -876,7 +876,7 @@ class TestRemoveServerMarkersRoute:
         assert resp.get_json() == {"job_id": None, "results": []}
 
     def test_unconfirmed_writes_on_the_only_server_is_409(self, client, servers, known, removal, redetects, episode):
-        from media_preview_generator.markers.publishers.base import Capability, PublishError
+        from media_preview_generator.plex_db.errors import Capability, PublishError
 
         text = "Plex's database writes aren't confirmed. Confirm them on the Servers page first."
         removal.add("plex-1", "Plex", PublishError(text, state=Capability.NEEDS_CONFIRMATION))
@@ -891,7 +891,7 @@ class TestRemoveServerMarkersRoute:
     def test_unconfirmed_writes_on_one_of_two_servers_is_a_row_message(
         self, client, servers, known, removal, redetects, episode
     ):
-        from media_preview_generator.markers.publishers.base import Capability, PublishError
+        from media_preview_generator.plex_db.errors import Capability, PublishError
 
         removal.add("plex-1", "Plex", PublishError("not confirmed", state=Capability.NEEDS_CONFIRMATION))
         removal.add("plex-2", "Plex 2", frozenset({T.INTRO}))
@@ -907,8 +907,8 @@ class TestRemoveServerMarkersRoute:
     def test_the_only_server_failing_is_409_with_its_message(
         self, client, servers, known, removal, redetects, episode, why
     ):
-        from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError
-        from media_preview_generator.markers.publishers.plex_remote import AgentError
+        from media_preview_generator.plex_db.errors import Capability, ItemNotFoundError
+        from media_preview_generator.plex_db.remote import AgentError
 
         old_node = "Update the Plex database node to 1.2.3 to remove Plex's markers."
         missing = "Plex item 7 not found in the database"
@@ -929,7 +929,7 @@ class TestRemoveServerMarkersRoute:
         assert redetects == []
 
     def test_every_server_failing_is_409_with_the_rows(self, client, servers, known, removal, redetects, episode):
-        from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError, PublishError
+        from media_preview_generator.plex_db.errors import Capability, ItemNotFoundError, PublishError
 
         removal.add("plex-1", "Plex", PublishError("not confirmed", state=Capability.NEEDS_CONFIRMATION))
         removal.add("plex-2", "Plex 2", ItemNotFoundError("Plex item 7 not found in the database"))
@@ -945,7 +945,7 @@ class TestRemoveServerMarkersRoute:
     def test_one_failing_and_one_with_nothing_of_its_own_is_still_202(
         self, client, servers, known, removal, redetects, episode
     ):
-        from media_preview_generator.markers.publishers.base import ItemNotFoundError
+        from media_preview_generator.plex_db.errors import ItemNotFoundError
 
         removal.add("plex-1", "Plex", ItemNotFoundError("Plex item 7 not found in the database"))
         removal.add("plex-2", "Plex 2", frozenset())

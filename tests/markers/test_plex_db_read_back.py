@@ -11,21 +11,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.models import Marker
+from media_preview_generator.marker_types import Marker
 from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.base import (
-    UNREADABLE_IN_A_ROW,
-    Capability,
-    PublishError,
-    Shown,
-    stopped_unreadable,
-)
+from media_preview_generator.markers.publishers.base import UNREADABLE_IN_A_ROW, stopped_unreadable
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.plex_db import database as database_mod
 from media_preview_generator.plex_db import locks
 from media_preview_generator.plex_db.codec import encode_extra_data
 from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import Capability, PublishError
 from media_preview_generator.plex_db.locks import plex_db_path
+from media_preview_generator.plex_db.plan import Shown
 from tests.markers.plex_db_fixture import (
     CREDITS_FINAL_ROW_EXTRA,
     CREDITS_ROW_EXTRA,

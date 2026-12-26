@@ -10,9 +10,9 @@ from ..settings import load_server
 from .base import MarkerPublisher
 
 if TYPE_CHECKING:
+    from ...marker_types import Marker, MarkerType
     from ...plex_db.plan import ItemRecord
     from ...servers.base import ServerConfig
-    from ..models import Marker, MarkerType
     from ..settings import ServerMarkersSettings
 
 
@@ -38,7 +38,7 @@ def publisher_for(
         settings: Use these settings instead of the stored block (the Edit tab checks a server as if it were on).
         settings_provider: The saved settings right now; Plex checks them before every database write, so a job
             started earlier can't write after Intro & Credits was turned off, nor through a Plex database node the
-            server no longer uses (``plex_remote.node_refusal``), and Emby reads "When Emby has its own
+            server no longer uses (``plex_db.remote.node_refusal``), and Emby reads "When Emby has its own
             markers" from them before each write. Jellyfin needs no such guard: its writes go through the server's
             own API and the pipeline checks the saved settings first.
         ui_details: Include details only the Edit dialog shows in ``capability()`` (Plex's own detection settings, one
@@ -55,8 +55,8 @@ def publisher_for(
     if settings is None:
         settings = load_server(config.markers, config.type.value)
     if config.type is ServerType.PLEX:
+        from ...plex_db.remote import node_in_use, plex_database
         from .plex_db import PlexMarkerPublisher
-        from .plex_remote import node_in_use, plex_database
 
         # Where the database work runs: in this process, or on the Plex database node beside a Plex on another
         # machine. Read from the settings this publisher is built with, so the Edit tab's "check it as if it were

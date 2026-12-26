@@ -2,15 +2,10 @@
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.decide import answer_outcomes, decide
 from media_preview_generator.markers.decide_model import DecisionContext
 from media_preview_generator.markers.decision_rules import RowState
-from media_preview_generator.markers.models import (
-    Candidate,
-    Marker,
-    MarkerType,
-    Source,
-)
 
 T, S = MarkerType, Source
 DUR = 1_320_000

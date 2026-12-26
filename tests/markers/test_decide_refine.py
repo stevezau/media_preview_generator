@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker
 from media_preview_generator.markers.decide import (
     decide,
     rests_on_a_disagreement,
@@ -21,10 +22,6 @@ from media_preview_generator.markers.decide_refine import (
     shortened_by,
 )
 from media_preview_generator.markers.decision_rules import Rule
-from media_preview_generator.markers.models import (
-    Candidate,
-    Marker,
-)
 from media_preview_generator.markers.store_rows import read_sentence
 from tests.markers.decision_helpers import DUR, MOVIE_DUR, S, T, credits, ctx, intro, the_marker
 

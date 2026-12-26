@@ -4,8 +4,8 @@ import sqlite3
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.decision_rules import RowState
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_files import FileIdentity
 

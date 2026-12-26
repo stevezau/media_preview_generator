@@ -18,6 +18,17 @@ from typing import Any
 from loguru import logger
 
 from ..job_kinds import PRIORITY_LOW
+from ..marker_types import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    SOURCE_LABELS,
+    Candidate,
+    Marker,
+    MarkerType,
+    MediaIds,
+    Source,
+)
 from ..utils import log_swallowed, utcnow
 from ..web.settings_manager import get_settings_manager
 from . import job_log
@@ -28,17 +39,6 @@ from .external_ids import (
     is_multi_episode_file,
     merge_ids,
     server_identity,
-)
-from .models import (
-    ONLINE_SOURCES,
-    SEASON_AUDIO_SOURCES,
-    SERVER_SOURCES,
-    SOURCE_LABELS,
-    Candidate,
-    Marker,
-    MarkerType,
-    MediaIds,
-    Source,
 )
 from .settings import GlobalMarkersSettings
 from .sources.online import LookupResult, PacedFailure, Refusal, http_session, paced_post_json

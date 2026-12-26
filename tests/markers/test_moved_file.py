@@ -11,10 +11,10 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
+from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers import missing
 from media_preview_generator.markers.audio import season_members
 from media_preview_generator.markers.locks import FILE_RUN_LOCKS
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType

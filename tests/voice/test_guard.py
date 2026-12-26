@@ -11,9 +11,9 @@ from xml.etree.ElementTree import Element, SubElement
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.voice import plex_db
 from media_preview_generator.voice.guard import GuardedVoiceDb, RemoteVoiceDb, create_voice_db, voice_capability

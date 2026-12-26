@@ -24,20 +24,34 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 import requests
 from loguru import logger
 
-from ...filesystem import PROC_MOUNTINFO
-from ...nodes.client import answer_pieces, new_session
-from ...nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, only_older, relayed_text
-from ...plex_db.database import LocalPlexDb, PlexDatabase
-from ...plex_db.errors import report_of_failure
-from ...plex_db.plan import (
+from ..filesystem import PROC_MOUNTINFO
+from ..marker_types import FileLimits, Marker, MarkerType
+from ..nodes.client import answer_pieces, new_session
+from ..nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, only_older, relayed_text
+from .database import LIBRARY_HEALTH_CAPABILITY, LOUDNESS_CAPABILITY, VOICE_CAPABILITY, LocalPlexDb, PlexDatabase
+from .errors import (
+    Capability,
+    CapabilityReport,
+    ChapterCode,
+    ChapterError,
+    DatabaseBusyError,
+    ItemNotFoundError,
+    NotAnalysedError,
+    PublishError,
+    SourceChangedError,
+    report_of_failure,
+)
+from .locks import wait_cancelled
+from .plan import (
     ItemRead,
     Part,
     RemoveOwnRequest,
+    Shown,
     ShownAnswer,
     ShownAsk,
     ShownBatch,
@@ -46,20 +60,24 @@ from ...plex_db.plan import (
     WriteRequest,
     WriteResult,
 )
-from ..decide_model import FileLimits
-from ..models import Marker, MarkerType
-from .base import (
-    Capability,
-    CapabilityReport,
-    DatabaseBusyError,
-    ItemNotFoundError,
-    PublishError,
-    Shown,
-    wait_cancelled,
-)
 
-if TYPE_CHECKING:
-    from ..settings import ServerMarkersSettings
+
+class NodeSettings(Protocol):
+    """The stored settings of a server's Plex database node (``markers.settings.ServerMarkersSettings``)."""
+
+    @property
+    def agent_enabled(self) -> bool: ...
+    @property
+    def agent_url(self) -> str: ...
+    @property
+    def agent_token(self) -> str: ...
+    @property
+    def agent_node_id(self) -> str | None: ...
+    @property
+    def agent_node_name(self) -> str: ...
+    @property
+    def agent_node_enabled(self) -> bool: ...
+
 
 # The wire contract. Bumped only when a request or answer changes shape; a node says which protocols it implements
 # and refuses the others, so a skew in either direction is a refusal with both versions named, never a wrong write.
@@ -613,13 +631,8 @@ def _error_kinds() -> tuple[tuple[type[PublishError], str, dict[str, Callable[[A
     travel with it (each with the reader that raises ValueError on a value the type can't take).
 
     Any other refusal travels as "publish" and comes back a plain ``PublishError``, which is also how an app older than
-    a kind reads it: the same message and state, only not retried as busy. Built on each call because the loudness and
-    chapter modules import from this package.
+    a kind reads it: the same message and state, only not retried as busy.
     """
-    from ...audio_jobs.fingerprint import SourceChangedError
-    from ...loudness.plex_db import NotAnalysedError
-    from .plex_chapters import ChapterCode, ChapterError
-
     return (
         # Loudness retries a changed source later, and skips an item Plex lists as an extra, instead of failing them.
         (SourceChangedError, "source_changed", {}),
@@ -871,35 +884,18 @@ REPOINTED_REFUSAL = NodeRefusal(
 )
 
 
-def node_in_use(settings: ServerMarkersSettings) -> str | None:
+def node_in_use(settings: NodeSettings) -> str | None:
     """The id of the Plex database node these settings send the server's database work to, or None for none.
 
     Args:
-        settings: That server's ``ServerMarkersSettings``.
+        settings: That server's settings.
     """
     if not settings.agent_enabled:
         return None
     return settings.agent_node_id or None
 
 
-def saved_server_node_id(server_id: str) -> str | None:
-    """The Plex database node a saved server uses now (``node_in_use``), or None when it uses none or is gone.
-
-    Args:
-        server_id: The server's id.
-    """
-    from ...web.settings_manager import get_settings_manager
-    from ..settings import load_server
-
-    for entry in get_settings_manager().get("media_servers") or []:
-        if isinstance(entry, dict) and str(entry.get("id") or "") == server_id:
-            return node_in_use(load_server(entry.get("markers"), str(entry.get("type") or "")))
-    return None
-
-
-def node_refusal(
-    settings: ServerMarkersSettings, live_node_id: Callable[[], str | None] | None = None
-) -> NodeRefusal | None:
+def node_refusal(settings: NodeSettings, live_node_id: Callable[[], str | None] | None = None) -> NodeRefusal | None:
     """Why the server's Plex database node mustn't be used now, or None when it may.
 
     A node turned off on the Nodes page gets nothing, and neither does one that reports a new id this app can't tie
@@ -913,7 +909,7 @@ def node_refusal(
     waits, instead of its work going on through the old node until the job ends.
 
     Args:
-        settings: That server's ``ServerMarkersSettings``.
+        settings: That server's settings.
         live_node_id: The node the saved server uses now (``node_in_use``, ``saved_server_node_id``). None for a
             check of settings not saved yet (the Edit tab's), which has nothing to compare with.
     """
@@ -925,7 +921,7 @@ def node_refusal(
     enabled = settings.agent_node_enabled
     node_id = settings.agent_node_id
     if node_id:
-        from ...nodes.settings import node_record
+        from ..nodes.settings import node_record
 
         record = node_record(str(node_id))
         if record is None:
@@ -940,7 +936,7 @@ def node_refusal(
             AGENT_DISABLED,
         )
     if node_id:
-        from ...nodes.registry import get_registry
+        from ..nodes.registry import get_registry
 
         hold = get_registry().plex_db_hold(str(node_id))
         if hold is not None and hold.waits:
@@ -950,29 +946,29 @@ def node_refusal(
     return None
 
 
-def saved_node_uid(settings: ServerMarkersSettings) -> str:
+def saved_node_uid(settings: NodeSettings) -> str:
     """The id this app saved for the server's Plex database node, read now ("" before first contact, or for an old
     Plex helper, which has none). The node is the one ``settings`` name; ``node_refusal`` stops a job whose server was
     re-pointed since.
 
     Args:
-        settings: That server's ``ServerMarkersSettings``.
+        settings: That server's settings.
     """
     node_id = settings.agent_node_id
     if not node_id:
         return ""
-    from ...nodes.settings import node_record
+    from ..nodes.settings import node_record
 
     record = node_record(str(node_id))
     return str((record or {}).get("node_uid") or "")
 
 
-def saved_node_address(settings: ServerMarkersSettings) -> tuple[str, str]:
+def saved_node_address(settings: NodeSettings) -> tuple[str, str]:
     """The address and key saved for the server's Plex database node, read now. The node is the one ``settings`` name;
     ``node_refusal`` stops a job whose server was re-pointed since.
 
     Args:
-        settings: That server's ``ServerMarkersSettings``.
+        settings: That server's settings.
 
     Returns:
         ``(url, key)`` from the node's record; the settings' own copy for a server with no node id.
@@ -980,21 +976,21 @@ def saved_node_address(settings: ServerMarkersSettings) -> tuple[str, str]:
     node_id = settings.agent_node_id
     if not node_id:
         return settings.agent_url, settings.agent_token
-    from ...nodes.settings import node_address
+    from ..nodes.settings import node_address
 
     url, key, _name = node_address(str(node_id))
     return url, key
 
 
-def report_wrong_node(settings: ServerMarkersSettings) -> None:
+def report_wrong_node(settings: NodeSettings) -> None:
     """Hold the server's Plex database node's work until a check hears which machine answers at its address now.
 
     Args:
-        settings: That server's ``ServerMarkersSettings``.
+        settings: That server's settings.
     """
     node_id = settings.agent_node_id
     if node_id:
-        from ...nodes.registry import get_registry
+        from ..nodes.registry import get_registry
 
         get_registry().report_unavailable(str(node_id))
 
@@ -1660,8 +1656,6 @@ class RemotePlexDb(PlexDatabase):
         Raises:
             PublishError: The node refused (the original exception, rebuilt) or couldn't be used.
         """
-        from ...loudness.plex_db import LOUDNESS_CAPABILITY
-
         return self._feature_call(
             "loudness",
             LOUDNESS_CAPABILITY,
@@ -1685,8 +1679,6 @@ class RemotePlexDb(PlexDatabase):
         Raises:
             PublishError: The node refused (the original exception, rebuilt) or couldn't be used.
         """
-        from ...voice.plex_db import VOICE_CAPABILITY
-
         return self._feature_call(
             "voice",
             VOICE_CAPABILITY,
@@ -1752,8 +1744,6 @@ class RemotePlexDb(PlexDatabase):
             PublishError: The node refused (the original exception, rebuilt, also for a read that failed partway)
                 or couldn't be used.
         """
-        from ...library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY
-
         remaining = self._remaining(deadline)
         body = {
             "section_ids": list(section_ids),
@@ -1786,11 +1776,11 @@ class RemotePlexDb(PlexDatabase):
         )
 
 
-def node_connection(settings: ServerMarkersSettings, live_node_id: Callable[[], str | None] | None) -> dict[str, Any]:
+def node_connection(settings: NodeSettings, live_node_id: Callable[[], str | None] | None) -> dict[str, Any]:
     """What an ``AgentClient`` of a server's Plex database node takes besides its address and key.
 
     Args:
-        settings: That server's ``ServerMarkersSettings``.
+        settings: That server's settings.
         live_node_id: A job's: the node the saved server uses now (``node_refusal``).
 
     Returns:
@@ -1806,7 +1796,7 @@ def node_connection(settings: ServerMarkersSettings, live_node_id: Callable[[], 
 
 
 def plex_database(
-    settings: ServerMarkersSettings,
+    settings: NodeSettings,
     *,
     path_provider: Callable[[], str | None],
     label: str,
@@ -1817,7 +1807,7 @@ def plex_database(
     """The database half for one Plex server: the node when one is set up, the local file otherwise.
 
     Args:
-        settings: That server's ``ServerMarkersSettings``.
+        settings: That server's settings.
         path_provider: Returns the database path this app can see (used only without a node).
         label: The server's name, for log lines.
         mountinfo_path: For tests.

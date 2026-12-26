@@ -8,10 +8,10 @@ from typing import Any
 
 from loguru import logger
 
+from ..marker_types import MarkerType, MediaIds, Source
 from ..utils import log_swallowed
 from .external_ids import ServerIdentity, merge_ids, show_folder
 from .job_log import show_name
-from .models import MarkerType, MediaIds, Source
 from .pipeline_context import ONLINE_LABELS, PipelineContext
 from .pipeline_item import ItemServers
 from .settings import GlobalMarkersSettings

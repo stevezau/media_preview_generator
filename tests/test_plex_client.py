@@ -15,6 +15,7 @@ import pytest
 import requests
 
 from media_preview_generator import plex_client, utils
+from media_preview_generator.path_mapping import expand_path_mapping_candidates, path_to_canonical_local
 from media_preview_generator.plex_client import (
     expand_directory_to_media_files,
     mismatch_covered_by_mappings,
@@ -22,7 +23,6 @@ from media_preview_generator.plex_client import (
     retry_plex_call,
     trigger_plex_partial_scan,
 )
-from media_preview_generator.servers.path_mapping import expand_path_mapping_candidates, path_to_canonical_local
 from tests.conftest import tls_error
 
 

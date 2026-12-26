@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from media_preview_generator.inspector import voice as inspector_voice
-from media_preview_generator.markers.publishers.base import PublishError
+from media_preview_generator.plex_db.errors import PublishError
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import OwnershipMatch
 from media_preview_generator.voice.guard import RemoteVoiceDb

@@ -21,6 +21,7 @@ from loguru import logger
 
 from ..servers.base import MediaServer
 from ..utils import sanitize_path
+from . import bif_writer
 from .base import BifBundle, OutputAdapter, failed_writing, log_write_denied
 from .plex_hash import calculate_plex_hash, get_source_fingerprint
 
@@ -126,11 +127,9 @@ class PlexBundleAdapter(OutputAdapter):
         index_bif = output_paths[0]
         # Delegate the actual byte-packing to the existing helper so we keep a
         # single source of truth for the BIF header layout.
-        from ..processing.bif_writer import generate_bif
-
         try:
             index_bif.parent.mkdir(parents=True, exist_ok=True)
-            generate_bif(
+            bif_writer.generate_bif(
                 str(index_bif),
                 str(bundle.frame_dir),
                 frame_interval=self._frame_interval,

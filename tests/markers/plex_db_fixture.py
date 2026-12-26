@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.models import MarkerType
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.plex_db import codec

@@ -40,6 +40,7 @@ from typing import Any
 from flask import Response, g, jsonify, request
 from loguru import logger
 
+from ..path_mapping import apply_path_mappings
 from ..servers import (
     MediaServer,
     ServerConfig,
@@ -47,7 +48,6 @@ from ..servers import (
     ServerType,
     WebhookEvent,
 )
-from ..servers.path_mapping import apply_path_mappings
 from ..utils import normalise_server_path
 from .routes._helpers import param_to_bool
 from .settings_manager import ServerLabels, get_settings_manager

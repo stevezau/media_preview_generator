@@ -18,11 +18,18 @@ import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
-from ..audio_jobs.fingerprint import SourceChangedError, SourceFingerprint
-from ..markers.publishers.base import Capability, PublishError
+from ..audio_jobs.fingerprint import SourceFingerprint
 from ..plex_db.codec import decode_extra_data, encode_extra_data
 from ..plex_db.database import LocalPlexDb
-from ..plex_db.errors import NEWER_PLEX_HINT, WrittenUnconfirmed, publish_error_from_sqlite
+from ..plex_db.errors import (
+    NEWER_PLEX_HINT,
+    Capability,
+    NotAnalysedError,
+    PublishError,
+    SourceChangedError,
+    WrittenUnconfirmed,
+    publish_error_from_sqlite,
+)
 from ..plex_db.plan import same_extra_data
 from ..plex_db.schema import (
     ANALYSED_TYPES,
@@ -38,8 +45,6 @@ from .analyze import ANALYSIS_VERSION, LoudnessError, ln_fields
 if TYPE_CHECKING:
     from .guard import RemoteLoudnessDb
 
-# What a Plex database node advertises when it can run the reads and writes below on Plex's machine.
-LOUDNESS_CAPABILITY = "loudness_v1"
 # The mark on the item, and on each stream beside its measurements.
 VERSION_FIELD = "ln:loudnessAnalysisVersion"
 # The columns read or written, as in Plex Media Server 1.43.4.
@@ -61,20 +66,6 @@ _REQUIRED_COLUMNS = {
 }
 _log_lock = threading.Lock()
 MEASUREMENT_FIELDS = frozenset({"ln:loudness", "ln:peak", "ln:lra", "ln:threshold", "ln:gainOffset"})
-
-
-class NotAnalysedError(PublishError):
-    """Plex lists the file as an item loudness isn't read for (music, a trailer or other extra).
-
-    Args:
-        message: What Plex calls it, in plain words.
-        plex_type: The item's ``metadata_type`` (``PLEX_TYPE_EXTRA`` for a trailer or other extra).
-        state: The capability problem, if any.
-    """
-
-    def __init__(self, message: str, *, plex_type: int, state: Capability | None = None) -> None:
-        super().__init__(message, state=state)
-        self.plex_type = plex_type
 
 
 def database_identity(path: str) -> dict:

@@ -13,6 +13,7 @@ from typing import NamedTuple
 from ..ffprobe import NO_DECODER_HINTS
 from ..shutdown import is_shutting_down
 from ..utils import (
+    PERMISSION_ERRNOS,
     cpu_workers_hint,
     gpu_details_hint,
     is_node_mode,
@@ -53,8 +54,6 @@ FFMPEG_IO_ERROR_EXIT = 251
 # its text in the stderr counts. A video this user may not read exits EACCES's 243 too, so a permission error is the
 # folder's only on a line about the output, or when the folder itself refuses a new file.
 FOLDER_WRITE_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EPERM})
-# The ones that say this user may not write there, rather than that the folder can't take a write.
-FOLDER_PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
 _FOLDER_WRITE_EXITS = {256 - code: code for code in (errno.ENOSPC, errno.EROFS)}
 # Their text as FFmpeg prints it (glibc's words; macOS spells EDQUOT's "Disc"). Not os.strerror: Windows has no EDQUOT,
 # and its stand-in's text there is "Unknown error", which any failed run may print.
@@ -272,7 +271,7 @@ def working_folder_failure(exc: OSError, tmp_folder: str | None = None) -> str:
     why = exc.strerror or os.strerror(exc.errno or 0)
     if exc.errno == errno.EROFS:
         state = "is read-only"
-    elif exc.errno in FOLDER_PERMISSION_ERRNOS:
+    elif exc.errno in PERMISSION_ERRNOS:
         state = "can't be written to"
     else:
         state = "is full"
@@ -291,7 +290,7 @@ def folder_write_fix(code: int | None) -> str:
     """
     if code == errno.EROFS:
         return "Make it writable"
-    if code in FOLDER_PERMISSION_ERRNOS:
+    if code in PERMISSION_ERRNOS:
         user = "the node's user" if is_node_mode() else "the app's user"
         return f"Let {user} write to it (in Docker, check PUID and PGID)"
     return "Free up space there"

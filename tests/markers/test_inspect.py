@@ -9,9 +9,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.markers import inspect
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.publishers.jellyfin import MARKERS_FEATURE
 from media_preview_generator.markers.publishers.plex_db import SAME_HOST_PATH_ADVICE
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import server_config
 from tests.markers.inspect_helpers import (
@@ -639,8 +639,8 @@ def test_resolve_local_path_says_the_version_isnt_on_the_server_any_more(media_r
 def test_only_the_edit_tab_asks_plex_for_its_own_detection_settings(stage, detection_asked, monkeypatch):
     # The Inspector's row shows only the capability state; Plex's detection settings are one more Plex request.
     from media_preview_generator.markers.publishers import plex_db
-    from media_preview_generator.markers.publishers.base import PublishError
     from media_preview_generator.plex_db import database
+    from media_preview_generator.plex_db.errors import PublishError
 
     monkeypatch.setattr(
         plex_db.PlexMarkerPublisher,

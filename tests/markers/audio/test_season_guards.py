@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.audio import POINT_S, season_known, season_listed, season_matching, season_titles
 from media_preview_generator.markers.audio import matcher as matcher_mod
 from media_preview_generator.markers.audio.matcher import (
@@ -23,7 +24,6 @@ from media_preview_generator.markers.audio.matcher import (
     file_hits,
     intro_candidates,
 )
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import SEASON_RAW, Plant, answers, near, noise, planted_season, pts, record, runs
 from tests.markers.pipeline_helpers import _ctx, _registry

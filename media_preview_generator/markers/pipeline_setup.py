@@ -8,11 +8,11 @@ from typing import Any, cast
 from loguru import logger
 
 from ..ffprobe import ffprobe_path_for
+from ..marker_types import Source
 from .audio.fingerprint import CHROMAPRINT_RETRY_S, ChromaprintState, chromaprint_state
 from .audio.season import season_audio_spec
 from .credits.detector import credits_text_spec
 from .credits.textdet_helper import CHECK_RETRY_S, TextDetState, text_detection_state
-from .models import Source
 from .pipeline_context import LocalDetectorSpec, PipelineContext
 from .season_cache import SeasonCache
 from .settings import GlobalMarkersSettings, SourceSetting, get_global_settings

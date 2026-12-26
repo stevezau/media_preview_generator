@@ -15,6 +15,7 @@ from ..config.limits import SETTING_INT_RANGES
 from ..join_delay import MAX_JOIN_WAIT_S, joined_start_in_s, max_join_wait_s
 from ..markers.external_ids import EPISODE_CODE_RE
 from ..processing.retry_queue import retry_policy
+from ..servers.ownership import find_library_matches, find_owning_servers, webhook_path_candidates
 from ..shutdown import is_shutting_down
 from ..utils import normalise_server_path, parse_utc
 from .job_models import Job, JobStatus, incoming_job_priority
@@ -110,7 +111,6 @@ def resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, s
 
 def _webhook_servers(path: str, pin: str | None) -> tuple[list, list[str]]:
     """The servers a webhook's file counts on (only the pinned one, when pinned) and the file's local path forms."""
-    from ..servers.ownership import webhook_path_candidates
     from ..servers.registry import saved_server_configs
 
     configs = saved_server_configs(get_settings_manager().get("media_servers"))
@@ -125,7 +125,6 @@ def previews_wanted(path: str, pin: str | None) -> bool:
         path: The file path the webhook reported.
         pin: The server the previews would publish to; None = every server.
     """
-    from ..servers.ownership import find_owning_servers
 
     servers, candidates = _webhook_servers(path, pin)
     return any(find_owning_servers(candidate, servers) for candidate in candidates)
@@ -134,7 +133,6 @@ def previews_wanted(path: str, pin: str | None) -> bool:
 def why_no_job(path: str, pin: str | None) -> str:
     """Why a webhook's file got no job at all: every feature is off for its library, or no library holds it."""
     from ..jobs.orchestrator import build_path_mapping_mismatch_hints
-    from ..servers.ownership import find_library_matches
 
     servers, candidates = _webhook_servers(path, pin)
     if any(find_library_matches(candidate, servers) for candidate in candidates):
@@ -838,7 +836,6 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str, *more
         job_manager = get_job_manager()
         try:
             from ..jobs.orchestrator import other_local_forms, resolve_webhook_path_to_canonical
-            from ..servers.ownership import find_owning_servers
             from ..servers.registry import ServerRegistry
 
             settings = get_settings_manager()

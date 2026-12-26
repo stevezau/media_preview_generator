@@ -20,7 +20,6 @@ from PIL import Image
 from requests import RequestException
 
 from ..ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError, ffprobe_path_for, probe_media
-from ..markers.publishers.base import Capability, PublishError
 from ..output.plex_hash import (
     SourceFileChangedError,
     SourceFingerprint,
@@ -29,8 +28,9 @@ from ..output.plex_hash import (
     same_source,
 )
 from ..output.temp_files import remove_stale_temps
+from ..path_mapping import expand_path_mapping_candidates
+from ..plex_db.errors import Capability, PublishError
 from ..results_versions.registry import CHAPTER_THUMBNAILS_VERSION
-from ..servers.path_mapping import expand_path_mapping_candidates
 from ..servers.plex_chapters import (
     ChapterCode,
     chapter_image_path,
@@ -39,10 +39,9 @@ from ..servers.plex_chapters import (
     chapter_url,
     is_our_chapter_url,
 )
-from ..utils import atomic_write_bytes
+from ..utils import PERMISSION_ERRNOS, atomic_write_bytes
 from .chapter_recovery import CHAPTER_IMAGE_WIDTH, inspect_seek_index, recover_bif_frame
 from .ffmpeg_exits import (
-    FOLDER_PERMISSION_ERRNOS,
     FOLDER_WRITE_ERRNOS,
     FOLDER_WRITE_TEXT,
     STALL_WATCHDOG_LINE,
@@ -155,7 +154,7 @@ def _refused_bundle_write(exc: OSError, folder: Path) -> ChapterFolderError | No
     """
     if exc.errno not in FOLDER_WRITE_ERRNOS:
         return None
-    if exc.errno in FOLDER_PERMISSION_ERRNOS:
+    if exc.errno in PERMISSION_ERRNOS:
         refused = Path(os.fsdecode(exc.filename)) if exc.filename else None
         if refused is None or not (refused.is_relative_to(folder) or folder.is_relative_to(refused)):
             return None

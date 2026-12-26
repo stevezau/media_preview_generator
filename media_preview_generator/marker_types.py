@@ -1,10 +1,12 @@
-"""Core value types for Intro & Credits. All times are integer milliseconds."""
+"""Core value types for Intro & Credits, and which markers a file's length allows. All times are integer
+milliseconds."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
+from typing import cast
 
 # Plex's own maximum seen on a real library is 9 (from noise); Jellyfin's plugin accepts 64 segments.
 MAX_CREDITS_SPANS = 8
@@ -175,3 +177,105 @@ class MediaIds:
     def is_episode(self) -> bool:
         """Whether these ids describe a TV episode."""
         return self.kind == "episode"
+
+
+# An end this near the file's end is the file's end: a source's idea of the file's length can be a little off. A
+# convention, not measured.
+EOF_CLAMP_MS = 2_000
+# The shortest marker worth a skip button. A convention, not measured.
+MIN_SEGMENT_MS = 3_000
+
+
+def resolve_end_ms(candidate: Candidate, duration_ms: int) -> int:
+    """Resolve a candidate's end offset against the file duration.
+
+    Clamps to duration_ms when the candidate has no end or overshoots; the bound on how much overshoot is tolerable
+    (2 s, or 5 s for online credits timed on another release) is enforced by ``decide_model.sanity_problem``, not here.
+
+    Args:
+        candidate: The candidate whose end offset to resolve.
+        duration_ms: The file's duration in milliseconds.
+
+    Returns:
+        The end offset in milliseconds, never greater than duration_ms.
+    """
+    if candidate.end_ms is None:
+        return duration_ms
+    return min(candidate.end_ms, duration_ms)
+
+
+@dataclass(frozen=True)
+class FileLimits:
+    """The facts about one file that a server's own marker is checked against (:func:`unusable_server_marker`).
+
+    Plain values so they travel to the Plex database node with a write; a new reason's facts are added here.
+
+    Attributes:
+        duration_ms: The file's duration; 0 or less when unknown.
+        size: The file's size in bytes now; None when unknown (an app older than this field), or 0.
+    """
+
+    duration_ms: int
+    size: int | None = None
+
+
+def unusable_server_marker(candidate: Candidate, limits: FileLimits) -> str | None:
+    """Why a server's own marker can't be right for this file at all, or None when it may be.
+
+    "Keep Plex's" means using Plex's marker when Plex has already processed the file, and a server's marker stops our
+    detection of its type for the same reason. Only an impossible marker is refused: one that starts before 0 or past
+    the end of the file, ends past it (beyond the same 2 s clamp our answers get), ends before it starts, or is
+    shorter than any real segment. That came from another cut of the file or a bad analysis, so the server counts as
+    not having processed it. The placement rules our own answers must also pass (where an intro or credits may sit)
+    are left out: the server may know its file better. Each new reason is added here, which the pipeline and Plex's
+    publisher both call.
+
+    Args:
+        candidate: The server's marker, in the times the server serves.
+        limits: This file's limits.
+
+    Returns:
+        The reason, or None when the marker may be kept (always, for a file of unknown length).
+    """
+    d = limits.duration_ms
+    if d <= 0:
+        return None
+    start, end = candidate.start_ms, candidate.end_ms
+    if start < 0:
+        return "negative start"
+    if start >= d:
+        return "starts past the end of the file"
+    if end is not None and end < start:
+        return "ends before it starts"
+    if end is not None and end > d + EOF_CLAMP_MS:
+        return "ends past the end of the file"
+    if resolve_end_ms(candidate, d) - start < MIN_SEGMENT_MS:
+        return "segment too short"
+    return None
+
+
+def fit_span(start_ms: int, end_ms: int | None, limit_ms: int) -> tuple[bool, int | None]:
+    """The one rule for a span against where its file ends: one starting at or past ``limit_ms`` is dropped, and one
+    ending past it, or running to the file's end, ends there.
+
+    Returns:
+        Whether the span stays, and the end it has then.
+    """
+    if start_ms >= limit_ms:
+        return False, end_ms
+    if end_ms is None or end_ms > limit_ms:
+        return True, limit_ms
+    return True, end_ms
+
+
+def fit_markers_to_end(markers: Sequence[Marker], end_ms: int | None) -> list[Marker]:
+    """The decided markers a server can show for a file it can only play to ``end_ms``, by the rule of
+    ``decide_model.fit_to_readable_end``; all of them when ``end_ms`` is None."""
+    if end_ms is None:
+        return list(markers)
+    fitted = []
+    for marker in markers:
+        kept, end = fit_span(marker.start_ms, marker.end_ms, end_ms)
+        if kept:
+            fitted.append(replace(marker, end_ms=cast(int, end)))
+    return fitted

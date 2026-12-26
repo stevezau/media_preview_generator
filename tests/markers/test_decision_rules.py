@@ -4,10 +4,10 @@ import sqlite3
 
 import pytest
 
+from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers import pipeline_currency
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.decision_rules import Note, Rule
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers.outcomes import is_kept_own
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import read_sentence

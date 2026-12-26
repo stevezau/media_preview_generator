@@ -98,6 +98,10 @@ def remove_job_log(handler_id: int, on_failure: Callable[[], None]) -> None:
         on_failure()
 
 
+# What a retry fails with when nothing says which files it is for: running it would mean running every file.
+RETRY_WITHOUT_FILES = "This retry was saved without its files, so it wasn't run. Start the job again to do them."
+
+
 def start_created_job(jm: JobManager, job_id: str, start: Callable[[str], None]) -> bool:
     """Start a job just created for another job's files; one that can't be started is failed, not left pending with
     nothing to run it.
@@ -117,6 +121,39 @@ def start_created_job(jm: JobManager, job_id: str, start: Callable[[str], None])
         jm.complete_job(job_id, error=f"Couldn't start this job: {type(exc).__name__}: {exc}")
         return False
     return True
+
+
+class RetryStart(Enum):
+    """What ``start_one_retry`` came to."""
+
+    ALREADY_QUEUED = auto()
+    STARTED = auto()
+    NOT_STARTED = auto()
+
+
+def start_one_retry(
+    jm: JobManager, head_id: str, attempt: int, *, create: Callable[[], Job], start: Callable[[str], None]
+) -> tuple[Job, RetryStart]:
+    """Create and start the one retry job of a chain head's attempt. The caller marks the chain.
+
+    Args:
+        jm: The job manager.
+        head_id: The job the retry chain belongs to.
+        attempt: Which retry this is.
+        create: Creates the job without starting it; runs inside the attempt's slot.
+        start: Starts it (``start_created_job``).
+
+    Returns:
+        The live retry and ``ALREADY_QUEUED``, or the new job and whether it started.
+    """
+    # One live retry per parent and attempt: a second one would run the same files twice.
+    with jm.retry_slot(head_id, attempt) as existing:
+        if existing is not None:
+            return existing, RetryStart.ALREADY_QUEUED
+        retry = create()
+    # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
+    started = start_created_job(jm, retry.id, start)
+    return retry, RetryStart.STARTED if started else RetryStart.NOT_STARTED
 
 
 def restart_if_resume_was_missed(job_id: str, start: Callable[[str, dict], None]) -> None:

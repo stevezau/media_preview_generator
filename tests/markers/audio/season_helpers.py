@@ -13,13 +13,13 @@ import numpy as np
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     intro_passes,
     pipeline_detectors,
 )
 from media_preview_generator.markers.audio import POINT_S, season_files, season_members
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import (

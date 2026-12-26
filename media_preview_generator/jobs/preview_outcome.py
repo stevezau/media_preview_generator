@@ -17,8 +17,10 @@ from .preview_retry import (
     FileTally,
     Resolution,
     RetryBudget,
+    RetryNotStartedError,
     RetryPlan,
     end_retry_chain,
+    end_unstarted_retry_chain,
     plan_retry,
     queue_retry,
     results_job_id,
@@ -52,8 +54,11 @@ def finish_preview_run(
         job_manager.set_job_outcome(job_id, result.outcome)
 
     current_job = job_manager.get_job(job_id)
-    status = getattr(current_job.status, "value", current_job.status) if current_job else None
-    job_config = (current_job.config or {}) if current_job else {}
+    if current_job is None:
+        # Deleted while it ran. Without its config a retry would have none of its limits.
+        return
+    status = getattr(current_job.status, "value", current_job.status)
+    job_config = current_job.config or {}
     resolution = Resolution.from_run(result.webhook_resolution)
     for hint in resolution.path_hints:
         job_manager.add_log(job_id, f"INFO - {hint}")
@@ -71,17 +76,27 @@ def finish_preview_run(
         if is_shutting_down():
             job_manager.leave_for_revive(job_id)
             return
-        retry_job_id = queue_retry(
-            job_manager,
-            job_id,
-            current_job,
-            budget,
-            resolution,
-            tally,
-            plan,
-            run_warning=result.warning,
-            start=start_retry,
-        )
+        try:
+            retry_job_id = queue_retry(
+                job_manager,
+                job_id,
+                current_job,
+                budget,
+                resolution,
+                tally,
+                plan,
+                run_warning=result.warning,
+                start=start_retry,
+            )
+        except RetryNotStartedError as exc:
+            _log_failures(job_manager, job_id, run.failures)
+            end_unstarted_retry_chain(job_manager, job_id, budget, str(exc))
+            return
+
+    # Cancelled while the retry was being made.
+    cancelled_since = retry_job_id is not None and job_manager.is_cancellation_requested(job_id)
+    if cancelled_since:
+        status = "cancelled"
 
     if budget.is_retry and not retry_job_id and status != "cancelled":
         end_retry_chain(job_manager, job_config, budget, plan, tally)
@@ -187,14 +202,7 @@ def _problem_clauses(
 ) -> list[str]:
     """The problems to name in the job's message; each failed file also gets its own log line here."""
     failures = run.failures
-    if failures:
-        job_manager.add_log(job_id, f"WARNING - {len(failures)} file(s) failed during processing")
-        for i, failure in enumerate(failures, 1):
-            worker = f"[{failure['worker_type']}] " if failure.get("worker_type") else ""
-            job_manager.add_log(
-                job_id,
-                f"ERROR - {i}. {worker}exit={failure['exit_code']} | {failure['reason']} | {failure['file']}",
-            )
+    _log_failures(job_manager, job_id, failures)
 
     # Not logged clause by clause: the joined summary is the job log's one line for them.
     parts = file_problem_clauses(
@@ -211,6 +219,19 @@ def _problem_clauses(
     if retry_job_id:
         parts.append(f"{len(plan.paths)} path(s) sent for retry")
     return parts
+
+
+def _log_failures(job_manager: JobManager, job_id: str, failures: list) -> None:
+    """A log line for each file that failed."""
+    if not failures:
+        return
+    job_manager.add_log(job_id, f"WARNING - {len(failures)} file(s) failed during processing")
+    for i, failure in enumerate(failures, 1):
+        worker = f"[{failure['worker_type']}] " if failure.get("worker_type") else ""
+        job_manager.add_log(
+            job_id,
+            f"ERROR - {i}. {worker}exit={failure['exit_code']} | {failure['reason']} | {failure['file']}",
+        )
 
 
 def _complete_without_problems(

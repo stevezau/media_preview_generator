@@ -5,6 +5,13 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import (
+    Candidate,
+    FileLimits,
+    Marker,
+    fit_markers_to_end,
+    unusable_server_marker,
+)
 from media_preview_generator.markers import decide_model, decide_sources
 from media_preview_generator.markers.audio import fingerprint, season_matching
 from media_preview_generator.markers.decide import (
@@ -17,21 +24,14 @@ from media_preview_generator.markers.decide_agreement import (
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
     DecisionStatus,
-    FileLimits,
     credits_limits_ms,
     earliest_credits_start_ms,
-    fit_markers_to_end,
     fit_to_readable_end,
     heard_after_a_scene,
     sanity_problem,
     support_of,
-    unusable_server_marker,
 )
 from media_preview_generator.markers.decision_rules import Rule
-from media_preview_generator.markers.models import (
-    Candidate,
-    Marker,
-)
 from tests.markers.decision_helpers import DUR, MOVIE_DUR, ORDER, SHORT_DUR, S, T, credits, ctx, intro, the_marker
 
 

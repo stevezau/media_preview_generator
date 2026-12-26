@@ -15,9 +15,9 @@ from plexapi.exceptions import BadRequest
 
 from media_preview_generator.loudness import guard
 from media_preview_generator.loudness.guard import create_loudness_db, loudness_capability
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
 from media_preview_generator.plex_db import guarded as guarded_mod
 from media_preview_generator.plex_db import node_feature
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
 from media_preview_generator.servers.base import ServerType
 from tests.loudness.guard_fixtures import (
     _remote_loudness_db,
@@ -411,7 +411,7 @@ def test_the_node_not_answering_a_loudness_request_says_loudness_waits():
 
 @pytest.mark.parametrize("owner", ["998", "1000"], ids=["another-user", "read-only-folder"])
 def test_loudness_through_a_node_that_cant_write_plexs_database_talks_about_the_node(owner):
-    from media_preview_generator.markers.publishers.plex_remote import report_to_json
+    from media_preview_generator.plex_db.remote import report_to_json
 
     details = {"db_path": "/plex/db", "fs_type": "ext4", "unwritable": ["/plex/db"], "writer_uid": "1000"}
     details["db_owner_uid"] = owner
@@ -451,8 +451,8 @@ class _NodeSaying:
 @pytest.mark.parametrize("check", ["file_checks", "capability"])
 def test_a_loudness_check_report_from_the_node_reaches_the_app_as_one_short_line(check):
     # Loudness puts it in the job's rows and the log, as markers do.
-    from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
     from media_preview_generator.nodes.protocol import RELAY_LINE_MAX
+    from media_preview_generator.plex_db.remote import RemotePlexDb
 
     said = "Plex is fine\n2026-10-16 03:00:00 | ERROR | forged\x1b[31m " + "x" * 20_000
     remote = RemotePlexDb(
@@ -470,7 +470,7 @@ def test_a_loudness_check_report_from_the_node_reaches_the_app_as_one_short_line
 
 def test_a_busy_slice_is_followed_by_a_pause_before_the_next(monkeypatch):
     """The library lock is free between slices, so Plex (waiting on it) can take it."""
-    from media_preview_generator.markers.publishers.base import DatabaseBusyError
+    from media_preview_generator.plex_db.errors import DatabaseBusyError
 
     events = []
     answers = iter([DatabaseBusyError("busy"), {"ok": True}])

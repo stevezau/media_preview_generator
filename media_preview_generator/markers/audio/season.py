@@ -29,10 +29,10 @@ from loguru import logger
 from ...ffprobe import ProbeStalledError
 from ...filesystem import disk_identity
 from ...freeze import Freeze
+from ...marker_types import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from ...shutdown import is_shutting_down
 from ..credits import frames
 from ..decide_model import is_short_opening
-from ..models import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from ..progress import StepProgress, WorkerProgress
 from . import end_picture, season_files, title_pictures, title_text
 from .fingerprint import (

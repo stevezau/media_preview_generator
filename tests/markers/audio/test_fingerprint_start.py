@@ -9,9 +9,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.marker_types import FileIdentity, Source
 from media_preview_generator.markers import pipeline_context
 from media_preview_generator.markers.audio import fingerprint, season
-from media_preview_generator.markers.models import FileIdentity, Source
 from media_preview_generator.markers.progress import StepProgress
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, SEASON_RAW, Audio, fake_points, season_spec

@@ -275,8 +275,8 @@ def test_source_usage(client, limiters, loguru_caplog, stored_key, has_key):
 def test_source_usage_has_sharing_counts(client, monkeypatch):
     from datetime import UTC, datetime
 
+    from media_preview_generator.marker_types import FileIdentity, MarkerType, MediaIds
     from media_preview_generator.markers import store_rows
-    from media_preview_generator.markers.models import FileIdentity, MarkerType, MediaIds
     from media_preview_generator.markers.sources import ratelimit
     from media_preview_generator.markers.store import get_marker_store
 
@@ -613,8 +613,8 @@ def test_item_payload_crash_is_a_json_error_without_details(client, servers, med
 
 def test_one_failing_server_still_returns_the_other_rows(client, servers, media_root, monkeypatch):
     from media_preview_generator.markers import inspect
-    from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
     from media_preview_generator.markers.store import MarkerStore
+    from media_preview_generator.plex_db.errors import Capability, CapabilityReport
     from media_preview_generator.servers.jellyfin import JellyfinServer
     from media_preview_generator.servers.plex import PlexServer
     from media_preview_generator.web.settings_manager import get_settings_manager
@@ -637,7 +637,7 @@ def test_one_failing_server_still_returns_the_other_rows(client, servers, media_
         return real_state(self, file_id, server_id)
 
     monkeypatch.setattr(MarkerStore, "get_publish_state", get_publish_state)
-    from media_preview_generator.markers.models import FileIdentity
+    from media_preview_generator.marker_types import FileIdentity
     from media_preview_generator.markers.store import get_marker_store
 
     episode = str(media_root / "tv" / "Show" / "S01E01.mkv")

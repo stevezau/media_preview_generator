@@ -6,11 +6,11 @@ import dataclasses
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.nodes import mappings as nm
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER, PathMapping
 from media_preview_generator.nodes.readiness import UPDATE_DOCS_URL, node_readiness, to_fix
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 
 GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok"}
 
@@ -768,8 +768,8 @@ def test_a_node_that_needs_an_update_links_the_steps():
 
 def test_the_count_to_fix_uses_the_last_plex_database_check_without_asking_the_node(monkeypatch):
     """A node that can't write Plex's database showed Ready on its card: the count left the database rows out."""
-    from media_preview_generator.markers.publishers import plex_remote
     from media_preview_generator.nodes import readiness
+    from media_preview_generator.plex_db import remote
 
     monkeypatch.setattr(readiness, "_last_reports", {})
     details = _details(roles=(ROLE_PLEX_DB,), gpus=())
@@ -791,7 +791,7 @@ def test_the_count_to_fix_uses_the_last_plex_database_check_without_asking_the_n
         def file_checks(self, *, deadline):
             return CapabilityReport(Capability.MISCONFIGURED, "can't write", {"db_path": "/d", "unwritable": ["/d"]})
 
-    monkeypatch.setattr(plex_remote, "RemotePlexDb", FakeRemote)
+    monkeypatch.setattr(remote, "RemotePlexDb", FakeRemote)
     node_readiness(details, key="k", worker_groups=[], app_version="9.9.9", file_checks=readiness._default_file_checks)
 
     assert count() == {"must_fix": 1, "recommended": 0}

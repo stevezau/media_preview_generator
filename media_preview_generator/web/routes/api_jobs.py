@@ -14,11 +14,14 @@ from ...gpu.cache import ensure_gpu_cache
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS, PRIORITY_NORMAL
 from ...job_sources import source_label, source_words
 from ...jobs import group_settings, scan_jobs, shared_pool
+from ...jobs.lifecycle import RETRY_WITHOUT_FILES
 from ...jobs.scan_jobs import ScanJobRefused, text_list
 from ...jobs.start import start_job_async
 from ...markers.external_ids import EPISODE_CODE_RE
 from ...results_versions.registry import HEAD_WARNING_KEY, redo_scope
 from ...scan_filters import normalize_scan_filter_config
+from ...servers.ownership import library_index
+from ...servers.registry import saved_server_configs
 from ..auth import (
     TokenNotSavedError,
     api_token_required,
@@ -29,7 +32,14 @@ from ..auth import (
     start_signed_in_session,
     validate_token,
 )
-from ..job_details import chain_attempts
+from ..job_details import (
+    chain_attempts,
+    job_file_list,
+    job_file_paths,
+    job_has_chapter_warning,
+    job_library_scope,
+    scope_library_names,
+)
 from ..job_models import RETRY_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobStatus, is_user_visible_job, job_pause_reasons
 from ..job_start import failed_unless_started
 from ..job_storage import chapter_artifact_statuses
@@ -227,9 +237,6 @@ def _job_rows(
     (``job_details.scope_library_names``; empty where its config names none)."""
     rows = [j.to_dict() for j in jobs]
     try:
-        from ...servers.ownership import library_index
-        from ...servers.registry import saved_server_configs
-        from ..job_details import job_file_paths, job_library_scope, scope_library_names
         from ..settings_manager import get_settings_manager
 
         if configs is None:
@@ -270,9 +277,6 @@ def _filter_jobs_by_query(
     index: list | None = None,
 ) -> list:
     """Match queue labels across all pages without consulting media servers."""
-    from ...servers.ownership import library_index
-    from ...servers.registry import saved_server_configs
-    from ..job_details import job_library_scope
     from ..settings_manager import get_settings_manager
 
     if configs is None:
@@ -335,9 +339,6 @@ def get_jobs() -> Any:
     try:
         job_manager = get_job_manager()
         all_jobs = job_manager.get_all_jobs()
-        from ...servers.ownership import library_index
-        from ...servers.registry import saved_server_configs
-        from ..job_details import job_has_chapter_warning, job_library_scope
         from ..settings_manager import get_settings_manager
 
         configs = saved_server_configs(get_settings_manager().get("media_servers"))
@@ -665,9 +666,9 @@ def media_search() -> Any:
     child_count, servers: [{id, name, type}]}]}`` where identical hits from
     multiple servers are collapsed into one row whose ``servers`` lists each.
     """
+    from ...path_mapping import apply_path_mappings
     from ...servers import ServerRegistry
     from ...servers.base import MediaSuggestion
-    from ...servers.path_mapping import apply_path_mappings
     from ..settings_manager import get_settings_manager
 
     query = (request.args.get("q") or "").strip()
@@ -1392,7 +1393,6 @@ def get_job_file_list(job_id):
     Returns:
         JSON ``{"files": [{"title", "name", "path"}], "total": N}``; 404 when the job doesn't exist.
     """
-    from ..job_details import job_file_list
 
     job_manager = get_job_manager()
     job = job_manager.get_job(job_id)
@@ -1650,6 +1650,9 @@ def reprocess_job(job_id):
             if parent_cfg.get("path_count"):
                 new_config["path_count"] = parent_cfg["path_count"]
             library_name = parent_job.library_name or library_name
+    if new_config.get("is_retry") and not (new_config.get("webhook_paths") or new_config.get("file_paths")):
+        # Without its files nothing limits it: it would run every library of every server.
+        return jsonify({"error": RETRY_WITHOUT_FILES}), 409
 
     for key in _per_run_config_keys():
         new_config.pop(key, None)

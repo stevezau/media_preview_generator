@@ -16,6 +16,8 @@ from typing import Any, TypedDict
 
 from loguru import logger
 
+from .. import config
+from .. import worker_groups as group_rules
 from ..setting_values import WIZARD_SEED_KEYS
 from ..utils import atomic_write_bytes, get_config_dir
 from .state_files import check_shape, newest_readable_backup, read_state_file
@@ -36,9 +38,7 @@ class NodesConflict(ValueError):
 
 
 def _clear_config_cache() -> None:
-    from ..config import clear_config_cache
-
-    clear_config_cache()
+    config.clear_config_cache()
 
 
 # Real notification ids number a handful (plus one per GPU); this only bounds growth.
@@ -210,7 +210,6 @@ class SettingsManager:
         """
         if "worker_groups" not in self._settings:
             return
-        from ..worker_groups import groups_from_legacy, validate_worker_groups
 
         saved = self._settings["worker_groups"]
         earlier = self._settings.get("worker_groups_switched_off")
@@ -227,12 +226,12 @@ class SettingsManager:
                 "Settings → Workers."
             )
             _switch_off(saved, "Worker groups must be a list")
-            self._settings["worker_groups"] = groups_from_legacy(copy.deepcopy(self._settings))
+            self._settings["worker_groups"] = group_rules.groups_from_legacy(copy.deepcopy(self._settings))
             return
         usable: list[Any] = []
         for group in saved:
             try:
-                validate_worker_groups([*usable, group])
+                group_rules.validate_worker_groups([*usable, group])
             except ValueError as exc:
                 name = (group.get("name") or group.get("id")) if isinstance(group, dict) else group
                 logger.warning(
@@ -420,10 +419,9 @@ class SettingsManager:
     @property
     def worker_groups(self) -> list[dict[str, Any]]:
         """Return an independent current group policy, including intentional zero capacity."""
-        from ..worker_groups import effective_worker_groups
 
         with self._lock:
-            return effective_worker_groups(self._settings)
+            return group_rules.effective_worker_groups(self._settings)
 
     @property
     def worker_groups_revision(self) -> int:
@@ -448,7 +446,6 @@ class SettingsManager:
             WorkerGroupsConflict: The staged configuration is out of date.
             ValueError: Group policy is invalid.
         """
-        from ..worker_groups import validate_worker_groups
 
         # Validated under the lock: a node removed between the check and the save would leave a member on it.
         with self._lock:
@@ -457,7 +454,7 @@ class SettingsManager:
                 for node in self.get("nodes") or []
                 if isinstance(node, dict) and node.get("id")
             }
-            clean = validate_worker_groups(groups, nodes=nodes, strict_job_types=True)
+            clean = group_rules.validate_worker_groups(groups, nodes=nodes, strict_job_types=True)
             revision = self.worker_groups_revision
             if expected_revision is not None and expected_revision != revision:
                 raise WorkerGroupsConflict("Worker groups changed elsewhere. Reload them before applying your edits.")
@@ -517,10 +514,7 @@ class SettingsManager:
 
     def _plex_view(self) -> dict:
         """The flat ``plex_*`` view of the first enabled Plex entry in ``media_servers``, built on each call."""
-        # Local import to avoid a config↔settings_manager import cycle.
-        from ..config import derive_legacy_plex_view
-
-        return derive_legacy_plex_view(self.get("media_servers") or [])
+        return config.derive_legacy_plex_view(self.get("media_servers") or [])
 
     @property
     def plex_url(self) -> str | None:
@@ -545,10 +539,9 @@ class SettingsManager:
     @property
     def thumbnail_interval(self) -> int:
         """Seconds between thumbnail captures, by the rule that labels and extracts previews."""
-        from ..config import DEFAULT_FRAME_INTERVAL, global_frame_interval
 
-        interval = global_frame_interval(self.get)
-        return interval if interval > 0 else DEFAULT_FRAME_INTERVAL
+        interval = config.global_frame_interval(self.get)
+        return interval if interval > 0 else config.DEFAULT_FRAME_INTERVAL
 
     @property
     def gpu_config(self) -> list[dict[str, Any]]:
@@ -565,16 +558,14 @@ class SettingsManager:
     @property
     def gpu_threads(self) -> int:
         """Peak configured GPU slots, independent of which groups are open now."""
-        from ..worker_groups import configured_group_totals
 
-        return configured_group_totals(self.worker_groups)[0]
+        return group_rules.configured_group_totals(self.worker_groups)[0]
 
     @property
     def cpu_threads(self) -> int:
         """Peak configured CPU slots, independent of which groups are open now."""
-        from ..worker_groups import configured_group_totals
 
-        return configured_group_totals(self.worker_groups)[1]
+        return group_rules.configured_group_totals(self.worker_groups)[1]
 
     @property
     def thumbnail_quality(self) -> int:

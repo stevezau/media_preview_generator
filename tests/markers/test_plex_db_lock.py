@@ -9,18 +9,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.publishers import base
-from media_preview_generator.markers.publishers.base import (
-    Capability,
-    CapabilityReport,
-    DatabaseBusyError,
-    PublishError,
-    cancellable_waits,
-)
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.plex_db import database, locks
 from media_preview_generator.plex_db import errors as errors_mod
-from media_preview_generator.plex_db.locks import holding_db_lock
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, DatabaseBusyError, PublishError
+from media_preview_generator.plex_db.locks import cancellable_waits, holding_db_lock
 from tests.helpers.waiting import wait_for
 from tests.markers.plex_db_fixture import _publisher
 
@@ -322,12 +315,12 @@ class TestSchemaCheckForReads:
 
 def test_a_broken_cancel_check_reads_as_not_cancelled_and_says_why_once(monkeypatch, loguru_caplog):
     loguru_caplog.set_level("DEBUG")
-    monkeypatch.setattr(base, "_cancel_check_failure_logged", False)
+    monkeypatch.setattr(locks, "_cancel_check_failure_logged", False)
 
     def broken() -> bool:
         raise RuntimeError("job store is gone")
 
     with cancellable_waits(broken):
-        assert base.wait_cancelled() is False
-        assert base.wait_cancelled() is False
+        assert locks.wait_cancelled() is False
+        assert locks.wait_cancelled() is False
     assert loguru_caplog.text.count("job store is gone") == 1

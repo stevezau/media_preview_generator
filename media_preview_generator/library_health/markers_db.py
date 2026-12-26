@@ -22,7 +22,7 @@ class MarkersDbError(Exception):
     """markers.db is there but can't be read. The text is fit to show on the page."""
 
 
-def path_key(path: str) -> str:
+def nfc_path(path: str) -> str:
     """The form a path is matched in: a name with accents can be stored composed (NFC) or decomposed (NFD)."""
     return unicodedata.normalize("NFC", path)
 
@@ -41,7 +41,7 @@ def nothing_found(db_path: str) -> dict[str, set[Feature]]:
         db_path: Path to markers.db.
 
     Returns:
-        ``path_key`` of the canonical path -> the INTRO and/or CREDITS features with a no_evidence/needs_review
+        ``nfc_path`` of the canonical path -> the INTRO and/or CREDITS features with a no_evidence/needs_review
         decision. Empty when there is no file: no Intro & Credits job has run yet.
 
     Raises:
@@ -57,7 +57,7 @@ def nothing_found(db_path: str) -> dict[str, set[Feature]]:
         conn = open_readonly(db_path)
         try:
             for path, kind in conn.execute(_NOTHING_FOUND_SQL):
-                found.setdefault(path_key(path), set()).add(Feature(kind))
+                found.setdefault(nfc_path(path), set()).add(Feature(kind))
         finally:
             conn.close()
     except sqlite3.Error as exc:

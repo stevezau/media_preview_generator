@@ -17,6 +17,7 @@ from loguru import logger
 
 from ...ffprobe import ProbeError, ProbeStalledError, probe_media
 from ...filesystem import disk_identity
+from ...marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from ...shutdown import is_shutting_down
 from ..carry_over import is_carried_over
 from ..decide_agreement import AUDIO_OR_SERVER
@@ -31,7 +32,6 @@ from ..decide_sources import MIN_SEASON_OPENINGS
 from ..decision_rules import Rule
 from ..external_ids import ids_from_path
 from ..missing import adopt_moved
-from ..models import Candidate, FileIdentity, Marker, MarkerType, Source
 from ..season_cache import SeasonCache, SeasonResults
 from ..sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from ..speed import FILM_FPS, PAL_FPS, playback_speed, retime_factor

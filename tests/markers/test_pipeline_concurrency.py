@@ -10,13 +10,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import MediaProbe
+from media_preview_generator.marker_types import Candidate, Marker, Source
 from media_preview_generator.markers import (
     pipeline,
     pipeline_item,
     pipeline_publish,
 )
 from media_preview_generator.markers.locks import KeyedLocks
-from media_preview_generator.markers.models import Candidate, Marker, Source
 from media_preview_generator.markers.outcomes import (
     FILE_BUSY,
     PLEX_DB_BUSY,
@@ -25,13 +25,10 @@ from media_preview_generator.markers.outcomes import (
 )
 from media_preview_generator.markers.pipeline import check_item, process_item
 from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
-from media_preview_generator.markers.publishers.base import (
-    ItemNotFoundError,
-    PublishError,
-)
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.plex_db import locks as locks_mod
+from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import (
     FakeClient,

@@ -6,7 +6,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
 
-from .models import MarkerType, MediaIds, Source
+from ..marker_types import MarkerType, MediaIds, Source
 from .store_base import StoreBase, read_memoised
 from .store_rows import SHARE_ALREADY_THERE, SHARE_EPISODE_MISMATCH, SHARE_SENT, SHARE_WAITING, ShareRow
 

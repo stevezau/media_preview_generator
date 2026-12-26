@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.markers import inspect
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import server_config
 from tests.markers.inspect_helpers import PATH, _plex_markers, _registry, factory, store  # noqa: F401 - fixtures

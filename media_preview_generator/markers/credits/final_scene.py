@@ -90,7 +90,7 @@ _FLAT = 4
 # The fewest seconds before the names that can say what the place looked like. A convention.
 _MIN_BEFORE = 3
 _LAYOUT_ROWS, _LAYOUT_COLUMNS = 18, 32
-# The credits left after the scene must be worth a marker (``decide_model.MIN_SEGMENT_MS``).
+# The credits left after the scene must be worth a marker (``marker_types.MIN_SEGMENT_MS``).
 MIN_CREDITS_LEFT_S = 3
 
 

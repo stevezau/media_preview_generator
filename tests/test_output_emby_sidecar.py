@@ -14,9 +14,9 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.output import BifBundle, EmbyBifAdapter
+from media_preview_generator.output.bif_writer import generate_bif
 from media_preview_generator.output.plex_hash import SourceFileChangedError, get_source_fingerprint
 from media_preview_generator.output.temp_files import BIF_TEMP_NAME, bif_temp_path
-from media_preview_generator.processing.bif_writer import generate_bif
 from media_preview_generator.processing.preview_cleanup import cleanup_orphaned_outputs
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from tests.conftest import change_source
@@ -147,7 +147,7 @@ class TestSupersededSidecarsRemoved:
         def _fail(*_args, **_kwargs):
             raise OSError(errno.EIO, "disk error", str(folder / "Movie (2024)-320-6.bif"))
 
-        monkeypatch.setattr("media_preview_generator.processing.bif_writer.generate_bif", _fail)
+        monkeypatch.setattr("media_preview_generator.output.bif_writer.generate_bif", _fail)
         with pytest.raises(OSError):
             self._publish(tmp_path, EmbyBifAdapter(frame_interval=6))
 

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from .. import plex_client
 from .base import NATIVE_MODES, PHOTO_LIBRARY_KIND, Library, ServerConfig, chapter_thumbnails_on
 
 # This module's clock, so a test can move it without moving every thread's.
@@ -106,13 +107,12 @@ def read_library_prefs(server: PlexConnection, sections: list[Any] | None = None
 
     ``sections`` are the server's library sections when the caller already listed them.
     """
-    from ..plex_client import retry_plex_call
     from .plex_connection import pref_bool
 
     wanted = {job.library_pref for job in PLEX_JOBS if job.library_pref}
     libraries: dict[str, dict[str, bool] | None] = {}
     if sections is None:
-        sections = retry_plex_call(server.connect().library.sections, max_retries=0)
+        sections = plex_client.retry_plex_call(server.connect().library.sections, max_retries=0)
     for section in sections:
         section_type = str(getattr(section, "type", "") or "")
         if section_type == PHOTO_LIBRARY_KIND:
@@ -121,7 +121,7 @@ def read_library_prefs(server: PlexConnection, sections: list[Any] | None = None
         if section_type not in MOVIE_TV_SECTION_TYPES:
             continue
         switches: dict[str, bool] = {}
-        for setting in retry_plex_call(section.settings, max_retries=0):
+        for setting in plex_client.retry_plex_call(section.settings, max_retries=0):
             value = pref_bool(getattr(setting, "value", None))
             if getattr(setting, "id", None) in wanted and value is not None:
                 switches[setting.id] = value
@@ -138,10 +138,9 @@ def plex_library_state(
     libraries don't count. ``library_pref`` is the per-library switch to read.
     A library whose switch can't be read counts as still on. The flag is None when Plex's library list can't be read.
     """
-    from ..plex_client import retry_plex_call
 
     try:
-        sections = retry_plex_call(server.connect().library.sections, max_retries=0)
+        sections = plex_client.retry_plex_call(server.connect().library.sections, max_retries=0)
     except Exception as exc:
         logger.debug("Plex library list unavailable for {} ({})", server.id, type(exc).__name__)
         return list(selected), None

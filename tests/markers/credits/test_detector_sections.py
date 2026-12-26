@@ -15,6 +15,7 @@ import pytest
 
 from media_preview_generator.ffprobe import AudioStream, ProbeError
 from media_preview_generator.freeze import Freeze
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.credits import cards as cards_mod
 from media_preview_generator.markers.credits import (
     credit_words,
@@ -28,7 +29,6 @@ from media_preview_generator.markers.credits import (
     rule_j,
 )
 from media_preview_generator.markers.credits.detector_reads import CreditsTextResult, Section
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from tests.markers.credits import helpers
 from tests.markers.credits.helpers import cards
 

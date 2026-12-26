@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
-from ..models import Source
+from ...marker_types import Source
 from ..progress import WorkerProgress
 from ..speed import playback_speed
 from ..store_rows import EndPictureKey

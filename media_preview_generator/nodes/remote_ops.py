@@ -21,7 +21,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from ..audio_jobs.file_fault import FILE_FAULT
-from ..utils import is_inside
+from ..utils import PERMISSION_ERRNOS, is_inside
 from . import protocol
 from .executor import NodeTaskCancelledError, NodeTaskError, run_on_node
 
@@ -137,7 +137,6 @@ def generate_images(
     """
     from ..processing.failures import record_failure
     from ..processing.ffmpeg_exits import (
-        FOLDER_PERMISSION_ERRNOS,
         FOLDER_WRITE_ERRNOS,
         CancellationError,
         WorkingFolderError,
@@ -182,7 +181,7 @@ def generate_images(
         # were unpacked into it: the frames already there are cut short, as a local run's would be. A permission error
         # counts only on a file in the folder: the video this app may not stat fails the same way.
         if exc.errno not in FOLDER_WRITE_ERRNOS or (
-            exc.errno in FOLDER_PERMISSION_ERRNOS and not _written_inside(exc, output_folder)
+            exc.errno in PERMISSION_ERRNOS and not _written_inside(exc, output_folder)
         ):
             raise
         clean_output_images(output_folder)

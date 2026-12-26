@@ -14,6 +14,7 @@ from ..config import Config
 from ..job_kinds import JOB_KIND_PREVIEWS, PRIORITY_NORMAL, ItemOutcome, KindHandlers, normalize_outcome
 from ..processing.failures import ProcessingResult
 from ..processing.ffmpeg_exits import CodecNotSupportedError
+from ..web import jobs
 from .routing import Requirement
 
 if TYPE_CHECKING:
@@ -497,9 +498,7 @@ class JobTracker:
         hiccup must never break progress/completion, so it's fully guarded.
         """
         try:
-            from ..web.jobs import get_job_manager
-
-            get_job_manager().set_job_outcome(self.job_id, outcome)
+            jobs.get_job_manager().set_job_outcome(self.job_id, outcome)
         except Exception as exc:
             logger.debug("Could not push live outcome for job {}: {}", self.job_id, exc)
 
@@ -508,9 +507,7 @@ class JobTracker:
         if count <= 0:
             return
         try:
-            from ..web.jobs import get_job_manager
-
-            get_job_manager().set_job_cpu_fallback_files(self.job_id, count)
+            jobs.get_job_manager().set_job_cpu_fallback_files(self.job_id, count)
         except Exception as exc:
             logger.debug("Could not push the CPU-fallback tally for job {}: {}", self.job_id, exc)
 
@@ -519,9 +516,7 @@ class JobTracker:
         if count <= 0:
             return
         try:
-            from ..web.jobs import get_job_manager
-
-            get_job_manager().set_job_slow_path_files(self.job_id, count, interval)
+            jobs.get_job_manager().set_job_slow_path_files(self.job_id, count, interval)
         except Exception as exc:
             logger.debug("Could not push the slow-path tally for job {}: {}", self.job_id, exc)
 
@@ -584,9 +579,8 @@ class JobTracker:
             with self._counts_lock:
                 fold_publisher_rows_into_aggregate(self.publishers_aggregate, rows)
                 snapshot = list(self.publishers_aggregate.values())
-            from ..web.jobs import get_job_manager
 
-            get_job_manager().set_publishers(self.job_id, snapshot)
+            jobs.get_job_manager().set_publishers(self.job_id, snapshot)
         except Exception as exc:
             logger.warning("Could not save the per-server results of job {}: {}", self.job_id, exc)
 

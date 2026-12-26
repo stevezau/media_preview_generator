@@ -29,6 +29,7 @@ from loguru import logger
 
 from ..config.limits import DEFAULT_SERVER_TIMEOUT
 from ..markers.external_ids import ORDER_UNKNOWN, is_season_folder
+from ..path_mapping import normalize_path
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
 from ..search.rank import filter_and_rank
@@ -48,7 +49,6 @@ from .base import (
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
-from .path_mapping import normalize_path
 
 # How long a found path-to-item answer is reused. It only goes wrong if the server drops the file inside that time.
 _REVERSE_LOOKUP_TTL_S = 300.0

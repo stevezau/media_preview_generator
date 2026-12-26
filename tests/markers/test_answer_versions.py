@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from media_preview_generator.marker_types import MarkerType, Source
 from media_preview_generator.markers import versions
 from media_preview_generator.markers.audio.season_files import (
     SEASON_AUDIO_ANSWER_VERSION,
@@ -9,7 +10,6 @@ from media_preview_generator.markers.audio.season_files import (
     season_answer_version,
 )
 from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
-from media_preview_generator.markers.models import MarkerType, Source
 
 T = MarkerType
 

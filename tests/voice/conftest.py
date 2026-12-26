@@ -10,8 +10,8 @@ from typing import NoReturn
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.plex_db.locks import plex_blobs_db_path, plex_db_path
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice.plex_db import LocalVoiceDb

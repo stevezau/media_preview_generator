@@ -10,8 +10,8 @@ from unittest.mock import MagicMock
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.jobs import group_runtime, lifecycle
 from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers import job_runner
-from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.outcomes import VERIFY_LATER, FileOutcome
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem

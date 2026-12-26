@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType
 from media_preview_generator.markers.decide import (
     decide,
 )
@@ -20,11 +21,6 @@ from media_preview_generator.markers.decide_sources import (
     SHARED_PART_REASON,
 )
 from media_preview_generator.markers.decision_rules import Rule
-from media_preview_generator.markers.models import (
-    Candidate,
-    Marker,
-    MarkerType,
-)
 from tests.markers.decision_helpers import DUR, ORDER, S, T, credits, ctx, intro, the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 

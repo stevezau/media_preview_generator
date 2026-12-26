@@ -10,9 +10,9 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable
 
+from .path_mapping import library_local_folders
 from .servers import ServerRegistry
 from .servers.base import ServerConfig
-from .servers.path_mapping import library_local_folders
 from .utils import sanitize_path
 
 PATH_OUTSIDE_MEDIA_ROOT = "That path is outside the media folder."

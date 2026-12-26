@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ..web import jobs
+from ..web.job_models import JobStatus
 from . import registry, state
 from .registry import FEATURES, REDO_MARKER
 from .report import build_report
@@ -25,10 +27,8 @@ def _files_left_waiting(job: Job) -> bool:
 
 def _retry_chain_fell_short(head_id: str) -> bool:
     """Whether the job a retry belongs to failed files of its own, was cancelled or ended with an error or warning."""
-    from ..web.job_models import JobStatus
-    from ..web.jobs import get_job_manager
 
-    head = get_job_manager().get_job(head_id)
+    head = jobs.get_job_manager().get_job(head_id)
     if head is None:
         return False
     if (
@@ -49,7 +49,6 @@ def mark_redone_if_clean(job: Job) -> None:
     Args:
         job: Any job; one without the redo marker, or one that failed, was cancelled or warned, changes nothing.
     """
-    from ..web.job_models import JobStatus
 
     key = (job.config or {}).get(REDO_MARKER)
     if key not in FEATURES or job.status != JobStatus.COMPLETED or job.error or _files_left_waiting(job):
@@ -67,10 +66,7 @@ def mark_redone_if_clean(job: Job) -> None:
 
 
 def _live_redo_job_id(key: str, ignore: tuple[str | None, ...] = ()) -> str | None:
-    from ..web.job_models import JobStatus
-    from ..web.jobs import get_job_manager
-
-    for job in get_job_manager().get_all_jobs():
+    for job in jobs.get_job_manager().get_all_jobs():
         if job.id in ignore:
             continue
         if job.status in (JobStatus.PENDING, JobStatus.RUNNING) and (job.config or {}).get(REDO_MARKER) == key:
@@ -125,7 +121,6 @@ def redo(key: str) -> list[str]:
     feature = FEATURES[key]
     if not build_report(key).enabled:
         raise ValueError(f"{feature.label} is turned off on every server")
-    from ..web.jobs import get_job_manager
 
     with _redo_lock:
         existing = _live_redo_job_id(key)
@@ -133,7 +128,7 @@ def redo(key: str) -> list[str]:
             return [existing]
         job_id = _start_job(key, f"Redo older {feature.label.lower()}")
         state.set_offer(key, "redo")
-        manager = get_job_manager()
+        manager = jobs.get_job_manager()
         manager.merge_job_config(job_id, {REDO_MARKER: key})
         job = manager.get_job(job_id)
         if job is not None:

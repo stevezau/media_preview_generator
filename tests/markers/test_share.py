@@ -5,11 +5,11 @@ import pytest
 import requests
 from loguru import logger
 
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers import settings as ms
 from media_preview_generator.markers import share, store_rows
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.external_ids import ORDER_UNKNOWN, ServerIdentity, server_identity
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType

@@ -3,17 +3,58 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
+from collections.abc import Iterable, Mapping
+from enum import Enum
 from typing import NamedTuple
 
-from ..markers.decide_model import FileLimits, fit_markers_to_end, unusable_server_marker
-from ..markers.models import Candidate, Marker, MarkerType, Source
-from ..markers.publishers.base import (
-    PublishError,
-    Shown,
-)
+from ..marker_types import Candidate, FileLimits, Marker, MarkerType, Source, fit_markers_to_end, unusable_server_marker
 from ..media_length import is_cut_short
 from ..plex_versions import is_optimized_copy
 from .codec import PART_KEY, TYPE_TEXT, TaggingRow, decode_extra_data, rows_served, served_of
+from .errors import PublishError
+
+
+class Shown(str, Enum):
+    """What a server item shows of the markers this app last left there (``MarkerPublisher.shows``)."""
+
+    OURS = "ours"
+    MISSING = "missing"  # some of ours are gone and nothing else of that type took their place
+    REPLACED = "replaced"  # the server shows another marker of one of our types instead (its own detection)
+    # The item's versions aren't the ones our last write computed the marker set for (Plex: one marker set for every
+    # version, and a version added or removed since may change which version's decision the item shows).
+    VERSIONS_CHANGED = "versions_changed"
+    GONE = "gone"  # the server no longer has the item (deleted, or its file moved to a new item)
+
+
+def compare_shown(
+    ours: Iterable[Marker], served: Mapping[MarkerType, list[tuple[int, int]]], *, others_alongside: bool
+) -> Shown:
+    """Classify what a server shows for the types of ``ours``.
+
+    Args:
+        ours: What this app last left on the item.
+        served: Per type, ``(start_ms, end_ms)`` of every marker the server shows, in the form ``write`` returns.
+        others_alongside: Whether another provider's marker of a type is shown next to ours without replacing them
+            (Jellyfin serves every provider's segments); on Plex any other row of the type is one ours gave way to.
+
+    Returns:
+        OURS when every type shows ours; REPLACED when another marker of a type stands where ours was missing (or, on
+        Plex, next to ours); otherwise MISSING.
+    """
+    mine_by_type: dict[MarkerType, Counter] = {}
+    for marker in ours:
+        mine_by_type.setdefault(marker.type, Counter())[(marker.start_ms, marker.end_ms)] += 1
+    missing = False
+    for mtype, mine in mine_by_type.items():
+        shown = Counter(served.get(mtype, []))
+        lacking, extra = mine - shown, shown - mine
+        if not lacking and (others_alongside or not extra):
+            continue
+        if extra:
+            return Shown.REPLACED
+        missing = True
+    return Shown.MISSING if missing else Shown.OURS
 
 
 class Part(NamedTuple):

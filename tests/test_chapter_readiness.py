@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.chapter_readiness import CHAPTER_PREF, chapter_readiness_section
 

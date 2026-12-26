@@ -1085,10 +1085,10 @@ class TestHealthAndLog:
     ):
         """Another machine given the node's address and key showed its own Plex database as this node's."""
 
-        from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
-        from media_preview_generator.markers.publishers.plex_remote import report_to_json
         from media_preview_generator.nodes import readiness
         from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER
+        from media_preview_generator.plex_db.errors import Capability, CapabilityReport
+        from media_preview_generator.plex_db.remote import report_to_json
 
         def other_machine(session, url, *, headers, **kwargs):
             # Its own database is fine; work that names another node's id, it refuses.
@@ -1117,9 +1117,9 @@ class TestHealthAndLog:
 
     def test_a_plex_database_must_fix_its_setup_health_found_is_counted_on_its_card(self, client, nodes, monkeypatch):
         """The card said Ready with nothing to fix while Setup Health said the node can't write Plex's database."""
-        from media_preview_generator.markers.publishers import plex_remote
-        from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
         from media_preview_generator.nodes import readiness
+        from media_preview_generator.plex_db import remote
+        from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 
         class CantWrite:
             def __init__(self, url, key, **kwargs):
@@ -1131,7 +1131,7 @@ class TestHealthAndLog:
                 )
 
         monkeypatch.setattr(readiness, "_last_reports", {})
-        monkeypatch.setattr(plex_remote, "RemotePlexDb", CantWrite)
+        monkeypatch.setattr(remote, "RemotePlexDb", CantWrite)
         nodes("http://nuc:9494").info_answer["node"]["roles"] = ["plex_db"]
         node_id = _add(client).get_json()["id"]
         _checked(client, node_id)
@@ -1351,10 +1351,10 @@ class TestReinstalledNode:
         return node_id
 
     def _refusal(self):
-        from media_preview_generator.markers.publishers import plex_remote
         from media_preview_generator.markers.settings import load_server
+        from media_preview_generator.plex_db import remote
 
-        return plex_remote.node_refusal(load_server(_sm().get("media_servers")[0]["markers"], "plex"))
+        return remote.node_refusal(load_server(_sm().get("media_servers")[0]["markers"], "plex"))
 
     def test_a_recreated_plex_database_node_beside_the_same_plex_keeps_working(self, client, nodes):
         self._recreated(client, nodes, machine_identifier="plex-a")
@@ -1370,7 +1370,7 @@ class TestReinstalledNode:
     def test_a_new_id_that_cant_be_tied_to_the_servers_plex_stops_its_plex_database_work(
         self, client, nodes, machine_identifier, server_identity
     ):
-        from media_preview_generator.markers.publishers.plex_remote import AGENT_UNCONFIRMED_NODE
+        from media_preview_generator.plex_db.remote import AGENT_UNCONFIRMED_NODE
 
         self._recreated(client, nodes, machine_identifier=machine_identifier, server_identity=server_identity)
 

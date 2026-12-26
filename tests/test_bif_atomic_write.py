@@ -20,9 +20,10 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.output import bif_writer
+from media_preview_generator.output.bif_writer import generate_bif
 from media_preview_generator.output.temp_files import bif_temp_path
-from media_preview_generator.processing import bif_writer, generator
-from media_preview_generator.processing.bif_writer import generate_bif
+from media_preview_generator.processing import generator
 from tests.helpers.skips import posix_not_root
 
 
@@ -148,7 +149,7 @@ class TestCrashLeftovers:
         code = (
             "import time, media_preview_generator.jobs.dispatcher\n"
             "loaded = time.time()\n"
-            "from media_preview_generator.processing import bif_writer\n"
+            "from media_preview_generator.output import bif_writer\n"
             "print(bif_writer.PROCESS_STARTED <= loaded)"
         )
         assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip() == "True"

@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
     TypeDecision,
-)
-from media_preview_generator.markers.models import (
-    Candidate,
-    Marker,
-    MarkerType,
-    Source,
 )
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 

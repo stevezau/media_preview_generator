@@ -25,6 +25,8 @@ from ..ffprobe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ProbeStalledError, Prob
 from ..job_kinds import PRIORITY_LOW, ItemOutcome, KindHandlers
 from ..library_health.failures import NO_DURATION_MESSAGE, clear_failure, record_failure
 from ..library_health.models import Feature
+from ..marker_types import FileIdentity, MarkerType, MediaIds, Source
+from ..plex_db.locks import cancellable_waits
 from ..processing.types import ProcessableItem
 from ..utils import log_swallowed
 from .audio.season_files import is_utf8_name
@@ -57,7 +59,6 @@ from .job_log import (
     write_line,
 )
 from .missing import adopt_moved, mark_if_missing
-from .models import FileIdentity, MarkerType, MediaIds, Source
 from .outcomes import (
     EXTRAS_NOT_CHECKED,
     OUTCOME_KEYS,
@@ -141,7 +142,6 @@ from .pipeline_lookups import (
 )
 from .pipeline_publish import publish_to
 from .pipeline_server_markers import kept_by_every_destination, refresh_server_markers
-from .publishers.base import cancellable_waits
 from .source_counts import decided_groups
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.online import LookupResult, Refusal

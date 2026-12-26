@@ -25,9 +25,10 @@ import html
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ..plex_db.errors import Capability
 from ..servers.base import ServerConfig, ServerType
 from ..utils import log_swallowed
-from .publishers.base import SERVER_MARKERS_OFF, Capability
+from .publishers.base import SERVER_MARKERS_OFF
 
 SECTION_ID = "markers"
 SECTION_TITLE = "Intro & Credits"
@@ -90,7 +91,7 @@ AGENT_TOOLTIP = (
     "A Plex on another machine is written by the Plex database node running beside it; without it, no marker "
     "reaches this server."
 )
-# Connection state (``publishers.plex_remote.AGENT_*``) → this row's label, ``current`` and reason. An unknown state
+# Connection state (``plex_db.remote.AGENT_*``) → this row's label, ``current`` and reason. An unknown state
 # reads as "can't be reached", the same fallback the Edit tab's badge uses (``markers_server_tab.js AGENT_BADGES``).
 AGENT_STATES: dict[str, tuple[str, str, str]] = {
     "unreachable": (
@@ -114,7 +115,7 @@ AGENT_STATES: dict[str, tuple[str, str, str]] = {
         "Start that node with the Plex database role (NODE_ROLES=worker,plex_db), or choose another node in "
         "Edit → Connection.",
     ),
-    # This app refused to send anything (``plex_remote.node_refusal``).
+    # This app refused to send anything (``plex_db.remote.node_refusal``).
     "disabled": (
         "The Plex database node is turned off",
         "turned off",
@@ -245,7 +246,7 @@ class MarkerFacts:
 
     Attributes:
         enabled: Whether Intro & Credits is switched on for this server; ``None`` when that couldn't be read.
-        state: The :class:`~media_preview_generator.markers.publishers.base.Capability` value the check
+        state: The :class:`~media_preview_generator.plex_db.errors.Capability` value the check
             returned, or ``"unknown"``.
         details: That report's ``details`` — the facts the rows below are read from.
         message: That report's message, for a refusal no other row explains.

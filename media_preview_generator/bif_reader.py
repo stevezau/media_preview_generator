@@ -1,7 +1,7 @@
 """BIF (Base Index Frame) file reader.
 
 Provides random-access reading of Roku BIF files used by Plex and Emby for video
-preview thumbnails.  The write side lives in processing.bif_writer.generate_bif().
+preview thumbnails.  The write side lives in output.bif_writer.generate_bif().
 
 Layout:
 

@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
+from ..plex_db.remote import MIN_AGENT_VERSION
 from .base import NATIVE_MODES, MediaServer, ServerConfig
 from .plex_native_job_row import (
     PlexNativeJob,

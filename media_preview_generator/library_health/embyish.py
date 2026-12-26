@@ -18,11 +18,11 @@ from loguru import logger
 
 from ..output.base import BifBundle
 from ..output.factory import adapter_for_server
+from ..path_mapping import library_local_folders, path_to_canonical_local
 from ..servers._embyish import NO_BOXSET_COLLAPSE, EmbyApiClient, format_emby_title
 from ..servers.base import MediaServer, ServerConfig, ServerType
-from ..servers.path_mapping import library_local_folders, path_to_canonical_local
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
-from .markers_db import path_key
+from .markers_db import nfc_path
 from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile
 from .scope import LibraryScope, excluded, library_scopes
 
@@ -214,8 +214,8 @@ def _library_folders(cfg: ServerConfig, library_id: str) -> list[str]:
 
 def _root_of(path: str, roots: list[str]) -> str:
     """The deepest of ``roots`` holding ``path``, or ""."""
-    key = path_key(path)
-    holding = [root for root in roots if key.startswith(path_key(root) + "/")]
+    key = nfc_path(path)
+    holding = [root for root in roots if key.startswith(nfc_path(root) + "/")]
     return max(holding, key=len, default="")
 
 
@@ -316,7 +316,7 @@ def _count_library(
         todo.append(TodoFile(feature, item.path, item.title, item.item_id, False, scope.library_id))
 
     for item in items:
-        key = path_key(item.path)
+        key = nfc_path(item.path)
         if Feature.PREVIEWS in counted:
             cell = cells[Feature.PREVIEWS]
             cell.total += 1

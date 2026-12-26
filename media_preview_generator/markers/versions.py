@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ..marker_types import SEASON_AUDIO_SOURCES, MarkerType, Source
 from ..sqlite_maintenance import open_readonly
 from .audio.season_files import SEASON_AUDIO_ANSWER_VERSION
 from .credits.detector_due import CREDITS_TEXT_VERSION, WINDOW_VERSION_STEP
-from .models import SEASON_AUDIO_SOURCES, MarkerType, Source
 from .ownership import paths_with_markers
 from .settings import GlobalMarkersSettings
 

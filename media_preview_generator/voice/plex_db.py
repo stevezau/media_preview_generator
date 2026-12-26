@@ -23,19 +23,24 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
-from ..audio_jobs.fingerprint import SourceChangedError, SourceFingerprint
-from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError
+from ..audio_jobs.fingerprint import SourceFingerprint
 from ..plex_db.codec import decode_extra_data, encode_extra_data
 from ..plex_db.database import LocalPlexDb
-from ..plex_db.errors import NEWER_PLEX_HINT, WrittenUnconfirmed, publish_error_from_sqlite
+from ..plex_db.errors import (
+    NEWER_PLEX_HINT,
+    Capability,
+    DatabaseBusyError,
+    PublishError,
+    SourceChangedError,
+    WrittenUnconfirmed,
+    publish_error_from_sqlite,
+)
 from ..plex_db.locks import WORKER_BUSY_TIMEOUT_S
 from ..plex_db.plan import same_extra_data
 from ..plex_db.schema import AUDIO, NOT_OPTIMIZED_COPY, UPDATE_OF
 from . import blob as voice_blob
 from .tracks import AudioTrack
 
-# What a Plex database node advertises when it can run the reads and writes below on Plex's machine.
-VOICE_CAPABILITY = "voice_v1"
 MARK_FIELD = "pv:voiceActivityDetectionVersion"
 MARK_VERSION = "2"
 ERROR_FIELD = "pv:vadErrorCount"

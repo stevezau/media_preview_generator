@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe, probe_media
+from media_preview_generator.marker_types import Candidate, FileIdentity, FileLimits, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     intro_passes,
     pipeline,
@@ -23,8 +24,6 @@ from media_preview_generator.markers import (
 )
 from media_preview_generator.markers.audio import season_members
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
-from media_preview_generator.markers.decide_model import FileLimits
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline import check_item, process_item
 from media_preview_generator.markers.pipeline_context import DetectorAnswer, PipelineContext
 from media_preview_generator.markers.settings import load_global, validate_global

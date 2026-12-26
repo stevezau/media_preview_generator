@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Any
 
 from ..audio_jobs.db_factory import audio_capability, create_audio_db
 from ..filesystem import PROC_MOUNTINFO
-from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..plex_db.codec import decode_extra_data
+from ..plex_db.errors import Capability, CapabilityReport, PublishError
 from ..plex_db.guarded import ProvenPlexDb, ask_for_item, configured_plex_folder, plex_identity, unconfirmed
 from ..plex_db.node_feature import RemoteNodeDb, flag
 from .analyze import ANALYSIS_VERSION

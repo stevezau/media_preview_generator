@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     intro_passes,
     pipeline_currency,
@@ -17,7 +18,6 @@ from media_preview_generator.markers import (
     versions,
 )
 from media_preview_generator.markers.credits import detector_due
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
 from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers

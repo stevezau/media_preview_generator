@@ -16,10 +16,8 @@ from pathlib import Path
 from loguru import logger
 
 from ..servers.base import MediaServer
+from ..utils import PERMISSION_ERRNOS
 from .plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
-
-# The errors of a folder that exists and that this app isn't allowed to change.
-PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
 
 
 def failed_writing(exc: OSError, output: Path) -> bool:

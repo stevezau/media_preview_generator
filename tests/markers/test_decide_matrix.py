@@ -4,6 +4,7 @@ import itertools
 
 import pytest
 
+from media_preview_generator.marker_types import SEASON_AUDIO_SOURCES, SERVER_SOURCES, Candidate
 from media_preview_generator.markers.decide import (
     decide,
 )
@@ -15,11 +16,6 @@ from media_preview_generator.markers.decide_model import (
 )
 from media_preview_generator.markers.decide_sources import (
     SEASON_AUDIO_WITH_SERVER_REASON,
-)
-from media_preview_generator.markers.models import (
-    SEASON_AUDIO_SOURCES,
-    SERVER_SOURCES,
-    Candidate,
 )
 from tests.markers.decision_helpers import DUR, ORDER, S, T, _can_answer, credits, ctx, intro, the_marker
 

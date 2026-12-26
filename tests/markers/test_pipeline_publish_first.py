@@ -6,12 +6,12 @@ import contextlib
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.credits import detector, detector_reads, frames
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher, ready_publisher_for
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run, capture_write_line, settings

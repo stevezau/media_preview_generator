@@ -23,8 +23,8 @@ from urllib.parse import parse_qs, quote, urlparse
 from PIL import Image, ImageDraw
 from playwright.sync_api import Page, Response, Route, expect
 
+from media_preview_generator.marker_types import Marker, MarkerType, Source
 from media_preview_generator.markers import inspect
-from media_preview_generator.markers.models import Marker, MarkerType, Source
 from media_preview_generator.markers.store_rows import EvidenceRow, read_detail
 
 from ._helpers import settle

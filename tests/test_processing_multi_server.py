@@ -512,7 +512,7 @@ class TestPublisherFailureModes:
                 side_effect=_fake_extract(3),
             ),
             patch(
-                "media_preview_generator.processing.bif_writer.generate_bif",
+                "media_preview_generator.output.bif_writer.generate_bif",
                 side_effect=OSError(code, text, "/data/movies/Test (2024)-320-10.bif"),
             ),
         ):

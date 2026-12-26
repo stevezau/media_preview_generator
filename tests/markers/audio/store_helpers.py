@@ -10,8 +10,8 @@ import os
 
 import numpy as np
 
+from media_preview_generator.marker_types import FileIdentity
 from media_preview_generator.markers.audio import fingerprint
-from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import FileRecord
 from tests.markers.audio.helpers import DUR

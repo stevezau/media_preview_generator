@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from media_preview_generator.markers.models import MAX_CREDITS_SPANS
+from media_preview_generator.marker_types import MAX_CREDITS_SPANS
 
 from . import _inspector_fixtures as fx
 from ._helpers import _SOCKET_STUB, _emit, settle, wait_until

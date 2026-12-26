@@ -11,10 +11,10 @@ import pytest
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.jobs import group_runtime, lifecycle, preview_run
 from media_preview_generator.jobs.dispatcher import reset_dispatcher
+from media_preview_generator.marker_types import FileIdentity
 from media_preview_generator.markers import job_runner, pipeline_log, pipeline_publish, pipeline_setup, triggers
 from media_preview_generator.markers.credits import detector, detector_reads
 from media_preview_generator.markers.inspect import clear_capability_cache
-from media_preview_generator.markers.models import FileIdentity
 from media_preview_generator.markers.sources.ratelimit import reset_limiters
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
 from media_preview_generator.plex_db import locks

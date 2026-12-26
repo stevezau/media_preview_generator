@@ -6,11 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import store_decisions, store_schema
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.decision_rules import RowState
 from media_preview_generator.markers.importers import imported_detail
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
 from tests.markers.store_seeds import count_rows, duration_remeasured, lock_marker
 

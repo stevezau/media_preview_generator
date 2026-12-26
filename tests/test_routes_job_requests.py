@@ -347,6 +347,27 @@ class TestReprocessJob:
             f"(inherited is_retry_chain → stuck-RUNNING bug, issue #242)"
         )
 
+    @pytest.mark.parametrize("parent_config", [None, {"selected_libraries": ["1"], "server_id": "plex-1"}])
+    @pytest.mark.parametrize("kind", JOB_KINDS)
+    def test_reprocess_of_a_retry_saved_without_its_files_is_refused(self, client, kind, parent_config):
+        """Nothing says what it was limited to, so it would run every library of every server."""
+        from media_preview_generator.web.jobs import get_job_manager
+
+        jm = get_job_manager()
+        parent = jm.create_job(library_name="Movies", kind=kind, config=parent_config) if parent_config else None
+        parent_id = parent.id if parent else "deleted"
+        child = jm.create_job(kind=kind, config={"is_retry": True, "parent_job_id": parent_id})
+        jm.complete_job(child.id)
+        before = {job.id for job in jm.get_all_jobs()}
+
+        with patch("media_preview_generator.web.routes.api_jobs.start_job_async") as start:
+            resp = client.post(f"/api/jobs/{child.id}/reprocess", headers=_api_headers())
+
+        assert resp.status_code == 409
+        assert "without its files" in resp.get_json()["error"]
+        assert {job.id for job in jm.get_all_jobs()} == before
+        start.assert_not_called()
+
     @pytest.mark.parametrize("kind", JOB_KINDS)
     def test_reprocess_keeps_the_job_kind(self, client, kind):
         from media_preview_generator.web.jobs import get_job_manager

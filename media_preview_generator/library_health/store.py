@@ -14,7 +14,7 @@ from loguru import logger
 
 from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space, set_aside_if_corrupt
 from ..utils import get_config_dir
-from .markers_db import path_key
+from .markers_db import nfc_path
 from .models import Feature, ServerResult, TodoFile, known_value
 
 _SCHEMA = (
@@ -51,7 +51,7 @@ def _escape_like(text: str) -> str:
 
 def _fold(text: str) -> str:
     """The form search compares in: SQLite's LOWER only lowers ASCII, and accents come composed or decomposed."""
-    return path_key(text).casefold()
+    return nfc_path(text).casefold()
 
 
 class HealthStore:

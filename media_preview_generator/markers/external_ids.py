@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .models import MediaIds
+from ..marker_types import MediaIds
 
 # tmdb/tvdb are bare digits; imdb requires the "tt" prefix. The optional "(?:tt)?" on the
 # shared value group lets `_ids_in` detect and reject a scheme/value mismatch (e.g. a stray

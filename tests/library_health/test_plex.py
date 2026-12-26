@@ -19,12 +19,12 @@ from media_preview_generator.library_health.models import CellState, CheckCancel
 from media_preview_generator.loudness import undecodable
 from media_preview_generator.loudness.analyze import ANALYSIS_VERSION, ln_fields
 from media_preview_generator.loudness.plex_db import VERSION_FIELD
-from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.publishers.plex_chapters import chapter_images_folder, chapter_manifest_path
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.plex_db.codec import encode_extra_data
 from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import PublishError
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers import plex_library
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.voice.guard import RemoteVoiceDb
@@ -879,10 +879,10 @@ def test_voice_no_audio_not_counted(monkeypatch, tmp_path):
 
 
 def test_voice_cant_do(monkeypatch, tmp_path):
-    from media_preview_generator.library_health.markers_db import path_key
+    from media_preview_generator.library_health.markers_db import nfc_path
 
     items = [_movie("A", "/m/a.mkv", audio=[None]), _movie("B", "/m/b.mkv", audio=[None])]
-    unreadable = {Feature.VOICE: frozenset({path_key("/m/a.mkv")})}
+    unreadable = {Feature.VOICE: frozenset({nfc_path("/m/a.mkv")})}
 
     result = _voice_run(monkeypatch, tmp_path, items, _VoiceDb(), unreadable=unreadable)
 

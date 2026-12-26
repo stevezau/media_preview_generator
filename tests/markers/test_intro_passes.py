@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers import decide, intro_passes
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
@@ -13,7 +14,6 @@ from media_preview_generator.markers.decide_model import (
     TypeDecision,
 )
 from media_preview_generator.markers.decision_rules import Rule
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from tests.markers.said_helpers import said
 
 INTRO, CREDITS, RECAP = MarkerType.INTRO, MarkerType.CREDITS, MarkerType.RECAP

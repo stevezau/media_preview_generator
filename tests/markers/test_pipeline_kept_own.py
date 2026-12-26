@@ -16,21 +16,18 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import pipeline, pipeline_facts, pipeline_publish, pipeline_server_markers
 from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.decision_rules import RowState
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
-from media_preview_generator.markers.publishers.base import (
-    Capability,
-    CapabilityReport,
-    Shown,
-    wait_cancelled,
-)
 from media_preview_generator.markers.publishers.plex_db import STALE_READ_WAIT_S
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.sources.server_markers import PLEX_CHECKED_SINCE, READER_VERSION
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
+from media_preview_generator.plex_db.locks import wait_cancelled
+from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
@@ -294,7 +291,7 @@ class TestNotRead:
 
 class TestAServersMarkerThatCantBeRight:
     """ "Keep Plex's" uses Plex's marker when Plex has processed the file, except when that marker can't be right for it
-    (``decide_model.unusable_server_marker``): then Plex counts as not having processed the file, so the file is read
+    (``marker_types.unusable_server_marker``): then Plex counts as not having processed the file, so the file is read
     for the type, and the write carries the file's limits so the publisher doesn't keep Plex's rows either."""
 
     # Plex's credits start and end after the file does (a 25 fps episode).

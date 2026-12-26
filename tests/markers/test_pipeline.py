@@ -10,6 +10,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     pipeline,
     pipeline_facts,
@@ -19,7 +20,6 @@ from media_preview_generator.markers import (
 )
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import (
     OUTCOME_KEYS,
     FileOutcome,

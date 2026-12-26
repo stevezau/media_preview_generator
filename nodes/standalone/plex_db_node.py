@@ -50,10 +50,10 @@ def node_config_dir() -> str:
 def _platform() -> ModuleType:
     """``macplatform`` on macOS, else ``winplatform``: where Plex keeps its folder and its server id."""
     if IS_MACOS:
-        from media_preview_generator.nodes.server import macplatform
+        from media_preview_generator.plex_db import macplatform
 
         return macplatform
-    from media_preview_generator.nodes.server import winplatform
+    from media_preview_generator.plex_db import winplatform
 
     return winplatform
 

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.processing.bif_writer import generate_bif
+from media_preview_generator.output.bif_writer import generate_bif
 from media_preview_generator.processing.ffmpeg_exits import (
     FFMPEG_STALL_TIMEOUT_SEC,
     STALL_WATCHDOG_LINE,

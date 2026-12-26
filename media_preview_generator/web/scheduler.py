@@ -27,10 +27,29 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
+from .. import utils
+from ..job_kinds import (
+    JOB_KIND_INTRO_CREDITS,
+    JOB_KIND_LOUDNESS,
+    JOB_KIND_PREVIEWS,
+    JOB_KIND_VOICE,
+    JOB_KINDS,
+    PRIORITY_LOW,
+)
 from ..sqlite_maintenance import set_aside_if_corrupt
 from ..time_of_day import pad_hhmm, parse_hhmm
 from ..utils import get_config_dir
+from . import jobs as web_jobs
+from . import settings_manager
 from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs
+from .job_models import (
+    PAUSED_BY_SCHEDULE,
+    JobStatus,
+    holdable_schedule_jobs,
+    is_live_retry_chain,
+    job_pause_reasons,
+    parse_priority,
+)
 from .state_files import newest_readable_backup
 
 if TYPE_CHECKING:
@@ -93,16 +112,13 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
     per-minute call never rewrites settings.json or rotates its backups.
     """
     try:
-        from .jobs import get_job_manager
-        from .settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
+        sm = settings_manager.get_settings_manager()
         target = is_now_in_any_quiet_window(sm.get("quiet_hours"))
         if not sm.set_processing_pause_reason("quiet_hours", target):
             return
         effective = sm.processing_paused
         try:
-            get_job_manager().emit_processing_paused_changed(effective)
+            web_jobs.get_job_manager().emit_processing_paused_changed(effective)
         except Exception:
             logger.opt(exception=True).debug(
                 "Could not emit processing_paused_changed on quiet-hours flip",
@@ -158,7 +174,6 @@ def normalize_schedule_config(config: dict | None) -> dict:
     Raises:
         ValueError: ``job_kinds`` is empty, not a list, or names an unknown kind.
     """
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS, JOB_KINDS
 
     result = dict(config or {})
     result.pop("reconcile", None)
@@ -224,15 +239,13 @@ def execute_schedule_stop(schedule_id: str) -> None:
     values. The normal job pause mechanism freezes active processing;
     unlike worker-group reductions, this is not a drain operation.
     """
-    from .job_models import holdable_schedule_jobs
-    from .jobs import get_job_manager
 
     manager = get_schedule_manager()
     schedule = manager.get_schedule(schedule_id) if manager else None
     name = (schedule or {}).get("name", schedule_id)
     stop_time = (schedule or {}).get("stop_time", "")
 
-    job_manager = get_job_manager()
+    job_manager = web_jobs.get_job_manager()
     paused_count = 0
     for owner, job in holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id):
         if job_manager.request_pause(job.id, by_schedule=True):
@@ -267,7 +280,6 @@ def _resumed_kinds(config: dict | None) -> set[str]:
 
     Recently Added always includes ``previews``: the scan job is a preview job whatever is ticked.
     """
-    from ..job_kinds import JOB_KIND_PREVIEWS
 
     try:
         normalised = normalize_schedule_config(config)
@@ -320,11 +332,9 @@ def _settle_stop_paused_jobs(
         warning: The WARNING, with places for the schedule's name and id and the job's id and name.
         warn_any_pause: Also warn about a job paused by hand.
     """
-    from .job_models import holdable_schedule_jobs, job_pause_reasons
-    from .jobs import get_job_manager
 
     try:
-        job_manager = get_job_manager()
+        job_manager = web_jobs.get_job_manager()
         pairs = holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id)
     except Exception:
         logger.exception("Schedule {} changed, but its paused jobs couldn't be listed", schedule_id)
@@ -367,7 +377,6 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
         ``(server_id, library_ids)``: the server the job is pinned to (None = every server) and the library ids it
         scans (None = every library), or None when it does not scan whole libraries.
     """
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 
     cfg = job.config or {}
     if cfg.get("is_retry") or cfg.get("is_retry_chain") or cfg.get("webhook_paths"):
@@ -423,10 +432,8 @@ def _find_covering_scan(
     Returns:
         The covering job, or None when the tick has to run. Every library must be covered; there is no partial skip.
     """
-    from .job_models import JobStatus, job_pause_reasons
-    from .jobs import get_job_manager
 
-    for job in get_job_manager().get_all_jobs():
+    for job in web_jobs.get_job_manager().get_all_jobs():
         if job.kind != kind or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
             continue
         if job.parent_schedule_id == schedule_id or "schedule" in job_pause_reasons(job):
@@ -498,13 +505,11 @@ def _unfinished_schedule_job(schedule_id: str, kind: str) -> Any:
     A job whose own run is done and only its retry chain is left doesn't hold the schedule back, and neither does a
     Check servers job.
     """
-    from .job_models import JobStatus, is_live_retry_chain
-    from .jobs import get_job_manager
 
     return next(
         (
             job
-            for job in get_job_manager().get_all_jobs()
+            for job in web_jobs.get_job_manager().get_all_jobs()
             if job.parent_schedule_id == schedule_id
             and job.kind == kind
             and not (job.config or {}).get("reconcile")
@@ -564,12 +569,9 @@ def _start_scheduled_intro_credits_job(
     """
     with _KIND_JOB_TICK_LOCK:
         try:
-            from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW
             from ..markers.ownership import marker_libraries
             from ..markers.triggers import create_intro_credits_job
             from ..servers.registry import saved_server_configs
-            from .job_models import parse_priority
-            from .settings_manager import get_settings_manager
 
             unfinished = _unfinished_schedule_job(schedule_id, JOB_KIND_INTRO_CREDITS)
             if unfinished is not None:
@@ -593,7 +595,7 @@ def _start_scheduled_intro_credits_job(
             if library_ids and not server_id:
                 return False
             if server_id:
-                saved = saved_server_configs(get_settings_manager().get("media_servers"))
+                saved = saved_server_configs(settings_manager.get_settings_manager().get("media_servers"))
                 cfg = next((c for c in saved if c.id == server_id), None)
                 allowed = [lib.id for lib in marker_libraries(cfg)] if cfg is not None and cfg.enabled else []
                 if library_ids:
@@ -665,9 +667,6 @@ def _start_scheduled_audio_job(
     """
     with _KIND_JOB_TICK_LOCK:
         try:
-            from ..job_kinds import PRIORITY_LOW
-            from .job_models import parse_priority
-
             unfinished = _unfinished_schedule_job(schedule_id, spec.kind)
             if unfinished is not None:
                 logger.info(
@@ -723,8 +722,6 @@ def resume_orphaned_check_servers_jobs() -> None:
     stop tick that will never come, and ``unfinished_reconcile_job`` would keep returning it.
     """
     from ..markers.reconcile import unfinished_reconcile_job
-    from .job_models import PAUSED_BY_SCHEDULE
-    from .jobs import get_job_manager
 
     job = unfinished_reconcile_job()
     if job is None or not job.paused or not (job.config or {}).get(PAUSED_BY_SCHEDULE):
@@ -732,7 +729,7 @@ def resume_orphaned_check_servers_jobs() -> None:
     # A job no schedule started has nobody to clear its hold either.
     if job.parent_schedule_id and schedule_will_resume(job):
         return
-    job_manager = get_job_manager()
+    job_manager = web_jobs.get_job_manager()
     if job_manager.request_resume(job.id, only_paused_by_schedule=True):
         job_manager.add_log(
             job.id,
@@ -798,9 +795,7 @@ def _skipped_as_paused(schedule_id: str) -> bool:
     user wants those to pile up.
     """
     try:
-        from .settings_manager import get_settings_manager
-
-        if get_settings_manager().processing_paused:
+        if settings_manager.get_settings_manager().processing_paused:
             logger.info(
                 "Schedule {} skipped: processing is currently paused (Pause schedule or Pause all). "
                 "It will fire again on its next normal tick.",
@@ -824,10 +819,7 @@ def _resume_held_jobs(manager: "ScheduleManager", schedule_id: str, cfg: dict) -
         True when the schedule's own job was resumed, so the tick queues nothing else.
     """
     try:
-        from .job_models import PAUSED_BY_SCHEDULE, JobStatus, holdable_schedule_jobs
-        from .jobs import get_job_manager
-
-        job_manager = get_job_manager()
+        job_manager = web_jobs.get_job_manager()
         resumed = []
         resumed_own_job = False
         for owner, job in holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id):
@@ -879,7 +871,6 @@ def _start_scheduled_recently_added_scan(
     server_id: str | None,
 ) -> None:
     """Start the Recently Added scan of a tick, over the schedule's libraries or all of them."""
-    from ..job_kinds import JOB_KIND_PREVIEWS
 
     job_kinds = cfg["job_kinds"]
     try:
@@ -935,7 +926,6 @@ def _start_scheduled_jobs_per_kind(
     pairs: list[dict[str, str]],
 ) -> None:
     """Queue one job per ticked kind; one that can't start doesn't stop the others."""
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
     from ..scan_filters import pick_filter_config
 
     job_kinds = cfg["job_kinds"]
@@ -1088,7 +1078,6 @@ def _start_scheduled_previews_job(
             schedule_id,
         )
         return False
-    from ..job_kinds import JOB_KIND_PREVIEWS
 
     primary_library_id = library_ids[0] if len(library_ids) == 1 else None
     # Each call owns its config: it gets a ``schedule_scope`` of its own and becomes the job's saved config.
@@ -1115,8 +1104,6 @@ def _start_scheduled_previews_job(
     cfg["schedule_scope"] = signature
     # The tick creates each ticked job type itself (execute_scheduled_job), so this scan queues no follow-ups.
     cfg["follow_up_kinds"] = []
-    from .job_models import JobStatus
-    from .jobs import get_job_manager
 
     # Library ids without a server belong to the one server that has them all, as in Start new job; the job is pinned
     # there so it publishes nowhere else. The scope above keeps the schedule's own server, so a job queued earlier
@@ -1133,7 +1120,7 @@ def _start_scheduled_previews_job(
         existing = next(
             (
                 job
-                for job in get_job_manager().get_all_jobs()
+                for job in web_jobs.get_job_manager().get_all_jobs()
                 if job.parent_schedule_id == schedule_id
                 and job.kind == JOB_KIND_PREVIEWS
                 and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
@@ -1391,9 +1378,8 @@ class ScheduleManager:
         Recovery walks the list, because a change of owner that broke the live file can have broken the newest backup
         too.
         """
-        from ..utils import app_backups
 
-        return [path for path, _mtime in app_backups(self.schedules_file)]
+        return [path for path, _mtime in utils.app_backups(self.schedules_file)]
 
     @property
     def load_status(self) -> dict[str, object]:
@@ -1475,12 +1461,11 @@ class ScheduleManager:
             ValueError: It doesn't have the file's shape; nothing is written.
             OSError: The file couldn't be written.
         """
-        from ..utils import atomic_json_save
 
         if not is_schedules_document(data):
             raise ValueError("expected an object with a 'schedules' object")
         with self._lock:
-            atomic_json_save(self.schedules_file, data)
+            utils.atomic_json_save(self.schedules_file, data)
             self.reload_schedules()
 
     @contextmanager
@@ -1700,12 +1685,11 @@ class ScheduleManager:
         Raises:
             ScheduleSaveError: The file couldn't be written.
         """
-        from ..utils import atomic_json_save, atomic_json_save_with_backup
 
         with self._lock:
             # Snapshot under the lock so the dict can't mutate mid-serialisation.
             snapshot = {"schedules": copy.deepcopy(self._schedules)}
-            save = atomic_json_save_with_backup if backup else atomic_json_save
+            save = utils.atomic_json_save_with_backup if backup else utils.atomic_json_save
             try:
                 save(self.schedules_file, snapshot)
             except OSError as e:

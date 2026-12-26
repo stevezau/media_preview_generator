@@ -82,6 +82,18 @@ from dataclasses import dataclass, replace
 from itertools import combinations
 from typing import cast
 
+from ..marker_types import (
+    ONLINE_SOURCES,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    Candidate,
+    Marker,
+    MarkerType,
+    Source,
+    ordered_spans,
+    resolve_end_ms,
+    spans_problem,
+)
 from .decide_agreement import (
     READS_THE_FILE,
     agree,
@@ -112,7 +124,6 @@ from .decide_model import (
     independence_group,
     is_short_opening,
     overlap_ms,
-    resolve_end_ms,
     sanity_problem,
     starts_late,
 )
@@ -136,17 +147,6 @@ from .decide_sources import (
     without_audio_openings,
 )
 from .decision_rules import Note, RowState, Rule
-from .models import (
-    ONLINE_SOURCES,
-    SEASON_AUDIO_SOURCES,
-    SERVER_SOURCES,
-    Candidate,
-    Marker,
-    MarkerType,
-    Source,
-    ordered_spans,
-    spans_problem,
-)
 
 # These rules' version: a change that can decide stored answers differently raises it, and every file decided under
 # older rules is decided again from what it has stored (``markers.versions``; each run records the version a file was

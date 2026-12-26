@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 
 from loguru import logger
 
+from ...marker_types import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
 from ...media_length import is_cut_short
 from ..decide_agreement import CREDITS_START_TOLERANCE_MS
 from ..decide_chapters import chapter_hint, chapter_over_story, credits_chapter_start_ms
@@ -17,7 +18,6 @@ from ..decide_model import (
     timed_on_any_release,
 )
 from ..job_log import clock
-from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
 from ..speed import online_time_scale
 from . import frames, rule_j
 from .detector_reads import CreditsTextResult, Section, section_holding

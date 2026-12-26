@@ -37,6 +37,7 @@ from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_so
 from ..rating_key import bare_rating_key
 from ..servers.base import MediaServer, ServerConfig, ServerType, chapter_thumbnails_on
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
+from . import chapters
 from .ffmpeg_exits import CancellationError
 from .plex_refresh import wait_for_plex_refresh
 from .preview_publish import (
@@ -145,10 +146,9 @@ def _plan_chapters(
     fingerprint: SourceFingerprint | None = None,
 ) -> tuple[_Plans, dict[str, ChapterOutcome]]:
     """Each chapter server's plans for ``path``, and the outcome of each server that couldn't be planned."""
-    from .chapters import chapter_failure, prepare_chapters
 
     def plan_item(server: MediaServer, item_id: int | None) -> ChapterPlan:
-        return prepare_chapters(
+        return chapters.prepare_chapters(
             server,
             job.servers[server.id],
             path,
@@ -174,7 +174,7 @@ def _plan_chapters(
         except CancellationError:
             raise
         except _chapter_errors() as exc:
-            failures[server.id] = chapter_failure(exc)
+            failures[server.id] = chapters.chapter_failure(exc)
     return plans, failures
 
 
@@ -194,11 +194,10 @@ def _chapters_can_follow(result: MultiServerResult, chapter_servers: Collection[
 
 def _has_chapter_work(job: _ChapterJob, plans: _Plans, result: MultiServerResult) -> bool:
     """Whether a file checked without a worker has to be handed to one for its chapters."""
-    from .chapters import chapter_work_needed
 
     redo_older = "chapter_thumbnails" in getattr(job.config, "redo_older", ())
     if any(
-        chapter_work_needed(plan, regenerate=job.remakes(server_id), redo_older=redo_older)
+        chapters.chapter_work_needed(plan, regenerate=job.remakes(server_id), redo_older=redo_older)
         for server_id, item_plans in plans.items()
         for _item_id, plan in item_plans
     ):
@@ -211,13 +210,14 @@ def _has_chapter_work(job: _ChapterJob, plans: _Plans, result: MultiServerResult
     )
 
 
-def _planned_outcome(plan: ChapterPlan) -> ChapterOutcome:
+def _planned_outcome(plan: ChapterPlan) -> chapters.ChapterOutcome:
     """What a checking run reports for an item without publishing anything."""
-    from .chapters import ChapterOutcome
 
     if plan.target is None or not plan.target.chapters:
         return plan.outcome
-    return ChapterOutcome("ready", len(plan.target.chapters), len(plan.target.chapters), "Chapter thumbnails ready")
+    return chapters.ChapterOutcome(
+        "ready", len(plan.target.chapters), len(plan.target.chapters), "Chapter thumbnails ready"
+    )
 
 
 def _combined_outcome(outcomes: list[ChapterOutcome]) -> ChapterOutcome:
@@ -239,12 +239,11 @@ def _publish_server_chapters(
 ) -> list[tuple[ChapterOutcome, bool]]:
     """Each item's (outcome, whether its chapters changed). The items share one folder, so a regeneration re-extracts
     the images once and the later items reuse them."""
-    from .chapters import chapter_failure, chapter_work_needed, chapters_older, prepare_chapters, publish_chapters
 
     def reread(server: MediaServer, item_id: int | None) -> ChapterPlan:
         # Analyze replaces chapter references. Its completed request
         # must precede both the guarded snapshot and registration.
-        return prepare_chapters(
+        return chapters.prepare_chapters(
             server,
             job.servers[server_id],
             path,
@@ -267,15 +266,15 @@ def _publish_server_chapters(
         except CancellationError:
             raise
         except _chapter_errors() as exc:
-            published.append((chapter_failure(exc), False))
+            published.append((chapters.chapter_failure(exc), False))
             continue
         for _each, fresh_plan in fresh:
             forced = job.remakes(server_id) and not regenerated
             # Items sharing a folder see its manifest at the new version once the first one has redone it.
-            redo = forced or (redo_older and chapters_older(fresh_plan))
+            redo = forced or (redo_older and chapters.chapters_older(fresh_plan))
             try:
-                had_work = chapter_work_needed(fresh_plan, regenerate=redo)
-                outcome = publish_chapters(
+                had_work = chapters.chapter_work_needed(fresh_plan, regenerate=redo)
+                outcome = chapters.publish_chapters(
                     fresh_plan,
                     job.config,
                     regenerate=redo,
@@ -287,7 +286,7 @@ def _publish_server_chapters(
             except CancellationError:
                 raise
             except _chapter_errors() as exc:
-                published.append((chapter_failure(exc), False))
+                published.append((chapters.chapter_failure(exc), False))
                 continue
             # Only an item with chapters extracts them; one Plex skipped leaves the regeneration to the next.
             regenerated = regenerated or (forced and fresh_plan.target is not None and bool(fresh_plan.target.chapters))
@@ -304,9 +303,8 @@ def _make_server_chapters(
     phase_callback,
     pause_check,
     ffmpeg_threads_override: int | None,
-) -> tuple[ChapterOutcome, bool]:
+) -> tuple[chapters.ChapterOutcome, bool]:
     """Wait for Plex's Analyze of the file, then publish its chapters: (outcome, whether any changed)."""
-    from .chapters import ChapterOutcome, chapter_failure
 
     if phase_callback:
         phase_callback(f"Chapter thumbnails for {publisher.server_name}…")
@@ -324,9 +322,9 @@ def _make_server_chapters(
     except CancellationError:
         raise
     except (OSError, ValueError, RuntimeError, requests.RequestException) as exc:
-        return chapter_failure(exc), False
+        return chapters.chapter_failure(exc), False
     if not refreshed:
-        waiting = ChapterOutcome(
+        waiting = chapters.ChapterOutcome(
             "waiting",
             message="Waiting for Plex to analyse the file before adding chapter thumbnails",
             retryable=True,

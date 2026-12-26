@@ -4,7 +4,7 @@ A node is another machine that runs heavy steps for the app (the worker role) or
 runs (the Plex database role). Everything here is plain data: no Flask, no requests, nothing that touches media, so
 a node's slim builds can import it too.
 
-The Plex database role keeps the Plex marker agent's own protocol (``markers.publishers.plex_remote``), so helpers
+The Plex database role keeps the Plex marker agent's own protocol (``plex_db.remote``), so helpers
 already deployed keep working; the constants below cover the node routes, and the node id that protocol's version 2
 adds (``NODE_UID_HEADER``).
 """
@@ -31,7 +31,7 @@ PROTOCOL_HEADER = "X-MPG-Node-Protocol"
 APP_INSTANCE_HEADER = "X-MPG-App-Instance"
 # Sent on each Plex database request once the app has saved the node's id (the node block's ``id``): a node with
 # another id refuses it (409 ``wrong_node``) before running anything, so another machine given the same key and
-# address never writes into its Plex what was meant for this node's (agent protocol 2, ``plex_remote``).
+# address never writes into its Plex what was meant for this node's (agent protocol 2, ``plex_db.remote``).
 NODE_UID_HEADER = "X-MPG-Node-Uid"
 
 # The port a node listens on unless it is told another one (NODE_PORT).

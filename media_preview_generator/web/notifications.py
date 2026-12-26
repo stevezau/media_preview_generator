@@ -24,6 +24,7 @@ from typing import Any
 from loguru import logger
 
 from ..jobs.gpu_fallback import GPU_FALLBACK_STREAK, get_gpu_fallback_tracker, is_gpu_notification_id, notification_id
+from . import settings_manager
 
 VULKAN_SOFTWARE_FALLBACK_ID = "vulkan_software_fallback"
 TIMEZONE_MISCONFIGURED_ID = "timezone_misconfigured"
@@ -282,9 +283,7 @@ def _build_schema_migration_notification() -> dict[str, Any] | None:
     """
     from markupsafe import escape
 
-    from .settings_manager import get_settings_manager
-
-    notice = get_settings_manager().get("_pending_migration_notice")
+    notice = settings_manager.get_settings_manager().get("_pending_migration_notice")
     if not isinstance(notice, dict):
         return None
     from_v = notice.get("from")
@@ -342,18 +341,16 @@ def dismiss_schema_migration_notice() -> None:
     "Settings migrated" card. Survives a restart (the flag stays gone),
     unlike session-only dismissals.
     """
-    from .settings_manager import get_settings_manager
 
-    sm = get_settings_manager()
+    sm = settings_manager.get_settings_manager()
     if sm.get("_pending_migration_notice") is not None:
         sm.set("_pending_migration_notice", None)
 
 
 def _unread_switched_off_worker_groups() -> list[dict]:
     """The records of worker groups switched off at load that the user hasn't dismissed."""
-    from .settings_manager import get_settings_manager
 
-    records = get_settings_manager().get("worker_groups_switched_off")
+    records = settings_manager.get_settings_manager().get("worker_groups_switched_off")
     records = records if isinstance(records, list) else []
     return [record for record in records if isinstance(record, dict) and not record.get("dismissed")]
 
@@ -387,9 +384,8 @@ def _build_switched_off_worker_groups_notification() -> dict[str, Any] | None:
 
 def dismiss_switched_off_worker_groups() -> None:
     """Mark the switched-off groups as read: the card goes, their settings stay, and a new one shows again."""
-    from .settings_manager import get_settings_manager
 
-    sm = get_settings_manager()
+    sm = settings_manager.get_settings_manager()
     records = sm.get("worker_groups_switched_off")
     if isinstance(records, list):
         sm.set("worker_groups_switched_off", [{**r, "dismissed": True} for r in records if isinstance(r, dict)])
@@ -404,9 +400,8 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
     signature: jobs don't find files that exist on the host.
     """
     from ..config import media_mount_issues
-    from .settings_manager import get_settings_manager
 
-    issues = media_mount_issues(get_settings_manager().get("media_servers", []))
+    issues = media_mount_issues(settings_manager.get_settings_manager().get("media_servers", []))
     if not issues:
         return None
 
@@ -744,10 +739,9 @@ def _build_node_notifications() -> list[dict[str, Any]]:
 
     from ..nodes.registry import get_registry
     from ..nodes.settings import node_users
-    from .settings_manager import get_settings_manager
 
     views = get_registry().views()
-    settings = get_settings_manager()
+    settings = settings_manager.get_settings_manager()
     groups, servers = settings.worker_groups, settings.get("media_servers")
     cards = []
     for view in views:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_evidence import DURATION_REMEASURE_VERSION
 

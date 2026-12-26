@@ -524,13 +524,9 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
             app.extensions[node_app.EXTENSION].close()
 
     def test_the_other_machine_writes_nothing_and_the_app_holds_the_node_until_it_is_confirmed(self, swapped):
-        from media_preview_generator.markers.publishers.plex_remote import (
-            AgentUnreachableError,
-            plex_database,
-            write_request_from_json,
-        )
         from media_preview_generator.markers.settings import load_server
         from media_preview_generator.nodes.registry import get_registry
+        from media_preview_generator.plex_db.remote import AgentUnreachableError, plex_database, write_request_from_json
         from tests.nodes.plex_db_harness import INTRO, _served, _write_body
 
         answering, machines = swapped
@@ -564,8 +560,8 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
 
         from media_preview_generator.markers.publishers import plex_chapters
         from media_preview_generator.markers.publishers.plex_chapters import Chapter, ChapterTarget
-        from media_preview_generator.markers.publishers.plex_remote import AgentUnreachableError
         from media_preview_generator.nodes.registry import get_registry
+        from media_preview_generator.plex_db.remote import AgentUnreachableError
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         answering, machines = swapped

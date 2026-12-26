@@ -20,14 +20,11 @@ from media_preview_generator.markers import job_runner, pipeline, pipeline_publi
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.pipeline_context import PipelineContext
 from media_preview_generator.markers.pipeline_setup import default_local_detectors
-from media_preview_generator.markers.publishers.base import (
-    ItemNotFoundError,
-    PublishError,
-)
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.plex_db import errors
+from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
@@ -560,7 +557,7 @@ class TestCheckServersThroughThePipeline(_JobsThroughThePipeline):
     def test_a_server_that_dropped_our_markers_gets_them_again_and_nothing_else_is_written(
         self, engine, setup, monkeypatch
     ):
-        from media_preview_generator.markers.publishers.base import Shown
+        from media_preview_generator.plex_db.plan import Shown
 
         registry, publishers = setup.make([("plex-1", ServerType.PLEX), ("jf-1", ServerType.JELLYFIN)])
         first_patch, second_patch = self._run_pipeline(publishers)
@@ -597,7 +594,7 @@ class TestCheckServersThroughThePipeline(_JobsThroughThePipeline):
     def test_an_item_the_server_dropped_leaves_check_servers_only_once_the_server_confirms_it(
         self, engine, setup, monkeypatch, case
     ):
-        from media_preview_generator.markers.publishers.base import Shown
+        from media_preview_generator.plex_db.plan import Shown
 
         registry, publishers = setup.make([("plex-1", ServerType.PLEX), ("jf-1", ServerType.JELLYFIN)])
         first_patch, second_patch = self._run_pipeline(publishers)
@@ -950,8 +947,8 @@ class TestCreditTextOnTheWorkers:
         assert self._released(engine)
 
     def test_a_gpu_decode_failure_reruns_the_file_on_the_cpu_in_the_same_worker(self, engine, setup):
+        from media_preview_generator.marker_types import Source
         from media_preview_generator.markers.credits import detector_due, frames
-        from media_preview_generator.markers.models import Source
 
         setup.effects["gpu"] = frames.GpuDecodeError("ffmpeg exited 1 decoding S01E01.mkv on the GPU")
         job = self._run(engine, setup)
@@ -1025,8 +1022,8 @@ class TestCreditTextOnTheWorkers:
 
     def test_a_file_cut_short_is_no_gpu_fallback_and_is_not_read_again(self, engine, setup, monkeypatch):
         # Most GPU->CPU fallbacks seen in production were files cut short, the GPU blamed for each.
+        from media_preview_generator.marker_types import Source
         from media_preview_generator.markers.credits import detector_due, frames
-        from media_preview_generator.markers.models import Source
 
         setup.effects["gpu"] = frames.GpuReadNothingError()
         measured = []
@@ -1150,9 +1147,9 @@ class TestCreditTextOnTheWorkers:
 
     @pytest.mark.parametrize("where", ["gpu-helper", "cpu-helper-after-gpu-decode-failure"])
     def test_a_text_detection_failure_fails_the_file_unanswered_and_frees_every_slot(self, engine, setup, where):
+        from media_preview_generator.marker_types import Source
         from media_preview_generator.markers.credits import frames
         from media_preview_generator.markers.credits.textdet_helper import TextDetUnavailableError
-        from media_preview_generator.markers.models import Source
 
         # The pool itself moves a crashed GPU helper's device to the CPU; what reaches the detector is the CPU helper
         # failing too (``TextDetectorPool.detect_boxes``).

@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.decide import decide
 from media_preview_generator.markers.decide_chapters import chapter_hint
 from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus
@@ -13,7 +14,6 @@ from media_preview_generator.markers.decide_refine import SECTIONS_REASON, short
 from media_preview_generator.markers.decide_sources import took_start_from_text
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.job_log import type_phrase
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.store_rows import read_sentence
 from tests.markers.decision_helpers import spans
 from tests.markers.pipeline_helpers import SOURCE_ORDER

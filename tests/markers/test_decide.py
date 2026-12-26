@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, Marker
 from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers import decide_model
 from media_preview_generator.markers.decide import (
@@ -14,10 +15,6 @@ from media_preview_generator.markers.decide_model import (
     TypeDecision,
 )
 from media_preview_generator.markers.decision_rules import Rule
-from media_preview_generator.markers.models import (
-    Candidate,
-    Marker,
-)
 from tests.markers.decision_helpers import DUR, S, T, credits, ctx, intro, the_marker
 
 

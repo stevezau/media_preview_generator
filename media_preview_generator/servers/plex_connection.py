@@ -13,6 +13,7 @@ import requests
 import urllib3
 from loguru import logger
 
+from .. import plex_client
 from ..utils import redact_secrets
 from .base import (
     MediaServer,
@@ -84,11 +85,10 @@ class PlexConnection(MediaServer):
         plex = self._plex
         if plex is not None:
             return plex
-        from ..plex_client import plex_server as _build_plex
 
         with self._plex_lock:
             if self._plex is None:
-                self._plex = _build_plex(
+                self._plex = plex_client.plex_server(
                     self._url,
                     self._token,
                     verify_ssl=self._server_config.verify_ssl,

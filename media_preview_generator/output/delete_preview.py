@@ -28,7 +28,7 @@ from loguru import logger
 from ..bif_reader import read_bif_metadata
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
-from .base import PERMISSION_ERRNOS
+from ..utils import PERMISSION_ERRNOS
 from .factory import adapter_name, preview_file
 from .jellyfin_trickplay import normalize_item_guid
 from .journal import clear_meta, meta_path_for

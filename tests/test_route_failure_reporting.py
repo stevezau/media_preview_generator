@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.models import MarkerType
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers.publishers import emby
 from media_preview_generator.utils import log_failure
 from media_preview_generator.web.routes import api_markers, api_nodes

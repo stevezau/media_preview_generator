@@ -6,9 +6,9 @@ from collections.abc import Iterable
 from enum import Enum
 
 from ..job_kinds import PARTLY_FAILED
+from ..marker_types import Marker, MarkerType
 from .decide_model import DecisionStatus
 from .decision_rules import Rule
-from .models import Marker, MarkerType
 
 
 class FileOutcome(str, Enum):

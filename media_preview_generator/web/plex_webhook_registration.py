@@ -23,6 +23,7 @@ from flask import request
 from loguru import logger
 
 from ..utils import is_docker_environment, redact_secrets
+from . import settings_manager
 
 # The address that covers every server. People add it in Plex by hand, so it is never replaced by one server's own.
 _INCOMING_PATH = "/api/webhooks/incoming"
@@ -472,10 +473,9 @@ def server_token(server_entry: dict | None) -> str:
     The global token is the first enabled Plex server's, so it stands in only when there is no server entry at all:
     a second server without its own token must not act on the first server's Plex account.
     """
-    from .settings_manager import get_settings_manager
 
     if server_entry is None:
-        return (get_settings_manager().plex_token or "").strip()
+        return (settings_manager.get_settings_manager().plex_token or "").strip()
     return str((server_entry.get("auth") or {}).get("token") or "").strip()
 
 
@@ -494,12 +494,11 @@ def own_webhook_urls(server_entry: dict) -> list[str]:
 
 def other_webhook_urls(server_entry: dict | None) -> list[str]:
     """The webhook URLs the other Plex servers store: the ones an action on this server leaves on plex.tv."""
-    from .settings_manager import get_settings_manager
 
     own_id = server_entry.get("id") if server_entry else None
     return [
         stored_webhook_url(other)
-        for other in get_settings_manager().get("media_servers") or []
+        for other in settings_manager.get_settings_manager().get("media_servers") or []
         if isinstance(other, dict) and (other.get("type") or "").lower() == "plex" and other.get("id") != own_id
     ]
 
@@ -511,9 +510,8 @@ def plex_webhook_auth_token() -> str:
     to authenticate against this app is a ``?token=`` query parameter. The URL is stored at plex.tv, so it must never
     carry the access token. Every Plex server shares the one global ``webhook_secret``.
     """
-    from .settings_manager import get_settings_manager
 
-    settings = get_settings_manager()
+    settings = settings_manager.get_settings_manager()
     with settings.locked():
         secret = str(settings.get("webhook_secret") or "").strip()
         if not secret:

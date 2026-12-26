@@ -10,14 +10,15 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
+from .. import plex_client
 from ..markers.external_ids import ORDER_UNKNOWN
+from ..path_mapping import expand_path_mapping_candidates
 from ..rating_key import bare_rating_key
 from ..utils import redact_secrets
 from .base import (
     ItemLookupError,
     ServerNoAnswerError,
 )
-from .path_mapping import expand_path_mapping_candidates
 from .path_match import path_key
 
 if TYPE_CHECKING:
@@ -286,7 +287,6 @@ class PlexItemData(PlexLibrary):
         Raises:
             ItemLookupError: With ``raise_errors``, when Plex couldn't be asked, so "no parts" stays apart from it.
         """
-        from ..plex_client import retry_plex_call
 
         bare_id = bare_rating_key(item_id)
         if bare_id is None:
@@ -298,7 +298,7 @@ class PlexItemData(PlexLibrary):
                 return from_database
 
         try:
-            data = retry_plex_call(
+            data = plex_client.retry_plex_call(
                 self.connect().query, f"/library/metadata/{bare_id}/tree", max_retries=0 if quiet else 3
             )
             if data is None:
@@ -373,8 +373,8 @@ class PlexItemData(PlexLibrary):
         if not folder:
             return None
         from ..filesystem import filesystem_type, is_local_filesystem
-        from ..markers.publishers.base import PublishError
         from ..plex_db.database import LocalPlexDb
+        from ..plex_db.errors import PublishError
         from ..plex_db.locks import plex_db_path, shm_lock_held_elsewhere
 
         path = plex_db_path(folder)
@@ -418,14 +418,13 @@ class PlexItemData(PlexLibrary):
             The order; None when the library has no such setting; ``ORDER_UNKNOWN`` when Plex can't be read. Only a
             successful read is kept for this client, so a failed one is asked again.
         """
-        from ..plex_client import retry_plex_call
 
         with self._show_ordering_lock:
             if section_id in self._show_ordering_defaults:
                 return self._show_ordering_defaults[section_id]
         value: str | None = None
         try:
-            root = retry_plex_call(self.connect().query, f"/library/sections/{section_id}/prefs")
+            root = plex_client.retry_plex_call(self.connect().query, f"/library/sections/{section_id}/prefs")
         except Exception as exc:
             logger.debug("[{}] Can't read the library's episode order: {}", self.name, type(exc).__name__)
             return ORDER_UNKNOWN
@@ -453,14 +452,13 @@ class PlexItemData(PlexLibrary):
         never report a ``tvdb`` id (different id space to tmdb/imdb). Unrecognised item types
         report no ids at all. A movie also reports its ``title``, ``year`` and ``original_title``.
         """
-        from ..plex_client import retry_plex_call
 
         bare_id = bare_rating_key(item_id)
         if bare_id is None:
             return None
 
         def _first_node(key: str) -> ET.Element | None:
-            root = retry_plex_call(self.connect().query, f"/library/metadata/{key}?includeGuids=1")
+            root = plex_client.retry_plex_call(self.connect().query, f"/library/metadata/{key}?includeGuids=1")
             return next(iter(root), None) if root is not None else None
 
         try:

@@ -11,11 +11,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import ProbeError
+from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import missing, pipeline
 from media_preview_generator.markers.audio import fingerprint as fpmod
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.locks import FILE_RUN_LOCKS
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline import check_item
 from media_preview_generator.markers.pipeline_context import PipelineContext

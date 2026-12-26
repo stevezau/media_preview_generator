@@ -5,12 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import cast
 
+from ..marker_types import SERVER_SOURCES, MarkerType, Source, unusable_server_marker
+from ..plex_db.locks import cancellable_waits
 from ..servers.base import ServerType
 from ..utils import log_swallowed
-from .decide_model import unusable_server_marker
 from .decision_rules import RowState
 from .job_log import RunNotes
-from .models import SERVER_SOURCES, MarkerType, Source
 from .pipeline_context import PipelineContext
 from .pipeline_facts import (
     SETTINGS_ANSWERS,
@@ -24,7 +24,6 @@ from .pipeline_facts import (
     server_rows,
 )
 from .pipeline_item import ItemServers
-from .publishers.base import cancellable_waits
 from .publishers.factory import publisher_for, supported_types_for
 from .publishers.plex_db import STALE_READ_WAIT_S
 from .sources.server_markers import READER_VERSION

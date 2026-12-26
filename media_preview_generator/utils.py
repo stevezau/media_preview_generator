@@ -4,6 +4,7 @@ Contains general-purpose utility functions that can be reused across
 different modules in the application.
 """
 
+import errno
 import functools
 import glob
 import json
@@ -36,6 +37,8 @@ from loguru import logger
 # A name starts only where a run of word characters and dashes starts, and its prefix is capped: starting at every
 # ``\b`` inside a long dash-joined run (UUIDs, base64url) made each match attempt rescan the run, quadratic per line.
 # Every entry point loads this module first, so nothing this process wrote is older.
+# The errors that say this user isn't allowed to change something that is there.
+PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
 PROCESS_STARTED = time.time()
 
 _NAME_START = r"(?<![\w-])"

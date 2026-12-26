@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import intro_passes, pipeline_context
 from media_preview_generator.markers.audio import gpu_decode, season, season_files, season_listed, title_text
 from media_preview_generator.markers.audio.matcher import IntroSegment
@@ -24,7 +25,6 @@ from media_preview_generator.markers.decide_model import (
     TypeDecision,
 )
 from media_preview_generator.markers.decision_rules import Rule
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.executor import Placement, placed_on
 from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise

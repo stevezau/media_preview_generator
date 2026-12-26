@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from loguru import logger
 
+from .. import plex_client
 from ..plex_versions import is_optimized_copy
 from ..rating_key import bare_rating_key
 from ..utils import redact_secrets
@@ -55,7 +56,6 @@ class PlexMarkerPrefs(PlexConnection):
             section doesn't list (a movie library's intro, or an older Plex) or whose prefs couldn't be read is
             None. None when the section list itself couldn't be read.
         """
-        from ..plex_client import retry_plex_call
 
         wanted = {str(library_id) for library_id in library_ids}
         if not wanted:
@@ -63,7 +63,7 @@ class PlexMarkerPrefs(PlexConnection):
         try:
             # Readiness-only reads: no retries. A hung Plex would otherwise stall the whole Setup Health
             # probe by ~4x per library (retry_plex_call's default max_retries=3, one call per section).
-            sections = retry_plex_call(self.connect().library.sections, max_retries=0)
+            sections = plex_client.retry_plex_call(self.connect().library.sections, max_retries=0)
         except Exception as exc:
             logger.debug("Plex library detection prefs unavailable for {}: {}", self.name, exc)
             return None
@@ -76,7 +76,7 @@ class PlexMarkerPrefs(PlexConnection):
             entry: dict[str, Any] = {"type": section_type, "intro": None, "credits": None}
             out[section_key] = entry
             try:
-                settings = retry_plex_call(section.settings, max_retries=0)
+                settings = plex_client.retry_plex_call(section.settings, max_retries=0)
             except Exception as exc:
                 logger.debug("Plex library {} detection prefs unavailable on {}: {}", section_key, self.name, exc)
                 continue
@@ -101,7 +101,6 @@ class PlexMarkerPrefs(PlexConnection):
         Raises:
             ValueError: ``prefs`` is empty or names anything else.
         """
-        from ..plex_client import retry_plex_call
 
         allowed = set(LIBRARY_MARKER_DETECTION_PREFS.values())
         names = list(dict.fromkeys(prefs))
@@ -109,7 +108,7 @@ class PlexMarkerPrefs(PlexConnection):
             raise ValueError(f"prefs must be one or both of {sorted(allowed)}")
         try:
             plex = self.connect()
-            sections = retry_plex_call(plex.library.sections)
+            sections = plex_client.retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
         section = section_by_key(sections, library_id)
@@ -200,11 +199,10 @@ class PlexMarkerPrefs(PlexConnection):
 
     def _turn_library_job_off(self, job_key: str, label: str, library_ids: Collection[str]) -> str | None:
         """Write one Plex job's per-library switch to 0 in each given movie or TV library."""
-        from ..plex_client import retry_plex_call
 
         try:
             plex = self.connect()
-            sections = retry_plex_call(plex.library.sections)
+            sections = plex_client.retry_plex_call(plex.library.sections)
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
         pref = PLEX_JOBS_BY_KEY[job_key].library_pref
@@ -260,10 +258,10 @@ class PlexMarkerPrefs(PlexConnection):
             return self._hidden_types[key]
 
     def _read_hidden_marker_types(self, library_id: str) -> frozenset[str] | None:
-        from ..plex_client import retry_plex_call
-
         try:
-            root = retry_plex_call(self.connect().query, f"/library/sections/{quote(library_id, safe='')}/prefs")
+            root = plex_client.retry_plex_call(
+                self.connect().query, f"/library/sections/{quote(library_id, safe='')}/prefs"
+            )
         except Exception as exc:
             logger.debug("Plex library {} settings unavailable on {}: {}", library_id, self.name, exc)
             return None
@@ -295,13 +293,12 @@ class PlexMarkerPrefs(PlexConnection):
             ``{"type", "start_ms", "end_ms", "final"}`` per intro or credits marker; None on error, or (with
             ``unknown_if_hidden``) when the library hides a type or its settings couldn't be read.
         """
-        from ..plex_client import retry_plex_call
 
         bare_id = bare_rating_key(item_id)
         if bare_id is None:
             return None
         try:
-            root = retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}?includeMarkers=1")
+            root = plex_client.retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}?includeMarkers=1")
         except Exception as exc:
             logger.debug("Plex marker read failed for {}: {}", bare_id, exc)
             return None
@@ -344,13 +341,12 @@ class PlexMarkerPrefs(PlexConnection):
         Returns:
             Milliseconds per ``Media/Part`` in Plex's order (None for a part without a duration), or None on error.
         """
-        from ..plex_client import retry_plex_call
 
         bare_id = bare_rating_key(item_id)
         if bare_id is None:
             return None
         try:
-            root = retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}")
+            root = plex_client.retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}")
         except Exception as exc:
             logger.debug("Plex part read failed for {}: {}", bare_id, exc)
             return None
@@ -378,13 +374,12 @@ class PlexMarkerPrefs(PlexConnection):
         Returns:
             The number of versions, or None on error or when Plex has no such item.
         """
-        from ..plex_client import retry_plex_call
 
         bare_id = bare_rating_key(item_id)
         if bare_id is None:
             return None
         try:
-            root = retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}")
+            root = plex_client.retry_plex_call(self.connect().query, f"/library/metadata/{bare_id}")
         except Exception as exc:
             logger.debug("Plex version read failed for {}: {}", bare_id, exc)
             return None

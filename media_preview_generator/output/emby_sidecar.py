@@ -21,6 +21,7 @@ from loguru import logger
 
 from ..config import PREVIEW_WIDTH
 from ..servers.base import MediaServer
+from . import bif_writer
 from .base import BifBundle, OutputAdapter, failed_writing, log_write_denied
 from .journal import META_TEMP_SUFFIX, meta_path_for
 from .temp_files import BIF_TEMP_NAME, remove_stale_temps
@@ -84,14 +85,12 @@ class EmbyBifAdapter(OutputAdapter):
         if not output_paths:
             raise ValueError("EmbyBifAdapter.publish requires at least one output path")
 
-        from ..processing.bif_writer import generate_bif
-
         sidecar = output_paths[0]
         # The media folder normally exists, so mkdir succeeds even on a
         # read-only mount; the write error surfaces when the .bif is opened.
         try:
             sidecar.parent.mkdir(parents=True, exist_ok=True)
-            generate_bif(
+            bif_writer.generate_bif(
                 str(sidecar),
                 str(bundle.frame_dir),
                 frame_interval=self._frame_interval,

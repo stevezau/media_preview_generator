@@ -10,12 +10,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, MediaIds, Source
 from media_preview_generator.markers import (
     pipeline_facts,
     pipeline_item,
     pipeline_lookups,
 )
-from media_preview_generator.markers.models import Candidate, MediaIds, Source
 from media_preview_generator.markers.outcomes import (
     FileOutcome,
 )

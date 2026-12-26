@@ -14,7 +14,14 @@ from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, Job, J
 from ..web.jobs import JobManager, get_job_manager
 from .admission import start_job_thread
 from .job_messages import derived_file_name_fields
-from .lifecycle import SlotWait, add_job_log, remove_job_log, restart_if_resume_was_missed, take_start_slot
+from .lifecycle import (
+    RETRY_WITHOUT_FILES,
+    SlotWait,
+    add_job_log,
+    remove_job_log,
+    restart_if_resume_was_missed,
+    take_start_slot,
+)
 from .parking import JobParked
 from .preview_config import fail_invalid_config
 from .preview_outcome import finish_preview_run
@@ -196,6 +203,11 @@ def _wait_and_run(
     # A retry job is hidden: what the user sees is its chain's head, which has to follow this wait.
     retry_head_id = row.config.get("parent_job_id") if row and is_retry else None
     cancelled = False
+    # Saved without its paths it has no limit, and would scan every library of every server.
+    if row and is_retry and not parked_reference and not row.config.get("webhook_paths"):
+        job_manager.add_log(job_id, f"ERROR - {RETRY_WITHOUT_FILES}")
+        job_manager.complete_job(job_id, error=RETRY_WITHOUT_FILES)
+        return
     if row and is_retry and not parked_reference:
         cancelled = wait_before_retry(job_manager, job_id, row, retry_head_id)
 

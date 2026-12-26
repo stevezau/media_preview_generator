@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 
+from ..marker_types import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source, resolve_end_ms
 from .audio.fingerprint import ChromaprintState
 from .audio.matcher import QUORUM
 from .audio.season_known import known_titles, pictured_titles
@@ -39,7 +40,6 @@ from .decide_model import (
     fit_to_readable_end,
     heard_after_a_scene,
     is_short_opening,
-    resolve_end_ms,
 )
 from .decide_sources import (
     SEASON_OPENING_TOLERANCE_MS,
@@ -49,7 +49,6 @@ from .decide_sources import (
 )
 from .decision_rules import Rule
 from .job_log import clock, display_name, titled, write_line
-from .models import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from .pipeline_context import PipelineContext
 from .pipeline_facts import answered_at_this_version, decision_order, frame_rate_for_decision, stored_readable_end_ms
 from .store_rows import FileRecord

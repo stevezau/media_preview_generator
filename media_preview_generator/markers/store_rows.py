@@ -9,17 +9,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from ..marker_types import Candidate, Marker, MarkerType, MediaIds, Source
 from .decide_chapters import story_chapter_ms
 from .decide_model import DecisionStatus
 from .decision_rules import Note, RowState, Rule
 from .importers import importer_database
-from .models import (
-    Candidate,
-    Marker,
-    MarkerType,
-    MediaIds,
-    Source,
-)
 
 SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
 

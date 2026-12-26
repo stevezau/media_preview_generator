@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers.audio import season
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import Audio, season_spec
 from tests.markers.audio.season_helpers import (  # noqa: F401 - fixtures

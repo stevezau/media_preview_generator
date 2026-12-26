@@ -21,7 +21,7 @@ import sys
 from ctypes import wintypes
 from types import SimpleNamespace
 
-from ...filesystem import SHM_DMS_BYTE
+from ..filesystem import SHM_DMS_BYTE
 
 IS_WINDOWS = sys.platform == "win32"
 

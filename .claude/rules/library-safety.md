@@ -17,6 +17,7 @@ paths:
   - "media_preview_generator/web/system_info.py"
   - "media_preview_generator/web/routes/**"
   - "media_preview_generator/allowed_paths.py"
+  - "media_preview_generator/path_mapping.py"
   - "media_preview_generator/utils.py"
   - "tests/**"
 ---

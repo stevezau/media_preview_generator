@@ -369,9 +369,9 @@ class TestMigrateToV24:
     def test_a_switched_on_helper_that_cant_be_moved_stays_on_with_no_node(self, settings_manager, agent, tmp_path):
         """Before the upgrade nothing was written through it; after it the server is refused "no node", never sent
         to this app's own copy of the Plex database, and a bad address can't lock the nodes list."""
-        from media_preview_generator.markers.publishers.plex_remote import AGENT_NO_NODE, RemotePlexDb, plex_database
         from media_preview_generator.markers.settings import load_server
         from media_preview_generator.nodes.settings import default_record
+        from media_preview_generator.plex_db.remote import AGENT_NO_NODE, RemotePlexDb, plex_database
         from media_preview_generator.upgrade import _migrate_to_v24
 
         settings_manager.apply_changes(updates={"media_servers": [_plex_entry("p1", "Home", agent)]})
@@ -446,7 +446,7 @@ class TestMigrateToV24:
         from unittest.mock import MagicMock, patch
 
         from media_preview_generator.markers.publishers import plex_chapters
-        from media_preview_generator.markers.publishers.plex_remote import AgentClient
+        from media_preview_generator.plex_db.remote import AgentClient
         from media_preview_generator.upgrade import _migrate_to_v24
         from media_preview_generator.web import settings_manager as sm_mod
 

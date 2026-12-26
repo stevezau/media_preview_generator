@@ -490,7 +490,7 @@ def _report_key(url: str, key: str, node_uid: str) -> tuple[str, str, str]:
 
 
 def _default_file_checks(url: str, key: str, node_uid: str = "", name: str = "") -> Any:
-    from ..markers.publishers.plex_remote import RemotePlexDb
+    from ..plex_db.remote import RemotePlexDb
 
     # Named like every request to the node: another machine at the address refuses, rather than answering with its
     # own Plex database as this node's.
@@ -536,8 +536,7 @@ def _plex_db_confirmed(details: NodeDetails) -> list[dict[str, Any]]:
 def _plex_db(
     view: NodeView, key: str, node_uid: str, file_checks: Callable[[str, str, str, str], Any]
 ) -> list[dict[str, Any]]:
-    from ..markers.publishers.base import Capability
-    from ..plex_db.errors import node_wording
+    from ..plex_db.errors import Capability, node_wording
 
     checked = file_checks(view.url, key, node_uid, view.name)
     if checked is None:

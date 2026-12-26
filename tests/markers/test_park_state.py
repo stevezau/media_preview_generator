@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 
+from media_preview_generator.marker_types import MarkerType, Source
 from media_preview_generator.markers import pipeline_lookups
-from media_preview_generator.markers.models import MarkerType, Source
 from media_preview_generator.markers.outcomes import ServerStatus
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from tests.markers.fakes import FakeRegistry

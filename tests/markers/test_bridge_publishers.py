@@ -4,14 +4,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers.base import Capability, PublishError
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers.publishers.emby import (
     CREDENTIALS_REJECTED,
     CREDITS_END_FEATURE,
     EmbyMarkerPublisher,
 )
 from media_preview_generator.markers.settings import load_server
+from media_preview_generator.plex_db.errors import Capability, PublishError
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import EmbyServer
 

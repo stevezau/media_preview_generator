@@ -36,6 +36,7 @@ from ..job_kinds import (
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
 from ..utils import get_config_dir, parse_bool
+from . import settings_manager
 from .auth import log_token_on_startup, validate_proxy_auth_config
 from .job_models import JobStatus
 from .jobs import get_job_manager
@@ -77,12 +78,11 @@ def run_scheduled_job(
     from ..job_kinds import PRIORITY_NORMAL
     from .job_scope import set_library_scope
     from .job_start import failed_unless_started
-    from .settings_manager import saved_server_labels
 
     job_config = dict(config or {})
     # The scheduler already pinned the server it could infer. A deleted one keeps its pin: the job then says no
     # enabled server matches, where an unpinned one would scan every server.
-    labels = saved_server_labels(server_id) if server_id else {}
+    labels = settings_manager.saved_server_labels(server_id) if server_id else {}
     set_library_scope(job_config, library_names=[library_id] if library_id else None)
     if server_id:
         job_config["server_id"] = server_id
@@ -296,13 +296,11 @@ def _start_plex_webhook_secret_move() -> None:
     """
 
     def _move() -> None:
-        from .settings_manager import get_settings_manager
-
         wait = _PLEX_WEBHOOK_RETRY_S
         attempted: set[str] = set()
         while True:
             try:
-                if _plex_webhooks_use_the_secret(get_settings_manager(), attempted):
+                if _plex_webhooks_use_the_secret(settings_manager.get_settings_manager(), attempted):
                     return
             except Exception:
                 logger.exception("Couldn't check the Plex webhooks registered on plex.tv")
@@ -399,9 +397,8 @@ def _resume_interrupted_retry_chains_on_startup() -> None:
 
 def get_media_servers_from_settings(config_dir: str) -> list:
     """The saved media servers the mount checks read, ``[]`` when none are saved."""
-    from .settings_manager import get_settings_manager
 
-    settings = get_settings_manager(config_dir)
+    settings = settings_manager.get_settings_manager(config_dir)
     servers = settings.get("media_servers", []) or []
     return servers if isinstance(servers, list) else []
 
@@ -513,9 +510,7 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
     normal async path.
     """
     try:
-        from .settings_manager import get_settings_manager
-
-        settings = get_settings_manager(config_dir)
+        settings = settings_manager.get_settings_manager(config_dir)
         auto_requeue_enabled = parse_bool(settings.get("auto_requeue_on_restart", True), True)
         job_manager = get_job_manager()
         waiting = job_manager.restore_capacity_waits()
@@ -709,13 +704,12 @@ def _install_setup_redirect(app: Flask) -> None:
         app: The app.
     """
     from .auth import is_authenticated
-    from .settings_manager import get_settings_manager
 
     @app.before_request
     def _redirect_to_setup() -> BaseResponse | None:
         if request.blueprint != "main" or request.endpoint in _PAGES_BEFORE_SETUP or not is_authenticated():
             return None
-        settings = get_settings_manager()
+        settings = settings_manager.get_settings_manager()
         if settings.is_setup_complete() or settings.is_configured():
             return None
         return redirect(url_for("main.setup_wizard"))
@@ -798,9 +792,8 @@ def _init_extensions(app: Flask) -> None:
 
 def _load_settings(config_dir: str) -> "SettingsManager":
     """The settings manager for ``config_dir``, migrated to this version."""
-    from .settings_manager import get_settings_manager
 
-    sm = get_settings_manager(config_dir)
+    sm = settings_manager.get_settings_manager(config_dir)
 
     from ..upgrade import run_migrations
 
@@ -868,8 +861,8 @@ def _register_routes(app: Flask) -> None:
 
     @app.context_processor
     def _inject_plex_requirements() -> dict[str, str]:
-        from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
         from ..plex_db.errors import MIN_PMS_LABEL
+        from ..plex_db.remote import MIN_AGENT_VERSION
 
         return {
             "plex_min_version": MIN_PMS_LABEL,

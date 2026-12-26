@@ -6,10 +6,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers import intro_passes
 from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.credits.detector_reads import CreditsTextResult
-from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.servers.base import ServerType
 from tests.markers.pipeline_helpers import _ctx, _registry, store_file
 
