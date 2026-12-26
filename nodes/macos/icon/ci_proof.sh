@@ -48,9 +48,9 @@ tell_icon() {
 menu_items() {
     osascript <<'APPLESCRIPT'
 tell application "System Events" to tell process "MediaPreviewNode"
-    click menu bar item 1 of menu bar 2
+    click menu bar item 1 of last menu bar
     delay 1
-    set found to name of every menu item of menu 1 of menu bar item 1 of menu bar 2
+    set found to name of every menu item of menu 1 of menu bar item 1 of last menu bar
     key code 53
 end tell
 set AppleScript's text item delimiters to linefeed
@@ -61,14 +61,14 @@ menu_has() { menu_items | grep -Fx "$1" >/dev/null; }
 choose() {
     osascript <<APPLESCRIPT
 tell application "System Events" to tell process "MediaPreviewNode"
-    click menu bar item 1 of menu bar 2
+    click menu bar item 1 of last menu bar
     delay 1
-    click menu item "$1" of menu 1 of menu bar item 1 of menu bar 2
+    click menu item "$1" of menu 1 of menu bar item 1 of last menu bar
 end tell
 APPLESCRIPT
 }
 picture() {
-    tell_icon "click menu bar item 1 of menu bar 2" >/dev/null
+    tell_icon "click menu bar item 1 of last menu bar" >/dev/null
     sleep 1
     screencapture -x "$shots/$1.png"
     tell_icon "key code 53" >/dev/null
@@ -96,7 +96,8 @@ wait_for "the icon to run" icon_running
 [[ "$(ps -o ppid= -p "$(job_pid "$icon_label")" | tr -d ' ')" == 1 ]] || bad "the icon isn't launchd's child"
 ok "the icon runs from launchd"
 
-wait_for "the menu bar item" tell_icon "get menu bar item 1 of menu bar 2"
+tell_icon "get {count of menu bars, description of menu bar items of last menu bar}" || true
+wait_for "the menu bar item" tell_icon "get menu bar item 1 of last menu bar"
 ok "the menu bar item exists"
 wait_for "the status line" menu_has "Connected, waiting for work"
 menu_items | tee "$shots/menu.txt"

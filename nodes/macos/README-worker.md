@@ -49,9 +49,13 @@ files fail with a message about `tonemap_videotoolbox`, download `install-worker
 | `--code XXXX-XXXX` | The code from **Add node**. Needed the first time with `--app`. |
 | `--name gaming-pc` | The name the app shows for this node. |
 | `--port 9495` | Uses another port (default 9494). Use another port if the Plex database node runs on the same Mac. |
+| `--no-icon` | Leaves out the menu bar icon. |
 | `--allow-firewall` | Only for a node added by address: lets other machines reach it when the macOS firewall is on. Asks for your password once. |
 
 The firewall entry is for the node's own `python`.
+
+The node also gets a [menu bar icon](../../docs/guides.md#menu-bar-icon). If the installer says it couldn't add it, run
+the installer again.
 
 ## Finish in the app
 
@@ -65,5 +69,5 @@ group in **Settings → Workers**.
 ./uninstall-worker.sh
 ```
 
-This removes the node, its login item, its firewall entry (if you added one) and its folder, including the key. Then
-delete the node under **Settings → Nodes**.
+This removes the node, its login item, its firewall entry (if you added one) and its folder, including the key. The menu
+bar icon goes too, unless the Plex database node is on this Mac. Then delete the node under **Settings → Nodes**.

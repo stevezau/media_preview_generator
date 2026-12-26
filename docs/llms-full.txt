@@ -1758,6 +1758,20 @@ needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU
 files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
 every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
+### The menu bar icon on a Mac
+
+The macOS installers add **Media Preview Node** to the menu bar, one icon for both kinds of node. It is in your home
+folder's `Applications`. The icon shows working (a dot), waiting (a triangle), paused (two bars) or trouble (an
+exclamation mark).
+
+Click it to read what the node is doing. **Show log** opens the node's log and **Restart** starts the node again.
+**Quit** stops the node and the icon until you next log in, or until you open **Media Preview Node**.
+
+A worker node that connects to the app also has **Open the app**, and **Pause** or **Resume**. A paused node finishes the
+files it is working on and takes no new ones.
+
+To leave the icon out, add `--no-icon` to the install command.
+
 ### Moving a node to connect to the app
 
 A worker node added by address can call the app instead. It keeps its name, mappings and worker groups.

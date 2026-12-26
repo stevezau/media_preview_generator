@@ -39,7 +39,8 @@ No, when Plex's config folder is on a network share. The node refuses it.
    ```
 
    It copies the program to `~/Library/Application Support/MediaPreviewGenerator/PlexDbNode`, makes it start at every
-   login of this user, starts it, and prints an **address** and a **key**.
+   login of this user, starts it, and prints an **address** and a **key**. It also adds a
+   [menu bar icon](../../docs/guides.md#menu-bar-icon).
 
 ## Add it in the app
 
@@ -56,6 +57,7 @@ Add these to the install command.
 |---|---|
 | `--allow-firewall` | Lets other machines reach the node when the macOS firewall is on. Asks for your password once. |
 | `--port 9500` | Listens on another port. |
+| `--no-icon` | Leaves out the menu bar icon. |
 | `--plex-config-dir "/Volumes/Data/Plex Media Server"` | Names Plex's config folder. |
 
 `--plex-config-dir`: you rarely need it. Plex for macOS always uses `~/Library/Application Support/Plex Media Server`,
@@ -83,7 +85,8 @@ Run this in Terminal as the same user:
 ~/Library/Application\ Support/MediaPreviewGenerator/PlexDbNode/uninstall.sh
 ```
 
-This removes the program, its login entry and its firewall entry. It keeps the node's data folder. `--remove-data` also
+This removes the program, its login entry and its firewall entry, and the menu bar icon unless the worker node is on this
+Mac. It keeps the node's data folder. `--remove-data` also
 deletes the key and log, but keeps the loudness undo record, the only way to put Plex's audio tracks back. Add
 `--remove-undo-record` to delete the loudness undo record too. To undo loudness writes after removing the node, install
 it again first.
