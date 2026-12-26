@@ -1,7 +1,7 @@
 """Credit words: whether the text on a card is a credit (a role such as "Directed by", or a person's name).
 
-Rule J reads boxes, not words, so a lower third, a scoreboard or a sign looks the same as a credit card to it. The
-words tell them apart: a role ("Producer", "Dirigido por") on the card, or two or more lines that read as names.
+The roll rule reads boxes, not words, so a lower third, a scoreboard or a sign looks the same as a credit card to it.
+The words tell them apart: a role ("Producer", "Dirigido por") on the card, or two or more lines that read as names.
 Pure: the detector reads the card (``textrec``) and asks here.
 
 The vocabulary started as the one the #449 experiment scored 29 hand-labelled windows with, and is widened on the

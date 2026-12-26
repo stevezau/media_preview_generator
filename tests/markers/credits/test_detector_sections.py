@@ -26,7 +26,7 @@ from media_preview_generator.markers.credits import (
     detector_scene,
     detector_sections,
     detector_server,
-    rule_j,
+    roll_rule,
 )
 from media_preview_generator.markers.credits.detector_reads import CreditsTextResult, Section
 from tests.markers.credits import helpers
@@ -45,12 +45,12 @@ NAMES = ["Chris Evans", "Scarlett Johansson"]
 MORE_NAMES = ["Anthony Mackie", "Sebastian Stan"]
 
 
-def row(video: Video, t: float) -> rule_j.Row:
+def row(video: Video, t: float) -> roll_rule.Row:
     boxes, luma = video(t)
     return (float(t), boxes, luma, cards(boxes))
 
 
-def keyframes(video: Video, start: float, end: float, every: float = 10.0) -> tuple[rule_j.Row, ...]:
+def keyframes(video: Video, start: float, end: float, every: float = 10.0) -> tuple[roll_rule.Row, ...]:
     out = []
     t = start
     while t < end:
@@ -69,7 +69,7 @@ class Fake:
         self.reads: list[float] = []
         self.read_limits: list[float] = []
 
-    def decode_rows(self, path: str, **kwargs: Any) -> list[rule_j.Row]:
+    def decode_rows(self, path: str, **kwargs: Any) -> list[roll_rule.Row]:
         self.decodes.append(kwargs)
         step = 1.0 / kwargs["fps"]
         rows = []
@@ -158,7 +158,7 @@ class TestShortEndRun:
     def test_a_short_end_run_needs_credit_words(
         self, monkeypatch: pytest.MonkeyPatch, said: list[str], kept: bool
     ) -> None:
-        monkeypatch.setattr(detector.rule_j, "short_end_run_only", lambda rows, params=None: True)
+        monkeypatch.setattr(detector.roll_rule, "short_end_run_only", lambda rows, params=None: True)
         video = video_of((990, 1000, (3, 10.0)))
 
         result, _ = run(monkeypatch, video, spoken((990, 1000, said)), roll_s=990.0)
@@ -166,7 +166,7 @@ class TestShortEndRun:
         assert (result.start_s is not None) is kept
 
     def test_a_short_end_run_the_time_limit_left_unread_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(detector.rule_j, "short_end_run_only", lambda rows, params=None: True)
+        monkeypatch.setattr(detector.roll_rule, "short_end_run_only", lambda rows, params=None: True)
         video = video_of((600, 680, (2, 10.0)), (990, 1000, (3, 10.0)))
 
         def words(at_s: float) -> list[str]:

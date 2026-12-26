@@ -300,7 +300,7 @@ class TestChapterOnProse:
 
     @pytest.mark.parametrize("chapter_s", [5681.0, 5690.0, 5700.0])
     def test_a_chapter_on_the_prose_cards_moves_to_the_start_past_them(self, chapter_s):
-        # A Beautiful Imperfection: the "Credits" chapter on the epilogue, where rule J started too.
+        # A Beautiful Imperfection: the "Credits" chapter on the epilogue, where the roll rule started too.
         origin = detector_due.chapter_origin(self._result(5701.0, 5690.0), int(chapter_s * 1000))
         assert origin == chapter_hint(int(chapter_s * 1000), moves=True)
 

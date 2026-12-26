@@ -13,7 +13,7 @@ import numpy as np
 from loguru import logger
 
 from ...freeze import Freeze
-from . import cards, frames, rule_j
+from . import cards, frames, roll_rule
 from .textdet_helper import TextDetUnavailableError
 
 if TYPE_CHECKING:
@@ -91,14 +91,14 @@ class CreditsTextResult:
 
     Attributes:
         start_s: The credits start, or None for no credits: no credit run in the tail, text on screen all through it
-            (``rule_j.text_all_through``) or a captioned story (``rule_j.no_roll``), or a roll left out as story
+            (``roll_rule.text_all_through``) or a captioned story (``roll_rule.no_roll``), or a roll left out as story
             (:func:`find_sections`, :func:`without_scenes`).
         end_s: Where the skip ends, or None: it runs to the end of the file.
         key_rows: The tail's keyframe rows, each ``(pts, box count, luma, boxes)``.
         fine_rows: The 1 fps rows before the coarse start (empty without an answer).
-        end_rows: The 1 fps rows from 1 s before ``rule_j.end_keyframe_s`` to 20 s past the run's latest credit keyframe
-            (empty unless more than 30 s follows that keyframe).
-        overlays: The text that never moved (``rule_j.overlay_boxes``), gathered from the **tail's** rows. Anything
+        end_rows: The 1 fps rows from 1 s before ``roll_rule.end_keyframe_s`` to 20 s past the run's latest credit
+            keyframe (empty unless more than 30 s follows that keyframe).
+        overlays: The text that never moved (``roll_rule.overlay_boxes``), gathered from the **tail's** rows. Anything
             reading ``key_rows`` back has to be handed these rather than gather them again: on the branch that reads
             the steps before the tail, ``key_rows`` is the joined rows, and a roll that began before the tail is
             exactly the shape that must not be read as its own overlay.
@@ -108,13 +108,13 @@ class CreditsTextResult:
             reading's). The boxes are in 320x180 pixels either way. At ``RETRY_SCALE`` every row decoded at that size is
             as decoded less the boxes too tall for small text (:func:`small_text`), and ``key_rows`` still holds the
             text the 320x180 reading had boxed.
-        run_rows: At ``RETRY_SCALE``, the keyframe rows rule J found the runs on: ``key_rows`` without the text the
-            320x180 reading had already boxed (:func:`not_seen`; after a 320x180 answer's end, a keyframe that also
+        run_rows: At ``RETRY_SCALE``, the keyframe rows the roll rule found the runs on: ``key_rows`` without the text
+            the 320x180 reading had already boxed (:func:`not_seen`; after a 320x180 answer's end, a keyframe that also
             holds text only the larger frame boxes keeps all of its text), which can't be gathered again from
             ``key_rows`` alone; a frame's own text is these without ``overlays``. Empty at 1, where the runs are
             ``key_rows``'.
-        prose_start_s: Where rule J started the roll when the cards there read as prose and the start moved past them
-            (:func:`past_prose`); None when it didn't move.
+        prose_start_s: Where the roll rule started the roll when the cards there read as prose and the start moved past
+            them (:func:`past_prose`); None when it didn't move.
         sections: Every credits section of the ending, word-verified (:func:`find_sections`), in time order; empty when
             nothing was read for words (no card reading, no roll, or a failed reading). ``start_s`` and ``end_s`` are
             the section holding the roll.
@@ -128,12 +128,12 @@ class CreditsTextResult:
 
     start_s: float | None
     end_s: float | None
-    key_rows: tuple[rule_j.Row, ...]
-    fine_rows: tuple[rule_j.Row, ...]
-    end_rows: tuple[rule_j.Row, ...]
-    overlays: tuple[rule_j.Box, ...] = ()
+    key_rows: tuple[roll_rule.Row, ...]
+    fine_rows: tuple[roll_rule.Row, ...]
+    end_rows: tuple[roll_rule.Row, ...]
+    overlays: tuple[roll_rule.Box, ...] = ()
     scale: int = 1
-    run_rows: tuple[rule_j.Row, ...] = ()
+    run_rows: tuple[roll_rule.Row, ...] = ()
     prose_start_s: float | None = None
     sections: tuple[Section, ...] = ()
     server_sections_unread: bool = False

@@ -219,8 +219,8 @@ def show(tmp_path):
 
 @pytest.fixture
 def find(monkeypatch):
-    """The detector's decode + rule J, answering CREDIT_TEXT_START_S with no end; tests change ``find.answer`` (a start,
-    a
+    """The detector's decode + the roll rule, answering CREDIT_TEXT_START_S with no end; tests change ``find.answer`` (a
+    start, a
     ``(start, end)`` pair, None or an exception)."""
     calls: list[dict] = []
 

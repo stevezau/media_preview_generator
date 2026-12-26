@@ -133,7 +133,7 @@ class FileDecodes:
     def _roll_row(self, t: float, scale: int = 1, keyframes_only: bool = True) -> tuple:
         if t < self.roll_from:
             return (t, 0, 120.0, ())
-        # Placed only by the larger reading, so the text is new to it there and rule J reads it at both sizes.
+        # Placed only by the larger reading, so the text is new to it there and the roll rule reads it at both sizes.
         return (t, 3, 10.0, text(3) if scale > 1 else ())
 
     def __call__(self, path, *, start_s, length_s, keyframes_only, **kwargs):

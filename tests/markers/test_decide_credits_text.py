@@ -439,7 +439,7 @@ def hinted(
 
 class TestTextMovesAChaptersStart:
     """Rule 3: credit text read against the credits chapter moves the chapter's start to the roll when
-    the frames show the chapter off it (``rule_j.chapter_moves_to``)."""
+    the frames show the chapter off it (``roll_rule.chapter_moves_to``)."""
 
     @pytest.mark.parametrize("start_ms", [5_580_000, 5_720_000])
     def test_a_hinted_answer_over_10_s_off_the_chapter_moves_its_start(self, start_ms):
@@ -462,9 +462,9 @@ class TestTextMovesAChaptersStart:
         )
 
     def test_a_hint_naming_its_own_start_moves_the_chapter_there(self):
-        # a chapter on the story moves to the first text after it, before the roll rule J reads later
-        # (the chapter on the final kiss, the crawl's first lines 44 s later, rule J 166 s
-        # after those). The answer itself keeps rule J's start; only the chapter moves to the hint's.
+        # a chapter on the story moves to the first text after it, before the roll the roll rule reads later
+        # (the chapter on the final kiss, the crawl's first lines 44 s later, the roll rule 166 s
+        # after those). The answer itself keeps the roll rule's start; only the chapter moves to the hint's.
         d = credits([chapter(5_529_000), hinted(5_738_000, 5_529_000, to_ms=5_573_000)])[T.CREDITS]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, TEXT_MOVES_CHAPTER_REASON)
         assert (the_marker(d).start_ms, the_marker(d).decided_by) == (5_573_000, ("chapters", "credits_text"))

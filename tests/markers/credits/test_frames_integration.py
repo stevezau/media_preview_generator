@@ -177,8 +177,8 @@ def test_a_recording_with_a_pcr_base_is_measured_in_file_seconds(recording):
 
 
 def test_a_recording_with_a_pcr_base_reports_file_seconds(recording):
-    # Without subtracting the container's start_time every row here reads 30020, 30021 …: the tail window, rule J and
-    # the published marker would all be tens of thousands of seconds out.
+    # Without subtracting the container's start_time every row here reads 30020, 30021 …: the tail window, the roll rule
+    # and the published marker would all be tens of thousands of seconds out.
     refine = _rows(recording, start_s=20.0, length_s=11.0, keyframes_only=False, fps=1, gpu=None, gpu_device_path=None)
     assert [round(r[0]) for r in refine] == list(range(20, 31))
     keyframes = _rows(
@@ -318,7 +318,7 @@ def test_an_all_key_vp9_stream_is_thinned_to_one_frame_per_two_seconds(vp9_clips
 
 
 def test_a_vp9_tail_without_a_keyframe_reads_no_frames_on_the_cpu(vp9_clips):
-    # Every packet is dropped and ffmpeg still exits 0: no rows, which rule J reads as a tail without a roll.
+    # Every packet is dropped and ffmpeg still exits 0: no rows, which the roll rule reads as a tail without a roll.
     ffmpeg, clips = vp9_clips
     assert _thinned_rows(ffmpeg, clips["one-key.webm"], frames.KeyframeThinning(None, True), gpu=None,
                          gpu_device_path=None) == []  # fmt: skip

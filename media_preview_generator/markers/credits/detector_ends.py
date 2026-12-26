@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
-from . import frames, rule_j
+from . import frames, roll_rule
 from .detector_reads import CreditsTextResult
 
 if TYPE_CHECKING:
@@ -28,9 +28,9 @@ LOOK_BACK_TIMEOUT_S = frames.DECODE_TIMEOUT_S
 SMALL_TEXT_MAX_HEIGHT_PX = 15
 
 
-def picture_end_s(rows: Sequence[rule_j.Row], duration_s: float) -> float:
+def picture_end_s(rows: Sequence[roll_rule.Row], duration_s: float) -> float:
     """Where the file's picture ends, for whether a scene follows the credits: its last decoded frame when the frames
-    stop more than ``rule_j.KEEP_AFTER_CREDITS_S`` before the file does, else the file's end.
+    stop more than ``roll_rule.KEEP_AFTER_CREDITS_S`` before the file does, else the file's end.
 
     The sound can run on past the last frame (The Prom's credits song plays 82 s over no picture): skipping the credits
     to the last frame would land on that. A file decoded to its end has a frame within a keyframe of it, so this
@@ -44,42 +44,45 @@ def picture_end_s(rows: Sequence[rule_j.Row], duration_s: float) -> float:
         Seconds.
     """
     last_s = max((row[0] for row in rows), default=None)
-    return last_s if last_s is not None and rule_j.keeps_a_scene_after(last_s, duration_s) else duration_s
+    return last_s if last_s is not None and roll_rule.keeps_a_scene_after(last_s, duration_s) else duration_s
 
 
 def section_end(
-    rows: Sequence[rule_j.Row],
+    rows: Sequence[roll_rule.Row],
     first: int,
     last: int,
     next_first_s: float,
     found: CreditsTextResult,
     duration_s: float,
-    one_fps: Callable[[float, float], list[rule_j.Row]],
+    one_fps: Callable[[float, float], list[roll_rule.Row]],
 ) -> float | None:
     """A section's end: the roll's end when it lies in the stretch (from its first frame to the next stretch's); else
-    the stretch's last text frame, refined at 1 fps (``rule_j.credits_end``), or None when the file ends within
-    ``rule_j.KEEP_AFTER_CREDITS_S`` of it."""
+    the stretch's last text frame, refined at 1 fps (``roll_rule.credits_end``), or None when the file ends within
+    ``roll_rule.KEEP_AFTER_CREDITS_S`` of it."""
     last_s = rows[last][0]
     if found.end_s is not None and rows[first][0] <= found.end_s < next_first_s:
         return found.end_s
-    if not rule_j.keeps_a_scene_after(last_s, duration_s):
+    if not roll_rule.keeps_a_scene_after(last_s, duration_s):
         return None
-    coarse = rule_j.Coarse(first, last, rows[first][0])
+    coarse = roll_rule.Coarse(first, last, rows[first][0])
     fine = one_fps(
-        max(0.0, rule_j.end_keyframe_s(rows, coarse) - rule_j.REFINE_END_BEFORE_S), last_s + rule_j.REFINE_END_AFTER_S
+        max(0.0, roll_rule.end_keyframe_s(rows, coarse) - roll_rule.REFINE_END_BEFORE_S),
+        last_s + roll_rule.REFINE_END_AFTER_S,
     )
-    return rule_j.credits_end(rows, coarse, fine, duration_s)
+    return roll_rule.credits_end(rows, coarse, fine, duration_s)
 
 
-def small_text(rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j.Box, ...]]) -> list[rule_j.Row]:
+def small_text(
+    rows: Sequence[roll_rule.Row], seen_boxes: dict[float, tuple[roll_rule.Box, ...]]
+) -> list[roll_rule.Row]:
     """The larger reading's rows without the boxes taller than ``SMALL_TEXT_MAX_HEIGHT_PX`` that the 320x180 reading
     didn't box, each recounted.
 
     That reading is for text too small to box at 320x180, and such text makes boxes at most that tall. A taller box the
     640x360 frame gives is either text the 320x180 reading boxes too -- kept: a logo or a title boxed at every size is
-    text, and the overlays and ``rule_j.text_all_through`` have to see it, as they do at 320x180 -- or no text at all:
-    the model boxes dark footage at 640x360. A tall box is the 320x180 reading's when it lies
-    ``rule_j.OVERLAY_CONTAINMENT`` or more inside one of that frame's boxes there, the test :func:`not_seen` uses.
+    text, and the overlays and ``roll_rule.text_all_through`` have to see it, as they do at 320x180 -- or no text at
+    all: the model boxes dark footage at 640x360. A tall box is the 320x180 reading's when it lies
+    ``roll_rule.OVERLAY_CONTAINMENT`` or more inside one of that frame's boxes there, the test :func:`not_seen` uses.
 
     Args:
         rows: Rows decoded at ``RETRY_SCALE``, boxes in 320x180 pixels.
@@ -91,22 +94,22 @@ def small_text(rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j.
     out = []
     for row in rows:
         tall = tuple(box for box in row[3] if box[3] - box[1] + 1 > SMALL_TEXT_MAX_HEIGHT_PX)
-        unseen = set(rule_j.without_overlays([(row[0], len(tall), row[2], tall)], seen_boxes.get(row[0], ()))[0][3])
+        unseen = set(roll_rule.without_overlays([(row[0], len(tall), row[2], tall)], seen_boxes.get(row[0], ()))[0][3])
         kept = tuple(box for box in row[3] if box not in unseen)
         out.append((row[0], len(kept), row[2], kept))
     return out
 
 
 def not_seen(
-    rows: Sequence[rule_j.Row], seen_boxes: dict[float, tuple[rule_j.Box, ...]], *, read_whole: bool = False
-) -> list[rule_j.Row]:
+    rows: Sequence[roll_rule.Row], seen_boxes: dict[float, tuple[roll_rule.Box, ...]], *, read_whole: bool = False
+) -> list[roll_rule.Row]:
     """The larger reading's keyframe rows without the text the 320x180 reading already boxed in the same frame.
 
-    That text was read at 320x180 and rule J found no roll in it; the larger reading is for text too small to box
+    That text was read at 320x180 and the roll rule found no roll in it; the larger reading is for text too small to box
     there, so it finds its runs and reads a frame's own text without it. Read again, a card the smaller frame already
     showed -- an epilogue card on black, story captions, burnt-in subtitles -- is a credit frame the 24 s join glues
     onto the roll only the larger frame shows (Accused (2020): 4 of the 14 files with no answer at 320x180 started
-    13-34 s early on such cards). A box goes when it lies ``rule_j.OVERLAY_CONTAINMENT`` or more inside one of that
+    13-34 s early on such cards). A box goes when it lies ``roll_rule.OVERLAY_CONTAINMENT`` or more inside one of that
     frame's 320x180 boxes, the same test an overlay's boxes are dropped by, so a frame keeps whatever text only the
     larger frame shows. Frames are matched by their time: both readings decode the same keyframes. A row the smaller
     reading never decoded (a step before the tail it didn't take) keeps all its boxes.
@@ -127,7 +130,7 @@ def not_seen(
         return list(rows)
     out = []
     for row in rows:
-        unseen = rule_j.without_overlays([row], seen_boxes.get(row[0], ()))[0]
+        unseen = roll_rule.without_overlays([row], seen_boxes.get(row[0], ()))[0]
         out.append(row if read_whole and unseen[1] > 0 else unseen)
     return out
 
@@ -135,26 +138,26 @@ def not_seen(
 def next_step_start(read_from_s: float, earliest_start_s: float | None) -> float | None:
     """Where the step after the first that ends at ``read_from_s`` starts, or None when no such step is read.
 
-    A step is ``rule_j.READ_BEFORE_TAIL_S`` long and reads no further back than the ``rule_j.STORY_BEFORE_RUN_S`` of
-    story a start at ``earliest_start_s`` needs before it: any start further back is one the decision refuses. Nor is it
-    ever shorter than that 30 s: a remainder under it is read with the step before it (up to 150 s long), and one left
-    over after the first step is not read. What that saves is a decode of its own -- an ffmpeg start, a seek and a
+    A step is ``roll_rule.READ_BEFORE_TAIL_S`` long and reads no further back than the ``roll_rule.STORY_BEFORE_RUN_S``
+    of story a start at ``earliest_start_s`` needs before it: any start further back is one the decision refuses. Nor is
+    it ever shorter than that 30 s: a remainder under it is read with the step before it (up to 150 s long), and one
+    left over after the first step is not read. What that saves is a decode of its own -- an ffmpeg start, a seek and a
     hardware decoder brought up -- for a sliver that holds a keyframe or two at most, and often none: a keyframe pass
     over a window without one gives the first keyframe after it (exit 0, on the GPU and the CPU alike), which is the
-    first row already read, so :func:`rule_j.rows_before` drops it.
+    first row already read, so :func:`roll_rule.rows_before` drops it.
     None (no bound given) reads no step after the first.
     """
     if earliest_start_s is None:
         return None
-    floor_s = earliest_start_s - rule_j.STORY_BEFORE_RUN_S
-    if read_from_s - floor_s < rule_j.STORY_BEFORE_RUN_S:
+    floor_s = earliest_start_s - roll_rule.STORY_BEFORE_RUN_S
+    if read_from_s - floor_s < roll_rule.STORY_BEFORE_RUN_S:
         return None
-    start_s = read_from_s - rule_j.READ_BEFORE_TAIL_S
-    return start_s if start_s - floor_s >= rule_j.STORY_BEFORE_RUN_S else floor_s
+    start_s = read_from_s - roll_rule.READ_BEFORE_TAIL_S
+    return start_s if start_s - floor_s >= roll_rule.STORY_BEFORE_RUN_S else floor_s
 
 
 def step_rows(
-    keyframes: Callable[[float, float, float], list[rule_j.Row]],
+    keyframes: Callable[[float, float, float], list[roll_rule.Row]],
     start_s: float,
     end_s: float,
     deadline: float,
@@ -162,7 +165,7 @@ def step_rows(
     name: str,
     *,
     now: Callable[[], float],
-) -> list[rule_j.Row]:
+) -> list[roll_rule.Row]:
     """One later step's keyframes, decoded within what is left of the look-back's time (``deadline`` on ``now``'s clock,
     which leaves time paused out).
 

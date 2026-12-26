@@ -19,7 +19,7 @@ from ..decide_model import (
 )
 from ..job_log import clock
 from ..speed import online_time_scale
-from . import frames, rule_j
+from . import frames, roll_rule
 from .detector_reads import CreditsTextResult, Section, section_holding
 
 if TYPE_CHECKING:
@@ -27,9 +27,9 @@ if TYPE_CHECKING:
     from ..store_rows import FileRecord
 
 
-# Stored with every answer. Bump it when a change to how credits are read can move an answer (rule J, the tail lengths,
-# the frame format, the models, which sections are found). A bump reads no file again by itself: older answers are kept
-# until the user redoes older results or forces a run.
+# Stored with every answer. Bump it when a change to how credits are read can move an answer (the roll rule, the tail
+# lengths, the frame format, the models, which sections are found). A bump reads no file again by itself: older answers
+# are kept until the user redoes older results or forces a run.
 CREDITS_TEXT_VERSION = 18
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version
@@ -226,7 +226,7 @@ def section_candidates(result: CreditsTextResult, chapter_label: str) -> tuple[C
 
 def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
     """The label an answer read against a credits chapter carries (``decide_chapters.chapter_hint``): whether the frames
-    keep the chapter or move it, and where to when that isn't the answer's own start (``rule_j.chapter_moves_to``).
+    keep the chapter or move it, and where to when that isn't the answer's own start (``roll_rule.chapter_moves_to``).
 
     Args:
         result: The answer, found (``start_s`` not None).
@@ -243,15 +243,15 @@ def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
         raise ValueError("a credits chapter is only read against a found start")
     for passed_s in (result.prose_start_s, result.scene_start_s):
         # The chapter sits on what the start moved past, or agrees with where it begins: prose cards (A Beautiful
-        # Imperfection: chapter and rule J both on the epilogue) whose words show it off the roll, or a scene still
-        # playing under the first names. So it moves too.
-        if passed_s is not None and passed_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < start_s:
+        # Imperfection: chapter and the roll rule both on the epilogue) whose words show it off the roll, or a scene
+        # still playing under the first names. So it moves too.
+        if passed_s is not None and passed_s - roll_rule.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < start_s:
             return chapter_hint(chapter_ms, moves=True)
-    rows = rule_j.without_overlays(result.key_rows, result.overlays)
-    moved_s = rule_j.chapter_moves_to(rows, start_s, chapter_ms / 1000.0)
+    rows = roll_rule.without_overlays(result.key_rows, result.overlays)
+    moved_s = roll_rule.chapter_moves_to(rows, start_s, chapter_ms / 1000.0)
     if moved_s is None:
         return chapter_hint(chapter_ms, moves=False)
-    if result.scene_start_s is not None and result.scene_start_s - rule_j.CHAPTER_AGREES_S <= moved_s < start_s:
+    if result.scene_start_s is not None and result.scene_start_s - roll_rule.CHAPTER_AGREES_S <= moved_s < start_s:
         # The first text after a chapter before the scene is the names over it.
         moved_s = start_s
     to_ms = int(round(moved_s * 1000))
@@ -264,7 +264,7 @@ def story_chapter_evidence(
     """What tells the rules that a credits chapter sits on story, when the reader left out the credits there because
     people talk behind them until they end (:func:`without_scenes`); empty when it doesn't."""
     if chapter_ms is None or not any(
-        start_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < end_s for start_s, end_s in result.story_spans
+        start_s - roll_rule.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < end_s for start_s, end_s in result.story_spans
     ):
         return ()
     return (chapter_over_story(chapter_ms, duration_ms),)
@@ -324,7 +324,7 @@ def file_credits_limits_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int, 
 
 def credits_chapter_hint_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
     """The start of the credits chapter the decision rules would decide this file's credits from, when chapters are
-    among the sources turned on: the detector reads the frames against it (``rule_j.chapter_moves_to``).
+    among the sources turned on: the detector reads the frames against it (``roll_rule.chapter_moves_to``).
 
     Args:
         rec: The file.

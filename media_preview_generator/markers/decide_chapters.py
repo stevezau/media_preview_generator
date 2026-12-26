@@ -198,14 +198,14 @@ def _agreed(decision: TypeDecision) -> bool:
 def chapter_hint(chapter_start_ms: int, *, moves: bool, to_ms: int | None = None) -> str:
     """The label a credit text answer read against a credits chapter carries (``Candidate.origin``): which chapter it
     read the frames against, and whether they show that chapter off the roll the answer starts
-    (``credits.rule_j.chapter_moves_to``), so the rules move only the chapter it was read for
+    (``credits.roll_rule.chapter_moves_to``), so the rules move only the chapter it was read for
     (:func:`_text_moves_chapter`).
 
     Args:
         chapter_start_ms: The chapter's start.
         moves: The frames show the chapter off the roll.
         to_ms: Where the frames put the moved chapter's start when that isn't the answer's own start (a chapter on the
-            story before the first text of a roll rule J reads later, version 7); None for the answer's start.
+            story before the first text of a roll the roll rule reads later, version 7); None for the answer's start.
 
     Returns:
         The label.
@@ -305,11 +305,11 @@ def _text_moves_chapter(
 ) -> TypeDecision | None:
     """Credits whose start credit text moved off the chapter (rule 3): the detector read the frames against
     this chapter and found it off the roll its answer starts (:func:`chapter_hint` with ``moves``,
-    ``credits.rule_j.chapter_moves_to``: inside the roll, or on the last shot before it). The chapter gives the window
-    and its end; credit text the start -- the hint's own start when it names one (the first text after a chapter on the
-    story, version 7), else the answer's (a release's "Credits" chapter was more than 5 s off the first card on 10 of 41
-    frame-checked files, 3 of them on the story). Nothing else may agree with the chapter's start: a source that does
-    keeps it, as one source never overrides a chapter another confirms.
+    ``credits.roll_rule.chapter_moves_to``: inside the roll, or on the last shot before it). The chapter gives the
+    window and its end; credit text the start -- the hint's own start when it names one (the first text after a chapter
+    on the story, version 7), else the answer's (a release's "Credits" chapter was more than 5 s off the first card on
+    10 of 41 frame-checked files, 3 of them on the story). Nothing else may agree with the chapter's start: a source
+    that does keeps it, as one source never overrides a chapter another confirms.
 
     Returns:
         The decision, or None when there is no such answer, another source agrees with the chapter, or the moved marker

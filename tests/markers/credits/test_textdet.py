@@ -214,8 +214,8 @@ class TestTextDetector:
         ],
     )
     def test_a_frame_with_no_one_or_several_boxes_gives_each_box_its_place(self, bands, expected):
-        # Rule J's count of a frame's text is the number of boxes, and each box is its quadrilateral's bounds in the
-        # frame's own 320x180 pixels.
+        # The roll rule's count of a frame's text is the number of boxes, and each box is its quadrilateral's bounds in
+        # the frame's own 320x180 pixels.
         pred = np.zeros((1, 1, 192, 320), np.float32)
         for top, bottom in bands:
             pred[0, 0, top:bottom, 30:200] = 0.9
@@ -234,7 +234,7 @@ class TestTextDetector:
         assert textdet.bounds(np.zeros((0, 4, 2), np.float32)) == ()
 
     def test_a_box_across_the_whole_frame_ends_at_the_last_pixel(self):
-        # rule_j.Box is inclusive corner indices: postprocess clips to width - 1 and height - 1, so a band across the
+        # roll_rule.Box is inclusive corner indices: postprocess clips to width - 1 and height - 1, so a band across the
         # frame reads 319 and 179, never 320 or 180. A rule reading these gets its width as right - left + 1.
         pred = np.zeros((1, 1, 192, 320), np.float32)
         pred[0, 0, 40:60, :] = 0.9

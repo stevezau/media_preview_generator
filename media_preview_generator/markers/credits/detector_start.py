@@ -1,4 +1,5 @@
-"""Where the roll starts: one reading of the ending with rule J, at its end or around an online source's start."""
+"""Where the roll starts: one reading of the ending with the roll rule, at its end or around an online source's
+start."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from loguru import logger
 from ...freeze import Freeze
 from ..decide_agreement import CREDITS_START_TOLERANCE_MS
 from ..job_log import clock
-from . import frames, rule_j
+from . import frames, roll_rule
 from .cards import RETRY_SCALE
 from .detector_ends import LOOK_BACK_TIMEOUT_S, next_step_start, not_seen, picture_end_s, small_text, step_rows
 from .detector_reads import CreditsTextResult
@@ -23,13 +24,13 @@ if TYPE_CHECKING:
 
 
 # An episode whose tail gave no roll is read again around the online sources' credits start
-# (:func:`read_at_online_start`): from this long before it (the story rule J needs before a run, the agreement
+# (:func:`read_at_online_start`): from this long before it (the story the roll rule needs before a run, the agreement
 # tolerance and some slack) to this long after it (enough of the roll for a run), at this many frames a second.
 ONLINE_READ_SLACK_S = 5.0
-ONLINE_READ_BEFORE_S = rule_j.STORY_BEFORE_RUN_S + CREDITS_START_TOLERANCE_MS / 1000.0 + ONLINE_READ_SLACK_S
+ONLINE_READ_BEFORE_S = roll_rule.STORY_BEFORE_RUN_S + CREDITS_START_TOLERANCE_MS / 1000.0 + ONLINE_READ_SLACK_S
 ONLINE_READ_AFTER_S = 80.0
 ONLINE_READ_FPS = 2
-# ... and whose roll starts on a frame this dense (``rule_j.start_on_dense_text``): a dark credit frame, or a lit one
+# ... and whose roll starts on a frame this dense (``roll_rule.start_on_dense_text``): a dark credit frame, or a lit one
 # with this many boxes, twice the 3 a lit credit frame needs. Swept at 4, 5, 6 and 8 over a set of real rolls: 4 and 5
 # leave a start on court footage whose small print boxes four and five a frame, 68 s early; 6 and 8 give every file the
 # same verdict, but 8 starts one 241 s later.
@@ -52,7 +53,7 @@ def read_at_online_start(
 
     Some rolls hold too few keyframes for a run (a short roll, a long GOP), so the keyframe reading finds nothing even
     though the online sources and the frames agree on the start. Around that start the frames are read at 2 a second
-    with the same rule J, refine and card steps, from ``ONLINE_READ_BEFORE_S`` before it (the story a run needs) to
+    with the same roll rule, refine and card steps, from ``ONLINE_READ_BEFORE_S`` before it (the story a run needs) to
     ``ONLINE_READ_AFTER_S`` after it (enough of the roll for a run). The answer counts only when it starts within the
     decision's own agreement tolerance of the online start, so the decision reads it with the online answer it was
     found at: the frames have to hold a roll there, the online answer says where to look. The 640x360 reading after an
@@ -110,11 +111,11 @@ def read_at_online_start(
 def the_roll(path: str, read: Callable[..., CreditsTextResult], *, after_end: bool = True) -> CreditsTextResult:
     """:func:`find_credits`' two readings, 320x180 and then 640x360, and which one's answer is kept. Without
     ``after_end`` a 320x180 answer is kept as it is, its end or not (the 640x360 reading looks for a roll after it)."""
-    seen: list[rule_j.Row] = []
+    seen: list[roll_rule.Row] = []
     found = read(scale=1, seen=(), decoded=seen)
     # An answer from a short run at the file's end still has the larger reading look: it may be a card after a roll the
     # 320x180 reading missed (an anime's next-episode card, say), which the 640x360 reading finds.
-    short = found.start_s is not None and rule_j.short_end_run_only(found.key_rows)
+    short = found.start_s is not None and roll_rule.short_end_run_only(found.key_rows)
     if not found.key_rows or (found.start_s is not None and not short and (found.end_s is None or not after_end)):
         return found
     after = {}
@@ -163,25 +164,25 @@ def read_credits(
     earliest_start_s: float | None,
     show: Callable[[str], None],
     scale: int,
-    seen: Sequence[rule_j.Row],
-    decoded: list[rule_j.Row] | None,
+    seen: Sequence[roll_rule.Row],
+    decoded: list[roll_rule.Row] | None,
     sample_fps: int | None = None,
     window_end_s: float | None = None,
     from_s: float | None = None,
-    rows_before: Sequence[rule_j.Row] = (),
+    rows_before: Sequence[roll_rule.Row] = (),
 ) -> CreditsTextResult:
-    """One reading of the ending at ``scale`` times 320x180: the tail and the steps before it, rule J, and the refine
-    windows of its answer, every decode at that scale (:func:`find_credits` has the rest). With ``from_s``, only the
-    keyframes from there to the end are read, after ``rows_before`` (another reading's keyframes before it).
+    """One reading of the ending at ``scale`` times 320x180: the tail and the steps before it, the roll rule, and the
+    refine windows of its answer, every decode at that scale (:func:`find_credits` has the rest). With ``from_s``, only
+    the keyframes from there to the end are read, after ``rows_before`` (another reading's keyframes before it).
 
     In the larger reading every row -- keyframes and 1 fps alike -- is read without the boxes taller than small text
     makes that the 320x180 reading didn't box in the same keyframe (:func:`small_text`), right as it is decoded: they
     are not text. ``seen`` is every keyframe row the 320x180 reading decoded, when this is the larger one. The text it
-    boxed is left out wherever rule J finds the runs or reads a frame's own text (:func:`not_seen`), the join before
-    the tail included -- except, after ``from_s``, on a keyframe that also holds text only the larger frame boxes,
-    which is read whole; the overlays and ``rule_j.text_all_through`` read the rows as decoded, as they do at 320x180.
-    The larger reading's roll starts on dense text (``rule_j.start_on_dense_text``). ``decoded``, when given, collects
-    every keyframe row this reading decodes, joined or not.
+    boxed is left out wherever the roll rule finds the runs or reads a frame's own text (:func:`not_seen`), the join
+    before the tail included -- except, after ``from_s``, on a keyframe that also holds text only the larger frame
+    boxes, which is read whole; the overlays and ``roll_rule.text_all_through`` read the rows as decoded, as they do at
+    320x180. The larger reading's roll starts on dense text (``roll_rule.start_on_dense_text``). ``decoded``, when
+    given, collects every keyframe row this reading decodes, joined or not.
 
     With ``sample_fps`` (:func:`read_at_online_start`) the "keyframe" rows are every frame at that rate instead, none
     of them past ``window_end_s``, and an end is looked for only when more than 30 s of those rows follow the roll.
@@ -189,7 +190,7 @@ def read_credits(
     decode = {**decode, "scale": scale}
     cancel_check = decode["cancel_check"]
     freeze: Freeze = decode["pause_check"]
-    seen_boxes = {row[0]: rule_j.boxes_of(row) for row in seen}
+    seen_boxes = {row[0]: roll_rule.boxes_of(row) for row in seen}
     # After a 320x180 answer's end, a keyframe holding text only the larger frame boxes is read whole: a roll that
     # reading half boxed (as blocks, a frame short of a 15 s run) is that text too (I Survived a Serial Killer S01E04:
     # left out, the roll kept too few boxes for a run and story captions stayed the answer, 92 s early). A keyframe
@@ -199,7 +200,7 @@ def read_credits(
     # move, one from no answer to 20 s before its chapter.
     read_whole = from_s is not None
 
-    def decode_rows(*, keyframes_only: bool, **window: Any) -> list[rule_j.Row]:
+    def decode_rows(*, keyframes_only: bool, **window: Any) -> list[roll_rule.Row]:
         rows = frames.decode_rows(path, **decode, keyframes_only=keyframes_only, **window)
         if scale == 1:
             return rows
@@ -207,7 +208,7 @@ def read_credits(
         # its neighbours drop.
         return small_text(rows, seen_boxes if keyframes_only else {})
 
-    def keyframes(start_s: float, length_s: float | None, timeout_s: float | None = None) -> list[rule_j.Row]:
+    def keyframes(start_s: float, length_s: float | None, timeout_s: float | None = None) -> list[roll_rule.Row]:
         limit = {} if timeout_s is None else {"timeout_s": timeout_s}
         if sample_fps is None:
             rows = decode_rows(
@@ -247,18 +248,18 @@ def read_credits(
     # lower third that box apart at 640x360 make a run over lit story (A Season to Remember (2024), decoded on the CPU:
     # 347 s early, published at Medium). The overlays and text_all_through still read that text: gathered from rows
     # without it, a bug boxed at both sizes would have no sightings and stay in the 1 fps rows.
-    overlays = rule_j.overlay_boxes(key_rows)
+    overlays = roll_rule.overlay_boxes(key_rows)
 
-    def new_text(rows: Sequence[rule_j.Row]) -> list[rule_j.Row]:
+    def new_text(rows: Sequence[roll_rule.Row]) -> list[roll_rule.Row]:
         return not_seen(rows, seen_boxes, read_whole=read_whole)
 
-    def own_text(rows: Sequence[rule_j.Row]) -> list[rule_j.Row]:
-        return rule_j.without_overlays(new_text(rows), overlays)
+    def own_text(rows: Sequence[roll_rule.Row]) -> list[roll_rule.Row]:
+        return roll_rule.without_overlays(new_text(rows), overlays)
 
     rule_rows = own_text(key_rows)
     # At 640x360 a keyframe blank in new_text may hold text the 320x180 reading boxed: no black to read there.
     black_reads = scale == 1
-    coarse = rule_j.coarse_start(new_text(key_rows), without=rule_rows, black_reads=black_reads)
+    coarse = roll_rule.coarse_start(new_text(key_rows), without=rule_rows, black_reads=black_reads)
     # Everything that reads the *runs* rather than one run's frames reads the rows the runs were found on:
     # opens_on_the_run and joined_before both find the runs again, and they have to find the run coarse came from. The
     # tail's overlays carry over to the joined rows and are not gathered again from them: a roll that began before the
@@ -268,24 +269,26 @@ def read_credits(
     # shape nothing measured has: four or more keyframes emitted after the whole chosen run yet timestamped before its
     # earliest frame, since overlay_boxes takes its story by time while that check reads decode order (the reordering
     # measured on the 80 is 10-21 s, and this branch's story is under 30 s all told).
-    if coarse is not None and tail_start > 0 and rule_j.opens_on_the_run(new_text(key_rows), coarse):
+    if coarse is not None and tail_start > 0 and roll_rule.opens_on_the_run(new_text(key_rows), coarse):
         deadline = freeze.clock() + LOOK_BACK_TIMEOUT_S
         # The first step reads what it always has, even where the whole of it lies before the earliest start the
         # decision keeps (a movie on Automatic): narrowed to that bound, or to 30 s before it, it turns stored answers
         # into none -- ones the decision refuses anyway, but answers that were found.
-        before_start = max(0.0, tail_start - rule_j.READ_BEFORE_TAIL_S)
+        before_start = max(0.0, tail_start - roll_rule.READ_BEFORE_TAIL_S)
         before_rows = keyframes(before_start, tail_start - before_start)
         joins = (
-            rule_j.joined_before(new_text(before_rows), new_text(key_rows), overlays=overlays, black_reads=black_reads)
+            roll_rule.joined_before(
+                new_text(before_rows), new_text(key_rows), overlays=overlays, black_reads=black_reads
+            )
             is not None
         )
-        joined = rule_j.rows_before(before_rows, key_rows) if joins else None
+        joined = roll_rule.rows_before(before_rows, key_rows) if joins else None
         while joined is not None:
             key_rows = joined
             rule_rows = own_text(key_rows)
-            coarse = rule_j.coarse_start(new_text(key_rows), without=rule_rows, black_reads=black_reads)
+            coarse = roll_rule.coarse_start(new_text(key_rows), without=rule_rows, black_reads=black_reads)
             # Stopping with too little story before the run leaves it to text_all_through, which answers nothing.
-            if coarse is None or not rule_j.too_little_story(key_rows, coarse):
+            if coarse is None or not roll_rule.too_little_story(key_rows, coarse):
                 break
             next_start = next_step_start(before_start, earliest_start_s)
             if next_start is None:
@@ -295,35 +298,35 @@ def read_credits(
                                      now=freeze.clock)  # fmt: skip
             # The run crossed the tail's edge at the first step, so a later step is kept whatever it holds: more of the
             # roll moves the start back, and story is what the start needs before it.
-            joined = rule_j.rows_before(before_rows, key_rows)
+            joined = roll_rule.rows_before(before_rows, key_rows)
     run_rows = tuple(new_text(key_rows)) if scale > 1 else ()
     if coarse is not None and scale > 1:
-        shown = rule_j.without_overlays(key_rows, overlays)
-        coarse = rule_j.start_on_dense_text(rule_rows, coarse, run_rows, shown, dense_boxes=DENSE_BOXES)
+        shown = roll_rule.without_overlays(key_rows, overlays)
+        coarse = roll_rule.start_on_dense_text(rule_rows, coarse, run_rows, shown, dense_boxes=DENSE_BOXES)
 
-    def read_1fps(start_s: float, length_s: float) -> list[rule_j.Row]:
+    def read_1fps(start_s: float, length_s: float) -> list[roll_rule.Row]:
         return decode_rows(start_s=start_s, length_s=length_s, keyframes_only=False, fps=1)
 
-    refined = rule_j.credits_start(
+    refined = roll_rule.credits_start(
         key_rows, rule_rows, coarse, overlays, read_1fps, on_refine=lambda: show(REFINING_PHASE)
     )
     if coarse is None or refined is None:
         return CreditsTextResult(None, None, tuple(key_rows), (), (), overlays, scale, run_rows)
     start_s, fine_rows = refined
     duration_s = duration_ms / 1000.0 if window_end_s is not None else picture_end_s(key_rows, duration_ms / 1000.0)
-    last_keyframe = rule_j.coarse_end_s(rule_rows, coarse)
+    last_keyframe = roll_rule.coarse_end_s(rule_rows, coarse)
     # A reading that stops at ``window_end_s`` saw a scene after the roll only when one fits before it: past it the
     # roll may go on to the end of the file.
-    if not rule_j.keeps_a_scene_after(last_keyframe, duration_s if window_end_s is None else window_end_s):
+    if not roll_rule.keeps_a_scene_after(last_keyframe, duration_s if window_end_s is None else window_end_s):
         return CreditsTextResult(start_s, None, tuple(key_rows), tuple(fine_rows), (), overlays, scale, run_rows)
     show(REFINING_END_PHASE)
     # From where the end's walk starts to where the latest credit keyframe's walk may reach: credits_end decides
     # whether there is an end from the latest one, then where it is from end_keyframe_s (the same keyframe unless the
     # end steps back over scene text; then at most 24 s earlier, the join's reach).
-    end_start = max(0.0, rule_j.end_keyframe_s(rule_rows, coarse) - rule_j.REFINE_END_BEFORE_S)  # as fine_start
-    end_length = last_keyframe + rule_j.REFINE_END_AFTER_S - end_start
+    end_start = max(0.0, roll_rule.end_keyframe_s(rule_rows, coarse) - roll_rule.REFINE_END_BEFORE_S)  # as fine_start
+    end_length = last_keyframe + roll_rule.REFINE_END_AFTER_S - end_start
     end_rows = decode_rows(start_s=end_start, length_s=end_length, keyframes_only=False, fps=1)
-    end_s = rule_j.credits_end(rule_rows, coarse, rule_j.without_overlays(end_rows, overlays), duration_s)
+    end_s = roll_rule.credits_end(rule_rows, coarse, roll_rule.without_overlays(end_rows, overlays), duration_s)
     return CreditsTextResult(
         start_s, end_s, tuple(key_rows), tuple(fine_rows), tuple(end_rows), overlays, scale, run_rows
     )

@@ -15,7 +15,7 @@ import pytest
 from playwright.sync_api import Page, Route, expect
 
 from media_preview_generator.markers.credits.frames import EPISODE_TAIL_S, MOVIE_TAIL_S, TAIL_FRACTION
-from media_preview_generator.markers.credits.rule_j import READ_BEFORE_TAIL_S
+from media_preview_generator.markers.credits.roll_rule import READ_BEFORE_TAIL_S
 from media_preview_generator.markers.settings import CREDITS_WINDOW_VALUES_S
 
 from ._helpers import _tooltip, wait_until

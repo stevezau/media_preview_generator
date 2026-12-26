@@ -1,11 +1,11 @@
-"""The credit text detector: keyframes of the tail → rule J → one frame a second just before its start (and around its
-end when a scene follows the roll) → one credits candidate per section from ``credits_text``. The pipeline
+"""The credit text detector: keyframes of the tail → the roll rule → one frame a second just before its start (and
+around its end when a scene follows the roll) → one credits candidate per section from ``credits_text``. The pipeline
 registers it as a local detector that runs on a worker whenever it decodes (:func:`credits_text_needs_worker`).
 
-The rows the result carries are the ones that were decoded. Rule J reads the chosen run without the text that sits in
-one place right across the story (``rule_j.overlay_boxes``), and the 1 fps refine and end rows the same way -- which is
-also what keeps its band steps (``rule_j.same_roll``, ``rule_j.reach_back``) from walking a start back over story
-keyframes whose only box is a channel bug.
+The rows the result carries are the ones that were decoded. The roll rule reads the chosen run without the text that
+sits in one place right across the story (``roll_rule.overlay_boxes``), and the 1 fps refine and end rows the same way
+-- which is also what keeps its band steps (``roll_rule.same_roll``, ``roll_rule.reach_back``) from walking a start back
+over story keyframes whose only box is a channel bug.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from ..decide_model import (
     part_edges_ms,
 )
 from ..progress import WorkerProgress
-from . import credit_words, frames, rule_j
+from . import credit_words, frames, roll_rule
 from .detector_due import (
     CREDITS_TEXT_VERSION,
     CUT_SHORT,
@@ -78,7 +78,7 @@ def find_credits(
     is_episode: bool,
     tail_s: float | None = None,
     ffmpeg: str,
-    detect_boxes: Callable[[np.ndarray], list[tuple[rule_j.Box, ...]]],
+    detect_boxes: Callable[[np.ndarray], list[tuple[roll_rule.Box, ...]]],
     gpu: str | None,
     gpu_device_path: str | None,
     cancel_check: Callable[[], bool] | None = None,
@@ -99,24 +99,24 @@ def find_credits(
     recording's answers tens of thousands of seconds out.
 
     An intra-only stream (every frame a keyframe: ProRes, DNxHD, MJPEG, an all-I H.264) has its keyframe pass thinned
-    before the decoder to one frame per ``frames.INTRA_ONLY_SPACING_S``, the keyframe spacing rule J was measured at;
-    decoded and read for text in full it would run past the decode timeout and never answer (the tail is still read
+    before the decoder to one frame per ``frames.INTRA_ONLY_SPACING_S``, the keyframe spacing the roll rule was measured
+    at; decoded and read for text in full it would run past the decode timeout and never answer (the tail is still read
     from disk in full). A VP9 stream's decoder ignores ``-skip_frame``, so its keyframe pass drops the packets not
     flagged as keyframes before the decoder instead (``frames.keyframe_thinning``). Nothing else is thinned: other
     files' keyframe passes and every file's 1 fps refine decodes are decoded in full.
 
     A roll can begin before the tail does. When the run starts under 30 s into the tail and nothing lit comes before it
-    (``rule_j.opens_on_the_run``), the keyframes of the ``rule_j.READ_BEFORE_TAIL_S`` before the tail are read through
-    the same keyframe pass, and rule J runs on both when the run continues into them (``rule_j.joined_before``). The
-    run has then crossed the tail's edge, so while it still starts under 30 s after the first row read
-    (``rule_j.too_little_story``) the step before is read and put in front too (``rule_j.rows_before``), whether it is
-    more of the roll or the story the start needs, until the start has that story. The first step reads what it always
-    has; the later ones never read further back than 30 s before ``earliest_start_s`` and are never shorter than 30 s
-    (:func:`next_step_start`), and all of them share one decode's time limit (``LOOK_BACK_TIMEOUT_S``): a later step
-    that runs past it is a timeout, as any decode's is. A run still too close to the first row when the steps stop has
-    no answer, as one that began too early always had. A step whose window holds no keyframe isn't empty: ffmpeg gives
-    the first keyframe after the window (exit 0, on the GPU and the CPU alike), which is the first row already read,
-    and the join drops it, so the step adds nothing.
+    (``roll_rule.opens_on_the_run``), the keyframes of the ``roll_rule.READ_BEFORE_TAIL_S`` before the tail are read
+    through the same keyframe pass, and the roll rule runs on both when the run continues into them
+    (``roll_rule.joined_before``). The run has then crossed the tail's edge, so while it still starts under 30 s after
+    the first row read (``roll_rule.too_little_story``) the step before is read and put in front too
+    (``roll_rule.rows_before``), whether it is more of the roll or the story the start needs, until the start has that
+    story. The first step reads what it always has; the later ones never read further back than 30 s before
+    ``earliest_start_s`` and are never shorter than 30 s (:func:`next_step_start`), and all of them share one decode's
+    time limit (``LOOK_BACK_TIMEOUT_S``): a later step that runs past it is a timeout, as any decode's is. A run still
+    too close to the first row when the steps stop has no answer, as one that began too early always had. A step whose
+    window holds no keyframe isn't empty: ffmpeg gives the first keyframe after the window (exit 0, on the GPU and the
+    CPU alike), which is the first row already read, and the join drops it, so the step adds nothing.
 
     All of that reads 320x180 frames. When it gives no answer and decoded any frame at all, it is done once more at
     ``RETRY_SCALE`` times the size, 640x360 -- the tail, its steps and its refine windows, through the same keyframe
@@ -128,19 +128,19 @@ def find_credits(
     the roll only the larger frame shows, and a lower third whose words box apart at 640x360 makes a run over lit
     story. The larger reading's answer is kept when it has one, the 320x180 reading otherwise.
 
-    An answer at 320x180 that ends in a scene -- more than 30 s of the file follows its end (``rule_j.credits_end``) --
-    has the rest of the file, from that end, read again at 640x360 the same way, the keyframes before it being the
+    An answer at 320x180 that ends in a scene -- more than 30 s of the file follows its end (``roll_rule.credits_end``)
+    -- has the rest of the file, from that end, read again at 640x360 the same way, the keyframes before it being the
     320x180 reading's (all of their text seen). The roll whose names only the larger frame boxes is then the last run,
     after the scene: at 320x180 verdict and epilogue cards, or a card mid-episode, were the last run and answered 20 s
     to 6 min early (Accused (2020): 26 of 47 answers). After the end, a keyframe holding any text only the larger frame
     boxes is read whole: a roll the 320x180 reading half boxed there -- its cards boxed as blocks, a frame short of a 15
     s run -- is made of that text too (I Survived a Serial Killer S01E04: without it, the roll kept too few boxes for a
     run and story captions stayed the answer, 92 s early), while a card it boxed whole (an epilogue card on black) is
-    still seen text. The larger reading's roll starts on dense text (``rule_j.start_on_dense_text``, in either case).
+    still seen text. The larger reading's roll starts on dense text (``roll_rule.start_on_dense_text``, in either case).
     The larger reading's answer is kept only when it starts at or after that end (its keyframes before it are all seen
     text, but its start's 1 fps walk can reach back past it). An answer that runs to the end of the file has nowhere
     after it for a roll to be, and is not read again, unless it came from only a short run at the file's end
-    (``rule_j.short_end_run_only``): that may be a card after a roll the 320x180 reading missed, so the whole tail is
+    (``roll_rule.short_end_run_only``): that may be a card after a roll the 320x180 reading missed, so the whole tail is
     read at the larger size and that reading's answer is kept when it has one.
 
     A GPU failure, a cancel or the app stopping in either reading is the file's, and so is a timeout of the larger

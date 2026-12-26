@@ -99,8 +99,9 @@ class TestRunDecode:
         assert [row[2] for row in rows] == [10.0, 250.0, 120.0]
 
     def test_a_frame_at_scale_2_is_read_whole_and_its_boxes_come_back_in_320x180_pixels(self):
-        # Rule J's pixel numbers (the band's 32 px, the overlay boxes) are the 320x180 frame's, so a box found on the
-        # 640x360 frame is halved: inclusive pixel indices 0..639 become 0..319, and a frame-wide box stays frame-wide.
+        # The roll rule's pixel numbers (the band's 32 px, the overlay boxes) are the 320x180 frame's, so a box found on
+        # the 640x360 frame is halved: inclusive pixel indices 0..639 become 0..319, and a frame-wide box stays
+        # frame-wide.
         calls: list[np.ndarray] = []
 
         def detect(planes: np.ndarray) -> list[tuple[tuple[int, int, int, int], ...]]:
@@ -120,8 +121,8 @@ class TestRunDecode:
         assert int(calls[0][1, 359, 639]) == 250  # the whole Y plane of the larger frame, not the chroma after it
 
     def test_a_frame_with_no_one_or_several_boxes_keeps_its_own_boxes_and_their_count(self):
-        # The count rule J reads and the positions the next rules read come from one detection call and must agree,
-        # frame by frame: a row's second field is the length of its fourth.
+        # The count the roll rule reads and the positions the next rules read come from one detection call and must
+        # agree, frame by frame: a row's second field is the length of its fourth.
         per_frame = [(), (BRIGHT_BOXES[0],), BRIGHT_BOXES]
 
         rows = frames.run_decode(
@@ -775,7 +776,7 @@ class TestRunDecode:
         assert str(ffmpeg) in str(excinfo.value) and "Movie.mkv" in str(excinfo.value)
 
     def test_rows_are_seconds_from_the_start_of_the_file(self):
-        # A recorded .ts reports pts from its PCR base; rule J and the published marker need file seconds.
+        # A recorded .ts reports pts from its PCR base; the roll rule and the published marker need file seconds.
         rows = frames.run_decode(
             fake_ffmpeg([10, 250], ["30020.5", "30021.5"]),
             hw_active=False,

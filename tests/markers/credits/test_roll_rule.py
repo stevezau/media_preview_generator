@@ -1,4 +1,4 @@
-"""Rule J: each step as a matrix of small row sets, then the 80-file regression fixture."""
+"""The roll rule: each step as a matrix of small row sets, then the 80-file regression fixture."""
 
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.markers.credits import rule_j
-from media_preview_generator.markers.credits.rule_j import Coarse
+from media_preview_generator.markers.credits import roll_rule
+from media_preview_generator.markers.credits.roll_rule import Coarse
 from media_preview_generator.markers.decide_agreement import CREDITS_START_TOLERANCE_MS
 from tests.markers.credits.helpers import bright, captioned_tail, credits_start, dark, unplaced
 
-FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "markers" / "credits_rule_j_80.json.gz"
+FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "markers" / "credits_roll_rule_80.json.gz"
 SYNTH_FIXTURE = FIXTURE.with_name("credits_synth_lab.json.gz")
 
 
@@ -41,31 +41,31 @@ class TestCreditFrame:
         ],
     )  # fmt: skip
     def test_dark_frames_need_one_box_bright_frames_three(self, row, expected):
-        assert rule_j.is_credit(row) is expected
+        assert roll_rule.is_credit(row) is expected
 
 
 class TestRuns:
     def test_a_24_s_gap_joins_and_a_longer_one_splits(self):
         joined = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), dark(44, 1), dark(54, 1)]
-        assert rule_j.credit_runs(joined) == [(0, 5)]
+        assert roll_rule.credit_runs(joined) == [(0, 5)]
         split = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), dark(44.5, 1), dark(54.5, 1), dark(64.5, 1)]
-        assert rule_j.credit_runs(split) == [(0, 2), (4, 6)]
+        assert roll_rule.credit_runs(split) == [(0, 2), (4, 6)]
 
     def test_dark_empty_frames_never_break_a_run_but_bright_ones_do(self):
         bridged = [dark(0, 1), dark(10, 1), dark(20, 1), dark(30), dark(40), dark(50, 1), dark(60, 1)]
-        assert rule_j.credit_runs(bridged) == [(0, 6)]
+        assert roll_rule.credit_runs(bridged) == [(0, 6)]
         broken = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), dark(40), dark(50, 1), dark(60, 1), bright(90)]
-        assert rule_j.credit_runs(broken) == [(0, 2)]  # 50–60 s is only 10 s long
+        assert roll_rule.credit_runs(broken) == [(0, 2)]  # 50–60 s is only 10 s long
 
     def test_a_short_run_to_the_end_of_the_rows_is_kept(self):
         # Teen Wolf: a 13 s roll in the episode's last seconds, then the file ends.
         rows = [bright(0), bright(20), dark(30, 2), dark(35, 5), dark(43, 1)]
-        assert rule_j.credit_runs(rows) == [(2, 4)]
-        assert rule_j.credit_runs([*rows, bright(80)]) == []  # a scene follows: 13 s is too short
-        assert rule_j.credit_runs([bright(0), dark(30, 2), dark(35, 1)]) == []  # 5 s is too short anywhere
+        assert roll_rule.credit_runs(rows) == [(2, 4)]
+        assert roll_rule.credit_runs([*rows, bright(80)]) == []  # a scene follows: 13 s is too short
+        assert roll_rule.credit_runs([bright(0), dark(30, 2), dark(35, 1)]) == []  # 5 s is too short anywhere
         # One Piece: a full roll, then a 13 s card at the end. The roll stays the last run.
         roll = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), bright(60)]
-        assert rule_j.credit_runs([*roll, dark(70, 2), dark(75, 5), dark(83, 1)]) == [(0, 2)]
+        assert roll_rule.credit_runs([*roll, dark(70, 2), dark(75, 5), dark(83, 1)]) == [(0, 2)]
 
     def test_an_empty_frame_at_luma_30_is_bright_and_breaks_a_run(self):
         rows = [
@@ -78,46 +78,46 @@ class TestRuns:
             dark(60, 1),
             bright(90),
         ]
-        assert rule_j.credit_runs(rows) == [(0, 2)]
+        assert roll_rule.credit_runs(rows) == [(0, 2)]
 
     def test_a_lit_frame_at_the_same_time_as_the_runs_last_credit_frame_ends_the_dark_bridge(self):
         # Prototype parity: the bridge holds only while every lit frame is strictly earlier than the run's last credit
         # frame. A lit row sharing that timestamp (emitted after it) already counts as a scene, so the 30 s of dark
         # empties that follow can't carry the run over to 150 s.
         rows = [dark(100, 1), dark(120, 1), bright(120), dark(130), dark(140), dark(150, 1), dark(170, 1)]
-        assert rule_j.credit_runs(rows) == [(0, 1), (5, 6)]
+        assert roll_rule.credit_runs(rows) == [(0, 1), (5, 6)]
 
     @pytest.mark.parametrize(("length", "kept"), [(14.9, False), (15.0, True)])
     def test_runs_shorter_than_15_s_are_dropped(self, length, kept):
         rows = [dark(100, 1), dark(100 + length, 1), bright(150)]
-        assert rule_j.credit_runs(rows) == ([(0, 1)] if kept else [])
+        assert roll_rule.credit_runs(rows) == ([(0, 1)] if kept else [])
 
 
 class TestCoarse:
     def test_the_last_run_is_picked(self):
         rows = [dark(0, 1), dark(20, 1), bright(30), bright(60), dark(100, 1), dark(116, 1)]
-        assert rule_j.coarse_start(rows) == Coarse(index=4, end_index=5, pts_s=100.0)
+        assert roll_rule.coarse_start(rows) == Coarse(index=4, end_index=5, pts_s=100.0)
 
     def test_a_lone_text_frame_before_the_roll_is_not_the_start(self):
         # Undisputed: one story-scene text frame 20 s before the roll joins it over the 24 s gap; the anchor skips it.
         story = [bright(t) for t in range(0, 20, 2)]
         rows = [*story, dark(20, 1), *[bright(t) for t in range(22, 40, 2)], *[dark(t, 2) for t in range(40, 70, 2)]]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 40.0
 
     def test_a_neighbour_exactly_1_5_typical_gaps_away_anchors_the_start(self):
         story = [bright(t) for t in range(0, 40, 2)]
         rows = [*story, dark(40, 2), dark(43, 2), *[dark(t, 2) for t in range(45, 70, 2)]]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 40.0  # typical gap 2 s: 43 − 40 is exactly 1.5 of them
 
     def test_the_typical_gap_indexes_half_the_row_count_into_the_sorted_gaps(self):
         # Four rows, gaps 20 / 2 / 10: index 4 // 2 = 2 is the largest gap (20 s, so 30 s anchors), not the middle 10 s.
         rows = [dark(0, 1), dark(20, 1), dark(22, 1), dark(32, 1)]
-        assert rule_j.coarse_start(rows) == Coarse(index=0, end_index=3, pts_s=0.0)
+        assert roll_rule.coarse_start(rows) == Coarse(index=0, end_index=3, pts_s=0.0)
 
     def test_no_run_means_no_answer(self):
-        assert rule_j.coarse_start([bright(0), bright(10, 2), dark(20)]) is None
+        assert roll_rule.coarse_start([bright(0), bright(10, 2), dark(20)]) is None
         assert credits_start([bright(0)], []) is None
 
 
@@ -147,11 +147,11 @@ class TestAnchorSpacing:
     )  # fmt: skip
     def test_the_lone_frame_is_skipped_whatever_the_body_was_keyed_at(self, body_step, body_end, tail_spacing):
         rows = self._tail(body_step, body_end)
-        first, last = rule_j.credit_runs(rows)[-1]
+        first, last = roll_rule.credit_runs(rows)[-1]
         assert rows[first][0] == body_end + 6.0  # the run starts on the lone frame in all three cells
-        assert rule_j._typical_spacing(rows) == tail_spacing
-        assert rule_j._run_spacing(rows, first, last, rule_j.RULE_J) == 2.0
-        coarse = rule_j.coarse_start(rows)
+        assert roll_rule._typical_spacing(rows) == tail_spacing
+        assert roll_rule._run_spacing(rows, first, last, roll_rule.ROLL_RULE) == 2.0
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == body_end + 12.0
 
     def test_a_dense_body_before_a_slower_roll_does_not_collapse_the_start_to_its_end(self):
@@ -161,10 +161,10 @@ class TestAnchorSpacing:
         body = [bright(t) for t in range(0, 421)]
         roll = [dark(t, 2) for t in range(421, 540, 2)]
         rows = [*body, *roll]
-        assert rule_j.credit_runs(rows) == [(421, 480)]
-        assert rule_j._typical_spacing(rows) == 1.0
-        assert rule_j._run_spacing(rows, 421, 480, rule_j.RULE_J) == 2.0
-        assert rule_j.coarse_start(rows) == Coarse(index=421, end_index=480, pts_s=421.0)
+        assert roll_rule.credit_runs(rows) == [(421, 480)]
+        assert roll_rule._typical_spacing(rows) == 1.0
+        assert roll_rule._run_spacing(rows, 421, 480, roll_rule.ROLL_RULE) == 2.0
+        assert roll_rule.coarse_start(rows) == Coarse(index=421, end_index=480, pts_s=421.0)
 
     def test_a_credit_frame_can_sit_right_past_a_run(self):
         # A trailing raw run under run_s is dropped by credit_runs, so runs[-1] (the last KEPT run) can leave a
@@ -181,10 +181,10 @@ class TestAnchorSpacing:
             dark(1126, 1),  # the run's last row (index 55)
             dark(1160, 1),  # 34 s past the roll's last frame: a credit frame immediately past the run
         ]  # fmt: skip
-        first, last = rule_j.credit_runs(rows)[-1]
+        first, last = roll_rule.credit_runs(rows)[-1]
         assert (first, last) == (50, 55)
-        assert rule_j.is_credit(rows[last + 1])
-        coarse = rule_j.coarse_start(rows)
+        assert roll_rule.is_credit(rows[last + 1])
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 1120.0
 
     def test_the_run_gap_is_measured_in_presentation_order_not_decode_order(self):
@@ -194,11 +194,11 @@ class TestAnchorSpacing:
         body = [bright(t) for t in range(0, 494, 2)]
         pairs = [row for t in range(500, 564, 4) for row in (dark(t + 2, 2), dark(t, 2))]
         rows = [*body, bright(494, 3), *pairs]
-        first, last = rule_j.credit_runs(rows)[-1]
+        first, last = roll_rule.credit_runs(rows)[-1]
         assert rows[first][0] == 494.0
-        assert rule_j._typical_spacing(rows[first : last + 1]) == 6.0
-        assert rule_j._run_spacing(rows, first, last, rule_j.RULE_J) == 2.0
-        coarse = rule_j.coarse_start(rows)
+        assert roll_rule._typical_spacing(rows[first : last + 1]) == 6.0
+        assert roll_rule._run_spacing(rows, first, last, roll_rule.ROLL_RULE) == 2.0
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 502.0  # the first roll row emitted, not the lone frame
         # The reach back never steps back onto a row of the run, so the anchor's ruling stands here.
         assert coarse.run_index is None
@@ -210,21 +210,25 @@ class TestAnchorSpacing:
         body = [bright(t) for t in range(0, 400, 2)]
         roll = [dark(t, 2) if t % 4 == 0 else dark(t) for t in range(400, 482, 2)]
         rows = [*body, *roll]
-        first, last = rule_j.credit_runs(rows)[-1]
+        first, last = roll_rule.credit_runs(rows)[-1]
         assert rows[first][0] == 400.0
-        assert rule_j._typical_spacing(rows[first : last + 1]) == 2.0  # every row: the keyframe cadence
-        assert rule_j._run_spacing(rows, first, last, rule_j.RULE_J) == 4.0  # credit frames only: the credit cadence
-        assert rule_j.coarse_start(rows) == Coarse(index=first, end_index=last, pts_s=400.0)
+        assert roll_rule._typical_spacing(rows[first : last + 1]) == 2.0  # every row: the keyframe cadence
+        assert (
+            roll_rule._run_spacing(rows, first, last, roll_rule.ROLL_RULE) == 4.0
+        )  # credit frames only: the credit cadence
+        assert roll_rule.coarse_start(rows) == Coarse(index=first, end_index=last, pts_s=400.0)
 
     def test_the_walk_steps_over_one_glued_frame_and_no_more(self):
         # Two lone scene-text frames ahead of the roll, each far enough from the next credit frame to fail the test.
         # The anchor is documented to skip *one* glued frame; unbounded it kept walking into the roll itself.
         body = [bright(t) for t in range(0, 400, 2)]
         rows = [*body, dark(400, 1), dark(412, 1), *[dark(t, 2) for t in range(424, 490, 2)]]
-        first, last = rule_j.credit_runs(rows)[-1]
+        first, last = roll_rule.credit_runs(rows)[-1]
         assert rows[first][0] == 400.0
-        assert rule_j._run_spacing(rows, first, last, rule_j.RULE_J) == 2.0  # limit 3 s: neither 12 s gap passes it
-        coarse = rule_j.coarse_start(rows)
+        assert (
+            roll_rule._run_spacing(rows, first, last, roll_rule.ROLL_RULE) == 2.0
+        )  # limit 3 s: neither 12 s gap passes it
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 412.0  # one step only; unbounded this reached 424.0
 
     @pytest.mark.parametrize(
@@ -245,8 +249,8 @@ class TestAnchorSpacing:
         roll = [dark(400 + gap_s + t, 2) for t in range(0, 60, 2)]
         for first, start in ((bright(400, 3, 40.0), lit_start), (dark(400, 1), dark_start)):
             rows = [*body, first, *empties, *roll]
-            assert rule_j.credit_runs(rows) == [(200, len(rows) - 1)]
-            coarse = rule_j.coarse_start(rows)
+            assert roll_rule.credit_runs(rows) == [(200, len(rows) - 1)]
+            coarse = roll_rule.coarse_start(rows)
             assert coarse is not None and coarse.pts_s == start
 
     @pytest.mark.parametrize(
@@ -267,7 +271,7 @@ class TestAnchorSpacing:
         # for (Undisputed).
         body = [bright(t) for t in range(0, 400, 2)]
         rows = [*body, dark(400, 1), *between, *[dark(t, 2) for t in range(412, 470, 2)]]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == start
 
     def test_a_card_decode_order_emitted_late_is_dark_too(self):
@@ -275,7 +279,7 @@ class TestAnchorSpacing:
         # the anchor compares the next one emitted, and the card between is more of the roll, not story.
         body = [bright(t) for t in range(0, 400, 2)]
         rows = [*body, dark(400, 1), dark(412, 2), dark(406, 2), *[dark(t, 2) for t in range(414, 470, 2)]]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 400.0
 
     def test_the_640x360_reading_has_no_black_to_read(self):
@@ -283,12 +287,12 @@ class TestAnchorSpacing:
         # keyframes (Accused (2020) S05E01: its one new line kept as the start, 27.5 s early). The anchor steps there.
         body = [bright(t) for t in range(0, 400, 2)]
         rows = [*body, dark(400, 1), dark(402), dark(404), *[dark(t, 2) for t in range(412, 470, 2)]]
-        assert rule_j.coarse_start(rows).pts_s == 400.0
-        assert rule_j.coarse_start(rows, black_reads=False).pts_s == 412.0
+        assert roll_rule.coarse_start(rows).pts_s == 400.0
+        assert roll_rule.coarse_start(rows, black_reads=False).pts_s == 412.0
         before = [bright(t) for t in range(280, 400, 2)]
         tail = [dark(t, 2) for t in range(412, 470, 2)]
-        assert rule_j.joined_before([*before, dark(400, 1), dark(402), dark(404)], tail) is not None
-        assert rule_j.joined_before([*before, dark(400, 1), dark(402), dark(404)], tail, black_reads=False) is None
+        assert roll_rule.joined_before([*before, dark(400, 1), dark(402), dark(404)], tail) is not None
+        assert roll_rule.joined_before([*before, dark(400, 1), dark(402), dark(404)], tail, black_reads=False) is None
 
     @pytest.mark.parametrize("first", [dark(400, 1), bright(400, 3)], ids=["dark-card", "lit-frame"])
     def test_a_first_frame_the_dark_bridge_joined_is_kept_lit_or_dark(self, first):
@@ -298,12 +302,12 @@ class TestAnchorSpacing:
         # becomes the start, that far early. With the lit frame 24 s or nearer, one step as before.
         body = [bright(t) for t in range(0, 400, 2)]
         rows = [*body, first, *[dark(t) for t in range(402, 430, 2)], *[dark(t, 2) for t in range(430, 490, 2)]]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 400.0
         # Within 24 s a lit frame is stepped over; a card on black is kept.
         near = [*body, first, *[dark(t) for t in range(402, 424, 2)], *[dark(t, 2) for t in range(424, 490, 2)]]
-        coarse = rule_j.coarse_start(near)
-        assert coarse is not None and coarse.pts_s == (424.0 if first[2] >= rule_j.RULE_J.dark else 400.0)
+        coarse = roll_rule.coarse_start(near)
+        assert coarse is not None and coarse.pts_s == (424.0 if first[2] >= roll_rule.ROLL_RULE.dark else 400.0)
 
     def test_a_scene_keyed_after_the_roll_cannot_reach_the_yardstick(self):
         # The shape: a post-credits scene 30 s past the roll's last credit frame. The slice stops at the run's
@@ -316,60 +320,60 @@ class TestAnchorSpacing:
             *[dark(t, 2) for t in range(424, 472, 4)],
             *[bright(t) for t in range(502, 560, 4)],
         ]
-        first, last = rule_j.credit_runs(rows)[-1]
+        first, last = roll_rule.credit_runs(rows)[-1]
         assert rows[last][0] == 468.0
-        assert not rule_j.is_credit(rows[last + 1]) and rows[last + 1][0] == 502.0
-        assert rule_j._run_spacing(rows, first, last, rule_j.RULE_J) == 4.0  # the roll's own cadence, not 30 s
-        coarse = rule_j.coarse_start(rows)
+        assert not roll_rule.is_credit(rows[last + 1]) and rows[last + 1][0] == 502.0
+        assert roll_rule._run_spacing(rows, first, last, roll_rule.ROLL_RULE) == 4.0  # the roll's own cadence, not 30 s
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 424.0
 
     def test_a_run_of_two_rows_keeps_its_first_row(self):
         # Nothing to measure a cadence against: the gap between the pair is itself the typical gap, so it anchors.
         rows = [bright(0), bright(60), dark(100, 1), dark(116, 1)]
-        assert rule_j._run_spacing(rows, 2, 3, rule_j.RULE_J) == 16.0
-        assert rule_j.coarse_start(rows) == Coarse(index=2, end_index=3, pts_s=100.0)
+        assert roll_rule._run_spacing(rows, 2, 3, roll_rule.ROLL_RULE) == 16.0
+        assert roll_rule.coarse_start(rows) == Coarse(index=2, end_index=3, pts_s=100.0)
 
 
 class TestRefine:
     ROWS = [bright(0), bright(60), dark(100, 1), dark(102, 1), dark(110, 1), dark(125, 1)]
 
     def test_the_walk_back_stops_at_a_gap_longer_than_2_5_s(self):
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         # Credit frames at luma 20 (dark, but not a fade): 101 → 100 → 98, then 95 is 3 s earlier.
         fine = [bright(85), dark(86, 0, 5.0), dark(87, 0, 8.0), dark(88, 1, 20.0), dark(90, 1, 20.0), dark(92, 2, 20.0),
                 dark(95, 1, 20.0), dark(98, 1, 20.0), dark(100, 1, 20.0), dark(101, 1, 20.0)]  # fmt: skip
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 98.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 98.0
 
     @pytest.mark.parametrize(("earlier_s", "expected"), [(97.5, 97.5), (97.4, 100.0)])
     def test_credit_frames_exactly_2_5_s_apart_are_contiguous(self, earlier_s, expected):
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         fine = [bright(95), dark(earlier_s, 1, 20.0), dark(100, 1, 20.0)]
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == expected
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == expected
 
     def test_the_walk_jumps_to_the_first_listed_credit_frame_within_reach_as_the_prototype(self):
         # 1 fps rows come out in order, where jumping to the first or the last listed frame within 2.5 s ends in the
         # same place. Out of order they don't: the prototype's walk (``prev[0]``) goes from 100 s to 98 s, the first
         # listed of the two in reach; jumping to the last listed (101 s) would stop there, 3 s from 98 s.
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         fine = [dark(98, 1, 20.0), dark(101, 1, 20.0), dark(100, 1, 20.0)]
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 98.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 98.0
 
     def test_walks_back_through_contiguous_credit_frames_then_over_the_fade(self):
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         fine = [
             bright(85),
             dark(86, 0, 5.0),
             dark(87, 0, 8.0),
             *[dark(t, 1, 20.0) for t in (88, 90, 92, 94, 96, 98, 100, 101)],
         ]
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 86.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 86.0
 
     def test_the_fade_includes_dark_credit_frames(self):
         # Luma 10 is below the fade threshold too: the fade step walks over dark credit cards as well (prototype).
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         fine = [bright(85), dark(86, 0, 5.0), dark(87, 0, 8.0), dark(88, 1), dark(90, 1), dark(92, 2), dark(95, 1),
                 dark(98, 1), dark(100, 1), dark(101, 1)]  # fmt: skip
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 86.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 86.0
 
     @pytest.mark.parametrize(
         ("fine", "reaches"),
@@ -404,16 +408,16 @@ class TestRefine:
         # the coarse start can sit up to one 24 s join after the roll's first frame (the anchor's step, or a
         # decode order that puts a later keyframe first: 3 Women, 21 s), so a walk over the roll that runs to the
         # window's first second may have more roll before it.
-        coarse = rule_j.coarse_start(self.ROWS)
-        assert rule_j.refine_reaches_floor(self.ROWS, coarse, fine) is reaches
+        coarse = roll_rule.coarse_start(self.ROWS)
+        assert roll_rule.refine_reaches_floor(self.ROWS, coarse, fine) is reaches
 
     def test_fade_back_steps_over_dark_frames_up_to_4_s_apart(self):
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         fine = [bright(90), dark(93, 0, 6.0), dark(96, 0, 4.0), dark(99, 1), dark(100, 1)]
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 93.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 93.0
 
     def test_fade_back_stops_at_the_window_floor(self):
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         # Floor = 100 − 20 = 80 s: the walk reaches 83, the fade steps to 81 and not to 79 or 77.
         fine = [
             dark(77, 0, 6.0),
@@ -421,73 +425,73 @@ class TestRefine:
             dark(81, 0, 6.0),
             *[dark(t, 1, 20.0) for t in (83, 85, 87, 89, 91, 93, 95, 97, 99, 100)],
         ]
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 81.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 81.0
 
     @pytest.mark.parametrize(("luma", "expected"), [(11.9, 96.0), (12.0, 100.0)])
     def test_fade_back_steps_over_frames_darker_than_12(self, luma, expected):
         rows = [bright(90), dark(96, 0, luma), dark(100, 1)]
-        assert rule_j.fade_back(rows, 2, 80.0) == expected
+        assert roll_rule.fade_back(rows, 2, 80.0) == expected
 
     def test_fade_back_may_stop_on_the_floor_itself(self):
         rows = [dark(76, 0, 6.0), dark(80, 0, 6.0), dark(83, 1)]
-        assert rule_j.fade_back(rows, 2, 80.0) == 80.0
+        assert roll_rule.fade_back(rows, 2, 80.0) == 80.0
 
     def test_a_credit_frame_exactly_20_s_before_the_coarse_start_is_in_the_window(self):
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         fine = [bright(79), *[dark(t, 1, 20.0) for t in range(80, 101)]]
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 80.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 80.0
 
     def test_no_credit_frame_in_the_window_keeps_the_coarse_time(self):
         # The dark keyframe at 96 s tells this branch from the no-fine-rows one, which would fade back to it.
         rows = [bright(0), dark(96, 0, 5.0), dark(100, 1), dark(102, 1), dark(110, 1), dark(125, 1)]
-        coarse = rule_j.coarse_start(rows)
-        assert rule_j.refine_start(rows, coarse, [bright(95), bright(96)]) == 100.0
+        coarse = roll_rule.coarse_start(rows)
+        assert roll_rule.refine_start(rows, coarse, [bright(95), bright(96)]) == 100.0
 
     def test_no_fine_rows_in_the_window_fades_back_on_the_keyframes(self):
         rows = [bright(0), dark(96, 0, 5.0), dark(100, 1), dark(102, 1), dark(116, 1)]
-        coarse = rule_j.coarse_start(rows)
-        assert rule_j.refine_start(rows, coarse, [bright(10)]) == 96.0
+        coarse = roll_rule.coarse_start(rows)
+        assert roll_rule.refine_start(rows, coarse, [bright(10)]) == 96.0
 
     def test_the_fade_on_the_keyframes_never_steps_to_a_later_row(self):
         # Keyframe rows come in ffmpeg's output order. A swapped pair can put a dark row from 104 s right before the
         # 100 s coarse start; stepping "back" onto it would start the skip 4 s into the roll.
         rows = [bright(0), bright(60), dark(104, 0, 5.0), dark(100, 1), dark(102, 1), dark(110, 1), dark(125, 1)]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse == Coarse(index=3, end_index=6, pts_s=100.0)
-        assert rule_j.refine_start(rows, coarse, [bright(10)]) == 100.0
+        assert roll_rule.refine_start(rows, coarse, [bright(10)]) == 100.0
 
     def test_the_walk_steps_back_over_the_rolls_first_cards_that_read_under_three_boxes_on_a_lit_frame(self):
         # Accused (2020) S05E08: the first card sits over the closing interview and reads 2 boxes, lit, in the
         # roll's band; the walk used to stop at the first dense card behind it, 7 s late.
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         fine = [bright(90), bright(91, 3), *[bright(t, 2) for t in range(92, 97)], dark(97, 1), dark(98, 1),
                 dark(99, 1), dark(100, 1), dark(101, 1)]  # fmt: skip
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 91.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 91.0
 
     def test_lit_text_outside_the_rolls_band_stops_the_walk(self):
         # A caption at the frame's left edge is not the roll's (``in_band``): the walk stays on the roll.
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         caption = ((10, 150, 60, 160),)
         fine = [bright(95), (96.0, 1, 120.0, caption), (97.0, 1, 120.0, caption), *[dark(t, 1) for t in (98, 99, 100)]]
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 98.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 98.0
 
     def test_the_walk_never_starts_from_a_caption_cut_off_from_the_coarse_start(self):
         # Homicide Hunter S06E13: a dense caption on the closing mugshot 14 s before the roll was the latest
         # credit frame in the window and the start, 13 s early. The roll's own frames near the coarse start win.
         rows = [bright(0), bright(60), bright(100, 1), *[bright(t, 3) for t in range(104, 124, 4)]]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse.pts_s == 100.0
         fine = [bright(85, 3), bright(86, 2), bright(87), *[bright(t) for t in range(88, 99)], bright(99, 1),
                 bright(100, 1)]  # fmt: skip
-        assert rule_j.refine_start(rows, coarse, fine) == 99.0
+        assert roll_rule.refine_start(rows, coarse, fine) == 99.0
 
     def test_with_no_roll_frame_near_the_coarse_start_the_walk_starts_from_the_latest_credit_frame(self):
         # A card that falls between two 1 fps samples: nothing near the coarse start shows the roll, so the walk starts
         # where every version before 6 started it.
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         fine = [bright(90), dark(92, 1), dark(93, 1), dark(94, 1), bright(95), bright(96), bright(97), bright(98),
                 bright(99), bright(100), bright(101)]  # fmt: skip
-        assert rule_j.refine_start(self.ROWS, coarse, fine) == 92.0
+        assert roll_rule.refine_start(self.ROWS, coarse, fine) == 92.0
 
     def test_the_anchor_compares_rows_in_ffmpegs_output_order(self):
         # Pinned as measured: the anchor's distance is read in decode order, so a swapped pair at the run's
@@ -497,33 +501,33 @@ class TestRefine:
         # presentation order but never onto a row of the run, so it leaves this alone.
         body = [bright(t) for t in range(0, 100, 2)]
         rows = [*body, dark(102, 1), dark(100, 1), *[dark(t, 1) for t in range(104, 132, 2)]]
-        assert rule_j.coarse_start(rows) == Coarse(index=50, end_index=65, pts_s=102.0)
+        assert roll_rule.coarse_start(rows) == Coarse(index=50, end_index=65, pts_s=102.0)
 
 
 class TestChapterMovesTo:
-    """Versions 6 and 7: where the frames put a credits chapter off the roll rule J found (``rule_j.chapter_moves_to``),
-    or None when they keep it."""
+    """Versions 6 and 7: where the frames put a credits chapter off the roll the roll rule found
+    (``roll_rule.chapter_moves_to``), or None when they keep it."""
 
     @staticmethod
-    def texted(times: range | list[float]) -> list[rule_j.Row]:
+    def texted(times: range | list[float]) -> list[roll_rule.Row]:
         return [bright(t, 2) for t in times]
 
     @pytest.mark.parametrize("start_s", [990.0, 1010.0, 1000.0])
     def test_a_start_within_10_s_agrees_with_the_chapter(self, start_s):
         rows = [bright(t) for t in range(900, 1100, 4)]
-        assert rule_j.chapter_moves_to(rows, start_s, 1000.0) is None
+        assert roll_rule.chapter_moves_to(rows, start_s, 1000.0) is None
 
     def test_a_chapter_inside_the_roll_moves_back_to_the_rolls_start(self):
         # Text on every keyframe from the roll's start to the chapter: the chapter sits mid-roll (La Brea S01E02 on its
         # studio logos 35 s after the first card).
         rows = [bright(t) for t in range(900, 960, 4)] + self.texted(range(960, 1100, 4))
-        assert rule_j.chapter_moves_to(rows, 961.0, 1000.0) == 961.0
+        assert roll_rule.chapter_moves_to(rows, 961.0, 1000.0) == 961.0
 
     @pytest.mark.parametrize(("gap_s", "moved"), [(8.0, True), (8.1, False)])
     def test_a_stretch_without_text_over_8_s_between_them_keeps_the_chapter(self, gap_s, moved):
         # A caption or a dedication split off by story or black is no part of the roll the chapter opens.
         rows = self.texted([960.0, 968.0, *(968.0 + gap_s + 8.0 * k for k in range(4))])
-        assert rule_j.chapter_moves_to(rows, 960.0, 968.0 + gap_s + 24.0) == (960.0 if moved else None)
+        assert roll_rule.chapter_moves_to(rows, 960.0, 968.0 + gap_s + 24.0) == (960.0 if moved else None)
 
     @pytest.mark.parametrize(
         ("text_at", "moved"),
@@ -532,36 +536,37 @@ class TestChapterMovesTo:
     )
     def test_the_stretch_counts_from_the_rolls_start_and_up_to_the_chapter(self, text_at, moved):
         rows = [bright(t) for t in range(900, 981, 4)] + self.texted(list(text_at))
-        assert rule_j.chapter_moves_to(rows, 985.0, 1000.0) == moved
+        assert roll_rule.chapter_moves_to(rows, 985.0, 1000.0) == moved
 
     def test_black_with_no_text_between_them_keeps_the_chapter(self):
         rows = [bright(t) for t in range(900, 981, 4)] + [dark(988), dark(996)]
-        assert rule_j.chapter_moves_to(rows, 985.0, 1000.0) is None
+        assert roll_rule.chapter_moves_to(rows, 985.0, 1000.0) is None
 
     def test_how_far_back_is_bounded_only_by_text_on_screen(self):
-        # 300 s of roll before the chapter: the decision's sanity checks bound the moved marker, not rule J.
+        # 300 s of roll before the chapter: the decision's sanity checks bound the moved marker, not the roll rule.
         rows = self.texted(range(700, 1004, 4))
-        assert rule_j.chapter_moves_to(rows, 700.0, 1000.0) == 700.0
+        assert roll_rule.chapter_moves_to(rows, 700.0, 1000.0) == 700.0
 
     def test_a_chapter_on_the_last_shot_moves_forward_to_the_roll(self):
         # No text from the chapter to the roll: the chapter is on the story (A Christmas Carol (1984): 13 s early).
         rows = [bright(t) for t in range(900, 1016, 4)] + self.texted(range(1016, 1100, 4))
-        assert rule_j.chapter_moves_to(rows, 1015.0, 1000.0) == 1015.0
+        assert roll_rule.chapter_moves_to(rows, 1015.0, 1000.0) == 1015.0
 
     def test_text_within_10_s_of_the_chapter_keeps_it(self):
         # Text on the screen right after the chapter: the chapter may open on it (an end title card, a closing logo).
         rows = [bright(t) for t in range(900, 1000, 4)] + [bright(1004, 1)] + self.texted(range(1030, 1100, 4))
-        assert rule_j.chapter_moves_to(rows, 1030.0, 1000.0) is None
+        assert roll_rule.chapter_moves_to(rows, 1030.0, 1000.0) is None
 
     @pytest.mark.parametrize(("text_s", "moved"), [(1010.0, None), (1012.0, 1012.0), (1028.0, 1028.0)])
     def test_a_chapter_on_the_story_moves_to_the_first_text_after_it(self, text_s, moved):
-        # a crawl over footage rule J reads only in pieces (its first lines 43 s
-        # after the chapter on the final kiss, rule J's run 166 s later still). The chapter moves to the first text
-        # after its story, which is never before the chapter and never after rule J's start; within 10 s it agrees.
+        # a crawl over footage the roll rule reads only in pieces (its first lines 43 s
+        # after the chapter on the final kiss, the roll rule's run 166 s later still). The chapter moves to the first
+        # text after its story, which is never before the chapter and never after the roll rule's start; within 10 s it
+        # agrees.
         story = [bright(t) for t in range(1000, int(text_s), 2)]
         rows = [*story, bright(text_s, 1), *[bright(t) for t in range(int(text_s) + 2, 1060, 2)],
                 *self.texted(range(1060, 1100, 2))]  # fmt: skip
-        assert rule_j.chapter_moves_to(rows, 1060.0, 1000.0) == moved
+        assert roll_rule.chapter_moves_to(rows, 1060.0, 1000.0) == moved
 
     @pytest.mark.parametrize(("blank_s", "moved"), [(962.0, True), (962.1, False), (990.0, False)])
     def test_lit_footage_without_text_after_the_starts_fade_keeps_the_chapter(self, blank_s, moved):
@@ -569,12 +574,12 @@ class TestChapterMovesTo:
         # in the scene; one release's chapter moved 17 s onto a T-shirt). The one fine sample the start was refined to
         # may be the fade into the first card.
         rows = sorted([*self.texted([t for t in range(961, 1000, 2) if abs(t - blank_s) > 1]), bright(blank_s)])
-        assert rule_j.chapter_moves_to(rows, 961.0, 1000.0) == (961.0 if moved else None)
+        assert roll_rule.chapter_moves_to(rows, 961.0, 1000.0) == (961.0 if moved else None)
 
     def test_black_without_text_between_cards_still_moves_the_chapter(self):
         # A dark keyframe between two cards is the cut between them, not the story.
         rows = sorted([*self.texted([t for t in range(961, 1000, 2) if t != 981]), dark(981.0)])
-        assert rule_j.chapter_moves_to(rows, 961.0, 1000.0) == 961.0
+        assert roll_rule.chapter_moves_to(rows, 961.0, 1000.0) == 961.0
 
     @pytest.mark.parametrize(
         ("between", "moved"),
@@ -589,20 +594,20 @@ class TestChapterMovesTo:
         ],
     )
     def test_a_chapter_moves_forward_only_from_footage(self, between, moved):
-        # A chapter on black before the first text rule J read may sit on cards too small to read at 320 px (two
+        # A chapter on black before the first text the roll rule read may sit on cards too small to read at 320 px (two
         # releases: 22 and 30 s of such cards); only a chapter on lit footage is on the story.
         rows = [*between, *self.texted(range(1020, 1100, 4))]
-        assert rule_j.chapter_moves_to(rows, 1020.0, 1000.0) == (1020.0 if moved else None)
+        assert roll_rule.chapter_moves_to(rows, 1020.0, 1000.0) == (1020.0 if moved else None)
 
     def test_a_dark_keyframe_before_the_first_text_keeps_the_chapter(self):
         # The first text after the chapter must follow footage only: black before it may hold cards too small to box.
         rows = [bright(1000.0), bright(1004.0), dark(1008.0), bright(1014.0, 1), *self.texted(range(1060, 1100, 4))]
-        assert rule_j.chapter_moves_to(rows, 1060.0, 1000.0) is None
+        assert roll_rule.chapter_moves_to(rows, 1060.0, 1000.0) is None
 
 
 class TestEpilogueCards:
-    """Rule J can't tell epilogue text cards from credit cards when they touch the roll. These cells pin what it does
-    then (checked against the prototype's ``detect``)."""
+    """The roll rule can't tell epilogue text cards from credit cards when they touch the roll. These cells pin what it
+    does then (checked against the prototype's ``detect``)."""
 
     STORY = [bright(t) for t in range(0, 90, 2)]
     CARDS = [dark(t, 1) for t in range(90, 100, 2)]  # 10 s of white-on-black cards
@@ -639,17 +644,17 @@ class TestEnd:
     ROWS = [bright(0), bright(60), dark(100, 1), dark(102, 1), dark(110, 1), dark(125, 1)]  # run 100–125 s
 
     def _coarse(self):
-        return rule_j.coarse_start(self.ROWS)
+        return roll_rule.coarse_start(self.ROWS)
 
     def test_a_roll_that_runs_to_the_end_of_the_file_is_open_ended(self):
         # 25 s after the last credit keyframe: a logo or black, not a scene. The fine rows aren't read.
-        assert rule_j.credits_end(self.ROWS, self._coarse(), _UnreadRows(), 150.0) is None
+        assert roll_rule.credits_end(self.ROWS, self._coarse(), _UnreadRows(), 150.0) is None
 
     def test_the_last_credit_keyframe_decides_even_when_the_refined_end_is_earlier(self):
         # 154.5 − 125 = 29.5 s: open-ended, although the fine rows would refine the end to 124 s (30.5 s before the
         # end).
         fine = [dark(124, 1), bright(125)]
-        assert rule_j.credits_end(self.ROWS, self._coarse(), fine, 154.5) is None
+        assert roll_rule.credits_end(self.ROWS, self._coarse(), fine, 154.5) is None
 
     def test_a_scene_after_the_roll_is_kept_the_skip_ends_at_the_last_contiguous_credit_frame(self):
         fine = [
@@ -663,42 +668,42 @@ class TestEnd:
             dark(131, 1),
             bright(132),
         ]
-        assert rule_j.credits_end(self.ROWS, self._coarse(), fine, 200.0) == 127.0  # 131 is 4 s after 127
+        assert roll_rule.credits_end(self.ROWS, self._coarse(), fine, 200.0) == 127.0  # 131 is 4 s after 127
 
     @pytest.mark.parametrize(("after_s", "expected"), [(30.0, None), (30.1, 125.0)])
     def test_more_than_30_s_must_follow(self, after_s, expected):
-        assert rule_j.credits_end(self.ROWS, self._coarse(), [], 125.0 + after_s) == expected
+        assert roll_rule.credits_end(self.ROWS, self._coarse(), [], 125.0 + after_s) == expected
 
     def test_a_refined_end_within_30_s_of_the_end_is_open_ended(self):
         fine = [dark(t, 1) for t in range(124, 129)]  # the roll goes on to 128 s; 157 − 128 = 29 s
-        assert rule_j.credits_end(self.ROWS, self._coarse(), fine, 157.0) is None
+        assert roll_rule.credits_end(self.ROWS, self._coarse(), fine, 157.0) is None
 
     @pytest.mark.parametrize(("later_s", "expected"), [(127.5, 127.5), (127.6, 125.0)])
     def test_credit_frames_exactly_2_5_s_apart_carry_the_end_forward(self, later_s, expected):
         fine = [dark(125, 1), dark(later_s, 1), bright(129)]
-        assert rule_j.refine_end(self.ROWS, self._coarse(), fine) == expected
+        assert roll_rule.refine_end(self.ROWS, self._coarse(), fine) == expected
 
     def test_the_forward_walk_jumps_to_the_last_listed_credit_frame_within_reach(self):
         # The start's walk mirrored: from 125 s both 124 s and 127 s are within 2.5 s, and the walk takes the last
         # listed (127 s). Taking the first listed (124 s) would stop there, 3 s short of 127 s.
         fine = [dark(125, 1), dark(124, 1), dark(127, 1)]
-        assert rule_j.refine_end(self.ROWS, self._coarse(), fine) == 127.0
+        assert roll_rule.refine_end(self.ROWS, self._coarse(), fine) == 127.0
 
     def test_no_credit_frame_near_the_last_keyframe_keeps_the_keyframe(self):
-        assert rule_j.refine_end(self.ROWS, self._coarse(), [bright(126), bright(127)]) == 125.0
+        assert roll_rule.refine_end(self.ROWS, self._coarse(), [bright(126), bright(127)]) == 125.0
 
     def test_the_walk_only_reads_the_window_around_the_last_keyframe(self):
         # 123 s is before the window (end − 1 s); 146 s is past it (end + 20 s).
         fine = [dark(123, 3), dark(124, 1), dark(146, 1)]
-        assert rule_j.refine_end(self.ROWS, self._coarse(), fine) == 124.0
+        assert roll_rule.refine_end(self.ROWS, self._coarse(), fine) == 124.0
 
     def test_the_forward_walk_stops_20_s_after_the_last_credit_keyframe(self):
         fine = [dark(t, 1) for t in range(124, 160)]  # the 1 fps roll goes on to 159 s
-        assert rule_j.refine_end(self.ROWS, self._coarse(), fine) == 145.0
+        assert roll_rule.refine_end(self.ROWS, self._coarse(), fine) == 145.0
 
     def test_the_walk_starts_inside_the_window_not_at_an_earlier_credit_frame(self):
         # From 123 s the walk would stop at once (126 s is 3 s later); the window starts at 124 s.
-        assert rule_j.refine_end(self.ROWS, self._coarse(), [dark(123, 1), dark(126, 1)]) == 126.0
+        assert roll_rule.refine_end(self.ROWS, self._coarse(), [dark(123, 1), dark(126, 1)]) == 126.0
 
     SWAPPED = [*[bright(t) for t in range(0, 100, 2)], dark(100, 1), dark(120, 1), dark(116, 1)]
 
@@ -706,39 +711,41 @@ class TestEnd:
         # Four of the 80 files emit the roll's last keyframes out of order, leaving the run's last ROW 10-21 s before
         # its latest credit frame. Reading the row put movie-11's end 10.4 s early -- enough to cross the 30 s line
         # and decode an end window for a roll that really runs to the end of the file.
-        coarse = rule_j.coarse_start(self.SWAPPED)
+        coarse = roll_rule.coarse_start(self.SWAPPED)
         assert coarse is not None and self.SWAPPED[coarse.end_index][0] == 116.0  # the last row emitted, 4 s early
-        assert rule_j.coarse_end_s(self.SWAPPED, coarse) == 120.0
+        assert roll_rule.coarse_end_s(self.SWAPPED, coarse) == 120.0
         # 148 − 120 = 28 s, so the skip runs to the end of the file and the fine rows are never read. The last emitted
         # row says 32 s, which keeps an end and decodes a window for it.
-        assert rule_j.credits_end(self.SWAPPED, coarse, _UnreadRows(), 148.0) is None
+        assert roll_rule.credits_end(self.SWAPPED, coarse, _UnreadRows(), 148.0) is None
 
     def test_the_end_walk_starts_from_the_runs_latest_credit_frame(self):
         # The window is [end − 1 s, end + 20 s] around 120 s, so the 116 s row is outside it; anchored on the last
         # emitted row (116 s) the walk would start there and stop at once, 4 s inside the roll.
-        coarse = rule_j.coarse_start(self.SWAPPED)
+        coarse = roll_rule.coarse_start(self.SWAPPED)
         fine = [dark(116, 1), dark(119, 1), dark(120, 1)]
-        assert rule_j.refine_end(self.SWAPPED, coarse, fine) == 120.0
+        assert roll_rule.refine_end(self.SWAPPED, coarse, fine) == 120.0
 
     def test_a_row_swept_into_the_run_without_text_is_never_its_end(self):
         # The dark bridge and the 24 s join pull rows with no text into a run. The end is a credit frame, never one of
         # those, even when one of them carries the run's latest timestamp.
         rows = [*[bright(t) for t in range(0, 100, 2)], dark(100, 1), dark(130, 0), dark(118, 1)]
-        coarse = rule_j.coarse_start(rows)
-        assert coarse is not None and rule_j.credit_runs(rows) == [(50, 52)]
-        assert rule_j.coarse_end_s(rows, coarse) == 118.0
+        coarse = roll_rule.coarse_start(rows)
+        assert coarse is not None and roll_rule.credit_runs(rows) == [(50, 52)]
+        assert roll_rule.coarse_end_s(rows, coarse) == 118.0
 
     def test_params_changes_which_of_the_runs_rows_count_as_its_end(self):
         # coarse is found once, under the caller's params; end functions take params separately, so params has to be
         # pinned on the end path too.
         rows = [*[bright(t) for t in range(0, 100, 2)], dark(100, 2), dark(110, 2), dark(120, 1)]
-        coarse = rule_j.coarse_start(rows)
-        assert coarse is not None and rule_j.credit_runs(rows) == [(50, 52)]
-        assert rule_j.coarse_end_s(rows, coarse) == 120.0
+        coarse = roll_rule.coarse_start(rows)
+        assert coarse is not None and roll_rule.credit_runs(rows) == [(50, 52)]
+        assert roll_rule.coarse_end_s(rows, coarse) == 120.0
         # min_boxes=2 drops the 120 s row (1 box) but not the 100/110 s rows (2 boxes): the end moves to 110.
-        assert rule_j.coarse_end_s(rows, coarse, params=rule_j.RuleParams(min_boxes=2)) == 110.0
+        assert roll_rule.coarse_end_s(rows, coarse, params=roll_rule.RuleParams(min_boxes=2)) == 110.0
         # No row in the slice qualifies at min_boxes=99: degrades to the run's last row instead of raising.
-        assert rule_j.coarse_end_s(rows, coarse, params=rule_j.RuleParams(min_boxes=99)) == rows[coarse.end_index][0]
+        assert (
+            roll_rule.coarse_end_s(rows, coarse, params=roll_rule.RuleParams(min_boxes=99)) == rows[coarse.end_index][0]
+        )
 
 
 class TestSceneTextGluedOntoTheEnd:
@@ -751,9 +758,9 @@ class TestSceneTextGluedOntoTheEnd:
 
     def _end(self, *after):
         rows = [*self.ROLL, *after]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 400.0
-        return rule_j.end_keyframe_s(rows, coarse), rule_j.coarse_end_s(rows, coarse)
+        return roll_rule.end_keyframe_s(rows, coarse), roll_rule.coarse_end_s(rows, coarse)
 
     @pytest.mark.parametrize(
         ("after", "end_keyframe"),
@@ -779,23 +786,23 @@ class TestSceneTextGluedOntoTheEnd:
         # matters when end functions get other params than the run was found with (as coarse_end_s allows): one credit
         # frame (min_boxes=3 keeps only the 3-box row) or none (99) in the slice must degrade, not index credit[-2].
         rows = [bright(0), bright(60), dark(100, 1), bright(110), bright(120, 3)]
-        coarse = rule_j.coarse_start(rows)
-        assert coarse is not None and rule_j.end_keyframe_s(rows, coarse) == 120.0
-        params = rule_j.RuleParams(min_boxes=min_boxes)
-        assert rule_j.end_keyframe_s(rows, coarse, params) == end_keyframe
-        assert rule_j.refine_end(rows, coarse, [], params=params) == end_keyframe
+        coarse = roll_rule.coarse_start(rows)
+        assert coarse is not None and roll_rule.end_keyframe_s(rows, coarse) == 120.0
+        params = roll_rule.RuleParams(min_boxes=min_boxes)
+        assert roll_rule.end_keyframe_s(rows, coarse, params) == end_keyframe
+        assert roll_rule.refine_end(rows, coarse, [], params=params) == end_keyframe
 
     def test_the_end_refine_starts_from_the_roll_and_stops_where_the_scene_starts(self):
         rows = [*self.ROLL, bright(466), bright(470), bright(476, 3)]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         # The scene's text is on screen from 468 s on: without the stop at 466 s (the scene's first keyframe) the
         # walk, which starts at the first credit frame in the window, would start there when the roll's own last
         # 1 fps frames are faded below the text line.
         fine = [dark(459, 0, 8.0), dark(460, 0, 6.0), dark(461), *[bright(t) for t in range(462, 468)],
                 *[bright(t, 3) for t in range(468, 481)]]  # fmt: skip
-        assert rule_j.refine_end(rows, coarse, fine) == 460.0
+        assert roll_rule.refine_end(rows, coarse, fine) == 460.0
         roll_to_462 = [dark(459, 5), dark(460, 5), dark(461, 5), dark(462, 4), *fine[4:]]
-        assert rule_j.credits_end(rows, coarse, roll_to_462, self.DURATION_S) == 462.0
+        assert roll_rule.credits_end(rows, coarse, roll_to_462, self.DURATION_S) == 462.0
 
     def test_whether_there_is_an_end_is_decided_from_the_latest_credit_keyframe(self):
         # The final review's repro: after the roll (cards to 460 s), a lit empty keyframe, then a lit logo with text
@@ -803,24 +810,24 @@ class TestSceneTextGluedOntoTheEnd:
         # the end of the file, so judged there the file would have no end. Deciding it from the stepped-back keyframe
         # instead would stop the skip at 461 s, on the logo, 50 s before the end of the file.
         rows = [*self.ROLL, bright(466), bright(470), bright(476, 3)]
-        coarse = rule_j.coarse_start(rows)
-        assert rule_j.end_keyframe_s(rows, coarse) == 460.0
+        coarse = roll_rule.coarse_start(rows)
+        assert roll_rule.end_keyframe_s(rows, coarse) == 460.0
         fine = [dark(459, 5), dark(460, 5), dark(461, 5), *[bright(t) for t in range(462, 475)],
                 *[bright(t, 4) for t in range(475, 486)], *[bright(t) for t in range(486, 497)]]  # fmt: skip
-        assert rule_j.refine_end(rows, coarse, fine) == 461.0  # where an end would be
-        assert rule_j.credits_end(rows, coarse, fine, 511.0) is None
+        assert roll_rule.refine_end(rows, coarse, fine) == 461.0  # where an end would be
+        assert roll_rule.credits_end(rows, coarse, fine, 511.0) is None
         # With 5 s more of the file, 31 s follow the logo: there is an end, stepped back off the logo to 461 s.
-        assert rule_j.credits_end(rows, coarse, fine, 516.0) == 461.0
+        assert roll_rule.credits_end(rows, coarse, fine, 516.0) == 461.0
 
     def test_the_spacing_leaves_the_glued_keyframe_out(self):
         # Three credit keyframes (100, 106, 116 s): all three gaps' median is the 10 s glued-on gap itself, which is
         # never more than 1.5 x itself, so the step back could never fire on a run of three or four. Without it the
         # spacing is 6 s, and 10 s is past 9 s.
         rows = [bright(0), bright(60), dark(100, 1), dark(106, 1), bright(110), bright(116, 3)]
-        coarse = rule_j.coarse_start(rows)
-        assert coarse is not None and (coarse.pts_s, rule_j.coarse_end_s(rows, coarse)) == (100.0, 116.0)
-        assert rule_j.end_keyframe_s(rows, coarse) == 106.0
-        assert rule_j._typical_spacing([rows[2], rows[3], rows[5]]) == 10.0
+        coarse = roll_rule.coarse_start(rows)
+        assert coarse is not None and (coarse.pts_s, roll_rule.coarse_end_s(rows, coarse)) == (100.0, 116.0)
+        assert roll_rule.end_keyframe_s(rows, coarse) == 106.0
+        assert roll_rule._typical_spacing([rows[2], rows[3], rows[5]]) == 10.0
 
     def test_it_moves_an_end_and_never_makes_one(self):
         # Under Siege's shape: the roll's last card 30.5 s before the end of the file, then a lit logo with a line of
@@ -828,9 +835,9 @@ class TestSceneTextGluedOntoTheEnd:
         # judged on the latest credit keyframe, so the skip still runs to the end of the file and nothing is decoded for
         # an end.
         rows = [*self.ROLL, bright(470), dark(478), bright(482), bright(483, 4)]
-        coarse = rule_j.coarse_start(rows)
-        assert rule_j.end_keyframe_s(rows, coarse) == 460.0
-        assert rule_j.credits_end(rows, coarse, _UnreadRows(), 490.5) is None
+        coarse = roll_rule.coarse_start(rows)
+        assert roll_rule.end_keyframe_s(rows, coarse) == 460.0
+        assert roll_rule.credits_end(rows, coarse, _UnreadRows(), 490.5) is None
 
 
 class TestCreditsStart:
@@ -838,11 +845,11 @@ class TestCreditsStart:
     FINE = [bright(90), *[dark(t, 1) for t in range(91, 101)]]
 
     def _start(self, rows, coarse, told: list) -> tuple | None:
-        def read_1fps(start_s: float, length_s: float) -> list[rule_j.Row]:
+        def read_1fps(start_s: float, length_s: float) -> list[roll_rule.Row]:
             told.append("read")
             return [row for row in self.FINE if start_s <= row[0] <= start_s + length_s]
 
-        return rule_j.credits_start(rows, rows, coarse, (), read_1fps, on_refine=lambda: told.append("refining"))
+        return roll_rule.credits_start(rows, rows, coarse, (), read_1fps, on_refine=lambda: told.append("refining"))
 
     def test_no_coarse_start_reads_nothing(self):
         told: list = []
@@ -850,17 +857,17 @@ class TestCreditsStart:
         assert told == []
 
     def test_no_roll_reads_nothing(self, monkeypatch):
-        monkeypatch.setattr(rule_j, "no_roll", lambda *args: True)
+        monkeypatch.setattr(roll_rule, "no_roll", lambda *args: True)
         told: list = []
-        assert self._start(self.ROWS, rule_j.coarse_start(self.ROWS), told) is None
+        assert self._start(self.ROWS, roll_rule.coarse_start(self.ROWS), told) is None
         assert told == []
 
     def test_a_roll_says_it_is_refining_once_and_gives_the_refined_start(self):
-        coarse = rule_j.coarse_start(self.ROWS)
+        coarse = roll_rule.coarse_start(self.ROWS)
         told: list = []
         found = self._start(self.ROWS, coarse, told)
         assert told[0] == "refining" and told.count("refining") == 1
-        assert found == rule_j.refined_start(
+        assert found == roll_rule.refined_start(
             self.ROWS, coarse, (), lambda s, n: [row for row in self.FINE if s <= row[0] <= s + n]
         )
 
@@ -869,7 +876,7 @@ def _synth() -> dict:
     return {item["name"]: item for item in json.loads(gzip.decompress(SYNTH_FIXTURE.read_bytes()))["items"]}
 
 
-def _synth_rows(raw: list) -> list[rule_j.Row]:
+def _synth_rows(raw: list) -> list[roll_rule.Row]:
     """The synthetic fixture's rows whole: the app's own decode, box positions included."""
     return [(float(r[0]), int(r[1]), float(r[2]), tuple(tuple(int(v) for v in box) for box in r[3])) for r in raw]
 
@@ -885,16 +892,16 @@ class TestTextAllThrough:
     )  # fmt: skip
     def test_a_test_pattern_with_a_running_timecode_gets_no_answer(self, name, version_1_start_s):
         # The app's own GPU decode of a test-pattern file, one keyframe per 2 s: every keyframe carries the timecode,
-        # and the few that read 3+ boxes make a run on these three episodes. Rule J has a start on each; only the guard
-        # stops it.
+        # and the few that read 3+ boxes make a run on these three episodes. The roll rule has a start on each; only the
+        # guard stops it.
         item = _synth()[name]
         key, fine = _rows(item["key"]), _rows(item["fine"])
-        coarse = rule_j.coarse_start(key)
+        coarse = roll_rule.coarse_start(key)
         assert coarse is not None and item["version_1_start_s"] == version_1_start_s
         assert min(later[0] - earlier[0] for earlier, later in itertools.pairwise(key)) >= 1.0  # keyframes only
         assert all(row[1] >= 1 for row in key)
-        assert rule_j.refine_start(key, coarse, fine) == version_1_start_s  # the answer without the guard
-        assert rule_j.text_all_through(key, coarse)
+        assert roll_rule.refine_start(key, coarse, fine) == version_1_start_s  # the answer without the guard
+        assert roll_rule.text_all_through(key, coarse)
         assert credits_start(key, fine) is None
 
     @pytest.mark.parametrize(
@@ -905,14 +912,14 @@ class TestTextAllThrough:
         # their keyframes the 3-box frames are too few and too far apart to join into one.
         item = _synth()[name]
         key = _rows(item["key"])
-        assert rule_j.coarse_start(key) is None and item["version_1_start_s"] is None
+        assert roll_rule.coarse_start(key) is None and item["version_1_start_s"] is None
         assert all(row[1] >= 1 for row in key) and len(key) <= 300 / 2 + 2
 
     @pytest.mark.parametrize("name", ["Synth Credits (2024)", "Synth Credits Open (2025)"])
     def test_a_synthetic_roll_after_story_keeps_its_answer(self, name):
         item = _synth()[name]
         key, fine = _rows(item["key"]), _rows(item["fine"])
-        assert not rule_j.text_all_through(key, rule_j.coarse_start(key))
+        assert not roll_rule.text_all_through(key, roll_rule.coarse_start(key))
         assert credits_start(key, fine) == item["version_1_start_s"] == 541.0
 
     @staticmethod
@@ -925,9 +932,9 @@ class TestTextAllThrough:
     )  # fmt: skip
     def test_a_run_needs_30_s_of_tail_before_it(self, story_s, answered):
         rows = self._tail([bright(1000 + 2 * i) for i in range(15)], 1000 + story_s)
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 1000 + story_s
-        assert rule_j.text_all_through(rows, coarse) is not answered
+        assert roll_rule.text_all_through(rows, coarse) is not answered
 
     @pytest.mark.parametrize(
         ("keyframes", "texted", "answered"),
@@ -939,9 +946,9 @@ class TestTextAllThrough:
         step = 100 / keyframes
         story = [bright(1000 + step * i, 1 if i < texted else 0) for i in range(keyframes)]
         rows = self._tail(story, 1100)
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 1100.0
-        assert rule_j.text_all_through(rows, coarse) is not answered
+        assert roll_rule.text_all_through(rows, coarse) is not answered
         assert (credits_start(rows, []) is None) is not answered
 
     SUBTITLE = [dark(t, 1 if t % 6 else 0, 15.0) for t in range(0, 450, 2)]  # a line on two keyframes in three
@@ -956,8 +963,8 @@ class TestTextAllThrough:
         ],
     )  # fmt: skip
     def test_a_subtitled_dark_scene_is_no_answer(self, lead, coarse_s, start):
-        # Rule J reads a dark frame with one box as a credit frame, so a subtitled dark scene is one long run. Lit
-        # frames with one box aren't credit frames, but they are text on screen before it -- and read raw (which is
+        # The roll rule reads a dark frame with one box as a credit frame, so a subtitled dark scene is one long run.
+        # Lit frames with one box aren't credit frames, but they are text on screen before it -- and read raw (which is
         # what ``coarse_start`` without ``without=`` does) the reach back takes them, because a subtitle sits
         # in the same band as the cards it can't tell itself from. It walks the start to the first subtitled frame,
         # which leaves no rows before the run, so the 30 s floor answers None on the two leads with lit story
@@ -966,7 +973,7 @@ class TestTextAllThrough:
         # and the fourth lead has no run left at all without it. The 0.8 share itself is pinned by
         # ``test_the_text_share_before_the_run_decides``.
         rows = [*lead, *self.SUBTITLE]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == coarse_s
         assert credits_start(rows, []) == start
 
@@ -997,13 +1004,13 @@ class TestCaptionsAllThrough:
     )  # fmt: skip
     def test_the_story_share_and_the_story_in_the_run_decide(self, story_every, blank_s, start):
         rows = captioned_tail(story_every, blank_s)
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         # The anchor steps over the first caption (10 s from the next, more than 1.5 x the dark cards' 1 s cadence).
-        assert coarse is not None and coarse.pts_s == 1210.0 and rule_j.overlay_boxes(rows) == ()
+        assert coarse is not None and coarse.pts_s == 1210.0 and roll_rule.overlay_boxes(rows) == ()
         assert credits_start(rows, []) == start
 
     @staticmethod
-    def _run(story: list[rule_j.Row], run: list[rule_j.Row]) -> tuple[list[rule_j.Row], Coarse, float]:
+    def _run(story: list[roll_rule.Row], run: list[roll_rule.Row]) -> tuple[list[roll_rule.Row], Coarse, float]:
         rows = [*story, *run]
         return rows, Coarse(index=len(story), end_index=len(rows) - 1, pts_s=run[0][0]), run[-1][0]
 
@@ -1012,7 +1019,7 @@ class TestCaptionsAllThrough:
         story = [bright(t, 1 if t < texted else 0) for t in range(100)]
         run = [bright(100, 3), *[bright(t) for t in range(101, 131)], bright(131, 3)]  # 30 s of lit story between
         rows, coarse, end_s = self._run(story, run)
-        assert rule_j.captions_all_through(rows, rows, coarse, end_s) is refused
+        assert roll_rule.captions_all_through(rows, rows, coarse, end_s) is refused
 
     @pytest.mark.parametrize(
         ("between", "refused"),
@@ -1021,14 +1028,14 @@ class TestCaptionsAllThrough:
             ([bright(t) for t in range(101, 126)], True),                     # 25 s
             ([dark(t) for t in range(101, 161)], False),                      # black: the roll's own ground
             ([bright(t, 1) for t in range(101, 161)], False),                 # a name over footage on every keyframe
-            ([bright(t, 0, 30.0) for t in range(101, 126)], True),            # luma 30 is lit, as rule J reads it
+            ([bright(t, 0, 30.0) for t in range(101, 126)], True),            # luma 30 is lit, as the roll rule reads it
         ],
     )  # fmt: skip
     def test_only_lit_keyframes_without_text_count_as_story(self, between, refused):
         story = [bright(t, 1) for t in range(100)]
         run = [bright(100, 3), *between, bright(between[-1][0] + 1, 3)]
         rows, coarse, end_s = self._run(story, run)
-        assert rule_j.captions_all_through(rows, rows, coarse, end_s) is refused
+        assert roll_rule.captions_all_through(rows, rows, coarse, end_s) is refused
 
     @pytest.mark.parametrize(
         ("between", "last_s", "refused"),
@@ -1053,7 +1060,7 @@ class TestCaptionsAllThrough:
         story = [bright(t, 1) for t in range(100)]
         run = [bright(100, 3), *between, bright(last_s, 3)]
         rows, coarse, end_s = self._run(story, run)
-        assert rule_j.captions_all_through(rows, rows, coarse, end_s) is refused
+        assert roll_rule.captions_all_through(rows, rows, coarse, end_s) is refused
 
     def test_story_after_the_runs_latest_credit_keyframe_is_not_the_runs(self):
         story = [bright(t, 1) for t in range(100)]
@@ -1064,8 +1071,8 @@ class TestCaptionsAllThrough:
             *[bright(t) for t in range(112, 200)],
         ]
         rows, coarse, _ = self._run(story, run)
-        assert not rule_j.captions_all_through(rows, rows, coarse, 111.0)
-        assert rule_j.captions_all_through(rows, rows, coarse, 199.0)
+        assert not roll_rule.captions_all_through(rows, rows, coarse, 111.0)
+        assert roll_rule.captions_all_through(rows, rows, coarse, 199.0)
 
     def test_a_keyframe_whose_only_box_is_an_overlay_is_story(self):
         # Read on the rows without the overlays' boxes: a channel bug boxed on a story keyframe is no text on it. The
@@ -1074,14 +1081,14 @@ class TestCaptionsAllThrough:
         story = [(float(t), 1, 120.0, (bug,)) if t % 2 else bright(t) for t in range(100)]
         run = [bright(100, 3), *[(float(t), 1, 120.0, (bug,)) for t in range(101, 131)], bright(131, 3)]
         rows, coarse, end_s = self._run(story, run)
-        shown = rule_j.without_overlays(rows, [bug])
-        assert not rule_j.captions_all_through(rows, rows, coarse, end_s)
-        assert rule_j.captions_all_through(rows, shown, coarse, end_s)
+        shown = roll_rule.without_overlays(rows, [bug])
+        assert not roll_rule.captions_all_through(rows, rows, coarse, end_s)
+        assert roll_rule.captions_all_through(rows, shown, coarse, end_s)
 
     def test_no_keyframe_before_the_start_is_no_refusal(self):
         run = [bright(100, 3), *[bright(t) for t in range(101, 161)], bright(161, 3)]
         rows, coarse, end_s = self._run([], run)
-        assert not rule_j.captions_all_through(rows, rows, coarse, end_s)
+        assert not roll_rule.captions_all_through(rows, rows, coarse, end_s)
 
 
 class TestARollThatBeganBeforeTheTail:
@@ -1104,9 +1111,9 @@ class TestARollThatBeganBeforeTheTail:
         self, before, reads_on
     ):
         rows = [*before, *self.ROLL]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 1000.0
-        assert rule_j.opens_on_the_run(rows, coarse) is reads_on
+        assert roll_rule.opens_on_the_run(rows, coarse) is reads_on
 
     def test_a_story_caption_28_s_into_the_tail_stays_without_an_answer(self):
         # A real broadcast episode on the CPU decode (Mayday S12E10): lit story, a 25 s run of captions 28 s into the
@@ -1114,9 +1121,9 @@ class TestARollThatBeganBeforeTheTail:
         # before the tail is read and the run stays too close to the tail's start to answer.
         rows = [bright(2250 + 2 * i) for i in range(14)] + [dark(2278 + 2 * i, 2) for i in range(13)]
         rows += [bright(2304 + 2 * i) for i in range(198)]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 2278.0
-        assert not rule_j.opens_on_the_run(rows, coarse)
+        assert not roll_rule.opens_on_the_run(rows, coarse)
         assert credits_start(rows, []) is None
 
     @staticmethod
@@ -1135,10 +1142,10 @@ class TestARollThatBeganBeforeTheTail:
         ],
     )  # fmt: skip
     def test_the_roll_starts_where_it_began_before_the_tail_up_to_90_s_before(self, roll_from, start):
-        joined = rule_j.joined_before(self._before(roll_from), self.ROLL)
+        joined = roll_rule.joined_before(self._before(roll_from), self.ROLL)
         assert joined is not None and joined[-len(self.ROLL) :] == self.ROLL
         assert [row[0] for row in joined].count(1000.0) == 1
-        coarse = rule_j.coarse_start(joined)
+        coarse = roll_rule.coarse_start(joined)
         assert coarse is not None and coarse.pts_s == roll_from
         assert credits_start(joined, []) == start
 
@@ -1150,9 +1157,9 @@ class TestARollThatBeganBeforeTheTail:
         # night scene's captions reads the same way.
         before = [bright(880 + 2 * i) for i in range(58)] + [dark(996, 3, 18.6), dark(998, 0, 18.4)]
         tail = [dark(1000, 0, 18.4), dark(1003, 0, 18.4)] + [dark(1006 + 6 * i, 3, 18.4) for i in range(30)]
-        coarse = rule_j.coarse_start(tail)
-        assert coarse is not None and coarse.pts_s == 1006.0 and rule_j.opens_on_the_run(tail, coarse)
-        assert rule_j.joined_before(before, tail) == [*before, *tail]
+        coarse = roll_rule.coarse_start(tail)
+        assert coarse is not None and coarse.pts_s == 1006.0 and roll_rule.opens_on_the_run(tail, coarse)
+        assert roll_rule.joined_before(before, tail) == [*before, *tail]
         assert credits_start(tail, []) is None
         assert credits_start([*before, *tail], []) == 996.0
 
@@ -1169,9 +1176,9 @@ class TestARollThatBeganBeforeTheTail:
         # the run stays too close to the tail's start to answer.
         tail = [dark(1000 + 2 * i, 0, 22.0) for i in range(5)] + [dark(1010 + 2 * i, 1, 22.0) for i in range(12)]
         tail += [bright(1034 + 2 * i) for i in range(200)]
-        coarse = rule_j.coarse_start(tail)
-        assert coarse is not None and coarse.pts_s == 1010.0 and rule_j.opens_on_the_run(tail, coarse)
-        assert rule_j.joined_before(before, tail) is None
+        coarse = roll_rule.coarse_start(tail)
+        assert coarse is not None and coarse.pts_s == 1010.0 and roll_rule.opens_on_the_run(tail, coarse)
+        assert roll_rule.joined_before(before, tail) is None
         assert credits_start(tail, []) is None
 
 
@@ -1179,7 +1186,7 @@ class TestAShortRollOverACardJustBrighterThanDark:
     """A real TV ending (Rick and Morty S01E04: keyframe rows from 1158 s on; a 1265.0 s file) whose roll runs
     1162.2-1186.5 s over a card at luma 30-35, then a 78.5 s scene. The rows and timestamps are right on both decode
     paths, only box counts on lit scene frames differ. Stepping the end back off scene text fixes the CPU decode's end;
-    the GPU decode's missing answer is pinned as rule J reads it."""
+    the GPU decode's missing answer is pinned as the roll rule reads it."""
 
     GPU = unplaced([(1158.657, 0, 50.7), (1162.203, 2, 30.5), (1170.294, 9, 33.5), (1173.047, 11, 34.1), (1179.470, 4, 32.2),
            (1183.015, 12, 34.2), (1186.519, 0, 153.5), (1188.145, 0, 130.8), (1189.647, 0, 130.6), (1191.649, 1, 158.3),
@@ -1205,19 +1212,19 @@ class TestAShortRollOverACardJustBrighterThanDark:
         # left, 1170.3-1183.0 s, is 12.7 s of credit keyframes: under run_s, so no run and no answer. Counting 2 boxes
         # at luma 30-33 answers it and six more of the season within 1 s of their truth, but put a 2022 movie's start
         # on its epilogue cards (photos on a dark ground): measured and not taken.
-        assert not rule_j.is_credit(self.GPU[1])
-        assert rule_j.credit_runs(self.GPU) == []
+        assert not roll_rule.is_credit(self.GPU[1])
+        assert roll_rule.credit_runs(self.GPU) == []
 
     def test_a_scene_text_keyframe_glued_onto_the_run_no_longer_carries_its_end_into_the_scene(self):
         # swscale's frame of the scene at 1198.4 s reads 3 boxes (scale_cuda's reads 2): a lit credit frame 15.4 s
         # after the roll, so the 24 s join takes it in and the run is long enough. Its end used to be that scene frame,
         # so the skip ran 11.5 s into the scene (1198.0 s). The end now steps back over it to the
         # roll's last card and the refine walks the 1 fps rows to the roll's last frame, as the frames show it.
-        coarse = rule_j.coarse_start(self.CPU)
+        coarse = roll_rule.coarse_start(self.CPU)
         assert coarse is not None and coarse.pts_s == 1170.294
-        assert rule_j.coarse_end_s(self.CPU, coarse) == 1198.406  # the 30 s test: 66.6 s follows, an end is kept
-        assert rule_j.end_keyframe_s(self.CPU, coarse) == 1183.015
-        assert rule_j.credits_end(self.CPU, coarse, self.CPU_END, self.DURATION_S) == 1186.0
+        assert roll_rule.coarse_end_s(self.CPU, coarse) == 1198.406  # the 30 s test: 66.6 s follows, an end is kept
+        assert roll_rule.end_keyframe_s(self.CPU, coarse) == 1183.015
+        assert roll_rule.credits_end(self.CPU, coarse, self.CPU_END, self.DURATION_S) == 1186.0
 
 
 @lru_cache(maxsize=1)
@@ -1225,8 +1232,8 @@ def _fixture() -> dict:
     return json.loads(gzip.decompress(FIXTURE.read_bytes()))
 
 
-def _rows(raw: list) -> list[rule_j.Row]:
-    """A fixture's rows as rule J reads them: time, box count, luma, and no boxes.
+def _rows(raw: list) -> list[roll_rule.Row]:
+    """A fixture's rows as the roll rule reads them: time, box count, luma, and no boxes.
 
     The 80-file fixture holds nothing else: the measurements it was built from counted the boxes in each frame and
     never recorded where they were. Tests that need positions use the fixture below.
@@ -1328,8 +1335,8 @@ class TestEightyFiles:
         walked = {}
         for item in _fixture()["items"]:
             key = _rows(item["key"])
-            runs = rule_j.credit_runs(key)
-            coarse = rule_j.coarse_start(key)
+            runs = roll_rule.credit_runs(key)
+            coarse = roll_rule.coarse_start(key)
             if coarse is not None and coarse.index != runs[-1][0]:
                 walked[item["id"]] = round(coarse.pts_s, 3)
         assert walked == ANCHOR_WALKS_TO
@@ -1339,16 +1346,16 @@ class TestEightyFiles:
         # These rows carry no positions, so nothing moves the start before the run and the indices still bracket it.
         for item in _fixture()["items"]:
             key = _rows(item["key"])
-            coarse = rule_j.coarse_start(key)
+            coarse = roll_rule.coarse_start(key)
             assert coarse is None or coarse.index < coarse.end_index, item["id"]
 
 
-class TestWhereRuleJReadsPositions:
-    """Rule J reads where a frame's text is in three places:
-    :func:`rule_j.overlay_boxes`, :func:`rule_j.same_roll` and :func:`rule_j.reach_back`.
+class TestWhereTheRollRuleReadsPositions:
+    """The roll rule reads where a frame's text is in three places:
+    :func:`roll_rule.overlay_boxes`, :func:`roll_rule.same_roll` and :func:`roll_rule.reach_back`.
 
     The band steps only ever move a **start** earlier. The overlay step is the one that changes what a frame holds --
-    :func:`rule_j.without_overlays` recounts ``row[1]`` -- so which of the run's frames are credit frames, and with
+    :func:`roll_rule.without_overlays` recounts ``row[1]`` -- so which of the run's frames are credit frames, and with
     them the run's own bounds and the anchor's spacing, move under it; they are pinned in :class:`TestOverlayBoxes`.
     Everything else reads the count and the luma alone, so a row that carries no positions gets neither step."""
 
@@ -1357,14 +1364,14 @@ class TestWhereRuleJReadsPositions:
         corner = ((0, 0, 8, 6),) * boxes  # a channel logo's place
         middle = ((120, 80, 200, 100),) * boxes  # a credit card's place
         for luma in (10.0, 120.0):
-            assert rule_j.is_credit((1.0, boxes, luma, corner)) is rule_j.is_credit((1.0, boxes, luma, middle))
-            assert rule_j.is_credit((1.0, boxes, luma, corner)) is rule_j.is_credit((1.0, boxes, luma))
+            assert roll_rule.is_credit((1.0, boxes, luma, corner)) is roll_rule.is_credit((1.0, boxes, luma, middle))
+            assert roll_rule.is_credit((1.0, boxes, luma, corner)) is roll_rule.is_credit((1.0, boxes, luma))
 
     def test_rows_without_positions_get_no_band_step(self):
         # The 80-file fixture's rows carry no boxes (the prototype never recorded them), so neither step can fire on
         # any answer pinned above. `run_index` is None on all 80: nothing reached back.
         for item in _fixture()["items"]:
-            coarse = rule_j.coarse_start(_rows(item["key"]))
+            coarse = roll_rule.coarse_start(_rows(item["key"]))
             assert coarse is None or coarse.run_index is None, item["id"]
 
     def test_the_band_steps_only_ever_move_a_start_earlier_and_never_an_end(self):
@@ -1372,20 +1379,20 @@ class TestWhereRuleJReadsPositions:
         for item in _synth().values():
             key, fine = _synth_rows(item["key"]), _synth_rows(item["fine"])
             bare = unplaced(key)
-            with_boxes, without = rule_j.coarse_start(key), rule_j.coarse_start(bare)
+            with_boxes, without = roll_rule.coarse_start(key), roll_rule.coarse_start(bare)
             assert (with_boxes is None) == (without is None), item["name"]
             if with_boxes is None:
                 continue
             assert with_boxes.pts_s <= without.pts_s, item["name"]
             assert with_boxes.end_index == without.end_index, item["name"]
-            assert rule_j.coarse_end_s(key, with_boxes) == rule_j.coarse_end_s(bare, without), item["name"]
-            assert rule_j.end_keyframe_s(key, with_boxes) == rule_j.end_keyframe_s(bare, without), item["name"]
-            assert rule_j.credits_end(key, with_boxes, fine, 100000.0) == rule_j.credits_end(
+            assert roll_rule.coarse_end_s(key, with_boxes) == roll_rule.coarse_end_s(bare, without), item["name"]
+            assert roll_rule.end_keyframe_s(key, with_boxes) == roll_rule.end_keyframe_s(bare, without), item["name"]
+            assert roll_rule.credits_end(key, with_boxes, fine, 100000.0) == roll_rule.credits_end(
                 bare, without, unplaced(fine), 100000.0
             ), item["name"]
 
 
-def band(t: float, boxes: int, centre: int, luma: float = 120.0, jitter: int = 0) -> rule_j.Row:
+def band(t: float, boxes: int, centre: int, luma: float = 120.0, jitter: int = 0) -> roll_rule.Row:
     """A frame whose boxes sit around ``centre``, each one a pixel or two off the last (as the detector reads them)."""
     return (
         float(t),
@@ -1412,12 +1419,12 @@ class TestSameRoll:
 
     def test_two_runs_in_one_band_with_text_all_the_way_between_are_one_roll(self):
         rows = self._rows(self.NAMES_OVER_FOOTAGE)
-        runs = rule_j.credit_runs(rows)
+        runs = roll_rule.credit_runs(rows)
         assert len(runs) == 2
         # The names between are 2 s apart, so the walk alone would reach 400 too: assert the merge itself, as the two
         # refusal tests below do. `TestTheTwoHalvesTogether` has the row where only the merge can get there.
-        assert rule_j.same_roll(rows, runs, rule_j.RULE_J) == 0
-        coarse = rule_j.coarse_start(rows)
+        assert roll_rule.same_roll(rows, runs, roll_rule.ROLL_RULE) == 0
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 400.0
         assert coarse.run_index is not None  # the end still belongs to the last run
 
@@ -1432,21 +1439,21 @@ class TestSameRoll:
             *[band(t, 2, 40) for t in range(440, 500, 2)],
             *self.ROLL,
         ]
-        runs = rule_j.credit_runs(rows)
+        runs = roll_rule.credit_runs(rows)
         assert len(runs) == 2
-        assert rule_j.same_roll(rows, runs, rule_j.RULE_J) == 1
-        assert rule_j.coarse_start(rows).pts_s == 500.0  # the last run's own first card, nothing reached back
+        assert roll_rule.same_roll(rows, runs, roll_rule.ROLL_RULE) == 1
+        assert roll_rule.coarse_start(rows).pts_s == 500.0  # the last run's own first card, nothing reached back
 
     def test_an_earlier_run_is_left_alone_when_the_text_between_stops(self):
         # Text on one keyframe in three between the two runs: under "at least half".
         between = [band(t, 2 if t % 6 == 0 else 0, 160) for t in range(440, 500, 2)]
         rows = self._rows(between)
-        runs = rule_j.credit_runs(rows)
+        runs = roll_rule.credit_runs(rows)
         assert len(runs) == 2
-        assert rule_j.same_roll(rows, runs, rule_j.RULE_J) == 1
+        assert roll_rule.same_roll(rows, runs, roll_rule.ROLL_RULE) == 1
         # The reach back takes the one boxed keyframe 2 s before the roll and stops: the next is 6 s further, past
         # 1.5 x the roll's own 2 s cadence.
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 498.0
 
     def test_nothing_between_the_two_runs_is_no_evidence_and_no_merge(self):
@@ -1459,9 +1466,9 @@ class TestSameRoll:
             band(438, 0, 160),
             *[band(t, 3, 160, 10.0) for t in range(470, 510, 2)],
         ]
-        runs = rule_j.credit_runs(rows)
+        runs = roll_rule.credit_runs(rows)
         assert len(runs) == 2
-        assert rule_j.same_roll(rows, runs, rule_j.RULE_J) == 1
+        assert roll_rule.same_roll(rows, runs, roll_rule.ROLL_RULE) == 1
 
     def test_two_runs_whose_times_run_the_wrong_way_round_are_never_merged(self):
         # ffmpeg's output order can leave a later run at a lower index, so `runs[-2]` isn't always earlier in time.
@@ -1470,7 +1477,7 @@ class TestSameRoll:
             *[band(t, 3, 160, 10.0) for t in (500, 530, 560)],
             *[band(t, 3, 160, 10.0) for t in (400, 420, 440)],
         ]
-        assert rule_j.same_roll(rows, [(0, 2), (3, 5)], rule_j.RULE_J) == 1
+        assert roll_rule.same_roll(rows, [(0, 2), (3, 5)], roll_rule.ROLL_RULE) == 1
 
     def test_the_walk_after_a_merge_keeps_the_cadence_of_the_block_it_starts_in(self):
         # The roll opens on 2 s cards, runs names over footage, and closes on 16 s cards. The walk starts in the
@@ -1482,11 +1489,11 @@ class TestSameRoll:
             *[band(t, 2, 160) for t in range(442, 500, 2)],
             *[band(t, 3, 160, 10.0) for t in range(500, 564, 16)],
         ]
-        runs = rule_j.credit_runs(rows)
-        assert rule_j.same_roll(rows, runs, rule_j.RULE_J) == 0
-        assert rule_j._run_spacing(rows, *runs[0], rule_j.RULE_J) == 2.0
-        assert rule_j._run_spacing(rows, *runs[-1], rule_j.RULE_J) == 16.0
-        coarse = rule_j.coarse_start(rows)
+        runs = roll_rule.credit_runs(rows)
+        assert roll_rule.same_roll(rows, runs, roll_rule.ROLL_RULE) == 0
+        assert roll_rule._run_spacing(rows, *runs[0], roll_rule.ROLL_RULE) == 2.0
+        assert roll_rule._run_spacing(rows, *runs[-1], roll_rule.ROLL_RULE) == 16.0
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 400.0
 
     def test_the_end_still_reads_the_run_when_the_start_has_reached_back(self):
@@ -1502,21 +1509,21 @@ class TestSameRoll:
             band(527, 0, 160),
             band(534, 3, 160),
         ]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 300.0 and coarse.run_index is not None
-        assert rule_j.coarse_end_s(rows, coarse) == 534.0
-        assert rule_j.end_keyframe_s(rows, coarse) == 520.0
-        read_from_the_start = rule_j.Coarse(coarse.index, coarse.end_index, coarse.pts_s)
-        assert rule_j.end_keyframe_s(rows, read_from_the_start) == 534.0
+        assert roll_rule.coarse_end_s(rows, coarse) == 534.0
+        assert roll_rule.end_keyframe_s(rows, coarse) == 520.0
+        read_from_the_start = roll_rule.Coarse(coarse.index, coarse.end_index, coarse.pts_s)
+        assert roll_rule.end_keyframe_s(rows, read_from_the_start) == 534.0
 
     def test_a_last_run_with_no_boxes_placed_has_no_band_and_nothing_is_merged_into_it(self):
         rows = self._rows(self.NAMES_OVER_FOOTAGE)
-        runs = rule_j.credit_runs(rows)
-        assert len(runs) == 2 and rule_j.same_roll(rows, runs, rule_j.RULE_J) == 0
+        runs = roll_rule.credit_runs(rows)
+        assert len(runs) == 2 and roll_rule.same_roll(rows, runs, roll_rule.ROLL_RULE) == 0
         first, last = runs[-1]
         bare = [*rows[:first], *unplaced(rows[first : last + 1]), *rows[last + 1 :]]  # nothing says where its text is
-        assert rule_j.band_of(bare, first, last, rule_j.RULE_J) is None
-        assert rule_j.same_roll(bare, runs, rule_j.RULE_J) == 1
+        assert roll_rule.band_of(bare, first, last, roll_rule.ROLL_RULE) is None
+        assert roll_rule.same_roll(bare, runs, roll_rule.ROLL_RULE) == 1
 
 
 class TestTheTwoHalvesTogether:
@@ -1539,13 +1546,13 @@ class TestTheTwoHalvesTogether:
     ROLL = [band(t, 3, 160, 10.0) for t in range(500, 560, 2)]
 
     @classmethod
-    def _bug(cls, i: int) -> rule_j.Box:
+    def _bug(cls, i: int) -> roll_rule.Box:
         """The bug as the detector reads it: a pixel or two different every sighting."""
         left, top, right, bottom = cls.BUG
         return (left + i % 3, top - i % 2, right - i % 2, bottom + i % 3)
 
     @classmethod
-    def _under_the_bug(cls, rows: list[rule_j.Row]) -> list[rule_j.Row]:
+    def _under_the_bug(cls, rows: list[roll_rule.Row]) -> list[roll_rule.Row]:
         return [(row[0], row[1] + 1, row[2], (*row[3], cls._bug(i))) for i, row in enumerate(rows)]
 
     def test_the_merge_and_the_walk_both_fire_through_the_bug(self):
@@ -1554,18 +1561,20 @@ class TestTheTwoHalvesTogether:
         # the bug is a box in the roll's band on every frame of the story, so the walk crosses the whole file anyway;
         # read without it the roll is put back together by the merge and the start is the opening block's first card.
         rows = self._under_the_bug([*self.STORY, *self.OPENING, *self.SPARSE_NAMES, *self.ROLL])
-        overlays = rule_j.overlay_boxes(rows)
-        assert len(overlays) == 1 and rule_j._iou(overlays[0], self.BUG) >= rule_j.OVERLAY_IOU
-        runs = rule_j.credit_runs(rows)
+        overlays = roll_rule.overlay_boxes(rows)
+        assert len(overlays) == 1 and roll_rule._iou(overlays[0], self.BUG) >= roll_rule.OVERLAY_IOU
+        runs = roll_rule.credit_runs(rows)
         assert len(runs) == 2
-        read = rule_j.without_overlays(rows, overlays)
-        assert rule_j.same_roll(read, runs, rule_j.RULE_J) == 0  # the merge fires, and it is what reaches 400
-        assert rule_j.coarse_start(rows).pts_s == 0.0  # what reading the rows as decoded would give
-        coarse = rule_j.coarse_start(rows, without=read)
+        read = roll_rule.without_overlays(rows, overlays)
+        assert roll_rule.same_roll(read, runs, roll_rule.ROLL_RULE) == 0  # the merge fires, and it is what reaches 400
+        assert roll_rule.coarse_start(rows).pts_s == 0.0  # what reading the rows as decoded would give
+        coarse = roll_rule.coarse_start(rows, without=read)
         assert coarse is not None and coarse.pts_s == 400.0
         assert coarse.run_index is not None  # the end still belongs to the last run
         # Without the merge the walk gets nowhere: the sparse names are 4 s apart, the roll's cadence reaches 3 s.
-        assert rule_j.reach_back(read, runs[-1][0], *runs[-1], run=range(runs[-1][0], runs[-1][1] + 1)) == runs[-1][0]
+        assert (
+            roll_rule.reach_back(read, runs[-1][0], *runs[-1], run=range(runs[-1][0], runs[-1][1] + 1)) == runs[-1][0]
+        )
         # `credits_start` still refuses the file: the guard counts the rows **as they were decoded**, and a bug on
         # every keyframe of the story is the share it is there to refuse. The overlay step never
         # buys a file past it.
@@ -1576,9 +1585,9 @@ class TestTheTwoHalvesTogether:
         # the rows without the bug, or it crosses the story on it instead of stopping where the names begin.
         story = [band(t, 0, 160) for t in range(0, 440, 2)]
         rows = self._under_the_bug([*story, *self.NAMES_OVER_FOOTAGE, *self.ROLL])
-        assert len(rule_j.credit_runs(rows)) == 1
-        assert rule_j.coarse_start(rows).pts_s == 0.0
-        coarse = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, rule_j.overlay_boxes(rows)))
+        assert len(roll_rule.credit_runs(rows)) == 1
+        assert roll_rule.coarse_start(rows).pts_s == 0.0
+        coarse = roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, roll_rule.overlay_boxes(rows)))
         assert coarse is not None and coarse.pts_s == 440.0
         assert coarse.run_index is not None
 
@@ -1586,9 +1595,11 @@ class TestTheTwoHalvesTogether:
         # The cell that shows the overlay step costs nothing where there is no overlay: the same split roll with no
         # bug on it. `overlay_boxes` finds nothing, `without_overlays` hands the rows back, and both calls agree.
         rows = [*self.STORY, *self.OPENING, *self.NAMES_OVER_FOOTAGE, *self.ROLL]
-        assert rule_j.overlay_boxes(rows) == ()
-        assert rule_j.coarse_start(rows) == rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, ()))
-        assert rule_j.coarse_start(rows).pts_s == 400.0
+        assert roll_rule.overlay_boxes(rows) == ()
+        assert roll_rule.coarse_start(rows) == roll_rule.coarse_start(
+            rows, without=roll_rule.without_overlays(rows, ())
+        )
+        assert roll_rule.coarse_start(rows).pts_s == 400.0
 
 
 class TestReachBack:
@@ -1601,7 +1612,7 @@ class TestReachBack:
     CARDS = ((140, 20, 180, 35), (138, 60, 182, 75), (142, 100, 178, 115))  # a roll's cards, middle 160.5
 
     @classmethod
-    def _cadence_shape(cls) -> tuple[list[rule_j.Row], list[rule_j.Row]]:
+    def _cadence_shape(cls) -> tuple[list[roll_rule.Row], list[roll_rule.Row]]:
         """A tail whose band is the same read raw and thinned, and whose only difference is the run's cadence.
 
         The bug has a keyframe of its own every 5 s right across the story, and sits on every other keyframe of the
@@ -1616,30 +1627,30 @@ class TestReachBack:
             for t in range(1080, 1281, 8)
         ]
         rows = sorted([*bug_only, *story_text, *roll], key=lambda row: row[0])
-        return rows, rule_j.without_overlays(rows, rule_j.overlay_boxes(rows))
+        return rows, roll_rule.without_overlays(rows, roll_rule.overlay_boxes(rows))
 
     def test_the_walk_never_outreaches_the_runs_cadence_as_decoded(self):
         # The channel the cap closes. The walk has no step limit, so a cadence the thinning grew is a longer walk,
         # not one longer step: uncapped, this shape answers 242.5 s, 297.5 s before the band steps alone put it.
         rows, thin = self._cadence_shape()
-        runs = rule_j.credit_runs(rows)
-        raw_bounds = rule_j._credit_bounds(rows, *runs[-1], rule_j.RULE_J)
-        thin_bounds = rule_j._credit_bounds(thin, *runs[-1], rule_j.RULE_J)
-        assert rule_j.band_of(rows, *raw_bounds, rule_j.RULE_J) == 160.5
-        assert rule_j.band_of(thin, *thin_bounds, rule_j.RULE_J) == 160.5
-        assert rule_j._run_spacing(rows, *thin_bounds, rule_j.RULE_J) == 4.0
-        assert rule_j._run_spacing(thin, *thin_bounds, rule_j.RULE_J) == 8.0
+        runs = roll_rule.credit_runs(rows)
+        raw_bounds = roll_rule._credit_bounds(rows, *runs[-1], roll_rule.ROLL_RULE)
+        thin_bounds = roll_rule._credit_bounds(thin, *runs[-1], roll_rule.ROLL_RULE)
+        assert roll_rule.band_of(rows, *raw_bounds, roll_rule.ROLL_RULE) == 160.5
+        assert roll_rule.band_of(thin, *thin_bounds, roll_rule.ROLL_RULE) == 160.5
+        assert roll_rule._run_spacing(rows, *thin_bounds, roll_rule.ROLL_RULE) == 4.0
+        assert roll_rule._run_spacing(thin, *thin_bounds, roll_rule.ROLL_RULE) == 8.0
 
-        band_steps_alone = rule_j.coarse_start(rows)
-        pair = rule_j.coarse_start(rows, without=thin)
+        band_steps_alone = roll_rule.coarse_start(rows)
+        pair = roll_rule.coarse_start(rows, without=thin)
         assert band_steps_alone is not None and band_steps_alone.pts_s == 540.0
         assert pair is not None and pair.pts_s == 540.0
 
         # The same walk from the same start, told nothing about the rows as decoded, crosses 297.5 s of story.
-        anchored = rule_j._anchored(thin, *thin_bounds, rule_j.RULE_J)
+        anchored = roll_rule._anchored(thin, *thin_bounds, roll_rule.ROLL_RULE)
         run = range(runs[-1][0], runs[-1][1] + 1)
-        assert thin[rule_j.reach_back(thin, anchored, *thin_bounds, run=run)][0] == 242.5
-        assert thin[rule_j.reach_back(thin, anchored, *thin_bounds, run=run, raw=rows)][0] == 540.0
+        assert thin[roll_rule.reach_back(thin, anchored, *thin_bounds, run=run)][0] == 242.5
+        assert thin[roll_rule.reach_back(thin, anchored, *thin_bounds, run=run, raw=rows)][0] == 540.0
 
     def test_dropping_a_bug_can_put_a_story_keyframe_in_the_band(self):
         # The cap holds the *step*; it is not a bound on the walk, and there isn't one. `in_band` reads the median
@@ -1649,12 +1660,12 @@ class TestReachBack:
         # spans enough of the story to be gathered as an overlay itself, while its horizontal middle never moves.
         story = [(float(t), 2, 40.0, (self.BUG, (140, 20 + t // 4, 180, 35 + t // 4))) for t in range(0, 537, 4)]
         rows = [*story, *[(float(t), 3, 10.0, self.CARDS) for t in range(540, 641, 4)]]
-        thin = rule_j.without_overlays(rows, rule_j.overlay_boxes(rows))
-        assert rule_j.overlay_boxes(rows) == (self.BUG,)
-        assert rule_j.in_band(rows[10], 160.5) is False and rule_j.in_band(thin[10], 160.5) is True
+        thin = roll_rule.without_overlays(rows, roll_rule.overlay_boxes(rows))
+        assert roll_rule.overlay_boxes(rows) == (self.BUG,)
+        assert roll_rule.in_band(rows[10], 160.5) is False and roll_rule.in_band(thin[10], 160.5) is True
 
-        band_steps_alone = rule_j.coarse_start(rows)
-        pair = rule_j.coarse_start(rows, without=thin)
+        band_steps_alone = roll_rule.coarse_start(rows)
+        pair = roll_rule.coarse_start(rows, without=thin)
         assert band_steps_alone is not None and band_steps_alone.pts_s == 540.0
         assert pair is not None and pair.pts_s == 0.0  # the file's first row: the whole tail, not the 24 s join
 
@@ -1663,7 +1674,7 @@ class TestReachBack:
         # the wrong pair of times and stop at the first swap; read in presentation order it reaches the whole block.
         pairs = [row for t in range(470, 500, 4) for row in (band(t + 2, 2, 160), band(t, 2, 160))]
         rows = [*[band(t, 0, 160) for t in range(0, 470, 2)], *pairs, *self.ROLL]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 470.0
 
     def test_it_never_steps_onto_a_frame_the_start_already_passed(self):
@@ -1676,19 +1687,19 @@ class TestReachBack:
             band(498, 2, 160),
             *self.ROLL,
         ]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 496.0
 
     def test_it_walks_over_lit_names_over_footage_in_the_band(self):
         rows = [*[band(t, 0, 160) for t in range(0, 470, 2)], *[band(t, 2, 160) for t in range(470, 500, 2)],
                 *self.ROLL]  # fmt: skip
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 470.0
 
     def test_it_stops_at_text_outside_the_band(self):
         rows = [*[band(t, 0, 160) for t in range(0, 470, 2)], *[band(t, 2, 40) for t in range(470, 500, 2)],
                 *self.ROLL]  # fmt: skip
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 500.0
 
     def test_it_stops_at_a_credit_frame_outside_the_band(self):
@@ -1700,16 +1711,16 @@ class TestReachBack:
         earlier = [band(t, 3, 40, 10.0) for t in range(400, 440, 2)]
         names = [band(t, 2, 160) for t in range(440, 500, 2)]  # lit, two boxes: in band, not credit frames
         rows = [*[band(t, 0, 160) for t in range(0, 400, 2)], *earlier, *names, *self.ROLL]
-        runs = rule_j.credit_runs(rows)
+        runs = roll_rule.credit_runs(rows)
         assert len(runs) == 2
-        assert rule_j.same_roll(rows, runs, rule_j.RULE_J) == 1  # the earlier run is refused on its band
-        coarse = rule_j.coarse_start(rows)
+        assert roll_rule.same_roll(rows, runs, roll_rule.ROLL_RULE) == 1  # the earlier run is refused on its band
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 440.0  # the names, not the out-of-band run behind them
 
     def test_it_stops_at_a_gap_wider_than_the_rolls_own_cadence(self):
         # Text in the band every 8 s: sporadic signage, not a roll's steady rate, and 8 s is past 1.5 x the roll's 2 s.
         rows = [*[band(t, 2 if t % 8 == 0 else 0, 160) for t in range(0, 500, 2)], *self.ROLL]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 500.0
 
     def test_it_does_not_cross_a_dark_stretch_the_run_stopped_at(self):
@@ -1721,7 +1732,7 @@ class TestReachBack:
             *[band(t, 0, 160, 10.0) for t in range(460, 500, 2)],  # 40 s of black without text
             *self.ROLL,
         ]
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 500.0
 
 
@@ -1741,14 +1752,14 @@ class TestOverlayBoxes:
     ROLL = range(1400, 1460, 2)
 
     @classmethod
-    def _bug(cls, i: int) -> rule_j.Box:
+    def _bug(cls, i: int) -> roll_rule.Box:
         """The bug as the detector reads it: its quadrilateral breathes a pixel or two with the picture behind it, so
         no two sightings are the same box and only ``OVERLAY_IOU`` gathers them (IoU here is 0.79 at worst)."""
         left, top, right, bottom = cls.BUG
         return (left + i % 3, top - i % 2, right - i % 2, bottom + i % 3)
 
     @classmethod
-    def _tail(cls, every: int = 4, *, roll: bool = False, bug_until: float = 1e9) -> list[rule_j.Row]:
+    def _tail(cls, every: int = 4, *, roll: bool = False, bug_until: float = 1e9) -> list[roll_rule.Row]:
         rows = [
             (t, 1, 120.0, (cls._bug(i),)) if i % every == 0 and t <= bug_until else (t, 0, 120.0, ())
             for i, t in enumerate(cls.STORY)
@@ -1764,11 +1775,14 @@ class TestOverlayBoxes:
 
     def test_a_bug_over_a_night_scene_is_an_overlay_and_leaves_no_run(self):
         rows = self._tail()
-        coarse = rule_j.coarse_start(rows)
+        coarse = roll_rule.coarse_start(rows)
         assert coarse is not None and coarse.pts_s == 1300.0  # with the bug's boxes in: 300 s of story skipped
-        assert not rule_j.text_all_through(rows, coarse)  # 25 % of the keyframes before it carry text, under 80 %
-        assert rule_j.overlay_boxes(rows) == (self._bug(0),)
-        assert rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, rule_j.overlay_boxes(rows))) is None
+        assert not roll_rule.text_all_through(rows, coarse)  # 25 % of the keyframes before it carry text, under 80 %
+        assert roll_rule.overlay_boxes(rows) == (self._bug(0),)
+        assert (
+            roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, roll_rule.overlay_boxes(rows)))
+            is None
+        )
         assert credits_start(rows, []) is None
 
     def test_sightings_of_one_bug_are_gathered_by_overlap_not_equality(self):
@@ -1776,14 +1790,14 @@ class TestOverlayBoxes:
         # enough. Pins OVERLAY_IOU: the worst pair here overlaps 0.79.
         rows = self._tail()
         boxes = {row[3][0] for row in rows if row[3]}
-        assert len(boxes) > 4 and len(rule_j.overlay_boxes(rows)) == 1
-        assert min(rule_j._iou(a, b) for a in boxes for b in boxes) >= rule_j.OVERLAY_IOU
+        assert len(boxes) > 4 and len(roll_rule.overlay_boxes(rows)) == 1
+        assert min(roll_rule._iou(a, b) for a in boxes for b in boxes) >= roll_rule.OVERLAY_IOU
 
     def test_a_real_roll_under_the_same_bug_still_answers_on_its_first_card(self):
         rows = self._tail(roll=True)
-        overlays = rule_j.overlay_boxes(rows)
+        overlays = roll_rule.overlay_boxes(rows)
         assert len(overlays) == 1
-        coarse = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays))
+        coarse = roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, overlays))
         assert coarse is not None and coarse.pts_s == 1400.0
         assert credits_start(rows, []) == 1400.0
 
@@ -1812,15 +1826,17 @@ class TestOverlayBoxes:
             else:
                 rows.append((float(t), 0, 12.0, ()))
         bare = unplaced(rows)
-        assert rule_j.overlay_boxes(rows) == (self.BUG,)
-        assert len(rule_j.credit_runs(rows)) == 1  # no split roll, no merge
-        assert rule_j.coarse_start(bare).pts_s == 500.0  # no positions, no overlay: the roll's first card
+        assert roll_rule.overlay_boxes(rows) == (self.BUG,)
+        assert len(roll_rule.credit_runs(rows)) == 1  # no split roll, no merge
+        assert roll_rule.coarse_start(bare).pts_s == 500.0  # no positions, no overlay: the roll's first card
         assert credits_start(bare, []) == 500.0
         assert credits_start(rows, []) == 480.0  # the shop front, 20 s of story earlier
         # And it is the overlay step's own bound, not something the band steps bring: the same with those stubbed out.
-        monkeypatch.setattr(rule_j, "same_roll", lambda rows, runs, params=rule_j.RULE_J: len(runs) - 1)
+        monkeypatch.setattr(roll_rule, "same_roll", lambda rows, runs, params=roll_rule.ROLL_RULE: len(runs) - 1)
         monkeypatch.setattr(
-            rule_j, "reach_back", lambda rows, index, first, last, params=rule_j.RULE_J, *, run=None, raw=None: index
+            roll_rule,
+            "reach_back",
+            lambda rows, index, first, last, params=roll_rule.ROLL_RULE, *, run=None, raw=None: index,
         )
         assert credits_start(rows, []) == 480.0
 
@@ -1836,14 +1852,18 @@ class TestOverlayBoxes:
         rows += [band(t, 3, 160, 10.0, i) for i, t in enumerate(range(40, 80, 2))]
         rows += [band(t, 2, 160, 120.0, i) for i, t in enumerate(range(80, 500, 2))]
         rows += [band(t, 3, 160, 10.0, i) for i, t in enumerate(range(500, 700, 2))]
-        runs = rule_j.credit_runs(rows)
+        runs = roll_rule.credit_runs(rows)
         assert len(runs) == 2
-        assert rule_j.same_roll(rows, runs, rule_j.RULE_J) == 0  # the band step alone puts the roll back together
-        assert rule_j.coarse_start(rows).pts_s == 40.0  # ... and answers on its first card
-        overlays = rule_j.overlay_boxes(rows)
+        assert (
+            roll_rule.same_roll(rows, runs, roll_rule.ROLL_RULE) == 0
+        )  # the band step alone puts the roll back together
+        assert roll_rule.coarse_start(rows).pts_s == 40.0  # ... and answers on its first card
+        overlays = roll_rule.overlay_boxes(rows)
         assert len(overlays) == 2  # the roll's own two card lines, gathered as if they never moved
-        assert rule_j.same_roll(rule_j.without_overlays(rows, overlays), runs, rule_j.RULE_J) == 1  # merge refused
-        assert rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays)).pts_s == 500.0
+        assert (
+            roll_rule.same_roll(roll_rule.without_overlays(rows, overlays), runs, roll_rule.ROLL_RULE) == 1
+        )  # merge refused
+        assert roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, overlays)).pts_s == 500.0
 
     def test_the_band_steps_never_walk_the_start_back_over_the_bug(self):
         # The overlay step first, then the band steps. The roll's cards and the bug are both text, so read as decoded
@@ -1856,11 +1876,11 @@ class TestOverlayBoxes:
             (t, 3, 8.0, (self._bug(i), (2, 60, 44, 78), (6, 90, 48, 108)))  # cards in the bug's own band
             for i, t in enumerate(self.ROLL)
         ]
-        raw = rule_j.coarse_start(rows)
+        raw = roll_rule.coarse_start(rows)
         assert raw is not None and raw.pts_s == 1000  # the walk crossed the whole story on the bug
-        overlays = rule_j.overlay_boxes(rows)
+        overlays = roll_rule.overlay_boxes(rows)
         assert len(overlays) == 1
-        coarse = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays))
+        coarse = roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, overlays))
         assert coarse is not None and coarse.pts_s == 1400.0
         assert coarse.run_index is None  # nothing reached back at all
 
@@ -1873,10 +1893,10 @@ class TestOverlayBoxes:
             for i, t in enumerate(range(940, 1000, 2))
         ]
         rows = [*roll, *self._tail()]
-        assert rule_j.coarse_start(rows).pts_s == 1300.0
-        overlays = rule_j.overlay_boxes(rows)
+        assert roll_rule.coarse_start(rows).pts_s == 1300.0
+        overlays = roll_rule.overlay_boxes(rows)
         assert len(overlays) == 1
-        assert rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays)) is None
+        assert roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, overlays)) is None
 
     def test_a_run_the_bug_leaves_one_credit_frame_of_is_not_a_roll(self):
         # One frame is not a run: ``credit_runs`` can't return one, and taking it would make a start that is also its
@@ -1888,17 +1908,17 @@ class TestOverlayBoxes:
         ]
         # Read as decoded, every story frame's one box is the bug, in the run's own band and at its own cadence, so
         # the band steps walk the start right across the story to 1000 -- which is why the overlays are dropped first
-        # (:class:`TestWhereRuleJReadsPositions`, and ``coarse_start``'s own docstring).
-        assert rule_j.coarse_start(rows).pts_s == 1000
-        overlays = rule_j.overlay_boxes(rows)
+        # (:class:`TestWhereTheRollRuleReadsPositions`, and ``coarse_start``'s own docstring).
+        assert roll_rule.coarse_start(rows).pts_s == 1000
+        overlays = roll_rule.overlay_boxes(rows)
         assert len(overlays) == 1
-        assert rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays)) is None
+        assert roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, overlays)) is None
 
     @pytest.mark.parametrize(("every", "found"), [(4, True), (20, True), (24, False)])
     def test_how_often_the_bug_has_to_be_boxed_over_the_story(self, every, found):
         # The night scene is the run, so only the lit story's own 150 rows count, against a share of 7.5 sightings:
         # every 20th keyframe is 8 of them and every 24th is 7. A logo boxed this thinly is still an overlay.
-        assert bool(rule_j.overlay_boxes(self._tail(every))) is found
+        assert bool(roll_rule.overlay_boxes(self._tail(every))) is found
 
     def test_a_bug_that_leaves_the_screen_half_way_through_the_story_is_not_an_overlay(self):
         # The bug is boxed just as often, and the night scene is still a run -- a subtitle keeps it one once the bug
@@ -1906,15 +1926,15 @@ class TestOverlayBoxes:
         subtitle = (60, 140, 260, 160)
         rows = self._tail(bug_until=1150)
         rows = [row if row[0] <= 1150 or row[0] < 1300 else (row[0], 1, 12.0, (subtitle,)) for row in rows]
-        assert rule_j.credit_runs(rows)[-1:] == [(len(rows) - 21, len(rows) - 1)]
-        assert rule_j.overlay_boxes(rows) == ()
+        assert roll_rule.credit_runs(rows)[-1:] == [(len(rows) - 21, len(rows) - 1)]
+        assert roll_rule.overlay_boxes(rows) == ()
 
     def test_a_promo_lower_third_is_not_an_overlay(self):
         # On for 40 s in the middle of the story: often enough, but nowhere near across it.
         promo = (40, 140, 280, 164)
         rows = [(t, 1, 120.0, (promo,)) if 1200 <= t < 1240 else (t, 0, 120.0, ()) for t in self.STORY]
         rows += [(t, 1, 12.0, (self._bug(i),)) for i, t in enumerate(self.NIGHT)]
-        assert rule_j.overlay_boxes(rows) == ()
+        assert roll_rule.overlay_boxes(rows) == ()
 
     def test_a_bug_seen_only_inside_the_run_is_the_runs_own_text(self):
         # A roll long enough to fill the tail puts its own cards in the same place for most of the rows (three
@@ -1923,7 +1943,7 @@ class TestOverlayBoxes:
         rows += [
             (1050 + 2 * i, 3, 8.0, ((60, 40, 260, 58), (60, 70, 260, 88), (60, 100, 260, 118))) for i in range(200)
         ]
-        assert rule_j.overlay_boxes(rows) == ()
+        assert roll_rule.overlay_boxes(rows) == ()
         assert credits_start(rows, []) == 1050.0
 
     def test_the_refine_rows_are_read_without_the_bug_too(self):
@@ -1934,9 +1954,9 @@ class TestOverlayBoxes:
         fine += [
             (float(t), 3, 8.0, ((60, 30, 260, 48), (60, 42, 260, 60), (60, 54, 260, 72))) for t in range(1400, 1402)
         ]
-        overlays = rule_j.overlay_boxes(rows)
-        coarse = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays))
-        assert rule_j.refine_start(rows, coarse, fine) == 1380.0  # what reading them as they are would give
+        overlays = roll_rule.overlay_boxes(rows)
+        coarse = roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, overlays))
+        assert roll_rule.refine_start(rows, coarse, fine) == 1380.0  # what reading them as they are would give
         assert credits_start(rows, fine) == 1400.0
 
     def test_a_start_the_bug_pushed_later_can_carry_a_run_past_the_30_s_floor(self):
@@ -1951,11 +1971,11 @@ class TestOverlayBoxes:
         ]
         rows += [(1028.0 + 2 * i, 1, 12.0, (self._bug(i),)) for i in range(16)]  # the bug over a night scene
         rows += [(1060.0 + 2 * i, 2, 12.0, (self._bug(i), (60, 40, 260, 58))) for i in range(30)]  # the roll
-        with_bug = rule_j.coarse_start(rows)
-        assert with_bug.pts_s == 1028.0 and rule_j.text_all_through(rows, with_bug)  # with the bug: no answer
-        overlays = rule_j.overlay_boxes(rows)
-        without_bug = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays))
-        assert without_bug.pts_s == 1060.0 and not rule_j.text_all_through(rows, without_bug)
+        with_bug = roll_rule.coarse_start(rows)
+        assert with_bug.pts_s == 1028.0 and roll_rule.text_all_through(rows, with_bug)  # with the bug: no answer
+        overlays = roll_rule.overlay_boxes(rows)
+        without_bug = roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, overlays))
+        assert without_bug.pts_s == 1060.0 and not roll_rule.text_all_through(rows, without_bug)
         assert credits_start(rows, []) == 1060.0
 
     def test_a_start_the_bug_pushed_later_can_drop_the_guards_share(self):
@@ -1971,14 +1991,16 @@ class TestOverlayBoxes:
         rows += [(1062.0 + 2 * i, 0, 12.0, ()) for i in range(30)]  # blank dark: the dark bridge sweeps these in
         rows += [(1122.0 + 2 * i, 2, 12.0, (self._bug(i), card)) for i in range(40)]  # the roll
         bare = unplaced(rows)
-        with_bug = rule_j.coarse_start(bare)
+        with_bug = roll_rule.coarse_start(bare)
         assert (
-            with_bug.pts_s == 1040.0 and with_bug.pts_s - rows[0][0] >= rule_j.STORY_BEFORE_RUN_S
+            with_bug.pts_s == 1040.0 and with_bug.pts_s - rows[0][0] >= roll_rule.STORY_BEFORE_RUN_S
         )  # the floor is clear
-        assert rule_j.text_all_through(bare, with_bug) and credits_start(bare, []) is None  # refused on the share
-        without_bug = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, rule_j.overlay_boxes(rows)))
+        assert roll_rule.text_all_through(bare, with_bug) and credits_start(bare, []) is None  # refused on the share
+        without_bug = roll_rule.coarse_start(
+            rows, without=roll_rule.without_overlays(rows, roll_rule.overlay_boxes(rows))
+        )
         assert without_bug.pts_s == 1122.0
-        assert not rule_j.text_all_through(rows, without_bug)
+        assert not roll_rule.text_all_through(rows, without_bug)
         assert credits_start(rows, []) == 1122.0
 
     def test_a_roll_the_bug_started_early_keeps_only_its_own_first_card(self):
@@ -1990,17 +2012,17 @@ class TestOverlayBoxes:
         rows += [(t, 3, 40.0, (backdrop, (150, 30, 250, 50), (150, 60, 250, 80))) for t in range(1000, 1280, 2)]
         rows += [(t, 1, 40.0, (backdrop,)) for t in range(1280, 1300, 2)]
         rows += [(t, 3, 8.0, ((60, 40, 260, 58), (60, 70, 260, 88), (60, 100, 260, 118))) for t in range(1300, 1360, 2)]
-        assert rule_j.coarse_start(rows).pts_s == 1000.0
-        overlays = rule_j.overlay_boxes(rows)
+        assert roll_rule.coarse_start(rows).pts_s == 1000.0
+        overlays = roll_rule.overlay_boxes(rows)
         assert overlays == (backdrop, (150, 30, 250, 50))  # both signs are on screen through the act
-        coarse = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, overlays))
+        coarse = roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, overlays))
         assert coarse is not None and coarse.pts_s == 1300.0
 
     def test_a_credit_line_crossing_the_bug_keeps_its_own_box(self):
         # Containment, not overlap: only text the bug swallows is dropped.
         across = (0, 6, 300, 24)
         rows = [*self._tail(), *[(1400 + 2 * i, 1, 8.0, (across,)) for i in range(20)]]
-        kept = rule_j.without_overlays(rows, rule_j.overlay_boxes(rows))
+        kept = roll_rule.without_overlays(rows, roll_rule.overlay_boxes(rows))
         assert [row[1] for row in kept[-20:]] == [1] * 20
 
     @pytest.mark.parametrize(
@@ -2011,10 +2033,10 @@ class TestOverlayBoxes:
     )
     def test_how_far_inside_the_bug_a_box_has_to_lie(self, card, dropped):
         overlay = (0, 4, 48, 26)
-        inside = rule_j.inside(card, overlay)
-        assert (inside >= rule_j.OVERLAY_CONTAINMENT) is dropped, inside
-        assert rule_j._iou(card, overlay) < rule_j.OVERLAY_IOU  # overlap alone would keep every one of them
-        kept = rule_j.without_overlays([(1000.0, 1, 8.0, (card,))], (overlay,))
+        inside = roll_rule.inside(card, overlay)
+        assert (inside >= roll_rule.OVERLAY_CONTAINMENT) is dropped, inside
+        assert roll_rule._iou(card, overlay) < roll_rule.OVERLAY_IOU  # overlap alone would keep every one of them
+        kept = roll_rule.without_overlays([(1000.0, 1, 8.0, (card,))], (overlay,))
         assert kept[0][1] == (0 if dropped else 1)
 
     @pytest.mark.parametrize(("sightings", "found"), [(3, False), (4, True)])
@@ -2029,30 +2051,30 @@ class TestOverlayBoxes:
         ]
         rows += [(t, 1, 12.0, (self._bug(i),)) for i, t in enumerate(range(1040, 1082, 2))]
         assert sum(1 for row in rows[: len(story)] if row[1]) == sightings
-        assert rule_j.OVERLAY_KEYFRAME_SHARE * len(story) < rule_j.OVERLAY_LEAST  # the floor is what decides here
-        assert bool(rule_j.overlay_boxes(rows)) is found
+        assert roll_rule.OVERLAY_KEYFRAME_SHARE * len(story) < roll_rule.OVERLAY_LEAST  # the floor is what decides here
+        assert bool(roll_rule.overlay_boxes(rows)) is found
 
     def test_rows_without_positions_have_no_overlay_and_keep_their_counts(self):
-        # The 80-file fixture's rows were measured before positions were recorded; rule J answers them as it did.
+        # The 80-file fixture's rows were measured before positions were recorded; the roll rule answers them as it did.
         rows = unplaced([(1000 + 2 * i, 1, 12.0) for i in range(200)])
-        assert rule_j.overlay_boxes(rows) == ()
-        assert [row[1] for row in rule_j.without_overlays(rows, ())] == [1] * 200
+        assert roll_rule.overlay_boxes(rows) == ()
+        assert [row[1] for row in roll_rule.without_overlays(rows, ())] == [1] * 200
 
     def test_a_row_list_that_isnt_the_same_rows_is_refused(self):
         rows = self._tail()
         with pytest.raises(ValueError, match="same rows"):
-            rule_j.coarse_start(rows, without=rows[:-1])
+            roll_rule.coarse_start(rows, without=rows[:-1])
 
     def test_a_story_with_no_time_in_it_is_not_looked_at(self):
         # Every story row at the same pts: the span test would read "0 s apart or more", which every group clears.
         rows = [(1000.0, 1, 120.0, (self._bug(i),)) for i in range(6)]
         rows += [(1000.0 + 2 * i, 1, 12.0, (self._bug(i),)) for i in range(1, 16)]
-        assert rule_j.credit_runs(rows) and rule_j.overlay_boxes(rows) == ()
+        assert roll_rule.credit_runs(rows) and roll_rule.overlay_boxes(rows) == ()
 
     def test_a_file_with_no_run_is_not_looked_at(self):
         rows = [(1000 + 2 * i, 1, 120.0, (self.BUG,)) for i in range(200)]  # lit: one box is never a credit frame
-        assert rule_j.credit_runs(rows) == []
-        assert rule_j.overlay_boxes(rows) == ()
+        assert roll_rule.credit_runs(rows) == []
+        assert roll_rule.overlay_boxes(rows) == ()
 
     @pytest.mark.parametrize(
         "name", ["Synth Audio (2022) - S01E02", "Synth Audio (2022) - S01E04", "Synth Audio (2022) - S02E01"]
@@ -2061,15 +2083,15 @@ class TestOverlayBoxes:
         # The three episodes whose keyframes made a run: the guard refused them, and now there is no run to refuse.
         item = _synth()[name]
         key = _synth_rows(item["key"])
-        overlays = rule_j.overlay_boxes(key)
-        assert rule_j.coarse_start(key) is not None and overlays
-        assert rule_j.coarse_start(key, without=rule_j.without_overlays(key, overlays)) is None
+        overlays = roll_rule.overlay_boxes(key)
+        assert roll_rule.coarse_start(key) is not None and overlays
+        assert roll_rule.coarse_start(key, without=roll_rule.without_overlays(key, overlays)) is None
 
     @pytest.mark.parametrize("name", ["Synth Credits (2024)", "Synth Credits Open (2025)"])
     def test_the_labs_synthetic_roll_has_no_overlay(self, name):
         item = _synth()[name]
         key, fine = _synth_rows(item["key"]), _synth_rows(item["fine"])
-        assert rule_j.overlay_boxes(key) == ()
+        assert roll_rule.overlay_boxes(key) == ()
         assert credits_start(key, fine) == 541.0
 
 
@@ -2079,14 +2101,14 @@ class TestStartOnDenseText:
 
     DENSE = 6
 
-    def _tail(self, opening: list[rule_j.Row], roll_from: float = 124.0) -> list[rule_j.Row]:
+    def _tail(self, opening: list[roll_rule.Row], roll_from: float = 124.0) -> list[roll_rule.Row]:
         story = [bright(float(t)) for t in range(0, 100, 2)]
         roll = [bright(float(t), 8) for t in range(int(roll_from), 152, 2)]
         return story + opening + roll
 
-    def _start(self, rows: list[rule_j.Row]) -> float:
-        coarse = rule_j.coarse_start(rows)
-        return rule_j.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE).pts_s
+    def _start(self, rows: list[roll_rule.Row]) -> float:
+        coarse = roll_rule.coarse_start(rows)
+        return roll_rule.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE).pts_s
 
     def test_sparse_text_cut_off_from_the_roll_by_a_keyframe_without_text_is_not_its_start(self):
         # I Survived a Serial Killer S01E14 at 640x360: court footage whose date line, logo and caption box 4 small
@@ -2095,7 +2117,7 @@ class TestStartOnDenseText:
         opening = [bright(100.0, 4), bright(102.0, 4)] + [bright(float(t), 2) for t in range(104, 112, 2)]
         opening += [bright(float(t), 4) for t in range(112, 122, 2)] + [bright(122.0)]
         rows = self._tail(opening)
-        assert rule_j.coarse_start(rows).pts_s == 100.0
+        assert roll_rule.coarse_start(rows).pts_s == 100.0
         assert self._start(rows) == 124.0
 
     def test_sparse_text_the_roll_runs_into_without_a_break_is_its_start(self):
@@ -2109,8 +2131,8 @@ class TestStartOnDenseText:
         dark_card = self._tail([dark(100.0, 1)] + [bright(float(t), 3) for t in range(102, 124, 2)])
         sparse = [bright(float(t)) for t in range(0, 100, 2)] + [bright(float(t), 4) for t in range(100, 152, 2)]
         for rows in (dense, dark_card, sparse):
-            coarse = rule_j.coarse_start(rows)
-            assert rule_j.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE) is coarse
+            coarse = roll_rule.coarse_start(rows)
+            assert roll_rule.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE) is coarse
 
     def test_the_walk_back_never_passes_the_runs_own_start(self):
         # Text on the keyframes before the run -- a lower third off to one side, too little for a lit credit frame and
@@ -2119,22 +2141,22 @@ class TestStartOnDenseText:
         opening = [(96.0, 2, 120.0, lower_third), (98.0, 2, 120.0, lower_third)]
         opening += [bright(float(t), 3) for t in range(100, 124, 2)]
         rows = self._tail(opening)
-        assert rule_j.coarse_start(rows).pts_s == 100.0
+        assert roll_rule.coarse_start(rows).pts_s == 100.0
         assert self._start(rows) == 100.0
 
     def test_the_walk_back_stops_where_the_runs_cadence_breaks(self):
         # The roll's keyframes are 2 s apart; the texted keyframe 10 s before its first dense one is not the roll's.
         rows = self._tail([bright(float(t), 4) for t in range(100, 116, 2)])
-        assert rule_j.coarse_start(rows).pts_s == 100.0
+        assert roll_rule.coarse_start(rows).pts_s == 100.0
         assert self._start(rows) == 124.0
 
     def test_the_new_start_keeps_the_runs_end(self):
         opening = [bright(100.0, 4), bright(102.0, 4), bright(104.0)]
         rows = self._tail(opening, roll_from=106.0)
-        coarse = rule_j.coarse_start(rows)
-        moved = rule_j.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE)
+        coarse = roll_rule.coarse_start(rows)
+        moved = roll_rule.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE)
         assert (moved.pts_s, moved.end_index, moved.run_index) == (106.0, coarse.end_index, None)
-        assert rule_j.coarse_end_s(rows, moved) == rule_j.coarse_end_s(rows, coarse) == 150.0
+        assert roll_rule.coarse_end_s(rows, moved) == roll_rule.coarse_end_s(rows, coarse) == 150.0
 
     def test_the_walk_reads_what_each_keyframe_shows_as_decoded(self):
         # Accused (2020) S07E08 at 640x360: a single-name card the 320x180 reading boxed whole sits between two the
@@ -2143,18 +2165,18 @@ class TestStartOnDenseText:
         opening = [bright(float(t), 3) for t in range(100, 124, 2)]
         rows = self._tail(opening)
         seen = [(row[0], 0, row[2], ()) if row[0] == 110.0 else row for row in rows]  # the card boxed whole at 320x180
-        coarse = rule_j.coarse_start(seen)
+        coarse = roll_rule.coarse_start(seen)
         assert coarse.pts_s == 100.0
-        stopped = rule_j.start_on_dense_text(seen, coarse, seen, seen, dense_boxes=self.DENSE)
+        stopped = roll_rule.start_on_dense_text(seen, coarse, seen, seen, dense_boxes=self.DENSE)
         assert stopped.pts_s == 112.0
-        assert rule_j.start_on_dense_text(seen, coarse, seen, rows, dense_boxes=self.DENSE).pts_s == 100.0
+        assert roll_rule.start_on_dense_text(seen, coarse, seen, rows, dense_boxes=self.DENSE).pts_s == 100.0
 
     def test_a_run_left_with_one_credit_frame_from_its_anchored_start_keeps_its_start(self):
         # The anchor stepped onto the run's last credit frame, and the band steps reached back before it: no cadence
         # to walk at, so the start stays where they put it (and nothing is measured on a single frame).
         rows = [bright(0.0, 3), bright(2.0), bright(4.0, 8)]
         coarse = Coarse(index=0, end_index=2, pts_s=0.0, run_index=2)
-        assert rule_j.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE) is coarse
+        assert roll_rule.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE) is coarse
 
 
 class TestStretches:
@@ -2163,44 +2185,44 @@ class TestStretches:
     def test_text_rows_without_a_gap_are_one_stretch(self) -> None:
         rows = [bright(t, 1) for t in range(0, 20, 2)]
 
-        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 9)]
+        assert roll_rule.stretches(rows, scene_min_s=12.0) == [(0, 9)]
 
     def test_a_lit_scene_of_the_minimum_splits(self) -> None:
         rows = [bright(0, 1), bright(2, 1), *[bright(t) for t in range(4, 16, 2)], bright(16, 1), bright(18, 1)]
 
-        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 1), (8, 9)]
+        assert roll_rule.stretches(rows, scene_min_s=12.0) == [(0, 1), (8, 9)]
 
     def test_a_shorter_lit_gap_does_not_split(self) -> None:
         rows = [bright(0, 1), *[bright(t) for t in range(2, 12, 2)], bright(12, 1)]
 
-        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 6)]
+        assert roll_rule.stretches(rows, scene_min_s=12.0) == [(0, 6)]
 
     def test_dark_textless_frames_never_split(self) -> None:
         rows = [bright(0, 2), *[dark(t) for t in range(2, 60, 2)], bright(60, 2)]
 
-        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 30)]
+        assert roll_rule.stretches(rows, scene_min_s=12.0) == [(0, 30)]
 
     def test_a_scene_then_dark_frames_still_splits(self) -> None:
         rows = [bright(0, 1), *[bright(t) for t in range(2, 16, 2)], dark(16), dark(18), bright(20, 1)]
 
-        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 0), (10, 10)]
+        assert roll_rule.stretches(rows, scene_min_s=12.0) == [(0, 0), (10, 10)]
 
     def test_textless_frames_before_and_after_are_left_out(self) -> None:
         rows = [bright(0), bright(2), bright(4, 1), bright(6, 1), bright(8), dark(10)]
 
-        assert rule_j.stretches(rows, scene_min_s=12.0) == [(2, 3)]
+        assert roll_rule.stretches(rows, scene_min_s=12.0) == [(2, 3)]
 
     def test_no_text_is_no_stretch(self) -> None:
-        assert rule_j.stretches([bright(t) for t in range(0, 30, 2)], scene_min_s=12.0) == []
+        assert roll_rule.stretches([bright(t) for t in range(0, 30, 2)], scene_min_s=12.0) == []
 
 
 def test_only_a_short_run_at_the_end_is_flagged_for_the_larger_reading() -> None:
     short = [bright(0), bright(20), dark(30, 2), dark(35, 5), dark(43, 1)]
-    assert rule_j.short_end_run_only(short)
+    assert roll_rule.short_end_run_only(short)
     long = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), bright(40)]
-    assert not rule_j.short_end_run_only(long)
-    assert not rule_j.short_end_run_only([bright(0), bright(10)])
+    assert not roll_rule.short_end_run_only(long)
+    assert not roll_rule.short_end_run_only([bright(0), bright(10)])
 
 
 def test_the_chapter_is_read_by_the_tolerance_the_decision_judges_its_move_by():
-    assert rule_j.CHAPTER_AGREES_S * 1000 == CREDITS_START_TOLERANCE_MS
+    assert roll_rule.CHAPTER_AGREES_S * 1000 == CREDITS_START_TOLERANCE_MS

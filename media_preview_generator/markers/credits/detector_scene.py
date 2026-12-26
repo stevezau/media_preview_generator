@@ -16,7 +16,7 @@ from ...voice import analyze as voice_analyze
 from ...voice.analyze import VoiceCancelled, VoiceError, VoiceNoDecoder
 from ...voice.tracks import language_key
 from ..job_log import clock
-from . import cards, credit_words, final_scene, frames, rule_j
+from . import cards, credit_words, final_scene, frames, roll_rule
 from .detector_ends import small_text
 from .detector_reads import CreditsTextResult, Section
 
@@ -151,7 +151,7 @@ def _scene_under(
         planes: list[np.ndarray] = []
         looks: list[final_scene.Look] = []
 
-        def see(shown: np.ndarray) -> list[tuple[rule_j.Box, ...]]:
+        def see(shown: np.ndarray) -> list[tuple[roll_rule.Box, ...]]:
             planes.extend(frame[: frames.FRAME_H].copy() for frame in shown)
             looks.extend(final_scene.look(frame) for frame in shown)
             return [() for _ in shown]
@@ -174,7 +174,7 @@ def _scene_under(
     rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=float(scene_s), keyframes_only=False,
                               skip_non_ref=True, fps=1, scale=found.scale, timeout_s=time_left())  # fmt: skip
     rows = rows if found.scale == 1 else small_text(rows, {})
-    names = [rule_j.boxes_of(row) for row in rule_j.without_overlays(rows, found.overlays)]
+    names = [roll_rule.boxes_of(row) for row in roll_rule.without_overlays(rows, found.overlays)]
     panel_s = final_scene.panel_start(final_scene.on_panels(planes[:scene_s], names))
     if panel_s is not None:
         scene_s = panel_s

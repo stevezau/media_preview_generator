@@ -16,7 +16,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .frames import FRAME_H
-from .rule_j import Box
+from .roll_rule import Box
 
 # A credit card, a logo on a plain ground or a black frame has most of its pixels in two brightness values (the ground
 # and the lettering); footage spreads over many. Measured on 505 frames sorted by eye: 0 of 204 footage frames and 2 of

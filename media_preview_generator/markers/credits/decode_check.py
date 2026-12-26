@@ -32,7 +32,7 @@ from ...processing.hwaccel import hwaccel_decode_args
 from ..locks import KeyedLocks
 from . import frames
 from .cards import READ_SCALE, RETRY_SCALE
-from .rule_j import Box
+from .roll_rule import Box
 from .textdet_helper import device_key
 
 CLIPS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reference_clips")

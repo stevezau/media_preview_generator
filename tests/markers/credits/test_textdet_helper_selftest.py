@@ -43,7 +43,7 @@ class FakeDetector:
         # A GPU worker's work runs on its GPU: a slower GPU is still used.
         ([1, 0, 3], 0, 0.030, True, True),
         ([1, 1, 3], 0, 0.005, False, False),
-        # The same number of boxes in other places. Rule J reads row[3], so this backend answers
+        # The same number of boxes in other places. The roll rule reads row[3], so this backend answers
         # differently from the CPU path on every file with an overlay or a band step, and a count test
         # passes it.
         ([1, 0, 3], 40, 0.005, False, False),
@@ -604,7 +604,7 @@ class TestHelperProcessBackendChoice:
         assert ready["selftest"]["same_boxes"] is False
 
     def test_a_gpu_that_finds_the_same_boxes_elsewhere_serves_from_the_cpu(self, selftest_clock):
-        # Same count, other places. Rule J reads where a frame's text is, so this backend would
+        # Same count, other places. The roll rule reads where a frame's text is, so this backend would
         # answer differently from the CPU path on every file with an overlay or a band step -- and the
         # self-test is the only runtime check there is.
         stub = StubTextDet(selftest_clock, gpu_ms=1.0, cpu_ms=10.0, gpu_shift=40)

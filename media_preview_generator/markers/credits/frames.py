@@ -5,7 +5,7 @@ the ending's keyframes and 1 fps windows for credit text, and the windows the in
 Only 320×180 NV12 leaves ffmpeg (or a whole multiple of it, ``scale``), and only the Y plane is kept unless the caller
 asks for colour (``with_colour``). Each chunk of frames goes to the caller's detector as it arrives, so memory stays
 bounded whatever the file's keyframe spacing. A row keeps the boxes that chunk found, not only how many
-(``rule_j.Row``); they come from the same detection call, so they cost no extra decoding or detection. Whatever the
+(``roll_rule.Row``); they come from the same detection call, so they cost no extra decoding or detection. Whatever the
 scale, a row's boxes are in the 320×180 frame's own pixels.
 """
 
@@ -64,7 +64,7 @@ from ...processing.hwaccel import hwaccel_decode_args
 from ...processing.media_details import is_greyscale_h264, read_media_info
 from ...utils import cause_chain, dies_with_caller, scratch_dir, setpriv_could_not_start
 from ..progress import StepProgress, WorkerProgress
-from .rule_j import FRAME_H, FRAME_W, Box, Row
+from .roll_rule import FRAME_H, FRAME_W, Box, Row
 
 # How much of the end of a file is read for credits. Credits chapters of 400 TV episodes ran a median 72 s and 267 s at
 # the 95th percentile, 390 of them within 450 s (the rest were 462-463 s or mislabelled chapters); of 102 movies, 563 s
@@ -81,8 +81,8 @@ PROBE_TIMEOUT_S = 30.0
 # min-keyint, keyint/10 capped at the frame rate: 23-25 frames at its default keyint of 250, 4 at a 2 s GOP), so 24
 # keyframes in a row is never a normal stream.
 INTRA_CHECK_PACKETS = 24
-# The keyframe spacing rule J was measured at: the median gap between keyframes is 2.0 s on the median file of the
-# 80 (1.46 s at the 10th percentile, 8.1 s at the 90th). An intra-only stream's keyframe pass keeps one packet per
+# The keyframe spacing the roll rule was measured at: the median gap between keyframes is 2.0 s on the median file of
+# the 80 (1.46 s at the 10th percentile, 8.1 s at the 90th). An intra-only stream's keyframe pass keeps one packet per
 # this much and drops the rest before they are decoded.
 INTRA_ONLY_SPACING_S = 2.0
 # Codecs whose FFmpeg decoder never reads -skip_frame, so the keyframe pass would decode every frame: VP9's (vp9.c, up
@@ -751,8 +751,8 @@ def run_decode(
 
     Returns:
         ``(pts, box count, luma, boxes)`` per frame, in decode order, the boxes in the 320×180 frame's pixels at every
-        scale (each index divided by ``scale``), which is what rule J's pixel numbers are measured in. A frame ffmpeg
-        gave no timestamp for is left out; the frames around it keep their own.
+        scale (each index divided by ``scale``), which is what the roll rule's pixel numbers are measured in. A frame
+        ffmpeg gave no timestamp for is left out; the frames around it keep their own.
 
     Raises:
         DecodeCancelledError: Cancelled (ffmpeg is killed).

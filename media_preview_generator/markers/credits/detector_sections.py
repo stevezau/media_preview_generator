@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from loguru import logger
 
-from . import cards, credit_words, frames, rule_j
+from . import cards, credit_words, frames, roll_rule
 from .detector_ends import section_end, small_text
 from .detector_reads import (
     FILES_OWN_FAILURES,
@@ -220,10 +220,10 @@ def find_sections(
     The frames before the roll are read at ``SECTION_FPS`` (:func:`dense_rows`), from the first keyframe with text
     (or the tail's start when none had any) to the roll's start, at most ``SECTION_DENSE_MAX_S`` of it, and joined with
     the rows already read. Every decode is at the size the answer was read at (``found.scale``). Stretches of
-    text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`prove`), at most
+    text, split by scenes of ``SCENE_MIN_S`` (``roll_rule.stretches``), are each read for words (:func:`prove`), at most
     ``SECTION_MAX_STRETCHES`` of them, the ones nearest the roll's. A stretch is a section when the words prove it
     (:func:`prove`). The stretch holding the roll is a section whatever it reads, so nothing the roll found is lost,
-    except a short run at the file's end (``rule_j.short_end_run_only``) whose words don't prove it, and in an
+    except a short run at the file's end (``roll_rule.short_end_run_only``) whose words don't prove it, and in an
     episode's story: text of its own (:func:`_prove_roll`), text that proves nothing when the reader can
     read the show's language (:func:`all_in_latin_letters`), and a stretch in doubt with proven credits after it. The
     last section the words prove then stands in for it.
@@ -231,8 +231,8 @@ def find_sections(
     past.
 
     A section starts at its first credit card, refined at 1 fps back over the cards of the same stretch
-    (``rule_j.refine_start``). It ends where the roll ends when the roll's end lies in it, else at its last text frame
-    (``rule_j.credits_end``: refined at 1 fps, None when it runs to the file's end).
+    (``roll_rule.refine_start``). It ends where the roll ends when the roll's end lies in it, else at its last text
+    frame (``roll_rule.credits_end``: refined at 1 fps, None when it runs to the file's end).
 
     Args:
         path: The media file.
@@ -267,8 +267,8 @@ def find_sections(
     read, time_left = reader.read, reader.time_left
     show(READING_SECTIONS_PHASE)
 
-    def shown(rows: Sequence[rule_j.Row]) -> list[rule_j.Row]:
-        return [row for row in rule_j.without_overlays(rows, found.overlays) if row[0] >= floor_s]
+    def shown(rows: Sequence[roll_rule.Row]) -> list[roll_rule.Row]:
+        return [row for row in roll_rule.without_overlays(rows, found.overlays) if row[0] >= floor_s]
 
     key = shown(found.key_rows)
     first_text = min((row[0] for row in key if row[1] > 0 and row[0] < roll_start), default=None)
@@ -276,7 +276,7 @@ def find_sections(
     dense = shown(dense_rows(path, from_s, roll_start, decode, scale=scale, timeout_s=time_left()))
     rows = sorted([*dense, *shown(found.fine_rows), *key, *shown(found.end_rows)], key=lambda row: row[0])
 
-    def one_fps(start_s: float, end_s: float) -> list[rule_j.Row]:
+    def one_fps(start_s: float, end_s: float) -> list[roll_rule.Row]:
         rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=end_s - start_s, keyframes_only=False,
                                   fps=1, scale=scale, timeout_s=time_left())  # fmt: skip
         return shown(rows if scale == 1 else small_text(rows, {}))
@@ -293,10 +293,10 @@ def find_sections(
     holds_roll = False
     story_text = False
     doubtful: Section | None = None
-    # A roll from only a short run at the file's end (``rule_j.short_end_run_only``) is kept only where its words prove
-    # it (:func:`prove`): a short card at the end (a "next time" card, a sign) leaves the same run.
-    short = rule_j.short_end_run_only(found.key_rows)
-    spans = rule_j.stretches(rows, scene_min_s=SCENE_MIN_S)
+    # A roll from only a short run at the file's end (``roll_rule.short_end_run_only``) is kept only where its words
+    # prove it (:func:`prove`): a short card at the end (a "next time" card, a sign) leaves the same run.
+    short = roll_rule.short_end_run_only(found.key_rows)
+    spans = roll_rule.stretches(rows, scene_min_s=SCENE_MIN_S)
     timed_out = False
 
     def read_stretch(k: int) -> None:
@@ -311,7 +311,7 @@ def find_sections(
         in_doubt = False
         if has_roll and short and not proof.proven:
             has_roll = False
-        elif has_roll and is_episode and not proof.proven and rule_j.keeps_a_scene_after(roll_end_s, duration_s):
+        elif has_roll and is_episode and not proof.proven and roll_rule.keeps_a_scene_after(roll_end_s, duration_s):
             in_roll, story_text, in_doubt = prove_roll([at_s for at_s in times if at_s <= roll_end_s] or times)
             # The added reads tell whether the roll stays, never where it starts: captions of people with their jobs
             # ("Director of Beer") read as credits, and would pull the story between them into the section.
@@ -328,7 +328,7 @@ def find_sections(
             start_s = _section_start(rows, first, last, cast(float, card_s), one_fps)
             # The walk back steps over any text close enough; an epilogue card just before the credits is no card of
             # theirs, so a walk that lands on a sentence starts at the credit card instead.
-            if start_s < cast(float, card_s) - rule_j.REFINE_GAP_S and cards.is_sentence(read(start_s)):
+            if start_s < cast(float, card_s) - roll_rule.REFINE_GAP_S and cards.is_sentence(read(start_s)):
                 start_s = cast(float, card_s)
             start_s = min(start_s, roll_start) if has_roll else start_s
         holds_roll = holds_roll or has_roll
@@ -355,7 +355,7 @@ def find_sections(
         holds_roll, story_text = False, True
     roll_words: tuple[str, ...] = ()
     if not (holds_roll or short or story_text or timed_out) and is_episode and found.end_s is not None:
-        if rule_j.keeps_a_scene_after(found.end_s, duration_s):
+        if roll_rule.keeps_a_scene_after(found.end_s, duration_s):
             # No stretch holds the roll, so its own seconds are read.
             proof, story_text, _ = prove_roll([float(s) for s in range(math.ceil(roll_start), int(found.end_s) + 1)])
             roll_words = proof.words
@@ -427,7 +427,11 @@ def _extended(
             for k in range(1, BRIDGE_MAX_READS + 1):
                 at_s = section.end_s + BRIDGE_STEP_S * k
                 if at_s >= until_s:
-                    if i + 1 == len(out) and end_s is not None and not rule_j.keeps_a_scene_after(end_s, picture_end):
+                    if (
+                        i + 1 == len(out)
+                        and end_s is not None
+                        and not roll_rule.keeps_a_scene_after(end_s, picture_end)
+                    ):
                         end_s = None
                     break
                 if not is_card(read(at_s)):
@@ -465,7 +469,7 @@ def _ends_before(end_s: float | None, other_s: float | None) -> bool:
     return end_s is not None and (other_s is None or end_s < other_s)
 
 
-def _nearest_the_roll(rows: Sequence[rule_j.Row], spans: Sequence[tuple[int, int]], roll_start: float) -> list[int]:
+def _nearest_the_roll(rows: Sequence[roll_rule.Row], spans: Sequence[tuple[int, int]], roll_start: float) -> list[int]:
     """The indices of the ``SECTION_MAX_STRETCHES`` stretches nearest the one holding the roll, in time order (the
     earlier stretch first on a tie)."""
     holding = next(
@@ -496,31 +500,31 @@ SECTION_START_WALKS = 15
 
 
 def _section_start(
-    rows: Sequence[rule_j.Row],
+    rows: Sequence[roll_rule.Row],
     first: int,
     last: int,
     card_s: float,
-    one_fps: Callable[[float, float], list[rule_j.Row]],
+    one_fps: Callable[[float, float], list[roll_rule.Row]],
 ) -> float:
     """A section's start: its first credit card at ``card_s``, walked back at 1 fps over the cards of the same stretch
-    (``rule_j.refine_start``), not before the stretch's first frame less one step of that walk.
+    (``roll_rule.refine_start``), not before the stretch's first frame less one step of that walk.
 
-    One walk reads ``rule_j.REFINE_BEFORE_S``; a walk that reaches its window's start walks on from there, so a
+    One walk reads ``roll_rule.REFINE_BEFORE_S``; a walk that reaches its window's start walks on from there, so a
     stretch whose first role card is read minutes into it (names fading in and out on black before the crew's cards)
     starts where its cards do."""
-    floor_s = rows[first][0] - rule_j.REFINE_GAP_S
+    floor_s = rows[first][0] - roll_rule.REFINE_GAP_S
     at_s = card_s
     start_s: float | None = None
     for _ in range(SECTION_START_WALKS):
         index = min(range(first, last + 1), key=lambda i: abs(rows[i][0] - at_s))
-        coarse = rule_j.Coarse(index, last, rows[index][0])
-        window_s = max(0.0, coarse.pts_s - rule_j.REFINE_BEFORE_S)
-        fine = one_fps(window_s, coarse.pts_s + rule_j.REFINE_AFTER_S)
-        walked_s = max(rule_j.refine_start(rows, coarse, fine), floor_s)
+        coarse = roll_rule.Coarse(index, last, rows[index][0])
+        window_s = max(0.0, coarse.pts_s - roll_rule.REFINE_BEFORE_S)
+        fine = one_fps(window_s, coarse.pts_s + roll_rule.REFINE_AFTER_S)
+        walked_s = max(roll_rule.refine_start(rows, coarse, fine), floor_s)
         if start_s is not None and walked_s >= start_s:
             break
         start_s = walked_s
-        if walked_s > window_s + rule_j.REFINE_GAP_S or walked_s <= floor_s:
+        if walked_s > window_s + roll_rule.REFINE_GAP_S or walked_s <= floor_s:
             break
         at_s = walked_s
     return cast(float, start_s)

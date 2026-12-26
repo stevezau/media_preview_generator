@@ -16,7 +16,7 @@ from media_preview_generator.markers.credits import (
     detector_ends,
     detector_reads,
     frames,
-    rule_j,
+    roll_rule,
 )
 from media_preview_generator.markers.credits.textdet_helper import (
     TextDetCancelledError,
@@ -189,7 +189,7 @@ class TestFindCredits:
         calls: list[tuple[str, bool, int]] = []
 
         def spy(name):
-            real = getattr(rule_j, name)
+            real = getattr(roll_rule, name)
 
             def recorded(*args, **kwargs):
                 calls.append((name, kwargs["black_reads"], decodes.calls[-1]["scale"]))
@@ -198,7 +198,7 @@ class TestFindCredits:
             return recorded
 
         for name in ("coarse_start", "joined_before"):
-            monkeypatch.setattr(rule_j, name, spy(name))
+            monkeypatch.setattr(roll_rule, name, spy(name))
         result = find(EPISODE)
         assert (result.start_s, result.scale) == (858.0, scale)
         assert {name for name, _, read_at in calls if read_at == scale} == {"coarse_start", "joined_before"}
@@ -387,7 +387,7 @@ class TestFindCredits:
         # text only the larger frame boxes is read whole: the roll is the answer.
         decodes = self._half_boxed_roll()
         assert (
-            rule_j.coarse_start([decodes.row(t, 1) for t in range(5100, 6000, 2)]).pts_s == 5600.0
+            roll_rule.coarse_start([decodes.row(t, 1) for t in range(5100, 6000, 2)]).pts_s == 5600.0
         )  # no roll at 320x180
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
@@ -485,7 +485,7 @@ class TestFindCredits:
         decodes = FileDecodes(row=row, first_s=5100, duration_s=6000)
 
         at_640 = [self._court_then_roll(2, t) for t in range(5100, 6000, 2)]
-        assert rule_j.coarse_start(at_640).pts_s == 5642.0 and rule_j.overlay_boxes(at_640) == ()
+        assert roll_rule.coarse_start(at_640).pts_s == 5642.0 and roll_rule.overlay_boxes(at_640) == ()
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
         assert (result.start_s, result.scale) == (5702.0, 2)
@@ -558,15 +558,15 @@ class TestFindCredits:
         unboxed_roll = [(pts, 0, luma, ()) for pts, _, luma, _ in ROLL]
         at_320 = story + [(5676.0, 1, 5.0, (epilogue_320,)), (5678.0, 1, 5.0, (epilogue_320,))] + gap + unboxed_roll
         at_640 = story + [(5676.0, 1, 5.0, (epilogue_640,)), (5678.0, 1, 5.0, (epilogue_640,))] + gap + small(ROLL)
-        assert rule_j.coarse_start(at_320) is None
-        assert rule_j.coarse_start(at_640).pts_s == 5676.0  # the card, read as decoded
+        assert roll_rule.coarse_start(at_320) is None
+        assert roll_rule.coarse_start(at_640).pts_s == 5676.0  # the card, read as decoded
         decodes = Decodes(at_320, at_640, small(FINE))
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find(duration_ms=5910000)
         assert (decodes.calls[2]["start_s"], decodes.calls[2]["length_s"]) == (5680.0, 21.0)  # refined at the roll
         assert (result.start_s, result.end_s, result.scale) == (5690.0, None, 2)
         assert result.key_rows == tuple(at_640)  # handed back as decoded, the card's boxes included
-        # ... and beside them the rows rule J found the run on, without the card.
+        # ... and beside them the rows the roll rule found the run on, without the card.
         assert result.run_rows[288:290] == ((5676.0, 0, 5.0, ()), (5678.0, 0, 5.0, ()))
         assert result.run_rows[300:] == tuple(small(ROLL))
 
@@ -603,8 +603,8 @@ class TestFindCredits:
         at_320 = [(5100.0 + 2 * i, 1, 120.0, (timecode,)) for i in range(450)]
         at_640 = [(t, 1 + 3 * (t >= 5700), luma, (timecode, *(lower_third if t >= 5700 else ())))
                   for t, _, luma, _ in at_320]  # fmt: skip
-        coarse = rule_j.coarse_start(at_640)
-        assert coarse.pts_s == 5700.0 and rule_j.text_all_through(at_640, coarse)
+        coarse = roll_rule.coarse_start(at_640)
+        assert coarse.pts_s == 5700.0 and roll_rule.text_all_through(at_640, coarse)
         decodes = Decodes(at_320, at_640)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
@@ -642,7 +642,7 @@ class TestFindCredits:
         after = [(5642.0 + 2 * i, 0, 120.0, ()) for i in range(179)]  # 5642-5998 s: story to the end
         at_320 = story + [(t, 0, luma, ()) for t, _, luma, _ in dark_set] + after
         at_640 = story + dark_set + after
-        assert rule_j.coarse_start(at_640).pts_s == 5600.0  # the blobs, read as text
+        assert roll_rule.coarse_start(at_640).pts_s == 5600.0  # the blobs, read as text
         decodes = Decodes(at_320, at_640)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
@@ -718,9 +718,9 @@ class TestFindCredits:
 
     def test_a_tall_box_the_320x180_reading_boxed_too_still_counts_as_text_at_640x360(self, monkeypatch, probes):
         # A channel logo 20 px tall, boxed on every keyframe at both sizes: text all through the story, so no answer
-        # at 320x180. It is text, not a blob, so the larger reading keeps it where rule J reads the rows as decoded,
-        # and a lower third only 640x360 boxes from 5700 s gets no answer either. Dropped as too tall for small text,
-        # the logo would leave the story blank and the lower third would answer.
+        # at 320x180. It is text, not a blob, so the larger reading keeps it where the roll rule reads the rows as
+        # decoded, and a lower third only 640x360 boxes from 5700 s gets no answer either. Dropped as too tall for small
+        # text, the logo would leave the story blank and the lower third would answer.
         logo = (270, 8, 310, 27)
         lower_third = ((40, 20, 80, 26), (90, 20, 120, 26), (40, 30, 100, 36))
         at_320 = [(5100.0 + 2 * i, 1, 120.0, (logo,)) for i in range(450)]
@@ -825,15 +825,15 @@ class TestFindCredits:
 
     def test_text_on_screen_all_through_the_tail_is_no_answer_and_nothing_more_is_decoded(self, monkeypatch, probes):
         # A running timecode on every keyframe (1 box on a lit frame), reading 3 boxes now and then after the first
-        # 100 s: rule J finds a run 100 s into the tail, but every keyframe before it carries text, so there is no roll
-        # and no refine window is decoded. It is read again at 640x360 like any tail without an answer -- Accused
-        # (2020) S03E04 is this shape at 320x180 over story captions, with a roll only the larger read boxes -- and
-        # reads the same there.
+        # 100 s: the roll rule finds a run 100 s into the tail, but every keyframe before it carries text, so there is
+        # no roll and no refine window is decoded. It is read again at 640x360 like any tail without an answer --
+        # Accused (2020) S03E04 is this shape at 320x180 over story captions, with a roll only the larger read boxes --
+        # and reads the same there.
         timecode = [(5100.0 + 2 * i, 3 if i >= 50 and i % 5 == 0 else 1, 120.0, ()) for i in range(450)]
         decodes = Decodes(timecode, timecode)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
-        assert rule_j.coarse_start(timecode).pts_s == 5200.0
+        assert roll_rule.coarse_start(timecode).pts_s == 5200.0
         assert (result.start_s, result.end_s, result.fine_rows, result.end_rows) == (None, None, (), ())
         assert [(call["start_s"], call["keyframes_only"], call["scale"]) for call in decodes.calls] == [
             (5100.0, True, 1), (5100.0, True, 2)
@@ -854,16 +854,16 @@ class TestFindCredits:
         decodes = Decodes(STORY + ROLL + glued, FINE, END)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
-        coarse = rule_j.coarse_start(STORY + ROLL + glued)
-        assert rule_j.coarse_end_s(STORY + ROLL + glued, coarse) == 5910.0
+        coarse = roll_rule.coarse_start(STORY + ROLL + glued)
+        assert roll_rule.coarse_end_s(STORY + ROLL + glued, coarse) == 5910.0
         assert (decodes.calls[2]["start_s"], decodes.calls[2]["length_s"]) == (5897.0, 5910.0 + 20.0 - 5897.0)
         assert result.end_s == 5899.0
 
     def test_the_decoded_windows_cover_everything_the_refinements_read(self, monkeypatch, probes):
-        # Rule J may read [coarse − REFINE_BEFORE_S, coarse + REFINE_AFTER_S] for the start and
+        # The roll rule may read [coarse − REFINE_BEFORE_S, coarse + REFINE_AFTER_S] for the start and
         # [end − REFINE_END_BEFORE_S, end + REFINE_END_AFTER_S] for the end. With 1 fps credit frames everywhere that
-        # was decoded and nowhere else, both walks reach the far edge of what rule J reads only if the decode covered
-        # it.
+        # was decoded and nowhere else, both walks reach the far edge of what the roll rule reads only if the decode
+        # covered it.
         def decode(path, *, start_s, length_s, keyframes_only, **kwargs):
             if keyframes_only:
                 return STORY + ROLL + SCENE
@@ -871,11 +871,11 @@ class TestFindCredits:
 
         monkeypatch.setattr(detector.frames, "decode_rows", decode)
         result = find()
-        coarse = rule_j.coarse_start(STORY + ROLL + SCENE)
+        coarse = roll_rule.coarse_start(STORY + ROLL + SCENE)
         # The start's walk runs to its window's floor, so one more window, one 24 s join long, is read before it --
         # once, never again.
-        assert result.start_s == coarse.pts_s - rule_j.REFINE_BEFORE_S - rule_j.RULE_J.gap_s
-        assert result.end_s == rule_j.coarse_end_s(STORY + ROLL + SCENE, coarse) + rule_j.REFINE_END_AFTER_S
+        assert result.start_s == coarse.pts_s - roll_rule.REFINE_BEFORE_S - roll_rule.ROLL_RULE.gap_s
+        assert result.end_s == roll_rule.coarse_end_s(STORY + ROLL + SCENE, coarse) + roll_rule.REFINE_END_AFTER_S
 
     @pytest.mark.parametrize(
         ("roll_from", "start", "windows"),
@@ -889,8 +889,8 @@ class TestFindCredits:
         self, monkeypatch, probes, roll_from, start, windows
     ):
         # 3 Women (1977): decode order put a keyframe 21 s into the roll first in its run, and the 1 fps walk ran to the
-        # window's floor, 12 s after the first card. The one extra window covers the 24 s join rule J's start can sit
-        # after the roll's first frame.
+        # window's floor, 12 s after the first card. The one extra window covers the 24 s join the roll rule's start can
+        # sit after the roll's first frame.
         fine_calls = []
 
         def decode(path, *, start_s, length_s, keyframes_only, **kwargs):
@@ -917,12 +917,12 @@ class TestFindCredits:
     )  # fmt: skip
     @pytest.mark.parametrize(("gpu", "device"), [("NVIDIA", "cuda:0"), (None, None)], ids=["gpu", "cpu"])
     def test_only_the_keyframe_pass_is_thinned(self, monkeypatch, probes, keep_every, drop_non_key, gpu, device):
-        # An intra-only stream's keyframe pass decodes one packet in the stride (one per 2 s, the spacing rule J was
-        # measured at); a VP9 stream's drops the packets that aren't keyframes, as its decoder ignores -skip_frame. The
-        # refine windows must see every frame and stay as they are: thinned, a 1 fps window of a 24 fps file would keep
-        # one frame in 48 seconds, and a VP9 one only its keyframes. The answer ends in a scene, so the rest of the file
-        # is read again at 640x360 -- a keyframe pass, thinned the same way, and seeking where the tail's pass did when
-        # it keeps one packet in a stride (the stride counts from the seek).
+        # An intra-only stream's keyframe pass decodes one packet in the stride (one per 2 s, the spacing the roll rule
+        # was measured at); a VP9 stream's drops the packets that aren't keyframes, as its decoder ignores -skip_frame.
+        # The refine windows must see every frame and stay as they are: thinned, a 1 fps window of a 24 fps file would
+        # keep one frame in 48 seconds, and a VP9 one only its keyframes. The answer ends in a scene, so the rest of the
+        # file is read again at 640x360 -- a keyframe pass, thinned the same way, and seeking where the tail's pass did
+        # when it keeps one packet in a stride (the stride counts from the seek).
         probes.thinning = frames.KeyframeThinning(keep_every, drop_non_key, DOWNLOAD)
         decodes = Decodes(STORY + ROLL + SCENE, FINE, END, STORY + ROLL + SCENE)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
@@ -989,7 +989,7 @@ class TestFindCredits:
     def test_a_roll_the_tail_opens_on_is_read_from_before_the_tail(self, monkeypatch, probes, thinning):
         # An episode's 450 s tail starts at 870 s inside a roll that began at 858 s. The keyframes of the 120 s before
         # the tail are read through the same keyframe pass (an intra-only stride or VP9's packet drop included), the
-        # rows the two windows share are kept once, and rule J runs on both: 108 s of story now precede the roll.
+        # rows the two windows share are kept once, and the roll rule runs on both: 108 s of story now precede the roll.
         probes.thinning = thinning
         tail = [(870.0 + 2 * i, 3, 10.0, ()) for i in range(225)]  # 870-1318 s, the roll to the end of the file
         before = [(750.0 + 2 * i, 0, 120.0, ()) for i in range(54)] + [(858.0 + 2 * i, 3, 10.0, ()) for i in range(7)]
@@ -1028,8 +1028,8 @@ class TestFindCredits:
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find(duration_ms=5910000)
         rows = story + night + roll
-        assert rule_j.overlay_boxes(rows) == (bug,)
-        assert rule_j.coarse_start(rows).pts_s == 5670.0  # read with the bug's boxes still in
+        assert roll_rule.overlay_boxes(rows) == (bug,)
+        assert roll_rule.coarse_start(rows).pts_s == 5670.0  # read with the bug's boxes still in
         assert result.start_s == 5700.0
         # The rows the result carries are the ones that were decoded, bug boxes and all; the overlays it read them
         # without ride along, because anything reading the rows back has to be handed them
@@ -1061,9 +1061,9 @@ class TestFindCredits:
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
         rows = story + roll + scene
-        without = rule_j.without_overlays(rows, (bug,))
-        coarse = rule_j.coarse_start(rows, without=without)
-        assert rule_j.credits_end(without, coarse, end, 6000.0) == 5788.0  # reading the 1 fps rows as they are
+        without = roll_rule.without_overlays(rows, (bug,))
+        coarse = roll_rule.coarse_start(rows, without=without)
+        assert roll_rule.credits_end(without, coarse, end, 6000.0) == 5788.0  # reading the 1 fps rows as they are
         assert (result.start_s, result.end_s) == (5700.0, 5769.0)  # the roll's last 1 fps credit frame
         assert result.overlays == (bug,)  # the return path that carries an end keeps them too
         # The end window runs from the roll's last card to 20 s past it, not from the scene's last bug frame.
@@ -1088,8 +1088,8 @@ class TestFindCredits:
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
         rows = story + roll + glued
-        coarse = rule_j.coarse_start(rows, without=rule_j.without_overlays(rows, (bug,)))
-        assert rule_j.end_keyframe_s(rows, coarse) == 5760.0  # reading the run as it was decoded: no step back
+        coarse = roll_rule.coarse_start(rows, without=roll_rule.without_overlays(rows, (bug,)))
+        assert roll_rule.end_keyframe_s(rows, coarse) == 5760.0  # reading the run as it was decoded: no step back
         assert (decodes.calls[2]["start_s"], decodes.calls[2]["length_s"]) == (5739.0, 5760.0 + 20.0 - 5739.0)
         assert (result.start_s, result.end_s) == (5700.0, 5741.0)  # the skip stops on the roll, not in the scene
 
@@ -1107,10 +1107,10 @@ class TestFindCredits:
         decodes = Decodes(rows)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
-        assert rule_j.overlay_boxes(rows) == (bug,)
-        assert rule_j.coarse_start(rows).pts_s == 5700.0  # read with the bug's boxes still in
-        without = rule_j.without_overlays(rows, (bug,))
-        assert rule_j.coarse_start(without).pts_s == 5400.0  # what suppressing before the runs would answer
+        assert roll_rule.overlay_boxes(rows) == (bug,)
+        assert roll_rule.coarse_start(rows).pts_s == 5700.0  # read with the bug's boxes still in
+        without = roll_rule.without_overlays(rows, (bug,))
+        assert roll_rule.coarse_start(without).pts_s == 5400.0  # what suppressing before the runs would answer
         assert (result.start_s, result.fine_rows) == (None, ())
         assert result.overlays == (bug,)  # the no-answer return path keeps them as well
         assert [call["scale"] for call in decodes.calls] == [1, 2]  # the tail once at each size, nothing more
@@ -1126,13 +1126,13 @@ class TestFindCredits:
         tail += [(918.0 + 2 * i, 0, 120.0, ()) for i in range(200)]
         decodes = Decodes(tail)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
-        without = rule_j.without_overlays(tail, rule_j.overlay_boxes(tail))
-        coarse = rule_j.coarse_start(tail, without=without)
-        assert rule_j.overlay_boxes(tail) == (bug,) and rule_j.credit_runs(without) == []
+        without = roll_rule.without_overlays(tail, roll_rule.overlay_boxes(tail))
+        coarse = roll_rule.coarse_start(tail, without=without)
+        assert roll_rule.overlay_boxes(tail) == (bug,) and roll_rule.credit_runs(without) == []
         assert coarse.pts_s == 890.0  # two frames left: a start, but no run
         with pytest.raises(ValueError, match="hold no run"):
-            rule_j.opens_on_the_run(without, coarse)  # what asking the suppressed rows for the runs would do
-        assert rule_j.opens_on_the_run(tail, coarse) is False  # story came first: nothing before the tail is read
+            roll_rule.opens_on_the_run(without, coarse)  # what asking the suppressed rows for the runs would do
+        assert roll_rule.opens_on_the_run(tail, coarse) is False  # story came first: nothing before the tail is read
         result = find(EPISODE)
         # 20 s of tail before the run is under the 30 s floor, so there is no answer and no refine window either.
         assert (result.start_s, result.fine_rows) == (None, ())
@@ -1154,8 +1154,8 @@ class TestFindCredits:
         decodes = Decodes(tail, before, fine)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find(EPISODE)
-        assert rule_j.overlay_boxes(tail) == ()  # the tail's own story is 0 rows
-        assert rule_j.overlay_boxes([*before[:-1], *tail]) == (bug,)  # re-gathering would call the roll's bug one
+        assert roll_rule.overlay_boxes(tail) == ()  # the tail's own story is 0 rows
+        assert roll_rule.overlay_boxes([*before[:-1], *tail]) == (bug,)  # re-gathering would call the roll's bug one
         assert (result.start_s, result.end_s) == (858.0, None)
         assert result.key_rows == (*before[:-1], *tail)
         assert result.overlays == ()  # the tail's own, which is none here -- not the joined rows' (bug,)
@@ -1176,10 +1176,10 @@ class TestFindCredits:
         fine += [(float(t), 4, 10.0, (*CARDS, CARDS[0], bug)) for t in range(858, 860)]
         decodes = Decodes(tail, before, fine)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
-        assert rule_j.overlay_boxes(tail) == (bug,)
+        assert roll_rule.overlay_boxes(tail) == (bug,)
         result = find(EPISODE)
         joined = [*(row for row in before if row[0] < 862.0), *tail]
-        assert rule_j.coarse_start(joined).pts_s == 792.0  # reading the joined rows as they were decoded
+        assert roll_rule.coarse_start(joined).pts_s == 792.0  # reading the joined rows as they were decoded
         assert result.start_s == 858.0
         assert result.overlays == (bug,)  # the tail's own, carried onto the joined rows
 
@@ -1195,12 +1195,12 @@ class TestFindCredits:
         before = [(750.0 + 2 * i, 1, 120.0, (bug,)) for i in range(56)]  # 750-860 s of story under the bug
         decodes = Decodes(tail, before)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
-        overlays = rule_j.overlay_boxes(tail)
+        overlays = roll_rule.overlay_boxes(tail)
         assert overlays == (bug,)
         joined = [*(row for row in before if row[0] < 862.0), *tail]
-        assert rule_j.joined_before(before, tail) is not None  # what reading the joined rows as decoded would do
-        assert rule_j.coarse_start(joined).pts_s == 750.0  # the walk crossed the whole window on the bug
-        assert rule_j.joined_before(before, tail, overlays=overlays) is None
+        assert roll_rule.joined_before(before, tail) is not None  # what reading the joined rows as decoded would do
+        assert roll_rule.coarse_start(joined).pts_s == 750.0  # the walk crossed the whole window on the bug
+        assert roll_rule.joined_before(before, tail, overlays=overlays) is None
         result = find(EPISODE)
         assert (result.start_s, result.end_s) == (None, None)
         assert result.key_rows == tuple(tail)
@@ -1213,7 +1213,7 @@ class TestFindCredits:
         decodes = Decodes(tail)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find(EPISODE)
-        assert rule_j.coarse_start(tail).pts_s == 898.0
+        assert roll_rule.coarse_start(tail).pts_s == 898.0
         assert (result.start_s, result.end_s) == (None, None)
         assert [call["scale"] for call in decodes.calls] == [1, 2]  # the tail once at each size, nothing more
 
@@ -1255,9 +1255,9 @@ class TestFindCredits:
                                                                                (750.0, 2)]  # fmt: skip
 
     def test_a_roll_less_than_30_s_into_the_tail_gets_no_answer(self, monkeypatch, probes):
-        # A file shorter than its tail whose roll starts 10 s in. With under 30 s of the tail before the run, rule J
-        # can't tell it from text on screen from the first frame (rule_j.STORY_BEFORE_RUN_S), and the tail starts at
-        # the start of the file, so there is nothing before it to read: no answer and no refine window.
+        # A file shorter than its tail whose roll starts 10 s in. With under 30 s of the tail before the run, the roll
+        # rule can't tell it from text on screen from the first frame (roll_rule.STORY_BEFORE_RUN_S), and the tail
+        # starts at the start of the file, so there is nothing before it to read: no answer and no refine window.
         roll = [(10.0 + 2 * i, 2, 12.0, ()) for i in range(20)]
         decodes = Decodes(roll, [])
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
@@ -1270,6 +1270,6 @@ class TestFindCredits:
             gpu=None,
             gpu_device_path=None,
         )
-        assert rule_j.coarse_start(roll).pts_s == 10.0
+        assert roll_rule.coarse_start(roll).pts_s == 10.0
         assert (result.start_s, result.end_s) == (None, None)
         assert [call["scale"] for call in decodes.calls] == [1, 2]  # the tail once at each size, nothing more

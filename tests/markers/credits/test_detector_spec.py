@@ -752,7 +752,7 @@ class TestDetect:
         [
             # Text on every keyframe from the roll's start to the chapter: the chapter sits inside the roll.
             (tuple((float(t), 2, 120.0, ((40, 20, 280, 44),) * 2) for t in range(5_580, 5_652, 4)), True),
-            # Nothing on screen between the two: the roll rule J found is no part of the chapter's.
+            # Nothing on screen between the two: the roll the roll rule found is no part of the chapter's.
             ((), False),
         ],
         ids=["inside-the-roll", "cut-off"],
@@ -781,8 +781,8 @@ class TestDetect:
         )
 
     def test_a_chapter_on_the_story_is_moved_to_the_first_text_after_it(self, monkeypatch, pool, ctx):
-        # lit footage without text after the chapter, then text rule J reads only in pieces before its own
-        # start (a crawl over a rooftop band). The answer keeps rule J's start; the label
+        # lit footage without text after the chapter, then text the roll rule reads only in pieces before its own
+        # start (a crawl over a rooftop band). The answer keeps the roll rule's start; the label
         # says where the chapter moves.
         rec = self._with_chapter(ctx, 5_650_000)
         story = tuple((float(t), 0, 120.0, ()) for t in range(5_650, 5_692, 4))

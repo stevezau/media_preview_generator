@@ -556,7 +556,7 @@ def read_opening(
 
 
 def _rows(raw: Sequence) -> tuple:
-    """Rule J rows back from JSON: ``(pts, box count, luma, boxes)`` tuples, boxes as tuples of int tuples."""
+    """The roll rule rows back from JSON: ``(pts, box count, luma, boxes)`` tuples, boxes as tuples of int tuples."""
     return tuple(
         (float(row[0]), int(row[1]), float(row[2]), tuple(tuple(int(v) for v in box) for box in row[3])) for row in raw
     )

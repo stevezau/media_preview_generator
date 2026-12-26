@@ -68,7 +68,7 @@ from .devices import (
     sync_intel_submissions,
     worker_pci_bus_id,
 )
-from .rule_j import Box
+from .roll_rule import Box
 
 MODULE = "media_preview_generator.markers.credits.textdet_helper"
 MODEL_ENV = "MEDIA_PREVIEW_TEXTDET_MODEL"
@@ -412,8 +412,9 @@ def self_test(
 
     **The boxes, not their count.** ``count`` is ``len(detect(...))``, so comparing counts costs the same and says
     less: a backend that finds the same *number* of boxes in different *places* passes a count test and then answers
-    differently from the CPU everywhere rule J reads a position (``rule_j.overlay_boxes``, ``rule_j.same_roll``,
-    ``rule_j.reach_back``). This self-test is the only runtime check there is. Its verdict is kept for the process.
+    differently from the CPU everywhere the roll rule reads a position (``roll_rule.overlay_boxes``,
+    ``roll_rule.same_roll``, ``roll_rule.reach_back``). This self-test is the only runtime check there is. Its verdict
+    is kept for the process.
 
     The pair is run ``rounds`` times, the GPU and then the CPU back to back, and the boxes must match in every round.
     The timing is reported for the log only: the median of the rounds' own GPU/CPU ratios, which load lasting across a
@@ -685,7 +686,8 @@ class _Helper:
         try:
             return [tuple((int(a), int(b), int(c), int(d)) for a, b, c, d in frame) for frame in answer]
         except (TypeError, ValueError) as exc:
-            # A frame's entry that isn't four numbers per box would otherwise reach rule J as a row it can't read.
+            # A frame's entry that isn't four numbers per box would otherwise reach the roll rule as a row it can't
+            # read.
             raise HelperError(f"bad answer: boxes aren't four numbers each ({exc})", plain=UNREADABLE) from exc
 
     def _write(self, data: bytes, deadline: float) -> None:

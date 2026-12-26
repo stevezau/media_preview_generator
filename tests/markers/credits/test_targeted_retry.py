@@ -454,7 +454,7 @@ def test_a_node_is_sent_the_online_start(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "online_starts_s" not in sent[-1]
 
 
-class TestRuleJAtTwoFramesASecond:
+class TestRollRuleAtTwoFramesASecond:
     """The real reading of the window (``_read_credits``) on frames made up per decode window."""
 
     @staticmethod

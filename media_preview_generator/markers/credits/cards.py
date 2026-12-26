@@ -1,7 +1,7 @@
 """Prose cards at the credits start: an epilogue's sentences on black glued onto the roll.
 
-Rule J reads boxes, not words, so an epilogue card on black ("Robert Hanssen is now serving a life sentence...") that
-touches the roll is its first card, and the start lands on it (A Beautiful Imperfection, Accused, Breach: 11-71 s
+The roll rule reads boxes, not words, so an epilogue card on black ("Robert Hanssen is now serving a life sentence...")
+that touches the roll is its first card, and the start lands on it (A Beautiful Imperfection, Accused, Breach: 11-71 s
 early). The detector reads the card the start lands on: 1 fps frames after the start split into cards
 (:func:`cards`), each card read once at full size (``textrec``), and while a card reads as prose (:func:`is_prose`) the
 start moves on to the next card (:func:`past_prose`). Pure: the detector decodes and reads.
@@ -14,8 +14,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
-from . import credit_words, rule_j
-from .rule_j import Row, boxes_of, inside
+from . import credit_words, roll_rule
+from .roll_rule import Row, boxes_of, inside
 
 # The card the start lands on is found in this much of the file from the start (1 fps): the longest card measured stays
 # 20 s (A Beautiful Imperfection's epilogue, its sentences appearing one by one).
@@ -28,7 +28,7 @@ CARD_WINDOW_S = 90.0
 # 4-11 boxes a frame at 640x360, none at 320x180), and the roll is then no run at all, or story captions become the last
 # run and are refused. So is the rest of the file after a 320x180 answer that ends in a scene (a roll invisible at
 # 320x180 may follow it); an answer that runs to the end of the file is never read again and stays exactly as it was,
-# unless it came from a short run at the end (``rule_j.short_end_run_only``).
+# unless it came from a short run at the end (``roll_rule.short_end_run_only``).
 RETRY_SCALE = 2
 # A card is read at this many times 320x180 (1280x720): through the app's own decode it calls every one of 84 measured
 # cards as 1920x1080 does (10 of 11 epilogue cards prose, 1 of 41 first credit cards), at under half the CPU time.
@@ -74,7 +74,7 @@ class Card:
         last_s: Its last second.
         read_s: The second it is read at: the middle one of those holding the most boxes, when the whole card is on
             screen (its lines can appear one after another, and fade).
-        dark: Its read second is dark (rule J's dark frame): a card on black.
+        dark: Its read second is dark (the roll rule's dark frame): a card on black.
     """
 
     first_s: float
@@ -84,7 +84,7 @@ class Card:
 
 
 def _within(boxes: Sequence, holders: Sequence) -> bool:
-    return all(any(inside(box, holder) >= rule_j.OVERLAY_CONTAINMENT for holder in holders) for box in boxes)
+    return all(any(inside(box, holder) >= roll_rule.OVERLAY_CONTAINMENT for holder in holders) for box in boxes)
 
 
 def _continues(before: Sequence, after: Sequence) -> bool:
@@ -112,7 +112,7 @@ def cards(rows: Sequence[Row], start_s: float) -> list[Card]:
             most = max(len(boxes_of(row)) for row in current)
             fullest = [row for row in current if len(boxes_of(row)) == most]
             read = fullest[len(fullest) // 2]
-            found.append(Card(current[0][0], current[-1][0], read[0], read[2] < rule_j.RULE_J.dark))
+            found.append(Card(current[0][0], current[-1][0], read[0], read[2] < roll_rule.ROLL_RULE.dark))
             current.clear()
 
     for row in sorted((row for row in rows if row[0] >= start_s), key=lambda row: row[0]):

@@ -184,7 +184,7 @@ class TestProtocol:
         ],
     )
     def test_an_answer_that_is_not_four_numbers_per_box_is_refused(self, boxes, why):
-        # Taken as rows, any of these would reach rule J as a frame whose boxes it can't read; the request fails
+        # Taken as rows, any of these would reach the roll rule as a frame whose boxes it can't read; the request fails
         # instead, which moves the device to the CPU helper (a GPU) or fails the run (the CPU helper).
         helper = _byte_helper(json.dumps({"id": 1, "boxes": boxes}).encode() + b"\n")
         with pytest.raises(th.HelperError, match="bad answer"):

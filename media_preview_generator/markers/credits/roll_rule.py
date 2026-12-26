@@ -1,5 +1,5 @@
-"""Rule "J": where the credit roll starts, and where it ends when a scene follows it, from the text boxes and brightness
-of a file's ending.
+"""The roll rule: where the credit roll starts, and where it ends when a scene follows it, from the text boxes and
+brightness of a file's ending.
 
 A frame is a credit frame when it reads enough text boxes (a dark frame with any, a lit one with several). The tail's
 credit frames are joined into runs across gaps up to 24 s, the last run is the roll, and its start is then refined over
@@ -37,13 +37,13 @@ them raw.
 **The overlay step is not monotone in either direction.** Inside the chosen run, dropping boxes thins the run's credit
 frames, which grows the spacing the anchor measures, which can stop the anchor stepping over a frame the join glued
 on -- so a start can land earlier, not only later (:func:`_anchored`; pinned by
-``test_rule_j.TestOverlayBoxes.test_thinning_a_run_can_stop_the_anchor_stepping``). How much earlier is not bounded by
-the 24 s join: the join bounds the anchor, which takes at most ``ANCHOR_MAX_STEPS`` steps, but :func:`reach_back` has no
-step limit, and dropping a corner bug can move a story keyframe's median middle *into* the roll's band (pinned by
-``test_rule_j.TestReachBack.test_dropping_a_bug_can_put_a_story_keyframe_in_the_band``). A start the overlay step moves
-later can carry a run past the guard's 30 s floor, so a file the guard refused can gain an answer. Neither direction is
-bounded by an argument; measured on the labelled sets, the synthetic files and 51 broadcast recordings, no answer is
-earlier than the band steps alone put it.
+``test_roll_rule.TestOverlayBoxes.test_thinning_a_run_can_stop_the_anchor_stepping``). How much earlier is not bounded
+by the 24 s join: the join bounds the anchor, which takes at most ``ANCHOR_MAX_STEPS`` steps, but :func:`reach_back` has
+no step limit, and dropping a corner bug can move a story keyframe's median middle *into* the roll's band (pinned by
+``test_roll_rule.TestReachBack.test_dropping_a_bug_can_put_a_story_keyframe_in_the_band``). A start the overlay step
+moves later can carry a run past the guard's 30 s floor, so a file the guard refused can gain an answer. Neither
+direction is bounded by an argument; measured on the labelled sets, the synthetic files and 51 broadcast recordings, no
+answer is earlier than the band steps alone put it.
 
 ``coarse_end_s`` reads the run's latest credit frame in presentation order, so the end means the end of the roll rather
 than whichever of its keyframes ffmpeg emitted last, and ``fade_back`` never steps onto a later row. Everywhere else
@@ -72,7 +72,8 @@ Row = tuple[float, int, float, tuple[Box, ...]]
 
 # How the start and end are refined at 1 fps: what counts as the fade into the first card, how far around the coarse
 # answer is read, and how far apart two credit frames can be and still be one walk. None was measured on its own:
-# rule J was measured whole (on 80 files the credit text reading's version 3 was right on 66, early on 1, late on 5).
+# the roll rule was measured whole (on 80 files the credit text reading's version 3 was right on 66, early on 1, late on
+# 5).
 FADE_LUMA = 12.0
 FADE_STEP_S = 4.0
 REFINE_BEFORE_S = 20.0
@@ -167,7 +168,7 @@ CHAPTER_START_FADE_S = 1.0
 
 @dataclass(frozen=True)
 class RuleParams:
-    """Rule J's thresholds.
+    """The roll rule's thresholds.
 
     Attributes:
         dense: Text boxes a bright frame needs to count as a credit frame. Fewer let in far more of a scene's text
@@ -191,10 +192,10 @@ class RuleParams:
     end_run_s: float = 7.5
 
 
-RULE_J = RuleParams()
+ROLL_RULE = RuleParams()
 
 
-def short_end_run_only(rows: Sequence[Row], params: RuleParams = RULE_J) -> bool:
+def short_end_run_only(rows: Sequence[Row], params: RuleParams = ROLL_RULE) -> bool:
     """Whether the rows' only run is the short one the file's end cut short (``RuleParams.end_run_s``): an answer from
     it may be a card after a roll the 320x180 reading missed, so the larger reading still looks."""
     runs = credit_runs(rows, params)
@@ -258,12 +259,12 @@ def inside(box: Box, holder: Box) -> float:
     return ((right - left + 1) * (bottom - top + 1)) / ((box[2] - box[0] + 1) * (box[3] - box[1] + 1))
 
 
-def overlay_boxes(rows: Sequence[Row], params: RuleParams = RULE_J) -> tuple[Box, ...]:
+def overlay_boxes(rows: Sequence[Row], params: RuleParams = ROLL_RULE) -> tuple[Box, ...]:
     """The places where text sits on screen right across the story: a channel or score bug, a ticker, a burnt-in
     timecode.
 
-    The story is the rows before the run rule J would otherwise pick, and only the story's boxes are gathered. That is
-    what keeps a roll long enough to fill the tail out of the gather while it is **one run** -- Heeramandi's
+    The story is the rows before the run the roll rule would otherwise pick, and only the story's boxes are gathered.
+    That is what keeps a roll long enough to fill the tail out of the gather while it is **one run** -- Heeramandi's
     episodes, a 462 s roll against a 450 s tail, put the same card in the same place for most of the rows and are not
     read as their own overlay.
 
@@ -280,7 +281,7 @@ def overlay_boxes(rows: Sequence[Row], params: RuleParams = RULE_J) -> tuple[Box
     so this shape too is bounded by neither the run nor the 24 s join, but by the tail. Three ways of reading round it
     were measured and each cost a measured broadcast answer -- bounding the story by the merged roll, dropping the kept
     runs' own rows, and reading the share on the rows as decoded. Pinned by
-    ``test_rule_j.TestOverlayBoxes.test_a_split_roll_can_be_gathered_as_its_own_overlay``.
+    ``test_roll_rule.TestOverlayBoxes.test_a_split_roll_can_be_gathered_as_its_own_overlay``.
 
     Boxes are gathered by overlap (``OVERLAY_IOU`` against the first box of each group, which is what the group is
     named by). A group is an overlay when its first and last sighting are at least ``OVERLAY_SPAN_SHARE`` of the story
@@ -355,14 +356,14 @@ def without_overlays(rows: Sequence[Row], overlays: Sequence[Box]) -> list[Row]:
     return out
 
 
-def is_credit(row: Row, params: RuleParams = RULE_J) -> bool:
+def is_credit(row: Row, params: RuleParams = ROLL_RULE) -> bool:
     """Whether a frame shows credits: a dark frame with text, or a bright frame with a lot of it."""
     if row[2] < params.dark:
         return row[1] >= params.min_boxes
     return row[1] >= params.dense
 
 
-def credit_runs(rows: Sequence[Row], params: RuleParams = RULE_J) -> list[tuple[int, int]]:
+def credit_runs(rows: Sequence[Row], params: RuleParams = ROLL_RULE) -> list[tuple[int, int]]:
     """Runs of credit frames (first and last row index) at least ``run_s`` long, in row order; with none, the last run
     when it runs on to the end of the rows and lasts ``end_run_s``."""
     runs: list[list[int]] = []
@@ -390,9 +391,9 @@ def credit_runs(rows: Sequence[Row], params: RuleParams = RULE_J) -> list[tuple[
     return [(first, last)] if to_the_end and rows[last][0] - rows[first][0] >= params.end_run_s else []
 
 
-def stretches(rows: Sequence[Row], *, scene_min_s: float, params: RuleParams = RULE_J) -> list[tuple[int, int]]:
+def stretches(rows: Sequence[Row], *, scene_min_s: float, params: RuleParams = ROLL_RULE) -> list[tuple[int, int]]:
     """Stretches of frames with any text (first and last row index), in time order: where on-screen text could be a
-    credits section. Rule J's runs need credit frames; a stretch takes name cards over footage too.
+    credits section. The roll rule's runs need credit frames; a stretch takes name cards over footage too.
 
     A stretch breaks only on a scene: lit frames without text that last at least ``scene_min_s``, counted from the
     first of them to the first frame that isn't one. Dark frames without text never break one (a card on black between
@@ -521,7 +522,7 @@ def _anchored(rows: Sequence[Row], first: int, last: int, params: RuleParams, *,
     return first
 
 
-def band_of(rows: Sequence[Row], first: int, last: int, params: RuleParams = RULE_J) -> float | None:
+def band_of(rows: Sequence[Row], first: int, last: int, params: RuleParams = ROLL_RULE) -> float | None:
     """Where one run's text sits across the frame: the median horizontal middle of its credit frames' boxes.
 
     Args:
@@ -561,11 +562,11 @@ def in_band(row: Row, band: float) -> bool:
     return abs(median((box[0] + box[2] + 1) / 2 for box in boxes) - band) <= BAND_TOLERANCE_PX
 
 
-def same_roll(rows: Sequence[Row], runs: Sequence[tuple[int, int]], params: RuleParams = RULE_J) -> int:
+def same_roll(rows: Sequence[Row], runs: Sequence[tuple[int, int]], params: RuleParams = ROLL_RULE) -> int:
     """How far back the last run's own roll reaches: the index in ``runs`` of its earliest run.
 
-    Rule J keeps the **last** run, so a roll the 24 s join splits -- its opening block names over bright footage, a
-    long gap in the middle -- is answered from a later block, 80.7 s late against Plex at the median on the 205-movie
+    The roll rule keeps the **last** run, so a roll the 24 s join splits -- its opening block names over bright footage,
+    a long gap in the middle -- is answered from a later block, 80.7 s late against Plex at the median on the 205-movie
     set. Two runs are one roll when both of these hold, and neither is a distance:
 
     * **The same band.** Both runs' text sits at the same place across the frame (:func:`band_of` within
@@ -627,7 +628,7 @@ def reach_back(
     index: int,
     first: int,
     last: int,
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
     *,
     run: range | None = None,
     raw: Sequence[Row] | None = None,
@@ -648,7 +649,7 @@ def reach_back(
     The band is the only thing the walk steps onto -- a credit frame out of the band is not the roll's. Taking any
     credit frame as well, whatever its band, lets the walk cross in-band text onto an earlier run :func:`same_roll`
     has just refused on that band, which makes the merge's own test moot
-    (``test_rule_j.TestReachBack.test_it_stops_at_a_credit_frame_outside_the_band``). It moves no answer on either
+    (``test_roll_rule.TestReachBack.test_it_stops_at_a_credit_frame_outside_the_band``). It moves no answer on either
     set, the synthetic files or the 51 broadcast recordings, on either decode path, and it can only ever take
     candidates away -- starts move later or stay -- so the narrower rule ships.
 
@@ -672,7 +673,7 @@ def reach_back(
     unlike the anchor, which takes at most ``ANCHOR_MAX_STEPS`` steps, this walk has no step limit, so a wider limit
     is a longer walk, not one longer step. Measured on a synthetic tail whose band is identical raw and thinned and
     whose cadence alone moves, an uncapped walk answered 297.5 s before the band steps alone put it
-    (``test_rule_j.TestReachBack.test_the_walk_never_outreaches_the_runs_cadence_as_decoded``). Taking the smaller of
+    (``test_roll_rule.TestReachBack.test_the_walk_never_outreaches_the_runs_cadence_as_decoded``). Taking the smaller of
     the two spacings means the overlay step can never lend the walk a step the run did not have before its boxes were
     dropped. It costs nothing measured.
 
@@ -682,7 +683,7 @@ def reach_back(
     the band box alone once the bug is dropped. The walk then crosses it at the roll's own cadence like any other,
     however many such frames there are. A synthetic tail of them answers the first row of the file, the whole tail
     earlier than the band steps alone
-    (``test_rule_j.TestReachBack.test_dropping_a_bug_can_put_a_story_keyframe_in_the_band``). That flip happens on
+    (``test_roll_rule.TestReachBack.test_dropping_a_bug_can_put_a_story_keyframe_in_the_band``). That flip happens on
     real rows -- 36 keyframes over the 17 of the 51 broadcast recordings that have an overlay -- and no answer of the
     sets, the synthetic files or the 51 moves because of it. That is measurement, not a guarantee.
 
@@ -729,7 +730,7 @@ def reach_back(
 
 def coarse_start(
     rows: Sequence[Row],
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
     *,
     without: Sequence[Row] | None = None,
     black_reads: bool = True,
@@ -801,7 +802,7 @@ def start_on_dense_text(
     shown: Sequence[Row],
     *,
     dense_boxes: int,
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
 ) -> Coarse:
     """A roll read at 640x360 starts on dense text, or on the text it runs into without a break.
 
@@ -865,8 +866,8 @@ def start_on_dense_text(
 def text_all_through(rows: Sequence[Row], coarse: Coarse) -> bool:
     """Whether the text a run was found in is on screen all through the tail rather than a roll after story.
 
-    Rule J counts boxes; it can't tell a timecode, a channel logo, a ticker or subtitles from a card, and text that
-    never leaves the screen makes credit runs wherever a frame reads enough boxes (synthetic episodes showing a
+    The roll rule counts boxes; it can't tell a timecode, a channel logo, a ticker or subtitles from a card, and text
+    that never leaves the screen makes credit runs wherever a frame reads enough boxes (synthetic episodes showing a
     test pattern with a running timecode: answers 6 to 245 s into five-minute files, one published). So a run is only a
     roll when the tail before its start holds at least ``STORY_BEFORE_RUN_S`` of footage and fewer than
     ``TEXT_ALL_THROUGH_SHARE`` of those keyframes carry any text box at all, lit or dark.
@@ -874,8 +875,8 @@ def text_all_through(rows: Sequence[Row], coarse: Coarse) -> bool:
     It can't tell that text from a logo or ticker on screen over real story either: such a file loses its answer when
     text detection boxes the logo on that share of the keyframes (no file of the labelled sets comes near; one of 51
     broadcast recordings did). And it doesn't catch text that comes and goes: subtitles on a dark scene after text-free
-    story are credit frames to rule J, and a run of them joined to the roll still starts early
-    (``test_rule_j.TestTextAllThrough``).
+    story are credit frames to the roll rule, and a run of them joined to the roll still starts early
+    (``test_roll_rule.TestTextAllThrough``).
 
     Args:
         rows: Keyframe rows of the tail, in decode order.
@@ -898,7 +899,7 @@ def too_little_story(rows: Sequence[Row], coarse: Coarse) -> bool:
 
 
 def captions_all_through(
-    rows: Sequence[Row], shown: Sequence[Row], coarse: Coarse, end_s: float, params: RuleParams = RULE_J
+    rows: Sequence[Row], shown: Sequence[Row], coarse: Coarse, end_s: float, params: RuleParams = ROLL_RULE
 ) -> bool:
     """Whether a run is a captioned story's own captions rather than a roll.
 
@@ -922,7 +923,7 @@ def captions_all_through(
     The share is counted on the rows as decoded, overlays included, as :func:`text_all_through` counts it, while the
     story inside the run is read without them: a broadcast recording whose channel bug is boxed on most story
     keyframes reaches the share on the bug alone, and that is meant -- its bug glues its own story into a fake roll
-    the same way (``test_rule_j.TestCaptionsAllThrough.test_a_keyframe_whose_only_box_is_an_overlay_is_story``).
+    the same way (``test_roll_rule.TestCaptionsAllThrough.test_a_keyframe_whose_only_box_is_an_overlay_is_story``).
 
     Args:
         rows: Keyframe rows of the tail, in decode order, as decoded.
@@ -947,7 +948,7 @@ def captions_all_through(
     return story_s > params.gap_s
 
 
-def opens_on_the_run(rows: Sequence[Row], coarse: Coarse, params: RuleParams = RULE_J) -> bool:
+def opens_on_the_run(rows: Sequence[Row], coarse: Coarse, params: RuleParams = ROLL_RULE) -> bool:
     """Whether a run too close to the first row for :func:`text_all_through` may have begun before the rows do.
 
     True when the run starts less than ``STORY_BEFORE_RUN_S`` after the first row and every row before its first credit
@@ -983,7 +984,7 @@ def opens_on_the_run(rows: Sequence[Row], coarse: Coarse, params: RuleParams = R
 def joined_before(
     before: Sequence[Row],
     rows: Sequence[Row],
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
     *,
     overlays: Sequence[Box] = (),
     black_reads: bool = True,
@@ -1068,7 +1069,7 @@ def refine_start(
     fine_rows: Sequence[Row],
     *,
     before_s: float = REFINE_BEFORE_S,
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
 ) -> float:
     """Refine the coarse start with the 1 fps rows decoded just before it.
 
@@ -1133,7 +1134,7 @@ def refine_reaches_floor(
     fine_rows: Sequence[Row],
     *,
     before_s: float = REFINE_BEFORE_S,
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
 ) -> bool:
     """Whether :func:`refine_start`'s walk over the roll ended within one of its steps (``REFINE_GAP_S``) of the first
     1 fps row of its window, so a roll frame before that row would have carried it on. The coarse start can
@@ -1161,7 +1162,7 @@ def no_roll(
     rule_rows: Sequence[Row],
     coarse: Coarse,
     overlays: Sequence[Box],
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
 ) -> bool:
     """Whether the run at ``coarse`` is no roll: its text is on screen all through the tail (:func:`text_all_through`),
     or it is a captioned story's own captions (:func:`captions_all_through`).
@@ -1169,11 +1170,11 @@ def no_roll(
     The story's share is counted on the rows as decoded in both. The text-free lit keyframes inside the run are read on
     the rows as decoded without the overlays -- at 640x360 with the text the 320x180 reading boxed still in them, so a
     keyframe only that reading boxed text on is no story -- up to the run's latest credit keyframe, found on the rows
-    rule J read.
+    the roll rule read.
 
     Args:
         rows: The keyframe rows as decoded (joined with the steps before the tail when those were read).
-        rule_rows: The rows rule J read (``coarse`` indexes them).
+        rule_rows: The rows the roll rule read (``coarse`` indexes them).
         coarse: The coarse start.
         overlays: The tail's overlays.
         params: Rule thresholds.
@@ -1192,7 +1193,7 @@ def refined_start(
     coarse: Coarse,
     overlays: Sequence[Box],
     read_1fps: Callable[[float, float], list[Row]],
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
 ) -> tuple[float, list[Row]]:
     """The coarse start refined on 1 fps rows (:func:`refine_start`), read once more further back when the walk reaches
     their first second.
@@ -1214,7 +1215,7 @@ def refined_start(
     start_s = refine_start(rule_rows, coarse, own_fine, params=params)
     if fine_start > 0 and refine_reaches_floor(rule_rows, coarse, own_fine, params=params):
         # The walk over the roll's own frames ran to the window's first second: read once more, one 24 s join further
-        # back, the most rule J's coarse start can sit after the roll's first frame (refine_reaches_floor).
+        # back, the most the roll rule's coarse start can sit after the roll's first frame (refine_reaches_floor).
         more_start = max(0.0, fine_start - params.gap_s)
         first_s = min(row[0] for row in fine_rows)
         more = read_1fps(more_start, fine_start - more_start)
@@ -1236,14 +1237,14 @@ def credits_start(
     overlays: Sequence[Box],
     read_1fps: Callable[[float, float], list[Row]],
     on_refine: Callable[[], None] = lambda: None,
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
 ) -> tuple[float, list[Row]] | None:
     """The refined credits start of the run at ``coarse``, unless it is no roll (:func:`no_roll`).
 
     Args:
         rows: The keyframe rows as decoded.
-        rule_rows: The rows rule J read (``coarse`` indexes them).
-        coarse: The coarse start, or None when rule J found no run.
+        rule_rows: The rows the roll rule read (``coarse`` indexes them).
+        coarse: The coarse start, or None when the roll rule found no run.
         overlays: The tail's overlays.
         read_1fps: The 1 fps rows of a window, given its start and length in seconds.
         on_refine: Called once, before the first of those reads.
@@ -1267,7 +1268,7 @@ def _run_rows(rows: Sequence[Row], coarse: Coarse) -> Sequence[Row]:
     return rows[(coarse.index if coarse.run_index is None else coarse.run_index) : coarse.end_index + 1]
 
 
-def coarse_end_s(rows: Sequence[Row], coarse: Coarse, params: RuleParams = RULE_J) -> float:
+def coarse_end_s(rows: Sequence[Row], coarse: Coarse, params: RuleParams = ROLL_RULE) -> float:
     """The chosen run's last credit keyframe, in presentation order.
 
     The rows are in ffmpeg's output order, which isn't always increasing, so the run's last *row* is not always its
@@ -1292,7 +1293,7 @@ def coarse_end_s(rows: Sequence[Row], coarse: Coarse, params: RuleParams = RULE_
     )
 
 
-def end_keyframe_s(rows: Sequence[Row], coarse: Coarse, params: RuleParams = RULE_J) -> float:
+def end_keyframe_s(rows: Sequence[Row], coarse: Coarse, params: RuleParams = ROLL_RULE) -> float:
     """The keyframe the end's refinement starts from: the run's latest credit keyframe, or the one before it when that
     keyframe is scene text glued onto the roll.
 
@@ -1347,7 +1348,7 @@ def refine_end(
     fine_rows: Sequence[Row],
     *,
     after_s: float = REFINE_END_AFTER_S,
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
 ) -> float:
     """Refine the end keyframe (:func:`end_keyframe_s`) with 1 fps rows, the start's walk in the other direction.
 
@@ -1392,7 +1393,7 @@ def credits_end(
     fine_rows: Sequence[Row],
     duration_s: float,
     *,
-    params: RuleParams = RULE_J,
+    params: RuleParams = ROLL_RULE,
 ) -> float | None:
     """Where the credits skip ends: the refined last credit frame when more than 30 s of the file follows it.
 
@@ -1435,9 +1436,10 @@ def chapter_moves_to(rows: Sequence[Row], start_s: float, chapter_s: float) -> f
     * **On the story**: the chapter is followed by lit keyframes without text, at least one, and the first keyframe
       with text after it -- or the roll's start, when none comes first -- is more than ``CHAPTER_AGREES_S`` after
       the chapter: the chapter sits on footage, not on black cards too small to read at 320 px (two releases' chapters
-      sat on such cards, 22 and 30 s before the first text rule J read). The chapter moves to that first text, which
-      is never before the chapter and never after ``start_s`` (a crawl over footage rule J reads only in
-      pieces had its first lines 166 s before rule J's start, and the chapter 43 s before them on the final kiss).
+      sat on such cards, 22 and 30 s before the first text the roll rule read). The chapter moves to that first text,
+      which is never before the chapter and never after ``start_s`` (a crawl over footage the roll rule reads only in
+      pieces had its first lines 166 s before the roll rule's start, and the chapter 43 s before them on the final
+      kiss).
 
     A roll starting within ``CHAPTER_AGREES_S`` of the chapter agrees with it (an end title card or a show's closing
     logo a few seconds before the first card is the chapter's to include). How far a chapter may move is bounded by the
@@ -1446,7 +1448,7 @@ def chapter_moves_to(rows: Sequence[Row], start_s: float, chapter_s: float) -> f
     Args:
         rows: The tail's keyframe rows the start was found on, without the text that never moves
             (:func:`without_overlays`): a channel bug would put text on every keyframe.
-        start_s: Rule J's refined start.
+        start_s: The roll rule's refined start.
         chapter_s: The start of the file's credits chapter.
 
     Returns:
@@ -1454,7 +1456,7 @@ def chapter_moves_to(rows: Sequence[Row], start_s: float, chapter_s: float) -> f
     """
     if abs(start_s - chapter_s) <= CHAPTER_AGREES_S:
         return None
-    dark = RULE_J.dark
+    dark = ROLL_RULE.dark
     if start_s < chapter_s:
         between = [row for row in rows if start_s < row[0] < chapter_s]
         if any(row[1] == 0 and row[2] >= dark and row[0] > start_s + CHAPTER_START_FADE_S for row in between):

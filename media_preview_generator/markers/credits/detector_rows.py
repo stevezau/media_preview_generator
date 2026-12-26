@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from loguru import logger
 
-from . import cards, frames, rule_j
+from . import cards, frames, roll_rule
 from .cards import RETRY_SCALE
 from .detector_ends import small_text
 from .detector_reads import CreditsTextResult, reading_args
@@ -69,14 +69,16 @@ def past_prose(
         ``found``, or ``found`` with the new start and ``prose_start_s`` set to the old one.
     """
     start = cast(float, found.start_s)
-    shown = rule_j.without_overlays(sorted([*found.fine_rows, *found.key_rows], key=lambda row: row[0]), found.overlays)
-    text_at_start = next((row for row in shown if row[0] >= start and rule_j.boxes_of(row)), None)
-    if text_at_start is None or text_at_start[2] >= rule_j.RULE_J.dark:
+    shown = roll_rule.without_overlays(
+        sorted([*found.fine_rows, *found.key_rows], key=lambda row: row[0]), found.overlays
+    )
+    text_at_start = next((row for row in shown if row[0] >= start and roll_rule.boxes_of(row)), None)
+    if text_at_start is None or text_at_start[2] >= roll_rule.ROLL_RULE.dark:
         return found
     name = os.path.basename(path)
     reading = reading_args(decode)
 
-    def one_fps(start_s: float, end_s: float, scale: int = 1) -> list[rule_j.Row]:
+    def one_fps(start_s: float, end_s: float, scale: int = 1) -> list[roll_rule.Row]:
         return frames.decode_rows(path, **decode, start_s=start_s, length_s=end_s - start_s, keyframes_only=False,
                                   fps=1, scale=scale)  # fmt: skip
 
@@ -92,7 +94,7 @@ def past_prose(
         return start + length_s if found.end_s is None else min(start + length_s, found.end_s + 1.0)
 
     show(READING_CARD_PHASE)
-    near = rule_j.without_overlays(one_fps(start, window_end(cards.FIRST_CARD_WINDOW_S)), found.overlays)
+    near = roll_rule.without_overlays(one_fps(start, window_end(cards.FIRST_CARD_WINDOW_S)), found.overlays)
     first = next(iter(cards.cards(near, start)), None)
     if first is None or first.first_s > text_at_start[0] + LANDS_ON_S:
         # 320x180 first sees text later than the start's own: the start is on text only a 640x360 reading boxed (small
@@ -104,8 +106,8 @@ def past_prose(
         if end_s <= first.last_s + 1.0:  # the first card runs to the roll's end: no second card to find
             return []
         cut_by_the_window = found.end_s is None or end_s < found.end_s + 1.0
-        seen = {row[0]: rule_j.boxes_of(row) for row in one_fps(first.last_s, end_s)}
-        larger = rule_j.without_overlays(small_text(one_fps(first.last_s, end_s, RETRY_SCALE), seen), found.overlays)
+        seen = {row[0]: roll_rule.boxes_of(row) for row in one_fps(first.last_s, end_s)}
+        larger = roll_rule.without_overlays(small_text(one_fps(first.last_s, end_s, RETRY_SCALE), seen), found.overlays)
         # A card still on screen in the window's last second is cut short there (it would read as a one-second card);
         # one at the roll's own end just ends with the roll.
         return [
@@ -123,7 +125,7 @@ def past_prose(
 
 def dense_rows(
     path: str, from_s: float, to_s: float, decode: dict[str, Any], *, scale: int = 1, timeout_s: float | None = None
-) -> tuple[rule_j.Row, ...]:
+) -> tuple[roll_rule.Row, ...]:
     """The frames from ``from_s`` to ``to_s`` at ``SECTION_FPS``: the tail before the roll, read denser than the
     keyframes so a short run of cards isn't missed. Frames the others are predicted from are the only ones decoded
     (``-skip_frame noref``, as Plex's own credits pass does). The worker's device, cancel, pause and time limit are the

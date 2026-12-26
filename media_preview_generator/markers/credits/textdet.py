@@ -25,7 +25,7 @@ import numpy as np
 import onnxruntime as ort
 import pyclipper
 
-from .rule_j import FRAME_H, FRAME_W, Box
+from .roll_rule import FRAME_H, FRAME_W, Box
 
 MODEL_FILE = "ch_PP-OCRv4_det_infer.onnx"
 MODEL_SHA256 = "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
@@ -353,7 +353,7 @@ class TextDetector:
         return postprocess(self._session.run(None, {self._input: tensor})[0], image.shape[:2])
 
     def detect(self, planes: np.ndarray) -> list[tuple[Box, ...]]:
-        """Each frame's text boxes for (n, H, W) uint8 luma planes, fed as three equal channels (as rule J was
+        """Each frame's text boxes for (n, H, W) uint8 luma planes, fed as three equal channels (as the roll rule was
         measured)."""
         return [bounds(self.boxes(np.stack([plane] * 3, axis=-1))) for plane in planes]
 
