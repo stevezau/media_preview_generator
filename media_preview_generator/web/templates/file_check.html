@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block title %}File check - Media Preview Generator{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/file_check.css') }}">
+{% endblock %}
+
+{% block content %}
+{# Drawn by static/js/file_check.js from GET /api/integrity/files. #}
+<div class="fc">
+    <header class="page-header">
+        <div>
+            <h1 class="page-title">File check</h1>
+            <p class="page-subtitle">Videos with missing data or errors. Checking only reads. It changes nothing in your files.</p>
+        </div>
+        <button type="button" class="btn btn-primary" id="fcStart"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Check new files</button>
+    </header>
+
+    <div class="alert alert-warning" id="fcNoWorkers" hidden>No worker can run file checks. Under <a href="/settings#section-workers">Workers</a>, turn on <strong>File check</strong> for a device.</div>
+    <p class="fc-summary" id="fcSummary" aria-live="polite"></p>
+    <div class="fc-bar">
+        <div class="btn-group" role="group" aria-label="Show">
+            <button type="button" class="btn btn-sm btn-outline-secondary active" data-show="problems" aria-pressed="true">Damaged</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-show="suspect" aria-pressed="false">Possible damage</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-show="all" aria-pressed="false">All files</button>
+        </div>
+        <label for="fcQuery" class="visually-hidden">Filter by file name or folder</label>
+        <input id="fcQuery" type="search" maxlength="200" class="form-control form-control-sm" autocomplete="off" placeholder="Filter by file name or folder">
+    </div>
+    <div class="table-responsive">
+        <table class="table fc-table">
+            <thead><tr><th scope="col">Name</th><th scope="col">File</th><th scope="col">Video</th><th scope="col">Size</th><th scope="col">Checked</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+            <tbody id="fcRows"></tbody>
+        </table>
+    </div>
+    <p class="fc-empty" id="fcEmpty" hidden></p>
+    <div class="text-center"><button type="button" class="btn btn-sm btn-outline-secondary" id="fcMore" hidden>Show more</button></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/file_check.js') }}"></script>
+{% endblock %}

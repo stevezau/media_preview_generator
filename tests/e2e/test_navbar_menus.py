@@ -76,6 +76,7 @@ TOOLS = {
     "items": [
         ("Inspector", "/inspector", None),
         ("Library Health", "/library-health", None),
+        ("File check", "/file-check", None),
         ("Logs", "/logs", None),
         ("Webhook activity", "/webhook-activity", None),
         ("Run setup again", "/setup?rerun=1", None),

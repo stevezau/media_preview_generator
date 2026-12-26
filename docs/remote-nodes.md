@@ -23,8 +23,8 @@ If the app runs on the same machine as the GPU and Plex, you don't need a node.
 
 ## Two kinds of node
 
-- A **worker node** lends its GPU or CPU for previews, Intro & Credits detection, loudness and voice activity. Run it on any machine
-  that can read your media. It never gets a server token and writes nothing outside its own temp folder.
+- A **worker node** lends its GPU or CPU for previews, Intro & Credits detection, loudness, voice activity and file checks. Run it on
+  any machine that can read your media. It never gets a server token and writes nothing outside its own temp folder.
 - A **Plex database node** runs on the machine Plex runs on and opens Plex's database there. It runs in Docker or
   natively on Windows or macOS.
 

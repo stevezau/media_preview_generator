@@ -808,7 +808,7 @@ def _completion(
     if failed:
         details.insert(0, f"{failed:,} file(s) failed. Check the Files panel.")
     if waiting:
-        details.insert(0, f"{waiting} file(s) still waiting for Plex or the disk{after}. Check the Files panel.")
+        details.insert(0, f"{waiting} file(s) {spec.waiting_text}{after}. Check the Files panel.")
     return successes, " ".join(details) or None
 
 

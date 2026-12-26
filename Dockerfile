@@ -41,6 +41,12 @@ FROM toolchain AS voice-model
 COPY scripts/fetch_voice_model.py /tmp/fetch_voice_model.py
 RUN python3 /tmp/fetch_voice_model.py --out /models
 
+# Lets a file check on an Intel GPU count damaged frames (docker/vacheck/vacheck.c).
+FROM toolchain AS vacheck
+COPY docker/vacheck/vacheck.c /tmp/vacheck.c
+RUN apt-get update && apt-get install -y --no-install-recommends libc6-dev && \
+    gcc -shared -fPIC -O2 -Wall -o /vacheck.so /tmp/vacheck.c -ldl
+
 FROM toolchain AS builder
 WORKDIR /build
 
@@ -172,6 +178,7 @@ RUN /opt/ffmpeg-loudness/bin/ffmpeg -version >/dev/null
 # model only by the voice activity helper process (voice/helper.py).
 COPY --from=model /models/ /app/models/
 COPY --from=voice-model /models/ /app/models/
+COPY --from=vacheck /vacheck.so /usr/local/lib/mpg-vacheck.so
 
 # Replace init-adduser with clean version (no branding)
 COPY docker-init-user.sh /etc/s6-overlay/s6-rc.d/init-adduser/run

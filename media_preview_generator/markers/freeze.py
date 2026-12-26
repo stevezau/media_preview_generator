@@ -43,15 +43,20 @@ class Freeze:
     credits look-back's) leaves the pause out as each decode's own limit does (:meth:`clock`).
     """
 
-    def __init__(self, paused: Callable[[], bool] | None = None, *, poll_s: float = POLL_S) -> None:
+    def __init__(
+        self, paused: Callable[[], bool] | None = None, *, poll_s: float = POLL_S, log: bool | Callable[[], bool] = True
+    ) -> None:
         """Set up the freeze.
 
         Args:
             paused: True while running work must stop where it is; None: never.
             poll_s: How often a held caller asks again.
+            log: Log each stop and resume, or a check of whether to: a freeze that also holds a process back many times
+                a minute logs only the stops a real pause makes.
         """
         self._paused = paused
         self._poll_s = poll_s
+        self._log = log
         self.held_s = 0.0
 
     @classmethod
@@ -92,13 +97,14 @@ class Freeze:
             return 0.0
         started = time.monotonic()
         stopped = proc is not None and _signal(proc, signal.SIGSTOP)
-        if proc is not None and stopped:
+        loud = self._log() if callable(self._log) else self._log
+        if proc is not None and stopped and loud:
             logger.info("Paused ffmpeg for {} (PID {}): processing is paused", name, proc.pid)
         try:
             while self() and not (cancel_check and cancel_check()):
                 time.sleep(self._poll_s)
         finally:
-            if proc is not None and stopped and _signal(proc, signal.SIGCONT):
+            if proc is not None and stopped and _signal(proc, signal.SIGCONT) and loud:
                 logger.info("Resumed ffmpeg for {} (PID {})", name, proc.pid)
             held = time.monotonic() - started
             self.held_s += held

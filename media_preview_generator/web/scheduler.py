@@ -160,7 +160,7 @@ def normalize_schedule_config(config: dict | None) -> dict:
     Raises:
         ValueError: ``job_kinds`` is empty, not a list, or names an unknown kind.
     """
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS, JOB_KINDS
+    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS, SCHEDULED_KINDS
 
     result = dict(config or {})
     result.pop("reconcile", None)
@@ -169,14 +169,14 @@ def normalize_schedule_config(config: dict | None) -> dict:
         requested = result["job_kinds"]
         if not isinstance(requested, list | tuple) or not requested:
             raise ValueError("job_kinds must be a non-empty list")
-        unknown = [kind for kind in requested if kind not in JOB_KINDS]
+        unknown = [kind for kind in requested if kind not in SCHEDULED_KINDS]
         if unknown:
             raise ValueError(f"Unknown job_kinds: {', '.join(str(kind) for kind in unknown)}")
-        result["job_kinds"] = [kind for kind in JOB_KINDS if kind in requested]
+        result["job_kinds"] = [kind for kind in SCHEDULED_KINDS if kind in requested]
     elif job_type == "intro_credits":
         result["job_kinds"] = [JOB_KIND_INTRO_CREDITS]
     elif job_type == "recently_added":
-        result["job_kinds"] = list(JOB_KINDS)
+        result["job_kinds"] = list(SCHEDULED_KINDS)
     else:
         result["job_kinds"] = [JOB_KIND_PREVIEWS]
     result["job_type"] = "recently_added" if job_type == "recently_added" else "full_library"

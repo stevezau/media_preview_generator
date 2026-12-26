@@ -366,6 +366,46 @@ def voice_run(
     return [char == "1" for char in str(result["bits"])]
 
 
+# --- integrity.check --------------------------------------------------------------------------------------------------
+
+
+def integrity_check(
+    ffmpeg: str,
+    path: str,
+    *,
+    detail: dict | None = None,
+    gpu: str | None = None,
+    gpu_device_path: str | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
+    phase_callback: Callable[[str], None] | None = None,
+    on_progress: Callable[[float, float, float], None] | None = None,
+    nice_level: int = 10,
+) -> dict:
+    """``integrity.check.check_file`` on the node (with its own FFmpeg; ``ffmpeg`` is not sent)."""
+    from ..integrity import decode, scan
+
+    errors = {cls.__name__: _plain(cls) for cls in (decode.DecodeError, decode.DecodeCancelled, scan.FileChanged)}
+    errors[decode.DecodeStalled.__name__] = _plain(decode.DecodeError)
+    relay = _Relay(
+        (lambda percent, args: on_progress(percent, *args)) if on_progress is not None else None, phase=phase_callback
+    )
+    try:
+        result = run_on_node(
+            protocol.OP_INTEGRITY_CHECK,
+            path,
+            {"detail": detail, "nice_level": nice_level},
+            gpu=_gpu(gpu, gpu_device_path),
+            cancel_check=cancel_check,
+            pause_check=pause_check,
+            progress_callback=relay,
+        )
+    except NodeTaskError as exc:
+        name = os.path.basename(path)
+        raise _rebuilt(exc, errors, lambda: decode.DecodeCancelled(f"Check of {name} cancelled")) from exc
+    return {"detail": dict(result["detail"]), "video": dict(result["video"])}
+
+
 # --- intro.fingerprint -----------------------------------------------------------------------------------------------
 
 

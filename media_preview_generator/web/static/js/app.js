@@ -1758,11 +1758,19 @@ const STATUS_META = {
     voice_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     voice_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
     voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for voice activity.' },
+
+    // File check: file outcomes (integrity/job.py).
+    integrity_ok:         { label: 'No problems', cls: 'bg-success', tip: 'The whole file was read and played through without problems.' },
+    integrity_up_to_date: { label: 'Already checked', cls: 'bg-secondary', tip: 'The file hasn\'t changed since it was checked.' },
+    integrity_problems:   { label: 'Damaged', cls: 'bg-danger', tip: 'Data is missing or the video has errors. See Tools, File check.' },
+    integrity_suspect:    { label: 'Possible damage', cls: 'bg-warning text-dark', tip: 'A few errors, or a gap that can be harmless. See Tools, File check.' },
+    integrity_changed:    { label: 'File changed', cls: 'bg-info text-dark', tip: 'The file changed during the check. The job status shows whether another attempt is scheduled.' },
 };
 
 const JOB_KIND_INTRO_CREDITS = 'intro_credits';
 const JOB_KIND_LOUDNESS = 'loudness';
 const JOB_KIND_VOICE = 'voice';
+const JOB_KIND_INTEGRITY = 'integrity';
 // Match web.jobs.is_user_visible_job: retry attempts belong to their visible chain's lifecycle.
 function _isUserVisibleJob(job) {
     const cfg = job && job.config || {};
@@ -1782,7 +1790,8 @@ window._isMarkersJob = _isMarkersJob;
 
 // Kinds with their own runner (job_kinds.SELF_PAUSED_KINDS): they pause on their own and list their files.
 function _hasOwnRunner(job) {
-    return !!job && (job.kind === JOB_KIND_INTRO_CREDITS || job.kind === JOB_KIND_LOUDNESS || job.kind === JOB_KIND_VOICE);
+    return !!job && (job.kind === JOB_KIND_INTRO_CREDITS || job.kind === JOB_KIND_LOUDNESS || job.kind === JOB_KIND_VOICE
+        || job.kind === JOB_KIND_INTEGRITY);
 }
 window._hasOwnRunner = _hasOwnRunner;
 
@@ -1793,13 +1802,14 @@ const JOB_KIND_LABELS = {
     [JOB_KIND_INTRO_CREDITS]: 'Intro & Credits',
     [JOB_KIND_LOUDNESS]: 'Plex loudness',
     [JOB_KIND_VOICE]: 'Plex voice activity',
+    [JOB_KIND_INTEGRITY]: 'File check',
 };
 
 // The one place every job's kind tag is built — the queue table row, the "waiting to retry" active-job
 // card and the modal header (job_modal.js) all call this so the label and markup can't drift between them.
 function _jobKindBadgeHtml(job) {
     const label = JOB_KIND_LABELS[job && job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
-    const icon = ({previews: 'bi-film', intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job?.kind] || 'bi-film';
+    const icon = ({previews: 'bi-film', intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote', integrity: 'bi-file-earmark-check'})[job?.kind] || 'bi-film';
     return `<span class="badge text-bg-dark me-1 job-kind-badge"><i class="bi ${icon} me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 window._jobKindBadgeHtml = _jobKindBadgeHtml;
@@ -1836,7 +1846,7 @@ function _jobTypeTileHtml(job) {
     const failed = job.status === 'failed';
     const tone = ({intro_credits: 'intro', loudness: 'loud', voice: 'voice'})[job.kind] || 'previews';
     const icon = failed ? 'bi-exclamation-triangle-fill'
-        : ({intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job.kind] || 'bi-film';
+        : ({intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote', integrity: 'bi-file-earmark-check'})[job.kind] || 'bi-film';
     const kind = JOB_KIND_LABELS[job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
     const server = job.server_name ? ` · ${job.server_name}` : '';
     return `<span class="tico ${failed ? 'bad' : tone}" title="${escapeHtml(kind + server)}" aria-hidden="true"><i class="bi ${icon}"></i></span>`;
@@ -2286,7 +2296,9 @@ function _renderRetryChip(job) {
             ? 'Checks loudness again when Plex or the file is available.'
             : job.kind === JOB_KIND_VOICE
                 ? 'Checks voice activity again when Plex or the file is available.'
-                : 'Checks these files again. A server hadn\'t added them to its library yet.';
+                : job.kind === JOB_KIND_INTEGRITY
+                    ? 'Checks these files again. They changed during the check.'
+                    : 'Checks these files again. A server hadn\'t added them to its library yet.';
         return ' <span class="badge bg-warning text-dark ms-1 markers-chain-retry-chip" '
             + 'title="' + escapeHtml(retryTip) + '">'
             + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '/' + max + '</span>';
@@ -3291,7 +3303,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     kind.textContent = isProcessing && worker.job_kind ? (JOB_KIND_LABELS[worker.job_kind] || worker.job_kind) : '';
     kind.parentElement.hidden = !kind.textContent;
     col.querySelector('[data-kind-icon]').className = 'bi ' +
-        (worker.job_kind === 'loudness' ? 'bi-soundwave' : worker.job_kind === 'voice' ? 'bi-chat-quote' : worker.job_kind === 'intro_credits' ? 'bi-skip-forward' : 'bi-film');
+        (worker.job_kind === 'loudness' ? 'bi-soundwave' : worker.job_kind === 'voice' ? 'bi-chat-quote' : worker.job_kind === 'integrity' ? 'bi-file-earmark-check' : worker.job_kind === 'intro_credits' ? 'bi-skip-forward' : 'bi-film');
     col.querySelector('[data-kind-chip]').className = 'worker-job-type task ' +
         (worker.job_kind === 'loudness' ? 'loud' : worker.job_kind === 'voice' ? 'voice' : worker.job_kind === 'intro_credits' ? 'intro' : 'previews');
     col.querySelector('[data-idle-note]').hidden = isProcessing;
@@ -3465,8 +3477,8 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         speed.parentElement.style.display = 'none';
         if (etaWrap) etaWrap.style.display = 'none';
     } else {
-        // An Intro & Credits step names itself beside its own percent: the bar restarts with each step.
-        const stepLabel = isProcessing && worker.job_kind === 'intro_credits' ? (worker.current_phase || '').trim() : '';
+        // These jobs' steps name themselves beside their own percent: the bar restarts with each step.
+        const stepLabel = isProcessing && ['intro_credits', 'integrity'].includes(worker.job_kind) ? (worker.current_phase || '').trim() : '';
         const stepped = !!stepLabel;
         const percentText = stepped ? `${stepLabel} · ${progressPercent.toFixed(0)}%` : `${progressPercent.toFixed(1)}%`;
         const percentTitle = stepped ? percentText : '';

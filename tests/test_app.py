@@ -492,6 +492,7 @@ class TestRequeueInterruptedOnStartup:
             ("intro_credits",),
             ("loudness",),
             ("voice",),
+            ("integrity",),
             ("previews",),
         ]
         mock_start_job.assert_not_called()
@@ -518,6 +519,7 @@ class TestRequeueInterruptedOnStartup:
             ("intro_credits",),
             ("loudness",),
             ("voice",),
+            ("integrity",),
             ("previews",),
         ]
         mock_start_job.assert_called_once_with("job-123", {"foo": "bar"})
@@ -549,6 +551,7 @@ class TestRequeueInterruptedOnStartup:
             ("intro_credits",),
             ("loudness",),
             ("voice",),
+            ("integrity",),
         ]
 
     @pytest.mark.parametrize("auto_requeue", [True, False])
@@ -581,6 +584,7 @@ class TestRequeueInterruptedOnStartup:
             ("intro_credits",),
             ("loudness",),
             ("voice",),
+            ("integrity",),
             ("previews",),
         ]
         if auto_requeue:
@@ -615,6 +619,7 @@ class TestRequeueInterruptedOnStartup:
             ("intro_credits",),
             ("loudness",),
             ("voice",),
+            ("integrity",),
             ("previews",),
         ]
         mock_start_job.assert_not_called()

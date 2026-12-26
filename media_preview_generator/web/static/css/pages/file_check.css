@@ -1,0 +1,25 @@
+/* File check: one row per file, its data and its video side by side. Colours come from style.css's shared tokens. */
+
+.fc { display: grid; gap: 1rem; min-width: 0; }
+.fc .page-header { margin-bottom: 0; }
+.fc-summary, .fc-empty { margin: 0; color: var(--muted); }
+.fc-bar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+.fc-bar input { flex: 1 1 14rem; max-width: 26rem; }
+.fc-table { margin: 0; }
+.fc-table td { vertical-align: top; }
+.fc-name { min-width: 16rem; overflow-wrap: anywhere; }
+.fc-table small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.fc-state { font-weight: 600; white-space: nowrap; }
+.fc-state.is-ok { color: var(--ok); }
+.fc-state.is-warn { color: var(--warn); }
+.fc-state.is-bad { color: var(--bad); }
+.fc-state.is-none { color: var(--muted); font-weight: 400; }
+.fc-num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 767.98px) {
+    .fc-table thead { display: none; }
+    .fc-table tr { display: block; padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
+    .fc-table td { display: block; border: 0; padding: 0.15rem 0; }
+    .fc-table td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
+    .fc-name { min-width: 0; }
+}
