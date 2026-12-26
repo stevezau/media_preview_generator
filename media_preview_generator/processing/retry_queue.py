@@ -72,7 +72,7 @@ def scaled_backoff_delay(attempt: int, retry_delay_sec: int) -> int:
 #: * ``jobs/preview_retry.py`` — the retry-decision scan that walks
 #:   the per-file JSONL after each dispatch to decide whether to spawn
 #:   another retry Job.
-#: * ``web/routes/api_jobs.py`` — the ``_pending_servers`` helper that
+#: * ``web/job_details.py`` — the ``_pending_servers`` helper that
 #:   computes the ``pending_servers`` field on each ``/attempts`` entry
 #:   so the modal can render per-pill vendor chips.
 #:

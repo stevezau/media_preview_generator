@@ -592,6 +592,8 @@ def _dispatch_processable_items(
     import uuid
 
     from ..job_kinds import PRIORITY_NORMAL
+    from ..loudness.job import LOUDNESS_KIND
+    from ..voice.job import VOICE_KIND
     from .dispatcher import get_or_create_dispatcher
 
     empty = {r.value: 0 for r in ProcessingResult}
@@ -602,8 +604,8 @@ def _dispatch_processable_items(
             return {"completed": 0, "failed": 0, "failed_paths": [], "total": 0, "cancelled": False, "outcome": empty}
         return empty
     if job_id and not (cancel_check and cancel_check()):
-        _queue_loudness_follow_up(job_id, plain_items, server_id_filter)
-        _queue_voice_follow_up(job_id, plain_items, server_id_filter)
+        for spec in (LOUDNESS_KIND, VOICE_KIND):
+            _queue_audio_follow_up(spec, job_id, plain_items, server_id_filter)
 
     dispatcher = get_or_create_dispatcher(config, selected_gpus)
     worker_pool = dispatcher.worker_pool
@@ -1222,15 +1224,19 @@ def _queue_follow_ups(
     Returns:
         The ids of the jobs queued or joined, by kind; a kind that queued nothing is absent.
     """
+    from ..loudness.job import LOUDNESS_KIND
     from ..markers.job_runner import RECENTLY_ADDED_SOURCE
     from ..markers.triggers import submit_follow_ups
+    from ..voice.job import VOICE_KIND
 
     submit = {
         JOB_KIND_INTRO_CREDITS: lambda: submit_follow_ups(
             preview_job_id=job_id, items=list(items), source=RECENTLY_ADDED_SOURCE, pin=pin
         ),
-        JOB_KIND_LOUDNESS: lambda: _queue_loudness_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE),
-        JOB_KIND_VOICE: lambda: _queue_voice_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE),
+        JOB_KIND_LOUDNESS: lambda: _queue_audio_follow_up(
+            LOUDNESS_KIND, job_id, items, pin, source=RECENTLY_ADDED_SOURCE
+        ),
+        JOB_KIND_VOICE: lambda: _queue_audio_follow_up(VOICE_KIND, job_id, items, pin, source=RECENTLY_ADDED_SOURCE),
     }
     queued: dict[str, list[str]] = {}
     for kind in _FOLLOW_UP_KINDS:
@@ -1245,44 +1251,13 @@ def _queue_follow_ups(
     return queued
 
 
-def _queue_loudness_follow_up(
-    job_id: str,
-    items: list,
-    pin: str | None,
-    *,
-    source: str | None = None,
-) -> list[str]:
-    """Queue opted-in loudness for this preview's enumerated files, without another library scan.
-
-    See :func:`_queue_audio_follow_up`.
-    """
-    from ..loudness.job import LOUDNESS_KIND
-
-    return _queue_audio_follow_up(LOUDNESS_KIND, job_id, items, pin, source)
-
-
-def _queue_voice_follow_up(
-    job_id: str,
-    items: list,
-    pin: str | None,
-    *,
-    source: str | None = None,
-) -> list[str]:
-    """Queue opted-in voice activity for this preview's enumerated files, without another library scan.
-
-    See :func:`_queue_audio_follow_up`.
-    """
-    from ..voice.job import VOICE_KIND
-
-    return _queue_audio_follow_up(VOICE_KIND, job_id, items, pin, source)
-
-
 def _queue_audio_follow_up(
     spec: "AudioJobKind",
     job_id: str,
     items: list,
     pin: str | None,
-    source: str | None,
+    *,
+    source: str | None = None,
 ) -> list[str]:
     """Queue a loudness or voice activity job for this preview's enumerated files.
 

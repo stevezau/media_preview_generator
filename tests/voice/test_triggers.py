@@ -172,12 +172,12 @@ def test_recently_added_follow_up_kinds(world, preview, kinds, voice_count, loud
 )
 def test_preview_follow_up(world, config, queued):
     head = world.manager.create_job(kind="previews", library_name="Movies", config=config)
-    result = orchestrator._queue_voice_follow_up(head.id, [ProcessableItem(A, "plex")], None)
+    result = orchestrator._queue_audio_follow_up(voice_job.VOICE_KIND, head.id, [ProcessableItem(A, "plex")], None)
     assert len(_voice(world.manager)) == int(queued)
     assert result == [entry.id for entry in _voice(world.manager)]
     if queued:
         assert _voice(world.manager)[0].config["follows_job_id"] == head.id
-    again = orchestrator._queue_voice_follow_up(head.id, [ProcessableItem(A, "plex")], None)
+    again = orchestrator._queue_audio_follow_up(voice_job.VOICE_KIND, head.id, [ProcessableItem(A, "plex")], None)
     assert again == [] and len(_voice(world.manager)) == int(queued)
 
 

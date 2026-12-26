@@ -350,9 +350,25 @@ _NEXT_EPISODE_RE = re.compile(
 )
 
 
+def _episode_run(name: str, code: re.Match[str]) -> tuple[list[int], int]:
+    """The episode numbers of the run that ``code`` starts in a file name, and where the run ends."""
+    numbers, dashed, at = [int(code[2])], False, code.end()
+    while found := _NEXT_EPISODE_RE.match(name, at):
+        if found[2] is None and int(found[4]) <= numbers[-1]:
+            break
+        number = int(found[2] or found[4])
+        if number != numbers[-1]:
+            numbers.append(number)
+            dashed = "-" in (found[1] or found[3] or "")
+        at = found.end()
+    if len(numbers) == 2 and dashed and numbers[1] > numbers[0]:
+        numbers = list(range(numbers[0], numbers[1] + 1))
+    return numbers, at
+
+
 def episode_numbers(name: str) -> tuple[int, ...]:
-    """The episodes a file name says it holds: its first run of episode codes, then any later code of the same season
-    ("S01E01 - Title - S01E02 - Title").
+    """The episodes a file name says it holds: its first run of episode codes, then any later run of the same season
+    ("S01E01 - Title - S01E02-E03 - Title").
 
     Two numbers joined by a dash are a range ("E04-E06" is 4, 5 and 6); otherwise each one is listed ("E04E05"). A
     number repeated ("S09E14 - S09E14") counts once.
@@ -366,20 +382,11 @@ def episode_numbers(name: str) -> tuple[int, ...]:
     first = _FIRST_EPISODE_RE.search(name)
     if first is None:
         return ()
-    numbers, dashed, at = [int(first[2])], False, first.end()
-    while found := _NEXT_EPISODE_RE.match(name, at):
-        if found[2] is None and int(found[4]) <= numbers[-1]:
-            break
-        number = int(found[2] or found[4])
-        if number != numbers[-1]:
-            numbers.append(number)
-            dashed = "-" in (found[1] or found[3] or "")
-        at = found.end()
-    if len(numbers) == 2 and dashed and numbers[1] > numbers[0]:
-        numbers = list(range(numbers[0], numbers[1] + 1))
-    for season, number in EPISODE_CODE_RE.findall(name, at):
-        if int(season) == int(first[1]) and int(number) not in numbers:
-            numbers.append(int(number))
+    numbers, at = _episode_run(name, first)
+    while code := EPISODE_CODE_RE.search(name, at):
+        run, at = _episode_run(name, code)
+        if int(code[1]) == int(first[1]):
+            numbers += [number for number in run if number not in numbers]
     return tuple(numbers)
 
 

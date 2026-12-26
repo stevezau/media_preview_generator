@@ -603,7 +603,7 @@ def test_preview_continuation_preserves_follow_up_scope_with_two_owners(tmp_path
     work = ProcessableItem(root + "/remaining.mkv", "plex-a", {"plex-a": "7", "plex-b": "8"})
     assert {cfg.id for cfg in triggers._server_configs()} == {"plex-a", "plex-b"}
     if existing_follow_up:
-        orchestrator._queue_loudness_follow_up(preview.id, [work], pin)
+        orchestrator._queue_audio_follow_up(loudness_job.LOUDNESS_KIND, preview.id, [work], pin)
     previous_ids = {entry.id for entry in manager.get_all_jobs() if entry.kind == "loudness"}
     state = {
         "successful": 0,

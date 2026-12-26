@@ -92,7 +92,7 @@ def test_automatic_eligibility_is_independent_of_preview_selection(automatic, ch
     manager, preview, cfg = automatic
     for key, value in change.items():
         setattr(cfg, key, value)
-    queued = orchestrator._queue_loudness_follow_up(preview.id, [ProcessableItem(path, "plex")], None)
+    queued = orchestrator._queue_audio_follow_up(job.LOUDNESS_KIND, preview.id, [ProcessableItem(path, "plex")], None)
     assert len(_loudness(manager)) == int(expected)
     assert queued == [entry.id for entry in _loudness(manager)]
     if expected:
@@ -103,7 +103,9 @@ def test_automatic_eligibility_is_independent_of_preview_selection(automatic, ch
 def test_repeated_preview_dispatch_deduplicates_persisted_followups(automatic, monkeypatch, tmp_path, state):
     manager, preview, _ = automatic
     items = [ProcessableItem("/media/movies/a.mkv", "plex")]
-    assert orchestrator._queue_loudness_follow_up(preview.id, items, "plex") == [_loudness(manager)[0].id]
+    assert orchestrator._queue_audio_follow_up(job.LOUDNESS_KIND, preview.id, items, "plex") == [
+        _loudness(manager)[0].id
+    ]
     first = _loudness(manager)[0]
     if state == "running":
         manager.start_job(first.id)
@@ -114,7 +116,7 @@ def test_repeated_preview_dispatch_deduplicates_persisted_followups(automatic, m
     reloaded = jobs.JobManager(config_dir=str(tmp_path))
     for module in [triggers, follow_ups, audio_runner, jobs]:
         monkeypatch.setattr(module, "get_job_manager", lambda: reloaded)
-    assert orchestrator._queue_loudness_follow_up(preview.id, items, "plex") == []
+    assert orchestrator._queue_audio_follow_up(job.LOUDNESS_KIND, preview.id, items, "plex") == []
     assert [entry.id for entry in _loudness(reloaded)] == [first.id]
 
 
@@ -122,7 +124,9 @@ def test_repeated_preview_dispatch_deduplicates_persisted_followups(automatic, m
 def test_preview_retries_do_not_spawn_independent_loudness_chains(automatic, config):
     manager, preview, _ = automatic
     manager.merge_job_config(preview.id, config)
-    orchestrator._queue_loudness_follow_up(preview.id, [ProcessableItem("/media/movies/a.mkv", "plex")], None)
+    orchestrator._queue_audio_follow_up(
+        job.LOUDNESS_KIND, preview.id, [ProcessableItem("/media/movies/a.mkv", "plex")], None
+    )
     assert _loudness(manager) == []
 
 
@@ -130,8 +134,8 @@ def test_two_preview_arrivals_each_keep_their_own_follow_up_and_source(automatic
     manager, preview, _ = automatic
     second = manager.create_job(kind="previews", config={"source": "sonarr"})
     items = [ProcessableItem("/media/movies/a.mkv", "plex")]
-    orchestrator._queue_loudness_follow_up(preview.id, items, "plex")
-    orchestrator._queue_loudness_follow_up(second.id, items, "plex")
+    orchestrator._queue_audio_follow_up(job.LOUDNESS_KIND, preview.id, items, "plex")
+    orchestrator._queue_audio_follow_up(job.LOUDNESS_KIND, second.id, items, "plex")
     assert {(entry.config["follows_job_id"], entry.config["source"]) for entry in _loudness(manager)} == {
         (preview.id, "schedule"),
         (second.id, "sonarr"),
@@ -143,7 +147,9 @@ def test_a_webhooks_loudness_job_is_queued_at_intake_and_its_preview_run_adds_no
     cfg.path_mappings = [{"remote_prefix": "/sender", "local_prefix": "/media/movies"}]
     manager.merge_job_config(preview.id, {"webhook_paths": ["/sender/a.mkv"], "source": "sonarr", "server_id": "plex"})
     triggers.submit_webhook_jobs(paths=["/sender/a.mkv"], source="sonarr", pin="plex")
-    orchestrator._queue_loudness_follow_up(preview.id, [ProcessableItem("/media/movies/a.mkv", "plex")], "plex")
+    orchestrator._queue_audio_follow_up(
+        job.LOUDNESS_KIND, preview.id, [ProcessableItem("/media/movies/a.mkv", "plex")], "plex"
+    )
     assert len(_loudness(manager)) == 1
     assert _loudness(manager)[0].config["file_paths"] == ["/sender/a.mkv"]
     assert _loudness(manager)[0].config["source"] == "sonarr"
@@ -154,7 +160,7 @@ def test_large_enumeration_uses_one_persisted_job(automatic, monkeypatch, tmp_pa
     paths = [f"/media/movies/{n}.mkv" for n in range(1001)]
     items = [ProcessableItem(path, "plex") for path in paths]
 
-    orchestrator._queue_loudness_follow_up(preview.id, items, "plex")
+    orchestrator._queue_audio_follow_up(job.LOUDNESS_KIND, preview.id, items, "plex")
 
     queued = _loudness(manager)
     assert len(queued) == 1
@@ -169,7 +175,7 @@ def test_large_enumeration_uses_one_persisted_job(automatic, monkeypatch, tmp_pa
     reloaded = jobs.JobManager(config_dir=str(tmp_path))
     for module in [triggers, follow_ups, audio_runner, jobs]:
         monkeypatch.setattr(module, "get_job_manager", lambda: reloaded)
-    orchestrator._queue_loudness_follow_up(preview.id, items, "plex")
+    orchestrator._queue_audio_follow_up(job.LOUDNESS_KIND, preview.id, items, "plex")
 
     assert [entry.id for entry in _loudness(reloaded)] == [follow_up.id]
     assert read_file_paths(reloaded.config_dir, _loudness(reloaded)[0].config) == paths
@@ -220,7 +226,9 @@ def test_loudness_follow_up_skips_manual_previews_only(automatic, source, queued
     manager, _, _ = automatic
     config = {} if source is None else {"source": source}
     preview = manager.create_job(kind="previews", library_name="Movies", config=config)
-    orchestrator._queue_loudness_follow_up(preview.id, [ProcessableItem("/media/movies/a.mkv", "plex")], None)
+    orchestrator._queue_audio_follow_up(
+        job.LOUDNESS_KIND, preview.id, [ProcessableItem("/media/movies/a.mkv", "plex")], None
+    )
     loudness = _loudness(manager)
     assert len(loudness) == int(queued)
     if queued:

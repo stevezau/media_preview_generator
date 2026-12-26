@@ -11,7 +11,6 @@ import pytest
 
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_schema import RESTORE_PENDING_SUFFIX
-from media_preview_generator.web.routes import api_settings
 from tests.helpers.sign_in import sign_in
 
 
@@ -56,7 +55,7 @@ def test_a_markers_database_that_cannot_be_staged_leaves_the_live_one(signed_in,
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
         return real_replace(src, dst, **kwargs)
 
-    monkeypatch.setattr(api_settings.os, "replace", replace)
+    monkeypatch.setattr(os, "replace", replace)
 
     resp = signed_in.post(
         "/api/settings/full-backup/restore",

@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from media_preview_generator.job_kinds import JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
@@ -52,8 +53,8 @@ def scan(monkeypatch):
     dispatch = MagicMock(side_effect=lambda items, **kw: order.append("dispatch") or {"generated": len(items)})
     monkeypatch.setattr(orchestrator, "_dispatch_processable_items", dispatch)
     loudness, voice = MagicMock(return_value=[]), MagicMock(return_value=[])
-    monkeypatch.setattr(orchestrator, "_queue_loudness_follow_up", loudness)
-    monkeypatch.setattr(orchestrator, "_queue_voice_follow_up", voice)
+    audio = {JOB_KIND_LOUDNESS: loudness, JOB_KIND_VOICE: voice}
+    monkeypatch.setattr(orchestrator, "_queue_audio_follow_up", lambda spec, *a, **kw: audio[spec.kind](*a, **kw))
     return SimpleNamespace(
         listed=listed, dispatch=dispatch, order=order, lookback=seen_lookback, loudness=loudness, voice=voice
     )
@@ -303,8 +304,7 @@ def test_one_follow_up_that_cannot_be_queued_does_not_skip_the_others(monkeypatc
         return call
 
     monkeypatch.setattr(triggers, "submit_follow_ups", queue("intro_credits"))
-    monkeypatch.setattr(orchestrator, "_queue_loudness_follow_up", queue("loudness"))
-    monkeypatch.setattr(orchestrator, "_queue_voice_follow_up", queue("voice"))
+    monkeypatch.setattr(orchestrator, "_queue_audio_follow_up", lambda spec, *a, **kw: queue(spec.kind)(*a, **kw))
 
     queued = orchestrator._queue_follow_ups("job", [ProcessableItem("/media/a.mkv", "plex")], None)
 
