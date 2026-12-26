@@ -23,9 +23,6 @@ from .credits.frames import tail_length_s
 from .credits.textdet_helper import TextDetState
 from .decide import (
     HEARD_OVER_LISTED_REASON,
-    KNOWN_PICTURES_REASON,
-    KNOWN_TITLES_REASON,
-    LISTED_TITLES_REASON,
     answer_outcomes,
     decide,
     late_intro,
@@ -45,12 +42,12 @@ from .decide_model import (
     resolve_end_ms,
 )
 from .decide_sources import (
-    NAME_SHOWN_REASON,
     SEASON_OPENING_TOLERANCE_MS,
     listed_opening_ends_ms,
     openings,
     season_audio_overruled_chapter,
 )
+from .decision_rules import Rule
 from .job_log import clock, display_name, titled, write_line
 from .models import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from .pipeline_context import PipelineContext
@@ -297,7 +294,8 @@ def _decide_over_other_listings(asked: _Inputs) -> dict[MarkerType, TypeDecision
     intro = decisions[MarkerType.INTRO]
     if intro.status is not DecisionStatus.DECIDED:
         return None
-    return {**decisions, MarkerType.INTRO: replace(intro, reason=f"{HEARD_OVER_LISTED_REASON}; {intro.reason}")}
+    reason = f"{HEARD_OVER_LISTED_REASON}; {intro.reason}"
+    return {**decisions, MarkerType.INTRO: replace(intro, reason=reason, rule=Rule.HEARD_OVER_LISTED)}
 
 
 def _one_database(listings: list[Candidate]) -> bool:
@@ -348,9 +346,9 @@ def _decide_by_other_episodes(asked: _Inputs) -> dict[MarkerType, TypeDecision] 
     alone = _one_database(listings) and all(is_online(c) for c in listings)
     over_a_listing = (others, without_listing) if alone else (others,)
     for told_by, tell, against, from_their_intros in (
-        (LISTED_TITLES_REASON, lambda: listed_titles(ctx, rec, others), (others,), False),
-        (KNOWN_TITLES_REASON, lambda: known_titles(ctx, rec), over_a_listing, True),
-        (KNOWN_PICTURES_REASON, lambda: pictured_titles(ctx, rec), over_a_listing, True),
+        (Rule.LISTED_TITLES, lambda: listed_titles(ctx, rec, others), (others,), False),
+        (Rule.KNOWN_TITLES, lambda: known_titles(ctx, rec), over_a_listing, True),
+        (Rule.KNOWN_PICTURES, lambda: pictured_titles(ctx, rec), over_a_listing, True),
     ):
         if (titles := tell()) is None:
             continue
@@ -361,8 +359,13 @@ def _decide_by_other_episodes(asked: _Inputs) -> dict[MarkerType, TypeDecision] 
             decisions = _decide_by(ctx, rec, asked.types, [*answers, titles], asked.intro_chapter_limit)
             intro = decisions[MarkerType.INTRO]
             if intro.status is DecisionStatus.DECIDED:
-                reason = f"{told_by}; {intro.reason.removeprefix(f'{NAME_SHOWN_REASON}; ')}"
-                told = replace(intro, reason=reason, told_by_others=from_their_intros)
+                # The name on screen is why these titles were given, so it isn't said a second time.
+                why = (
+                    intro.reason[len(f"{Rule.NAME_SHOWN.phrase}; ") :]
+                    if intro.rule is Rule.NAME_SHOWN
+                    else intro.reason
+                )
+                told = replace(intro, reason=f"{told_by.phrase}; {why}", told_by_others=from_their_intros, rule=told_by)
                 return {**decisions, MarkerType.INTRO: told}
     return None
 
@@ -504,12 +507,22 @@ def _decide_by(
 def _decided_again_without_them(decision: TypeDecision, without: TypeDecision) -> TypeDecision:
     """The decision without the stored answers this job can't produce again. An intro chapter stored season audio
     overrules is left undecided instead of published: those answers may leave a type undecided."""
-    overrules_the_chapter = season_audio_overruled_chapter(decision.reason)
+    overrules_the_chapter = season_audio_overruled_chapter(decision.rule, decision.notes)
     if without.status is not DecisionStatus.DECIDED or not overrules_the_chapter:
         return without
-    if season_audio_overruled_chapter(without.reason):  # season audio still runs here; another detector doesn't
+    if season_audio_overruled_chapter(
+        without.rule, without.notes
+    ):  # season audio still runs here; another detector doesn't
         return without
-    return TypeDecision(without.type, DecisionStatus.NO_EVIDENCE, (), without.markers[0], decision.reason)
+    return TypeDecision(
+        without.type,
+        DecisionStatus.NO_EVIDENCE,
+        (),
+        without.markers[0],
+        decision.reason,
+        rule=decision.rule,
+        notes=decision.notes,
+    )
 
 
 def _may_still_answer(ctx: PipelineContext, rec: FileRecord, source: Source) -> bool:

@@ -37,19 +37,15 @@ from .decide_model import (
     resolve_end_ms,
     sanity_problem,
 )
+from .decision_rules import Note, Rule
 from .models import ONLINE_SOURCES, SEASON_AUDIO_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source
 
-LONG_INTRO_CHAPTER_REASON = "Intro chapter is much longer than the rest of the season's"
-# Rule 3 for credits: a SkipDB answer against a credits chapter nothing else
-# agrees with has credit text read the file's frames; credit text with an independent source outvotes the chapter.
-TEXT_CHECKS_CHAPTER_REASON = "chapters contradicted by SkipDB; waiting for credit text to check them"
-TEXT_OVER_CHAPTER_REASON = "credit text and agreeing sources contradict the chapters: "
-TEXT_MOVES_CHAPTER_REASON = "chapters, the start moved to the credit roll the frames show"
-# The same for an intro chapter: an online answer ending inside it (one release's ran 28 s into the episode, where
-# IntroDB ended at the title card) has season audio read the file, and season audio with an independent source outvotes
-# the chapter wherever it lies.
-AUDIO_CHECKS_CHAPTER_REASON = "chapters contradicted by an online answer; waiting for season audio to check them"
-AUDIO_OVER_CHAPTER_REASON = "season audio and agreeing sources contradict the chapters: "
+LONG_INTRO_CHAPTER_REASON = Rule.LONG_INTRO_CHAPTER.phrase
+TEXT_CHECKS_CHAPTER_REASON = Rule.TEXT_CHECKS_CHAPTER.phrase
+TEXT_OVER_CHAPTER_REASON = Rule.TEXT_OVER_CHAPTER.phrase
+TEXT_MOVES_CHAPTER_REASON = Rule.TEXT_MOVES_CHAPTER.phrase
+AUDIO_CHECKS_CHAPTER_REASON = Rule.AUDIO_CHECKS_CHAPTER.phrase
+AUDIO_OVER_CHAPTER_REASON = Rule.AUDIO_OVER_CHAPTER.phrase
 # :func:`chapter_hint`'s label, read back.
 _CHAPTER_HINT_RE = re.compile(r"^the frames (move|keep) the credits chapter at (\d+) ms(?: to (\d+) ms)?$")
 
@@ -103,11 +99,11 @@ def decide_from_chapters(
         if reads := reads_that_agree(chapter_marker, others, ctx):
             confirmed = chapter_a_read_confirms(chosen, reads, ctx)
             return replace(confirmed, reason=f"{confirmed.reason}; {reason}")
-        return no_evidence(mtype, chapter_marker, reason)
+        return no_evidence(mtype, chapter_marker, Rule.CHAPTERS_CONTRADICTED, reason)
     if text_start and _text_should_check_chapter(chapter_value, others, ctx):
-        return no_evidence(mtype, chapter_marker, TEXT_CHECKS_CHAPTER_REASON)
+        return no_evidence(mtype, chapter_marker, Rule.TEXT_CHECKS_CHAPTER)
     if mtype is MarkerType.INTRO and _audio_should_check_chapter(chapter_marker, others, ctx):
-        return no_evidence(mtype, chapter_marker, AUDIO_CHECKS_CHAPTER_REASON)
+        return no_evidence(mtype, chapter_marker, Rule.AUDIO_CHECKS_CHAPTER)
     if text_start and (moved := _text_moves_chapter(chosen, chapter_marker, others, ctx)) is not None:
         return moved
 
@@ -118,7 +114,7 @@ def decide_from_chapters(
         mtype is MarkerType.INTRO and limit is not None and chapter_marker.end_ms - chapter_marker.start_ms > limit
     )
     if suspect and all(c.source in SERVER_SOURCES for c in agreeing):
-        return no_evidence(mtype, chapter_marker, LONG_INTRO_CHAPTER_REASON)
+        return no_evidence(mtype, chapter_marker, Rule.LONG_INTRO_CHAPTER)
     if len({independence_group(c) for c in agreeing}) >= (1 if suspect else 2):
         other_edge, _ = safer_other_edge(mtype, edge_pool(mtype, [chosen, *agreeing]), ctx)
         if mtype in START_SEGMENTS:
@@ -134,7 +130,15 @@ def decide_from_chapters(
             marker = composed_marker(mtype, chapter_value, chapter_marker.start_ms, sources, ctx)
     confirming = {c.source for c in agreeing} - SERVER_SOURCES
     confirmed_by = tuple(s.value for s in sorted(confirming, key=source_sort_key(ctx)))
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "chapters", confirmed_by=confirmed_by)
+    return TypeDecision(
+        mtype,
+        DecisionStatus.DECIDED,
+        (marker,),
+        None,
+        Rule.CHAPTERS.phrase,
+        confirmed_by=confirmed_by,
+        rule=Rule.CHAPTERS,
+    )
 
 
 def chapter_a_read_confirms(chapter: Candidate, reads: Sequence[Candidate], ctx: DecisionContext) -> TypeDecision:
@@ -143,9 +147,17 @@ def chapter_a_read_confirms(chapter: Candidate, reads: Sequence[Candidate], ctx:
     decided_by = tuple(s.value for s in sorted(sources, key=source_sort_key(ctx)))
     marker = replace(own_marker(chapter, ctx), decided_by=decided_by)
     labels = " and ".join(dict.fromkeys(REASON_SOURCE_LABELS[c.source] for c in reads))
-    reason = f"chapters, {labels} agrees"
+    reason = Rule.CHAPTERS_CONFIRMED.phrase.format(labels=labels)
     confirmed_by = tuple(source for source in decided_by if source != chapter.source.value)
-    return TypeDecision(chapter.type, DecisionStatus.DECIDED, (marker,), None, reason, confirmed_by=confirmed_by)
+    return TypeDecision(
+        chapter.type,
+        DecisionStatus.DECIDED,
+        (marker,),
+        None,
+        reason,
+        confirmed_by=confirmed_by,
+        rule=Rule.CHAPTERS_CONFIRMED,
+    )
 
 
 def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: DecisionContext) -> TypeDecision | None:
@@ -167,7 +179,8 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
     decision = decide_from_cliques(mtype, clusters, ctx, text_start=True)
     if not _agreed(decision):
         return None
-    return replace(decision, reason=TEXT_OVER_CHAPTER_REASON + ", ".join(decided_marker(decision).decided_by))
+    reason = TEXT_OVER_CHAPTER_REASON + ", ".join(decided_marker(decision).decided_by)
+    return replace(decision, reason=reason, rule=Rule.TEXT_OVER_CHAPTER, notes=frozenset())
 
 
 def _agreed(decision: TypeDecision) -> bool:
@@ -316,7 +329,14 @@ def _text_moves_chapter(
     marker = composed_marker(MarkerType.CREDITS, start_ms, end, {Source.CHAPTERS, Source.CREDITS_TEXT}, ctx)
     if not marker_is_sane(marker, ctx):
         return None
-    return TypeDecision(MarkerType.CREDITS, DecisionStatus.DECIDED, (marker,), None, TEXT_MOVES_CHAPTER_REASON)
+    return TypeDecision(
+        MarkerType.CREDITS,
+        DecisionStatus.DECIDED,
+        (marker,),
+        None,
+        TEXT_MOVES_CHAPTER_REASON,
+        rule=Rule.TEXT_MOVES_CHAPTER,
+    )
 
 
 def _audio_over_chapter(
@@ -343,7 +363,9 @@ def _audio_over_chapter(
         return None
     if decided_marker(decision).end_ms > chapter.end_ms and reads_that_agree(chapter, others, ctx):
         return None
-    return replace(decision, reason=AUDIO_OVER_CHAPTER_REASON + ", ".join(decided_marker(decision).decided_by))
+    reason = AUDIO_OVER_CHAPTER_REASON + ", ".join(decided_marker(decision).decided_by)
+    notes = frozenset({Note.AUDIO_OVER_CHAPTER})
+    return replace(decision, reason=reason, rule=Rule.AUDIO_OVER_CHAPTER, notes=notes)
 
 
 def _may_still_answer(source: Source, ctx: DecisionContext) -> bool:

@@ -39,7 +39,8 @@ from media_preview_generator.markers.decide import (
     LISTED_TITLES_REASON,
     LISTING_MOVED_REASON,
 )
-from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision, kept_before_rule_change
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import (
     STALE_SERVER_MARKERS_DETAIL,
@@ -727,7 +728,7 @@ def test_a_borrowed_intro_kept_through_a_rule_change_still_tells_no_other_episod
     for episode in (2, 3):
         _know(store, paths[episode - 1], (400.0, 430.0))
     store.record_version_reruns([(borrower, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
-    assert kept_before_rule_change(_job(store, borrower, listed_with_the_recap).reason)
+    assert _job(store, borrower, listed_with_the_recap).rule is Rule.KEPT_BEFORE_RULE_CHANGE
 
     _know(store, paths[4], (150.0, 162.0))
     _answers(store, paths[5])

@@ -13,7 +13,6 @@ from .decide_agreement import (
     MIN_SHARED_INTRO_MS,
     READS_THE_FILE,
     RESULT_CONTRADICTED,
-    TEXT_START_NOTE,
     WINS_A_DISAGREEMENT,
     agree,
     agree_value,
@@ -30,8 +29,6 @@ from .decide_agreement import (
     without_another_releases_intro,
 )
 from .decide_chapters import (
-    AUDIO_OVER_CHAPTER_REASON,
-    LONG_INTRO_CHAPTER_REASON,
     decide_from_chapters,
     story_chapters,
     without_story_chapters,
@@ -50,7 +47,6 @@ from .decide_model import (
     group_label,
     independence_group,
     is_short_opening,
-    kept_before_rule_change,
     marker_is_sane,
     no_evidence,
     refused_only_for_starting_late,
@@ -58,12 +54,13 @@ from .decide_model import (
     timed_on_any_release,
     times_problem,
 )
+from .decision_rules import Note, Rule
 from .models import SEASON_AUDIO_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source
 
 # Why a credits chapter gives no credits when people talk behind the names on it until they end
 # (:func:`chapter_over_story`).
 CHAPTER_OVER_STORY_DETAIL = "people talk over the credits chapter until it ends"
-CHAPTER_OVER_STORY_REASON = f"{CHAPTER_OVER_STORY_DETAIL}, so there are no credits to skip"
+CHAPTER_OVER_STORY_REASON = Rule.CHAPTER_OVER_STORY.phrase
 # At "Medium" a lone source publishes only when it reads this file itself (rule 6): chapters, credits text, which reads
 # this file's own frames, and season audio's intros (alone 91 useful / 13 wrong / 14 missed on 118 episodes, against
 # Plex's own 23 right / 15 wrong). IntroDB takes no duration and TheIntroDB answers the closest cut it has. SkipDB's
@@ -77,9 +74,7 @@ AGREEMENT_ONLY = SERVER_SOURCES | {
     Source.SKIPDB,
     Source.SEASON_AUDIO_PREVIOUS,
 }
-SEASON_AUDIO_WITH_SERVER_REASON = (
-    "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
-)
+SEASON_AUDIO_WITH_SERVER_REASON = Rule.AUDIO_AND_SERVER_ONLY.phrase
 _NEEDS_ANOTHER_SOURCE = "it needs another source to agree"
 _ONLINE_ALONE = "an online answer needs a check against the file"
 _SERVER_ALONE = "a server's marker needs another source to agree"
@@ -107,19 +102,14 @@ LISTED_PAST_OPENING_MS = 10_000
 # one show's listing ran 13.7 s past, the channel's ident and card included.
 HOLDS_OPENING_MS = 15_000
 # The reason of a type no source gave a candidate of (not even one failing sanity): nothing to go on.
-NO_EVIDENCE_REASON = "no evidence"
-# A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
-# stays confirmed when they are deleted or can't be read (``audio.season``).
-SEASON_CONFIRMED_REASON = "two other episodes of the season confirm the opening"
-# A short opening decided by a listing that runs on past it (``LISTED_PAST_OPENING_MS``).
-LISTED_PAST_REASON = "IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found"
-# A short opening decided by its own frames (``Candidate.shows_name``).
-NAME_SHOWN_REASON = "the show's name is on screen during or just after the opening season audio found"
-# A short opening decided by where else its sound plays (``DecisionContext.opening_plays_later``), read back by
-# ``audio.season``: what the other episodes told stands when they are deleted or can't be read.
-PLAYS_LATER_REASON = "two other episodes of the show play the same sound after their opening scene"
-# An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
-LATE_NEEDS_PROOF_REASON = f"an intro after {LATEST_INTRO_START_PERCENT}% of the file needs a second proof"
+NO_EVIDENCE_REASON = Rule.NO_EVIDENCE.phrase
+# A short opening decided by the season's other episodes (:func:`_season_confirms`) or by where else its sound plays:
+# ``audio.season_openings`` keeps it confirmed when those episodes are deleted or can't be read.
+SEASON_CONFIRMED_REASON = Rule.SEASON_CONFIRMED.phrase
+LISTED_PAST_REASON = Rule.LISTED_PAST.phrase
+NAME_SHOWN_REASON = Rule.NAME_SHOWN.phrase
+PLAYS_LATER_REASON = Rule.PLAYS_LATER.phrase
+LATE_NEEDS_PROOF_REASON = Rule.LATE_NEEDS_PROOF.phrase.format(percent=LATEST_INTRO_START_PERCENT)
 # Two answers whose starts and ends are both this close are one answer copied, for a late intro and for a short opening
 # (:func:`copied_times`; Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene). The limit sits
 # in a clear gap: in a copy of one library's markers.db, 774 IntroDB and SkipDB intro pairs were under 50 ms apart and
@@ -128,7 +118,7 @@ LATE_NEEDS_PROOF_REASON = f"an intro after {LATEST_INTRO_START_PERCENT}% of the 
 # do, and 302 published intros rested on one alone.
 COPIED_TIMES_MS = 60
 # An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
-SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
+SHARED_PART_REASON = Rule.SHARED_PART.phrase
 
 
 def openings(candidates: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
@@ -248,19 +238,19 @@ def decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Type
         return None
     found = [c for c in openings(of_type, ctx.duration_ms) if times_problem(c, ctx) is None]
     confirmed = _agreeing_with_a_listed_opening(found, ctx.duration_ms)
-    why = ""
+    why: Rule | None = None
     if not confirmed:
         audio = [c for c in found if c.source is Source.SEASON_AUDIO]
-        why = SEASON_CONFIRMED_REASON
+        why = Rule.SEASON_CONFIRMED
         confirmed = [c for c in audio if _season_confirms(c, ctx)]
         if not confirmed:
-            why = LISTED_PAST_REASON
+            why = Rule.LISTED_PAST
             confirmed = [c for c in audio if _listed_past(c, found, ctx.duration_ms)]
         if not confirmed and ctx.opening_plays_later:
-            why = PLAYS_LATER_REASON
+            why = Rule.PLAYS_LATER
             confirmed = audio
         if not confirmed:
-            why = NAME_SHOWN_REASON
+            why = Rule.NAME_SHOWN
             confirmed = [c for c in audio if c.shows_name]
     if not confirmed:
         return None
@@ -277,7 +267,9 @@ def decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Type
     marker = _ending_where_it_is_heard(decided_marker(decision), of_type, ctx.duration_ms)
     if not any(abs(resolve_end_ms(c, ctx.duration_ms) - marker.end_ms) <= INTRO_END_TOLERANCE_MS for c in confirmed):
         return None
-    return replace(decision, markers=(marker,), reason=f"{why}; {decision.reason}" if why else decision.reason)
+    if why is None:
+        return replace(decision, markers=(marker,))
+    return replace(decision, markers=(marker,), reason=f"{why.phrase}; {decision.reason}", rule=why)
 
 
 def _holds_the_opening(listing: Candidate, ends_ms: int, duration_ms: int) -> bool:
@@ -334,22 +326,15 @@ def _season_confirms(candidate: Candidate, ctx: DecisionContext) -> bool:
     return sum(ends_alike(ends) for ends in ctx.season_opening_ends_ms) >= MIN_SEASON_OPENINGS
 
 
-def season_audio_overruled_chapter(reason: str) -> bool:
-    """Whether an intro decision's reason says season audio and an independent source decided it over the file's own
-    chapter (:func:`_audio_over_chapter`). A kept marker's reason only quotes what today's rules would do."""
-    return AUDIO_OVER_CHAPTER_REASON in (reason or "") and not kept_before_rule_change(reason)
+def season_audio_overruled_chapter(rule: Rule | None, notes: frozenset[Note]) -> bool:
+    """Whether season audio and an independent source decided an intro over the file's own chapter
+    (:func:`_audio_over_chapter`). A kept marker's reason only quotes what today's rules would do."""
+    return Note.AUDIO_OVER_CHAPTER in notes and rule is not Rule.KEPT_BEFORE_RULE_CHANGE
 
 
-def took_start_from_text(reason: str) -> bool:
-    """Whether a credits decision's reason says credit text supplied the start of the agreeing answers (rule 4).
-
-    Args:
-        reason: The decision's reason.
-
-    Returns:
-        True when it carries :data:`TEXT_START_NOTE`.
-    """
-    return f"; {TEXT_START_NOTE}" in (reason or "")
+def took_start_from_text(notes: frozenset[Note]) -> bool:
+    """Whether credit text supplied the start of the agreeing answers (rule 4)."""
+    return Note.START_FROM_TEXT in notes
 
 
 def _may_decide_alone(candidate: Candidate) -> bool:
@@ -396,31 +381,33 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
     )
     if proposal is not None and servers_only_agree:
         if not all(agree(a, b, ctx.duration_ms) for a, b in combinations(own, 2)):
-            return no_evidence(mtype, own_marker(proposal, ctx), "source disagrees with itself")
+            return no_evidence(mtype, own_marker(proposal, ctx), Rule.SOURCE_DISAGREES_WITH_ITSELF)
         other_edge, edge_suppliers = safer_other_edge(mtype, own, ctx)
         sources = {proposal.source, *(c.source for c in edge_suppliers)}
         marker = composed_marker(mtype, agree_value(proposal, ctx.duration_ms), other_edge, sources, ctx)
-        reason = f"single source ({proposal.source.value})"
+        reason = Rule.SINGLE_SOURCE.phrase.format(source=proposal.source.value)
         if not marker_is_sane(marker, ctx):
             if proposal.source not in WINS_A_DISAGREEMENT:
-                return no_evidence(mtype, own_marker(proposal, ctx), "sources disagree on the other edge")
-            marker, reason = own_marker(proposal, ctx), f"{reason}; sources disagree on the other edge"
-        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
+                return no_evidence(mtype, own_marker(proposal, ctx), Rule.OTHER_EDGE_DISAGREES)
+            marker, reason = own_marker(proposal, ctx), f"{reason}; {Rule.OTHER_EDGE_DISAGREES.phrase}"
+        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason, rule=Rule.SINGLE_SOURCE)
     disagree = any(
         independence_group(a) != independence_group(b) and not agree(a, b, ctx.duration_ms)
         for a, b in combinations(sane, 2)
     )
     if disagree:
-        reason = f"sources disagree: {', '.join(map(group_label, groups))}"
+        rule, reason = Rule.SOURCES_DISAGREE, Rule.SOURCES_DISAGREE.phrase + ", ".join(map(group_label, groups))
         proposal = next((c for c in ranked if c.source in WINS_A_DISAGREEMENT), None)
     elif _only_audio_and_server_markers({c.source for c in sane}):
-        reason = SEASON_AUDIO_WITH_SERVER_REASON
+        rule, reason = Rule.AUDIO_AND_SERVER_ONLY, SEASON_AUDIO_WITH_SERVER_REASON
     else:
-        reason = _lone_answer_reason(mtype, sane, ranked[0])
+        rule, reason = Rule.LONE_ANSWER, _lone_answer_reason(mtype, sane, ranked[0])
     if proposal is not None:
-        reason = f"single source ({proposal.source.value}); {reason}"
-        return TypeDecision(mtype, DecisionStatus.DECIDED, (own_marker(proposal, ctx),), None, reason)
-    return no_evidence(mtype, own_marker(ranked[0], ctx), reason)
+        reason = f"{Rule.SINGLE_SOURCE.phrase.format(source=proposal.source.value)}; {reason}"
+        return TypeDecision(
+            mtype, DecisionStatus.DECIDED, (own_marker(proposal, ctx),), None, reason, rule=Rule.SINGLE_SOURCE
+        )
+    return no_evidence(mtype, own_marker(ranked[0], ctx), rule, reason)
 
 
 def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
@@ -457,7 +444,16 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
         return None
     _length, _order, start, end, source = max(shared)
     marker = composed_marker(mtype, end, start, {Source.SEASON_AUDIO, source}, ctx)
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"{SHARED_PART_REASON}: {names_of(marker)}")
+    reason = f"{SHARED_PART_REASON}: {names_of(marker)}"
+    return TypeDecision(
+        mtype,
+        DecisionStatus.DECIDED,
+        (marker,),
+        None,
+        reason,
+        rule=Rule.SHARED_PART,
+        notes=frozenset({Note.SHARED_PART}),
+    )
 
 
 def _lone_answer_reason(mtype: MarkerType, sane: list[Candidate], best: Candidate) -> str:
@@ -478,7 +474,8 @@ def _lone_answer_reason(mtype: MarkerType, sane: list[Candidate], best: Candidat
         found = "found"
     else:
         found = "has" if len(sources) == 1 else "have"
-    return f"only {names} {found} the {mtype.value}; {_WHY_NOT_ALONE.get(best.source, _NEEDS_ANOTHER_SOURCE)}"
+    why = _WHY_NOT_ALONE.get(best.source, _NEEDS_ANOTHER_SOURCE)
+    return Rule.LONE_ANSWER.phrase.format(names=names, found=found, type=mtype.value, why=why)
 
 
 def _only_audio_and_server_markers(sources: set[Source]) -> bool:
@@ -494,12 +491,13 @@ def decide_type(
     if story_chapters(of_type):
         sane = without_story_chapters(of_type, sane)
         if not sane:
-            return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, CHAPTER_OVER_STORY_REASON)
+            return no_evidence(mtype, None, Rule.CHAPTER_OVER_STORY)
     if not sane:
-        reason = NO_EVIDENCE_REASON if not of_type else failed_sanity_reason(len(of_type))
-        if mtype is MarkerType.INTRO and of_type and refused_only_for_starting_late(of_type, ctx):
-            reason = LATE_NEEDS_PROOF_REASON
-        return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
+        if not of_type:
+            return no_evidence(mtype, None, Rule.NO_EVIDENCE)
+        if mtype is MarkerType.INTRO and refused_only_for_starting_late(of_type, ctx):
+            return no_evidence(mtype, None, Rule.LATE_NEEDS_PROOF, LATE_NEEDS_PROOF_REASON)
+        return no_evidence(mtype, None, Rule.SANITY_FAILED, failed_sanity_reason(len(of_type)))
 
     chapters = [c for c in sane if c.source is Source.CHAPTERS]
     others = [c for c in sane if c.source is not Source.CHAPTERS]
@@ -510,7 +508,7 @@ def decide_type(
         # chapter that SkipDB agrees with); only the chosen chapter itself is left out.
         chosen = chosen_chapter(chapters, ctx.duration_ms)
         guard_pool = [c for c in sane if c is not chosen]
-        if decision.reason == LONG_INTRO_CHAPTER_REASON:
+        if decision.rule is Rule.LONG_INTRO_CHAPTER:
             # A chapter the season says is too long blocks nothing that decides without it, as a credits chapter over
             # story doesn't.
             without = decide_type(mtype, of_type, guard_pool, ctx)
@@ -536,4 +534,4 @@ def undone_if_contradicted(
     if not contradicting:
         return decision
     reason = f"{RESULT_CONTRADICTED}: {', '.join(group_label(g) for g in contradicting)}"
-    return no_evidence(decision.type, decided_marker(decision), reason)
+    return no_evidence(decision.type, decided_marker(decision), Rule.RESULT_CONTRADICTED, reason)

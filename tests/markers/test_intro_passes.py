@@ -10,6 +10,7 @@ from media_preview_generator.markers import decide, intro_passes
 from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus, TypeDecision
 from media_preview_generator.markers.decide_sources import NO_EVIDENCE_REASON
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from tests.markers.said_helpers import said
 
 INTRO, CREDITS, RECAP = MarkerType.INTRO, MarkerType.CREDITS, MarkerType.RECAP
 DECIDED, NONE, OFF = DecisionStatus.DECIDED, DecisionStatus.NO_EVIDENCE, DecisionStatus.DISABLED
@@ -122,7 +123,7 @@ class TestIntroPasses:
 
 
 def _intro(status, reason="", **kwargs):
-    return TypeDecision(INTRO, status, (), None, reason, **kwargs)
+    return said(INTRO, status, (), None, reason, **kwargs)
 
 
 def _recap(status):

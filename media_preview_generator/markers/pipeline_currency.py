@@ -8,13 +8,13 @@ from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
 from .decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
-    INTRO_RECAP_OVERLAP_REASON,
     keep_published,
     rests_on_a_disagreement,
 )
 from .decide_agreement import AUDIO_OR_SERVER
-from .decide_model import DecisionStatus, TypeDecision, kept_before_rule_change
+from .decide_model import DecisionStatus, TypeDecision
 from .decide_sources import without_audio_openings
+from .decision_rules import Rule
 from .missing import gone_now
 from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Candidate, MarkerType, Source
 from .pipeline_context import ONLINE_LABELS, LocalDetectorSpec, PipelineContext
@@ -131,7 +131,7 @@ def keep_published_before_rule_change(
         if row is None or row.status is not DecisionStatus.DECIDED or len(spans) != 1:
             continue
         marker = spans[0]
-        if not kept_before_rule_change(row.reason):
+        if row.rule is not Rule.KEPT_BEFORE_RULE_CHANGE:
             if not older_rules:
                 continue
             if sent is None:
@@ -163,7 +163,7 @@ def _intro_took_its_place(mtype: MarkerType, decisions: Mapping[MarkerType, Type
     intro = decisions.get(MarkerType.INTRO)
     return (
         mtype is MarkerType.RECAP
-        and decisions[mtype].reason == INTRO_RECAP_OVERLAP_REASON
+        and decisions[mtype].rule is Rule.INTRO_RECAP_OVERLAP
         and intro is not None
         and intro.status is DecisionStatus.DECIDED
     )
@@ -243,7 +243,7 @@ def decided_beyond_chapters(decision: TypeDecision) -> bool:
 def _needs_another_source(decision: TypeDecision) -> bool:
     """Whether season audio decided a type alone, where one disagreeing source takes it back, or sources that disagree
     left only what they have in common, where one more source can give the whole of it."""
-    return rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or rests_on_a_disagreement(decision.reason)
+    return rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or rests_on_a_disagreement(decision.notes)
 
 
 def all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:

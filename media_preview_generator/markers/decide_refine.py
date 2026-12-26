@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from .decide_agreement import (
-    CHAPTERS_CONTRADICTED,
     MIN_SHARED_INTRO_MS,
     READS_THE_FILE,
-    RESULT_CONTRADICTED,
-    SOURCES_CONFLICT,
     TEXT_OVER_ONLINE_MS,
     agree,
     agreeing_cliques,
@@ -24,8 +21,6 @@ from .decide_agreement import (
     tolerance_ms,
 )
 from .decide_chapters import (
-    AUDIO_OVER_CHAPTER_REASON,
-    TEXT_OVER_CHAPTER_REASON,
     chapter_a_read_confirms,
     decide_from_chapters,
     read_chapter_hint,
@@ -42,23 +37,24 @@ from .decide_model import (
     marker_is_sane,
     resolve_end_ms,
 )
-from .decide_sources import SHARED_PART_REASON, undone_if_contradicted
+from .decide_sources import undone_if_contradicted
+from .decision_rules import Note, Rule
 from .models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
+
+if TYPE_CHECKING:
+    from .store_rows import DecisionRow
 
 # The detector that reads the file for a type agreeing sources can leave contradicted (:func:`settle_a_contradiction`).
 _DETECTOR_OF = {MarkerType.INTRO: Source.SEASON_AUDIO, MarkerType.CREDITS: Source.CREDITS_TEXT}
-SHORTENED_NOTE = "shortened to the server's own marker"
 # The credits answer is the reader's sections (:func:`credit_sections`). It replaces the start rules' reason, so it
-# carries none of their notes (:func:`shortened_by` and :func:`took_start_from_text` read None and False from it).
-SECTIONS_REASON = "credits: {n} sections from credit text"
+# carries none of their notes.
+SECTIONS_REASON = Rule.CREDIT_SECTIONS.phrase
 SECTIONS_WORDS_SHOWN = 3
-LATER_SECTIONS_REASON = "plus {n} later {sections} from server markers"
+LATER_SECTIONS_REASON = Note.LATER_SECTIONS.phrase
 # Credits whose agreeing sources and chapter start apart (:func:`_part_the_sides_share`).
-LATEST_START_REASON = "sources disagree on where the credits start, so the latest start counts"
+LATEST_START_REASON = Rule.LATEST_START.phrase
 # Two chapters of a type this close are one opening or roll cut in two (:func:`_from_another_chapter`).
 TOUCHING_CHAPTERS_MS = 1_000
-# A later stage can add its own note after it (:func:`server_sections_after`).
-_SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?(?=; |$)")
 
 
 def settle_a_contradiction(
@@ -79,13 +75,14 @@ def settle_a_contradiction(
     """
     if decision.status is not DecisionStatus.NO_EVIDENCE:
         return None
-    if not decision.reason.startswith((CHAPTERS_CONTRADICTED, SOURCES_CONFLICT, RESULT_CONTRADICTED)):
+    if decision.rule not in (Rule.CHAPTERS_CONTRADICTED, Rule.SOURCES_CONFLICT, Rule.RESULT_CONTRADICTED):
         return None
     chapters = [c for c in sane if c.source is Source.CHAPTERS]
     chosen = chosen_chapter(chapters, ctx.duration_ms) if chapters else None
     if chosen is not None and (reads := reads_that_agree(own_marker(chosen, ctx), [*sections, *sane], ctx)):
         confirmed = chapter_a_read_confirms(chosen, reads, ctx)
-        return replace(confirmed, reason=f"{confirmed.reason}; {decision.reason}")
+        reason = f"{confirmed.reason}; {decision.reason}"
+        return replace(confirmed, reason=reason, notes=confirmed.notes | decision.notes)
     settled = _from_the_files_own_read(decision, sane, ctx)
     if settled is None and chosen is not None:
         settled = _from_another_chapter(chosen, chapters, sane, ctx)
@@ -119,14 +116,16 @@ def _from_the_files_own_read(
     if not marker_is_sane(marker, ctx):
         return None
     names = ", ".join(marker.decided_by)
+    notes = undecided.notes
     if len(others) < len(sane):
-        over = AUDIO_OVER_CHAPTER_REASON if mtype is MarkerType.INTRO else TEXT_OVER_CHAPTER_REASON
-        reason = over + names
+        rule = Rule.AUDIO_OVER_CHAPTER if mtype is MarkerType.INTRO else Rule.TEXT_OVER_CHAPTER
+        reason = rule.phrase + names
+        notes = frozenset({Note.AUDIO_OVER_CHAPTER}) if rule is Rule.AUDIO_OVER_CHAPTER else frozenset()
     else:
-        reason = (
-            f"sources agree: {names}; {undecided.reason}, the side {REASON_SOURCE_LABELS[detector]} agrees with is used"
-        )
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
+        rule = Rule.SOURCES_AGREE
+        side = f"the side {REASON_SOURCE_LABELS[detector]} agrees with is used"
+        reason = f"{rule.phrase}{names}; {undecided.reason}, {side}"
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason, rule=rule, notes=notes)
 
 
 def _from_another_chapter(
@@ -217,8 +216,12 @@ def _part_the_sides_share(
         checked, other = (min(ends), start) if mtype is MarkerType.INTRO else (start, min(ends))
         marker = composed_marker(mtype, checked, other, {c.source for c in answers}, ctx)
         if marker_is_sane(marker, ctx):
-            reason = SHARED_PART_REASON if mtype is MarkerType.INTRO else LATEST_START_REASON
-            return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"{reason}: {names_of(marker)}")
+            intro = mtype is MarkerType.INTRO
+            rule, note = (Rule.SHARED_PART, Note.SHARED_PART) if intro else (Rule.LATEST_START, Note.LATEST_START)
+            reason = f"{rule.phrase}: {names_of(marker)}"
+            return TypeDecision(
+                mtype, DecisionStatus.DECIDED, (marker,), None, reason, rule=rule, notes=frozenset({note})
+            )
     return None
 
 
@@ -275,10 +278,16 @@ def shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ctx
     sources = {Source(s) for s in marker.decided_by} | {Source.SERVER_MARKERS}
     shortened = composed_marker(mtype, start, marker.end_ms, sources, ctx)
     servers = sorted(origin for origin, value in first_start.items() if value == start and origin)
-    note = f"start {SHORTENED_NOTE}" + (f" ({', '.join(servers)})" if servers else "")
+    note = Note.SHORTENED.phrase + (f" ({', '.join(servers)})" if servers else "")
     if not marker_is_sane(shortened, ctx):
         return decision
-    return replace(decision, markers=(shortened,), reason=f"{decision.reason}; {note}")
+    return replace(
+        decision,
+        markers=(shortened,),
+        reason=f"{decision.reason}; {note}",
+        notes=decision.notes | {Note.SHORTENED},
+        shortening_servers=tuple(servers),
+    )
 
 
 def _words_of(candidate: Candidate) -> list[str]:
@@ -378,7 +387,7 @@ def credit_sections(decision: TypeDecision, sane: list[Candidate], ctx: Decision
     """
     if decision.type is not MarkerType.CREDITS or decision.status is not DecisionStatus.DECIDED:
         return decision
-    if decision.is_locked or decision.reason.startswith(LATEST_START_REASON):
+    if decision.is_locked or decision.rule is Rule.LATEST_START:
         return decision
     sections = credit_text_sections(sane, ctx)
     if len(sections) < 2:
@@ -395,7 +404,14 @@ def credit_sections(decision: TypeDecision, sane: list[Candidate], ctx: Decision
     reason = SECTIONS_REASON.format(n=len(sections))
     if words := _section_words(sections):
         reason += f" ({', '.join(words)})"
-    return replace(decision, markers=sane_spans, reason=reason)
+    return replace(
+        decision,
+        markers=sane_spans,
+        reason=reason,
+        rule=Rule.CREDIT_SECTIONS,
+        notes=frozenset(),
+        shortening_servers=(),
+    )
 
 
 def server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision:
@@ -439,7 +455,8 @@ def server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: De
     if not added:
         return decision
     reason = LATER_SECTIONS_REASON.format(n=added, sections="section" if added == 1 else "sections")
-    return replace(decision, markers=tuple(spans), reason=f"{decision.reason}; {reason}")
+    notes = decision.notes | {Note.LATER_SECTIONS}
+    return replace(decision, markers=tuple(spans), reason=f"{decision.reason}; {reason}", notes=notes)
 
 
 def _sections_with_decided(decided: Marker, sections: list[Candidate], ends: list[int]) -> list[Marker]:
@@ -470,16 +487,13 @@ def _sections_with_decided(decided: Marker, sections: list[Candidate], ends: lis
     return sorted(spans, key=lambda m: m.start_ms)
 
 
-def shortened_by(reason: str) -> tuple[str, ...] | None:
-    """Read back which servers' own markers shortened a decided credits/preview start (rule 7).
+def shortened_by(decision: TypeDecision | DecisionRow) -> tuple[str, ...] | None:
+    """Which servers' own markers shortened a decided credits/preview start (rule 7).
 
     Args:
-        reason: A decision's reason.
+        decision: A decision, as made or as stored.
 
     Returns:
-        The server ids (empty when the reason names none), or None when the marker wasn't shortened.
+        The server ids (empty when none is named), or None when the marker wasn't shortened.
     """
-    found = _SHORTENED_RE.search(reason or "")
-    if found is None:
-        return None
-    return tuple(found.group(1).split(", ")) if found.group(1) else ()
+    return decision.shortening_servers if Note.SHORTENED in decision.notes else None

@@ -28,6 +28,7 @@ from ..decide_model import (
     intro_chapter_limit_ms,
 )
 from ..decide_sources import MIN_SEASON_OPENINGS
+from ..decision_rules import Rule
 from ..external_ids import ids_from_path
 from ..missing import adopt_moved
 from ..models import Candidate, FileIdentity, Marker, MarkerType, Source
@@ -358,13 +359,13 @@ def longest_in_step(runs: Sequence[Run]) -> list[Run]:
     )
 
 
-def intro_decided_for(ctx: PipelineContext, rec: FileRecord, *reasons: str) -> Marker | None:
-    """The file's stored intro (these rules decide one) when its decision's reason starts with one of these. A forced
-    run checks the other episodes again instead."""
+def intro_decided_for(ctx: PipelineContext, rec: FileRecord, *rules: Rule) -> Marker | None:
+    """The file's stored intro (these rules decide one) when one of these rules decided it. A forced run checks the
+    other episodes again instead."""
     if ctx.force:
         return None
     before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
-    if before is None or before.status is not DecisionStatus.DECIDED or not before.reason.startswith(reasons):
+    if before is None or before.status is not DecisionStatus.DECIDED or before.rule not in rules:
         return None
     return next(iter(ctx.store.get_markers(rec.id).get(MarkerType.INTRO, ())), None)
 

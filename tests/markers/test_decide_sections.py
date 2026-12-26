@@ -13,6 +13,7 @@ from media_preview_generator.markers.decide_refine import SECTIONS_REASON, short
 from media_preview_generator.markers.decide_sources import took_start_from_text
 from media_preview_generator.markers.job_log import type_phrase
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from media_preview_generator.markers.store_rows import read_sentence
 from tests.markers.decision_helpers import spans
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
@@ -184,7 +185,7 @@ class TestRuleSevenAndSections:
         decision = decide(candidates, ctx(), {})[T.CREDITS]
 
         assert all(m.start_ms <= sec(7790.7) for m in decision.markers)
-        assert shortened_by(decision.reason) is None
+        assert shortened_by(decision) is None
 
     def test_rule7_still_shortens_when_no_text_section_is_passed(self):
         candidates = [credits(S.CHAPTERS, 7500.0), credits(S.SERVER_MARKERS, 7516.5, None, "plex-1")]
@@ -192,13 +193,15 @@ class TestRuleSevenAndSections:
         decision = decide(candidates, ctx(), {})[T.CREDITS]
 
         assert decision.markers[0].start_ms == sec(7516.5)
-        assert shortened_by(decision.reason) == ("plex-1",)
+        assert shortened_by(decision) == ("plex-1",)
 
     def test_reasons_without_sections_still_parse(self):
-        assert took_start_from_text("sources agree: skipdb, credits_text; start from credit text")
-        assert shortened_by("chapters; start shortened to the server's own marker (plex-1)") == ("plex-1",)
-        assert not took_start_from_text(SECTIONS_REASON.format(n=2))
-        assert shortened_by(SECTIONS_REASON.format(n=2)) is None
+        assert took_start_from_text(read_sentence("sources agree: skipdb, credits_text; start from credit text").notes)
+        assert shortened_by(read_sentence("chapters; start shortened to the server's own marker (plex-1)")) == (
+            "plex-1",
+        )
+        assert not took_start_from_text(read_sentence(SECTIONS_REASON.format(n=2)).notes)
+        assert shortened_by(read_sentence(SECTIONS_REASON.format(n=2))) is None
 
 
 class TestAnswersWithoutWords:
@@ -299,7 +302,7 @@ class TestServerSectionsAfter:
 
         assert spans(decision) == [(sec(5560.0), sec(5700.0)), (sec(5800.0), sec(5950.0))]
         assert decision.reason.endswith("; plus 1 later section from server markers")
-        assert shortened_by(decision.reason) == ("plex-1",)
+        assert shortened_by(decision) == ("plex-1",)
         assert type_phrase(decision).endswith("start moved to the server's own marker)")
 
     def test_an_importer_plugins_copy_adds_no_later_section(self):
