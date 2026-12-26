@@ -7,7 +7,8 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.processing import generator
-from tests.helpers.ffmpeg_runs import EXPECTED
+from media_preview_generator.processing.ffmpeg_exits import CancellationError
+from tests.helpers.ffmpeg_runs import EXPECTED, FFMPEG_SIGNALLED, IO_ERROR, SHELL_SIGKILL
 
 GENERATOR = "media_preview_generator.processing.generator"
 RPU_LINE = "[hevc @ 0x55a5] Multiple Dolby Vision RPUs found in one AU."
@@ -51,6 +52,33 @@ def test_a_disk_that_stopped_the_last_run_is_reported_as_tried_again(ffmpeg_run)
     (error,) = _errors(outcome)
     assert "tried again in a later job" in error
     assert "skipped" not in error
+
+
+@pytest.mark.parametrize(
+    ("attempt", "said"),
+    [
+        ((-9, 3, generator.STALL_WATCHDOG_LINE), "stopped by the disk"),
+        ((IO_ERROR, 3), "stopped by the disk"),
+        ((FFMPEG_SIGNALLED, 3), "Something outside this file stopped FFmpeg"),
+        ((SHELL_SIGKILL, 0), "Something outside this file stopped FFmpeg"),
+    ],
+    ids=["stalled-disk", "io-error", "ffmpeg-told-to-stop", "killed"],
+)
+def test_a_file_whose_only_run_was_stopped_from_outside_is_not_called_damaged(ffmpeg_run, attempt, said):
+    outcome = ffmpeg_run([attempt])
+
+    assert outcome.tiers == ["primary"]
+    (error,) = _errors(outcome)
+    assert said in error
+    assert "tried again in a later job" in error
+    assert "damaged" not in error
+
+
+def test_a_cancel_that_came_with_the_end_of_ffmpeg_is_no_failure(ffmpeg_run):
+    with patch.object(generator, "record_failure") as record_failure, pytest.raises(CancellationError):
+        ffmpeg_run([(FFMPEG_SIGNALLED, 3)], cancel_check=lambda: True)
+
+    record_failure.assert_not_called()
 
 
 @pytest.mark.parametrize("dolby_vision", [True, False], ids=["dolby-vision-with-hdr10-base", "plain-hdr10"])
