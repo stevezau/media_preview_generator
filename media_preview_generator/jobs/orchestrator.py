@@ -1742,17 +1742,8 @@ def _run_webhook_paths_phase(
 
     webhook_items: list[_PI] = []
     outside_media_root: list[str] = []
-    # Keep a parallel canonical→raw-input map so the retried
-    # ``unresolved_paths`` and ``failed_paths`` lists (consumed by
-    # preview_outcome.py for file_result rows + retry hint lookup keying) stay
-    # in a SINGLE namespace (the raw webhook input) whether a path was a
-    # no_owner skip or a FAILED dispatch outcome.
-    # Without this, no_owner paths landed in unresolved_paths as raw
-    # webhook strings while FAILED paths landed as server-view
-    # canonical strings → the retry job's
-    # ``webhook_item_id_hints`` lookup (keyed by raw input) missed
-    # FAILED items entirely → retries paid the slow Jellyfin Pass 2
-    # cost instead of using the hint short-circuit.
+    # The path each file was sent as. ``unresolved_paths`` and ``failed_paths`` both list files by it, because a retry
+    # looks up its ``webhook_item_id_hints`` by the sent path.
     canonical_to_input: dict[str, str] = {}
     item_index: dict[str, int] = {}
     no_owners: list[str] = []

@@ -205,7 +205,7 @@ class TestRuleSevenAndSections:
 
         decision = decide(candidates, ctx(), {})[T.CREDITS]
 
-        assert decision.markers[0].start_ms == sec(7516.5)
+        assert [m.start_ms for m in decision.markers] == [sec(7516.5)]
         assert shortened_by(decision) == ("plex-1",)
 
     def test_reasons_without_sections_still_parse(self):
@@ -224,7 +224,7 @@ class TestAnswersWithoutWords:
 
         decision = decide(candidates, ctx(), {})[T.CREDITS]
 
-        assert decision.markers[0].start_ms == sec(7700.0)
+        assert [m.start_ms for m in decision.markers] == [sec(7700.0)]
         assert not decision.reason.startswith("credits:")
 
 

@@ -34,6 +34,12 @@ from media_preview_generator.markers.decide_model import DecisionContext, episod
         ("Show - S01E05-02.mkv", 1),
         ("Show - S01E04 - S01E04 [WEBDL-1080p].mkv", 1),
         ("Show - S01E01-5.1.mkv", 1),
+        ("Show.S01E04.One.S01E05.mkv", 2),
+        ("Show - S01E04 - One - S01E05 - Two - S01E06 - Three.mkv", 3),
+        ("Show - S01E04-E05 - Two - S01E06 - Three.mkv", 3),
+        ("Show - S01E04 - One - S01E07 - Four.mkv", 1),
+        ("Show - S01E04 - One - S02E05.mkv", 1),
+        ("Show - S01E04 - One - s01e04.mkv", 1),
     ],
 )
 def test_episodes_a_file_holds_by_its_name(name: str, parts: int) -> None:

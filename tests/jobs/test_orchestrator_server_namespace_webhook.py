@@ -188,8 +188,9 @@ class TestOneFileUnderTwoLocalMounts:
         assert [item.canonical_path for item in dispatched] == processed
         assert result["outside_media_root"] == refused
 
-    def test_a_form_that_is_not_on_disk_adds_no_item(self):
-        dispatched, _ = self._dispatch(self._configs(), {self.PLEX_PATH})
+    @pytest.mark.parametrize("on_disk", [{PLEX_PATH}, set()], ids=["one-form", "neither-form"])
+    def test_a_form_that_is_not_on_disk_adds_no_item(self, on_disk):
+        dispatched, _ = self._dispatch(self._configs(), on_disk)
 
         assert [item.canonical_path for item in dispatched] == [self.PLEX_PATH]
 

@@ -690,7 +690,8 @@ def _server(start_ms, end_ms=None, origin="plex"):
 
 def _moved_to(decision, *cands, context=None):
     """Where the servers' markers leave the start of ``decision``."""
-    return shorten_to_server_markers(decision, list(cands), context or ctx(is_movie=True)).markers[0].start_ms
+    [marker] = shorten_to_server_markers(decision, list(cands), context or ctx(is_movie=True)).markers
+    return marker.start_ms
 
 
 class TestWhenAServersMarkerMovesTheStart:

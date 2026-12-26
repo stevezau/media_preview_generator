@@ -240,9 +240,9 @@ class TestOnlineTimesFromAnotherSpeed:
             Candidate(T.CREDITS, 1_291_000, None, S.CREDITS_TEXT),
         ]
         decision = decide(evidence, ctx, {})[T.CREDITS]
-        assert (decision.status, decision.markers[0].start_ms, decision.reason) == (
+        assert (decision.status, [m.start_ms for m in decision.markers], decision.reason) == (
             DecisionStatus.DECIDED,
-            1_291_000,
+            [1_291_000],
             reason,
         )
 

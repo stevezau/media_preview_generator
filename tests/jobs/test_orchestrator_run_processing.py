@@ -376,66 +376,6 @@ class TestMultiServerGuards:
         assert items[0].canonical_path == "/data/movies/Foo.mkv"
         assert items[0].item_id_by_server == {"plex-1": "k1"}
 
-    def test_webhook_aggregates_owners_across_heterogeneous_mounts(self, tmp_path):
-        """Each server maps the webhook's ``/data`` to its own mount (Plex sees ``/plex-mount/X.mkv``, Emby
-        ``/emby-mount/X.mkv``). ``resolve_webhook_path_to_canonical`` has to collect owners across all candidates:
-        stopping at the first match would leave Emby without the preview although it has the file.
-        """
-        config = _make_config(tmp_path, webhook_paths=["/data/Movies/X.mkv"])
-
-        with (
-            fake_dispatch() as MockPool,
-            patch("media_preview_generator.web.settings_manager.get_settings_manager") as mock_sm,
-        ):
-            MockPool.return_value.dispatch_items.return_value = _pool_result(completed=1)
-            mock_sm.return_value.get.return_value = [
-                {
-                    "id": "plex-a",
-                    "type": "plex",
-                    "enabled": True,
-                    "libraries": [
-                        {"id": "1", "name": "Movies", "remote_paths": ["/plex-mount/Movies"], "enabled": True}
-                    ],
-                    "path_mappings": [
-                        {
-                            "plex_prefix": "/plex-mount",
-                            "local_prefix": "/plex-mount",
-                            "webhook_prefixes": ["/data"],
-                        }
-                    ],
-                },
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "enabled": True,
-                    "libraries": [
-                        {"id": "11", "name": "Movies", "remote_paths": ["/emby-mount/Movies"], "enabled": True}
-                    ],
-                    "path_mappings": [
-                        {
-                            "remote_prefix": "/emby-mount",
-                            "local_prefix": "/emby-mount",
-                            "webhook_prefixes": ["/data"],
-                        }
-                    ],
-                },
-            ]
-            run_processing(config, selected_gpus=[])
-
-        # One item is dispatched for the two servers that own the file, not one each.
-        MockPool.return_value.dispatch_items.assert_called_once()
-        items = MockPool.return_value.dispatch_items.call_args.args[0]
-        assert len(items) == 1
-        # The canonical_path picked must be one of the matching
-        # candidates — either /plex-mount/Movies/X.mkv or
-        # /emby-mount/Movies/X.mkv. Disk-existence picker prefers the
-        # one that exists; in this test neither exists, so falls back
-        # to the first matching candidate (insertion order).
-        canonical = items[0].canonical_path
-        assert canonical in ("/plex-mount/Movies/X.mkv", "/emby-mount/Movies/X.mkv"), (
-            f"canonical_path must be one of the heterogeneous mount candidates; got {canonical!r}"
-        )
-
     def test_webhook_path_with_webhook_prefix_translates_before_fast_skip(self, tmp_path):
         """The ownership gate applies ``webhook_prefixes`` before ``find_owning_servers``. Without that, an
         install whose Sonarr sees another mount than its servers would drop every webhook as unowned.

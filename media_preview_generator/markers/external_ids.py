@@ -344,14 +344,15 @@ def server_identity(raw: dict | None) -> ServerIdentity:
 # "S01E01E02", "S01E01 E02", "S01E01+E02", "S01E01xE02", "S01E01 & E02", "S01E01-S01E02", or a bare "S01E01-02" /
 # "S01E01+02" (up to 3 digits, not followed by a letter, a digit or ".digit" as in "-5.1", and above the episode
 # before). "-720p", "-4K", "-10bit" and "-2024" are not episodes.
-_FIRST_EPISODE_RE = re.compile(r"s\d{1,4}e(\d{1,4})", re.IGNORECASE)
+_FIRST_EPISODE_RE = re.compile(r"s(\d{1,4})e(\d{1,4})", re.IGNORECASE)
 _NEXT_EPISODE_RE = re.compile(
     r"(?:([-_ .&+x]*)(?:s\d{1,4})?e(\d{1,4})|([-+])(\d{1,3})(?![0-9a-z]|\.\d))", re.IGNORECASE
 )
 
 
 def episode_numbers(name: str) -> tuple[int, ...]:
-    """The episodes a file name says it holds, from its first run of episode codes.
+    """The episodes a file name says it holds: its first run of episode codes, then any later code of the same season
+    ("S01E01 - Title - S01E02 - Title").
 
     Two numbers joined by a dash are a range ("E04-E06" is 4, 5 and 6); otherwise each one is listed ("E04E05"). A
     number repeated ("S09E14 - S09E14") counts once.
@@ -365,7 +366,7 @@ def episode_numbers(name: str) -> tuple[int, ...]:
     first = _FIRST_EPISODE_RE.search(name)
     if first is None:
         return ()
-    numbers, dashed, at = [int(first[1])], False, first.end()
+    numbers, dashed, at = [int(first[2])], False, first.end()
     while found := _NEXT_EPISODE_RE.match(name, at):
         if found[2] is None and int(found[4]) <= numbers[-1]:
             break
@@ -375,7 +376,10 @@ def episode_numbers(name: str) -> tuple[int, ...]:
             dashed = "-" in (found[1] or found[3] or "")
         at = found.end()
     if len(numbers) == 2 and dashed and numbers[1] > numbers[0]:
-        return tuple(range(numbers[0], numbers[1] + 1))
+        numbers = list(range(numbers[0], numbers[1] + 1))
+    for season, number in EPISODE_CODE_RE.findall(name, at):
+        if int(season) == int(first[1]) and int(number) not in numbers:
+            numbers.append(int(number))
     return tuple(numbers)
 
 
