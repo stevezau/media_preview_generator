@@ -32,6 +32,7 @@ on:
       - "media_preview_generator/library_health/plex_rows.py"
       - "media_preview_generator/markers/__init__.py"
       - "media_preview_generator/markers/decide_model.py"
+      - "media_preview_generator/markers/decision_rules.py"
       - "media_preview_generator/markers/external_ids.py"
       - "media_preview_generator/filesystem.py"
       - "media_preview_generator/markers/models.py"
