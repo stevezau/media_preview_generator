@@ -34,7 +34,7 @@ dependencies = [
     "python-dotenv>=1.2.2,<2",
     "plexapi==4.18.3",
     "loguru==0.8.0",
-    "pymediainfo==7.0.1",
+    "pymediainfo==8.0.0",
     "flask>=3.0.0,<4",
     "markupsafe>=2.1",  # imported directly by web/notifications.py
     "werkzeug>=3.1.9,<3.2",  # 3.1.7 rejected underscores in Host (#196); 3.1.9 accepts them and patches the safe_join CVE
@@ -96,10 +96,10 @@ test = [
 dev = [
     "media-preview-generator[test]",
     # The one ruff pin: CI installs this line, and .pre-commit-config.yaml names the same version.
-    "ruff==0.9.6",
+    "ruff==0.17.8",
     # uv.lock: CI, the image and the macOS worker installer read this line for the uv they run.
-    "uv==0.13.7",
-    "mypy==2.4.1",
+    "uv==0.14.0",
+    "mypy==2.5.0",
     "pre-commit>=3.6.0",
 ]
 

@@ -499,13 +499,15 @@ def test_an_ffmpeg_whose_output_outlives_the_kill_never_holds_the_worker(tmp_pat
     monkeypatch.setattr(fpmod, "KILL_WAIT_S", 0.5)
     pid_file = tmp_path / "holder.pid"
     script = tmp_path / "ffmpeg"
-    script.write_text(f'#!/bin/sh\nsetsid sleep 60 &\necho $! > "{pid_file}"\nexec sleep 60\n')
+    script.write_text(f"#!/bin/sh\nsetsid sh -c 'echo $$ > \"{pid_file}\"; exec sleep 60' &\nexec sleep 60\n")
     script.chmod(0o755)
     started_procs: list[subprocess.Popen] = []
     real_popen = subprocess.Popen
 
     def popen(*args, **kwargs):
         started_procs.append(real_popen(*args, **kwargs))
+        # Until the holder has left it, the kill of ffmpeg's whole group would take the holder too.
+        wait_for(lambda: pid_file.exists() and pid_file.read_text().strip(), what="the holder to start")
         return started_procs[-1]
 
     monkeypatch.setattr(fpmod.subprocess, "Popen", popen)
@@ -523,10 +525,6 @@ def test_an_ffmpeg_whose_output_outlives_the_kill_never_holds_the_worker(tmp_pat
         (proc,) = started_procs
         assert proc.returncode is None  # handed on, not collected on the worker thread
     finally:
-        for _ in range(50):
-            if pid_file.exists() and pid_file.read_text().strip():
-                break
-            time.sleep(0.1)
         os.kill(int(pid_file.read_text()), 9)
     assert elapsed < 0.5 + 0.5 + 3.0  # bounded, not the 60 s the pipe is held
     # Once the pipe is let go, the reaper collects the killed ffmpeg: no zombie is left behind.

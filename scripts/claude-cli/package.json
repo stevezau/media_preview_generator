@@ -2,6 +2,6 @@
   "private": true,
   "description": "The Claude Code CLI for .github/workflows/triage.yml and ai-review.yml, pinned with integrity hashes. Dependabot bumps it.",
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.347"
+    "@anthropic-ai/claude-code": "2.1.353"
   }
 }
