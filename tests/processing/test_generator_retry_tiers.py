@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.processing import generator
+from media_preview_generator.processing.failures import failure_scope, get_failures
 from media_preview_generator.processing.ffmpeg_exits import CancellationError
 from tests.helpers.ffmpeg_runs import EXPECTED, FFMPEG_SIGNALLED, IO_ERROR, SHELL_SIGKILL
 
@@ -75,10 +76,11 @@ def test_a_file_whose_only_run_was_stopped_from_outside_is_not_called_damaged(ff
 
 
 def test_a_cancel_that_came_with_the_end_of_ffmpeg_is_no_failure(ffmpeg_run):
-    with patch.object(generator, "record_failure") as record_failure, pytest.raises(CancellationError):
-        ffmpeg_run([(FFMPEG_SIGNALLED, 3)], cancel_check=lambda: True)
+    with failure_scope("a-cancelled-job"):
+        with pytest.raises(CancellationError):
+            ffmpeg_run([(FFMPEG_SIGNALLED, 3)], cancel_check=lambda: True)
 
-    record_failure.assert_not_called()
+        assert get_failures() == []
 
 
 @pytest.mark.parametrize("dolby_vision", [True, False], ids=["dolby-vision-with-hdr10-base", "plain-hdr10"])

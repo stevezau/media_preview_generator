@@ -92,7 +92,7 @@ class FakeApp:
             usual = {"node_id": NODE_ID, "key": LINK_KEY}
             told = scripted(self.pair_script, self.pair_always)
             if told is None and wire.clean_code(request.get_json().get("code")) not in self.codes:
-                told = refusal(wire.KIND_CODE, "This code no longer works.")()
+                told = refusal(wire.KIND_CODE, "This code isn't valid.")()
             return told or jsonify(usual)
 
         @app.post(wire.ROUTE_NEXT)
@@ -119,6 +119,9 @@ class FakeApp:
 
         @app.post(f"{wire.ROUTE_ANSWER}/<message_id>")
         def answer(message_id: str) -> Any:
+            wrong_key = not_the_node()
+            if wrong_key is not None:
+                return wrong_key
             data = request.get_data()
             headers = Headers(list(request.headers))
             with self.changed:

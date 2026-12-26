@@ -53,6 +53,7 @@ from tests.helpers.waiting import wait_for
 
 from .broken_answers import broken_answer_server
 from .executor_fakes import NODE_ID, NODE_NAME, FakeRegistry, ScriptedClient, finished, running, unreachable
+from .link_hub_fakes import FakeClock
 from .node_http import direct_session
 
 PLACEMENT = Placement(NODE_ID, NODE_NAME)
@@ -91,19 +92,6 @@ def _run(media, **kwargs):
     kwargs.setdefault("cancel_check", None)
     with placed_on(PLACEMENT):
         return run_on_node(protocol.OP_INTRO_FINGERPRINT, media, {"duration_ms": 1000}, **kwargs)
-
-
-class _FakeTime:
-    """Stands in for the executor's ``time`` module: ``sleep`` moves ``monotonic`` on, at once."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def monotonic(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += max(0.0, seconds)
 
 
 def _join_delete_threads() -> None:
@@ -376,7 +364,7 @@ class TestArtifact:
         ids=["429-is-no-drop", "a-5xx-is-a-drop"],
     )
     def test_a_fetch_failing_as_long_as_a_poll_may_is_given_up(self, media, tmp_path, monkeypatch, error, started):
-        clock = _FakeTime()
+        clock = FakeClock()
         monkeypatch.setattr(executor, "time", clock)
         monkeypatch.setattr(executor, "POLL_INTERVAL_S", 1.0)
         monkeypatch.setattr(executor, "NODE_GONE_AFTER_S", 12.0)
@@ -530,7 +518,7 @@ class TestNodeDrops:
     def test_polls_held_back_past_the_nodes_unpolled_task_expiry_give_the_file_back(self, media, monkeypatch):
         # A poll the node turns away (429) never reaches the task, so the node drops it once no poll has reached it for
         # its unpolled-task expiry. Polls held back for good went on forever: the file never ended or went elsewhere.
-        clock = _FakeTime()
+        clock = FakeClock()
         monkeypatch.setattr(executor, "time", clock)
         monkeypatch.setattr(executor, "POLL_INTERVAL_S", 1.0)
 
@@ -556,7 +544,7 @@ class TestNodeDrops:
     ):
         # The 429s end between the node's unpolled-task expiry and this app's give-up: the next poll reaches the node,
         # which has dropped the task by then and answers 404. Read as "it restarted?", that counted a drop.
-        clock = _FakeTime()
+        clock = FakeClock()
         monkeypatch.setattr(executor, "time", clock)
         monkeypatch.setattr(executor, "POLL_INTERVAL_S", 1.0)
         held_until = clock.now + protocol.TASK_UNPOLLED_EXPIRY_S + 5.0
@@ -580,7 +568,7 @@ class TestNodeDrops:
     def test_a_task_forgotten_after_a_long_gap_with_no_held_back_poll_is_read_as_a_restart(self, media, monkeypatch):
         # No 429 came back (the app was paused past the node's unpolled-task expiry): the wrong-keys message would
         # blame something that never happened, and the node going away counts a drop as usual.
-        clock = _FakeTime()
+        clock = FakeClock()
         monkeypatch.setattr(executor, "time", clock)
         monkeypatch.setattr(executor, "POLL_INTERVAL_S", 1.0)
 
@@ -597,7 +585,7 @@ class TestNodeDrops:
         assert raised.value.started is not False
 
     def test_polls_held_back_now_and_then_keep_waiting_for_a_task_the_node_still_runs(self, media, monkeypatch):
-        clock = _FakeTime()
+        clock = FakeClock()
         monkeypatch.setattr(executor, "time", clock)
         monkeypatch.setattr(executor, "POLL_INTERVAL_S", 1.0)
         wait = NodeRateLimitedError("http://n asks this app to wait")

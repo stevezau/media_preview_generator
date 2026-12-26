@@ -235,9 +235,9 @@ def test_a_connected_node_says_so_without_the_address_or_key_advice(tmp_path, ma
 
 
 def test_a_connected_node_with_a_problem_shows_it(tmp_path, mac):
-    result = _ending(tmp_path, mac, health=[_health("connected", "This code no longer works.")])
+    result = _ending(tmp_path, mac, health=[_health("connected", "This code isn't valid.")])
     assert result.returncode == 0, result.stderr
-    assert f"Connected to {APP}\nThis code no longer works.\n" in result.stdout
+    assert f"Connected to {APP}\nThis code isn't valid.\n" in result.stdout
 
 
 @pytest.mark.parametrize("state", ["refused", "connecting"])

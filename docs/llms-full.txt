@@ -1288,8 +1288,8 @@ Then [add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add
 
 ## Add a node by address
 
-For a Plex database node, a container with [both roles](https://mediapreviewgenerator.dev/guides/#one-node-with-both-roles), or a worker node that is
-already running without the app's address. The app calls the node, so the node's port must be reachable from the app.
+For a Plex database node, a container with [both roles](https://mediapreviewgenerator.dev/guides/#one-node-with-both-roles), or a worker node you
+started without `APP_URL`. The app calls the node, so the node's port must be reachable from the app.
 
 1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter a name, the node's address (`http://gpu-box:9494`) and its key, then click **Connect**. A node without

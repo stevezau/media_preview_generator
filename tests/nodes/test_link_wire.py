@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from media_preview_generator.nodes import protocol
+from media_preview_generator.nodes import executor, protocol, registry
 from media_preview_generator.nodes.link import wire
 
 
@@ -66,3 +66,5 @@ def test_the_limits_fit_each_other():
     assert wire.PIECE_BYTES < 1024 * 1024
     assert wire.HOLD_S < wire.NEXT_READ_TIMEOUT_S <= wire.GONE_S
     assert wire.NEXT_READ_TIMEOUT_S + max(wire.RETRY_DELAYS_S) < protocol.TASK_UNPOLLED_EXPIRY_S
+    # The app waits longer for a node that calls it, and gives a task up before the node does.
+    assert executor.NODE_GONE_AFTER_S < registry.LINKED_GONE_AFTER_S < protocol.TASK_UNPOLLED_EXPIRY_S

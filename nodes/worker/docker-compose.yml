@@ -48,7 +48,8 @@ services:
       # The name the app shows for this node.
       - NODE_NAME=gpu-box
       # For a node added by address: take out APP_URL and NODE_CODE, and uncomment the ports lines above.
-      # The key the app must send. Left empty, the node makes one (printed once in `docker logs`).
+      # The key the app must send. Left empty, the node makes one (printed once in `docker logs`). To pick your own,
+      # put NODE_KEY=<key> in a .env file beside this one.
       # - NODE_KEY=${NODE_KEY:-}
       # - NODE_PORT=9494
       # --- NVIDIA only ---

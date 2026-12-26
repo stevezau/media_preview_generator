@@ -11,7 +11,8 @@ The node pairs once with a code (:data:`ROUTE_PAIR`) and gets a key of its own. 
 from __future__ import annotations
 
 import secrets
-import urllib.parse
+
+from ..protocol import split_http_address
 
 # The link this build speaks, sent by the node when it pairs and with every request for messages.
 LINK_VERSION = 1
@@ -142,18 +143,8 @@ def clean_app_url(raw: str) -> tuple[str | None, str]:
     """
     url = raw.strip().rstrip("/")
     shape = "APP_URL must be the app's http(s) address, like http://192.168.1.10:8080"
-    try:
-        parsed = urllib.parse.urlsplit(url)
-        port = parsed.port  # raises ValueError when it isn't a number from 0 to 65535
-    except ValueError:
-        return None, shape
-    if (
-        parsed.scheme.lower() not in ("http", "https")
-        or not parsed.hostname
-        or port == 0
-        or len(url) > APP_URL_MAX_LEN
-        or any(ch.isspace() or not ch.isprintable() for ch in url)
-    ):
+    parsed = split_http_address(url)
+    if parsed is None or len(url) > APP_URL_MAX_LEN:
         return None, shape
     if "@" in parsed.netloc or "?" in url or "#" in url:
         return None, "APP_URL must be a plain address with no username, password or query"

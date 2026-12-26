@@ -43,7 +43,7 @@ FAST = Timing(
     bye_timeout_s=0.5,
 )
 REMOVED = "This node was removed from the app, or set up again on another machine."
-CODE_DEAD = "This code no longer works."
+CODE_DEAD = "This code isn't valid."
 SIGN_IN = (
     "A sign-in page answered instead of the app. Use the app's address on your network, such as "
     "http://192.168.1.10:8080."

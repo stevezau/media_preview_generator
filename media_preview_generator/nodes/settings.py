@@ -25,7 +25,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
-from .protocol import KEY_MAX_LEN, PathMapping, sendable_key
+from .protocol import KEY_MAX_LEN, PathMapping, sendable_key, split_http_address
 
 KEY_MASK = "****"
 NAME_MAX_LEN = 80
@@ -98,19 +98,15 @@ def normalise_url(raw: object) -> tuple[str | None, str]:
     if not url:
         return None, "Enter the node's address, e.g. http://nuc.lan:9494"
     shape_err = "The node's address must be an http(s) address, e.g. http://nuc.lan:9494"
-    try:
-        parsed = urllib.parse.urlsplit(url)
-        port = parsed.port  # Raises ValueError for a port that isn't a number from 0 to 65535.
-    except ValueError:
-        return None, shape_err
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or port == 0 or any(c.isspace() for c in url):
+    parsed = split_http_address(url)
+    if parsed is None:
         return None, shape_err
     # A bare "?" or "#" parses as an empty query or fragment, and would swallow every route path sent after it.
     if "@" in parsed.netloc or "?" in url or "#" in url or len(url) > URL_MAX_LEN:
         return None, "The node's address must be a plain address with no username, password or query"
     if not _sendable_host(url):
         return None, "The node's address has a host name that can't be used, e.g. two dots in a row. Check it."
-    return urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, "", "")), ""
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc.lower(), parsed.path, "", "")), ""
 
 
 # Where a node's key can be read. A Windows or macOS node never writes it to its log: its installer prints it.

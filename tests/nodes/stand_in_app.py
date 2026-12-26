@@ -67,7 +67,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == wire.ROUTE_PAIR:
             body = self._json(raw)
             if wire.clean_code(body.get("code")) != self.server.code:
-                self._refuse(wire.KIND_CODE, "This code no longer works.")
+                self._refuse(wire.KIND_CODE, "This code isn't valid.")
                 return
             print(f"paired {body.get('name')}", flush=True)
             self._send(200, {"node_id": NODE_ID, "key": self.server.key})
