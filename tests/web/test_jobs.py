@@ -1427,14 +1427,14 @@ class TestSetJobOutcome:
 
 
 class TestUpdateJobConfigIfPending:
-    """Intro & Credits joins write a waiting job's files only while it is still pending."""
+    """A file that joins a waiting job is written only while the job is still pending."""
 
-    def test_a_pending_job_takes_the_config(self, config_dir):
+    def test_a_pending_job_takes_the_updates_and_keeps_its_other_keys(self, config_dir):
         jm = JobManager(config_dir=config_dir)
-        job = jm.create_job(library_name="Test", config={"file_paths": ["/a"]})
+        job = jm.create_job(library_name="Test", config={"file_paths": ["/a"], "retry_wait_left_s": 90})
 
         assert jm.update_job_config_if_pending(job.id, {"file_paths": ["/a", "/b"]}) is True
-        assert jm.get_job(job.id).config == {"file_paths": ["/a", "/b"]}
+        assert jm.get_job(job.id).config == {"file_paths": ["/a", "/b"], "retry_wait_left_s": 90}
 
     @pytest.mark.parametrize("state", ["running", "completed", "cancelled"])
     def test_a_job_no_longer_pending_keeps_its_config(self, config_dir, state):

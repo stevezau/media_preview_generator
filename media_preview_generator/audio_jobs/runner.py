@@ -33,6 +33,7 @@ from ..jobs.lifecycle import (
     RetryStart,
     SlotWait,
     add_job_log,
+    attempt_of,
     give_back_slot_and_flags,
     has_ended,
     hold_pause_from_before_restart,
@@ -478,7 +479,11 @@ def _wait_for_kind_slot(
         # Called every second, and each chain state is saved and announced: only a changed count is worth one.
         if chain_head and head_shows != active:
             head_shows = active
-            set_chain_state(jm, chain_head, "queued_for_slot", **_attempt_of(cfg), wait_active=active)
+            set_chain_state(jm, chain_head, "queued_for_slot", **attempt_of(cfg), wait_active=active)
+
+    def forget_shown_head() -> None:
+        nonlocal head_shows
+        head_shows = None  # waiting for open workers may have put its own text on the visible job
 
     while True:
         taken = take_start_slot(
@@ -490,6 +495,7 @@ def _wait_for_kind_slot(
             cancel_check=cancel_check,
             held_by_pause=held_by_pause,
             on_wait=on_wait,
+            before_gate=forget_shown_head,
         )
         if taken is not SlotWait.TAKEN:
             return False
@@ -517,6 +523,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     settings = get_settings_manager()
     if settings.processing_paused:
         logger.info("{} job {} not started: processing is paused; job stays pending", noun, job_id)
+        jm.stop_countdown(job_id)
         _stopped_for_pause.add(job_id)
         return None
     handler_id: int | None = None
@@ -588,7 +595,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     else:
                         jm.start_job(job_id)
                 if chain_head:
-                    set_chain_state(jm, chain_head, "running", **_attempt_of(cfg))
+                    set_chain_state(jm, chain_head, "running", **attempt_of(cfg))
                 if cfg.get(WEBHOOK_FILES):
                     cfg = _seal_files(jm, job_id, cfg)
                 config = load_config()
@@ -761,7 +768,8 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
 
 
 def _merge_start_overrides(job_id: str, config_overrides: dict) -> None:
-    """Merge a resume's config snapshot into the job, keeping the files that joined it since the snapshot."""
+    """Merge a resume's config snapshot into the job, keeping the files that joined it since and when they made
+    it due."""
     jm = get_job_manager()
     # Only a start with overrides takes the lock: a webhook creates and starts its job while holding it.
     with WEBHOOK_JOIN_LOCK:
@@ -900,11 +908,6 @@ def create_kind_job(
         spec.start(job.id)
     logger.info("Created {} job {} ({}, source={})", spec.noun, job.id[:8], library_name, source)
     return job
-
-
-def _attempt_of(cfg: dict) -> dict[str, int]:
-    """Which retry a job is and how many there can be, as ``set_chain_state`` takes them."""
-    return {"attempt": int(cfg.get("retry_attempt") or 0), "max_attempts": int(cfg.get("max_retries") or 0)}
 
 
 def _publisher_rows(row: dict) -> list[dict]:
@@ -1062,7 +1065,7 @@ def _finish_chain(
     outcome = _recount_chain(jm, head_id, cfg, attempt_id, completion_ledger=completion_ledger)
     successes, reason = _completion(outcome, warnings, spec, gave_up_after)
     state = "exhausted" if reason else "completed"
-    set_chain_state(jm, head_id, state, **_attempt_of(cfg), successes=successes, reason=reason)
+    set_chain_state(jm, head_id, state, **attempt_of(cfg), successes=successes, reason=reason)
 
 
 def _servers_waited_on(rows: list[dict] | None, spec: AudioJobKind) -> list[str]:
@@ -1152,7 +1155,7 @@ def _queue_retry(
                 get_job_manager(),
                 head_id,
                 "scheduled",
-                **_attempt_of(retry.config),
+                **attempt_of(retry.config),
                 next_run_at=retry.config.get("retry_not_before"),
                 wait_seconds=delay,
             )

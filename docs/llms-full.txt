@@ -3479,6 +3479,8 @@ Intro & Credits jobs have `kind` `intro_credits` and share the queue, priorities
 | `verify` | bool | A [delayed check](https://mediapreviewgenerator.dev/guides/#checking-the-servers-still-show-them) of replaced files. |
 | `reconcile` | bool | A [Check servers](https://mediapreviewgenerator.dev/guides/#check-servers) job. |
 | `retry_not_before` | ISO-8601 | When a Pending retry or verify job is due. Survives a restart. |
+| `retry_wait_left_s` | number | Seconds a waiting job has left while everything is paused. The countdown goes on after the pause. |
+| `retry_held_until` | ISO-8601 | When a job whose countdown a pause stopped is due, if later than `retry_not_before`. |
 | `paused_by_schedule` | bool | A schedule's stop time paused it; the schedule's next start, **Run now** or **Resume** continues it. |
 
 Retries use `webhook_retry_count` and `webhook_retry_delay` ([Webhook follow-ups](https://mediapreviewgenerator.dev/guides/#webhook-follow-ups)).
@@ -4970,7 +4972,7 @@ When you start a job, choose **Regenerate all** instead of **Missing only**.
 
 No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** redoes only the older results. **Keep** leaves them, until a later upgrade improves results again.
 
-The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on.
+The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on, until a redo finishes without errors.
 
 **Regenerate preview** and **Re-detect Intro & Credits** in the Inspector always use the newest version. Locked markers, Plex's own chapter images and Plex's own loudness analysis are never redone.
 

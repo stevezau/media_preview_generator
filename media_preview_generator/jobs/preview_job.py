@@ -126,6 +126,7 @@ def _run_once(job_id: str, config_overrides: dict | None) -> _RunEnd:
             updates = {**(config_overrides or {}), **derived_file_name_fields(merged)}
             # Only these keys: a read-then-replace could put back a key another thread changed meanwhile.
             job_manager.merge_job_config(job_id, updates)
+            job_manager.stop_countdown(job_id)
             logger.info("Job {} not started: processing is paused; job remains pending", job_id)
             return _RunEnd.STOPPED_FOR_PAUSE
 

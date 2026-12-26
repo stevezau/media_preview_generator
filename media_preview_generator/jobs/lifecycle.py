@@ -195,6 +195,11 @@ def another_retry_is_live(jm: JobManager, head_id: str, job_id: str) -> bool:
     )
 
 
+def attempt_of(cfg: dict) -> dict[str, int]:
+    """Which retry a job is and how many there can be, as :func:`set_chain_state` takes them."""
+    return {"attempt": int(cfg.get("retry_attempt") or 0), "max_attempts": int(cfg.get("max_retries") or 0)}
+
+
 def set_chain_state(
     jm: JobManager, head_id: str, outcome: str, *, attempt: int, max_attempts: int, **details: Any
 ) -> None:
@@ -407,6 +412,8 @@ def wait_for_retry_time(
     config = live_config()
     end = countdown_end(config, _utcnow())
     if end is None or _utcnow() >= end:
+        if RETRY_WAIT_LEFT in config:
+            jm.merge_job_config(job_id, {}, remove=(RETRY_WAIT_LEFT,))
         return True
     due, listed, stopped = end, parse_utc(config.get("retry_not_before")), RETRY_WAIT_LEFT in config
 
@@ -457,18 +464,16 @@ def wait_for_retry_time(
             jm.merge_job_config(job_id, {}, remove=(RETRY_WAIT_LEFT,))
             break
         slept_from = _utcnow()
-        if get_settings_manager().processing_paused:
-            if not stopped:
-                stopped = True
-                save_what_is_left()
-            time.sleep(POLL_S)
+        paused = get_settings_manager().processing_paused
+        if paused and not stopped:
+            save_what_is_left()
+        elif stopped and not paused:
+            jm.merge_job_config(job_id, {RETRY_HELD_UNTIL: due.isoformat()}, remove=(RETRY_WAIT_LEFT,))
+            update_wait(retry_eta=due.isoformat())
+        stopped = paused
+        time.sleep(POLL_S)
+        if stopped:
             due += _utcnow() - slept_from
-        else:
-            if stopped:
-                stopped = False
-                jm.merge_job_config(job_id, {RETRY_HELD_UNTIL: due.isoformat()}, remove=(RETRY_WAIT_LEFT,))
-                update_wait(retry_eta=due.isoformat())
-            time.sleep(POLL_S)
         if follow_a_move():
             if stopped:
                 save_what_is_left()

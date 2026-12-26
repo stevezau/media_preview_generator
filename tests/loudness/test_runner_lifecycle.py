@@ -6,6 +6,7 @@ import dataclasses
 import re
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -17,7 +18,7 @@ from media_preview_generator.audio_jobs.kind import FAILED, FILE_NOT_FOUND, serv
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.jobs import admission
 from media_preview_generator.jobs import lifecycle as job_lifecycle
-from media_preview_generator.jobs.lifecycle import FILES_SEALED
+from media_preview_generator.jobs.lifecycle import FILES_SEALED, SlotWait
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
 from media_preview_generator.servers.base import ServerConfig, ServerType
@@ -208,6 +209,17 @@ def test_a_start_from_an_older_config_snapshot_keeps_the_due_time_and_what_a_pau
     assert {key: entry.config.get(key) for key in (*moved, RETRY_WAIT_LEFT)} == {**moved, RETRY_WAIT_LEFT: None}
 
 
+def test_a_retry_started_during_a_pause_keeps_its_countdown(lifecycle: Lifecycle, monkeypatch) -> None:
+    due = datetime.now(UTC) + timedelta(seconds=600)
+    entry = _pending(lifecycle, file_paths=["/m/a.mkv"], retry_not_before=due.isoformat())
+    monkeypatch.setattr(audio_runner, "get_settings_manager", lambda: SimpleNamespace(processing_paused=True))
+
+    audio_runner.run_kind_job(entry.id, job.LOUDNESS_KIND)
+
+    assert entry.status is JobStatus.PENDING
+    assert entry.config[RETRY_WAIT_LEFT] == pytest.approx(600, abs=30)
+
+
 def test_a_retry_waiting_for_its_slot_saves_its_jobs_row_only_when_the_count_changes(
     lifecycle: Lifecycle, monkeypatch
 ) -> None:
@@ -232,6 +244,32 @@ def test_a_retry_waiting_for_its_slot_saves_its_jobs_row_only_when_the_count_cha
     lifecycle.retry(child)
 
     assert states == [3, 2]
+
+
+def test_a_retry_that_waited_for_workers_again_says_it_waits_for_a_slot(lifecycle: Lifecycle, monkeypatch) -> None:
+    """Waiting for workers puts its own text on the visible job, so the slot's is due again though its count is not
+    new."""
+    parent = lifecycle.start([lifecycle.add_file("a.mkv")])
+    (child,) = lifecycle.children(parent)
+    states: list[str] = []
+    save = lifecycle.manager.upsert_retry_chain_job
+    monkeypatch.setattr(
+        lifecycle.manager,
+        "upsert_retry_chain_job",
+        lambda **kwargs: (states.append(kwargs["outcome"]), save(**kwargs))[1],
+    )
+
+    def take(*args: object, on_wait: Callable, before_gate: Callable, **kwargs: object) -> SlotWait:
+        for _ in range(2):  # the workers close in between and open again
+            before_gate()
+            on_wait(3)
+        return SlotWait.TAKEN
+
+    monkeypatch.setattr(audio_runner, "take_start_slot", take)
+
+    lifecycle.retry(child)
+
+    assert states.count("queued_for_slot") == 2
 
 
 @pytest.mark.parametrize("resumed", [True, False], ids=["resumed before its thread ended", "still paused"])

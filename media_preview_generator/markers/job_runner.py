@@ -37,6 +37,7 @@ from ..jobs.lifecycle import (
     SlotWait,
     add_job_log,
     another_retry_is_live,
+    attempt_of,
     give_back_slot_and_flags,
     has_ended,
     hold_pause_from_before_restart,
@@ -877,6 +878,7 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
     settings = get_settings_manager()
     if settings.processing_paused:
         logger.info("Intro & Credits job {} not started: processing is paused, so it stays pending.", job_id)
+        jm.stop_countdown(job_id)
         _stopped_for_pause.add(job_id)
         return None
     register_job_thread(job_id)
@@ -1062,8 +1064,7 @@ def _wait_for_job_slot(
                 jm,
                 chain_head,
                 "queued_for_slot",
-                attempt=int(cfg.get("retry_attempt") or 0),
-                max_attempts=int(cfg.get("max_retries") or 0),
+                **attempt_of(cfg),
                 wait_active=active,
             )
 
@@ -1480,8 +1481,7 @@ def _run_job(
             jm,
             chain_head,
             "running",
-            attempt=int(cfg.get("retry_attempt") or 0),
-            max_attempts=int(cfg.get("max_retries") or 0),
+            **attempt_of(cfg),
         )
 
     def progress_callback(current, total, message, percent_override=None):

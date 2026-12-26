@@ -22,7 +22,7 @@ from .job_messages import (
     retry_reason_text,
     server_wait_reason,
 )
-from .lifecycle import RetryStart, another_retry_is_live, set_chain_state, start_one_retry
+from .lifecycle import RetryStart, another_retry_is_live, attempt_of, set_chain_state, start_one_retry
 from .orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 
 if TYPE_CHECKING:
@@ -708,8 +708,7 @@ def settle_ended_retry_chain(job_manager: JobManager, job_id: str) -> None:
         job_manager,
         head.id,
         "exhausted",
-        attempt=int(cfg.get("retry_attempt") or 0),
-        max_attempts=int(cfg.get("max_retries") or 0),
+        **attempt_of(cfg),
         basename=head.library_name or "",
         reason=f"A retry of this job failed: {child.error}",
         successes=count_successes(head.progress.outcome),

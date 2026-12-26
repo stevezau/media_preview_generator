@@ -502,6 +502,8 @@ Intro & Credits jobs have `kind` `intro_credits` and share the queue, priorities
 | `verify` | bool | A [delayed check](guides.md#checking-the-servers-still-show-them) of replaced files. |
 | `reconcile` | bool | A [Check servers](guides.md#check-servers) job. |
 | `retry_not_before` | ISO-8601 | When a Pending retry or verify job is due. Survives a restart. |
+| `retry_wait_left_s` | number | Seconds a waiting job has left while everything is paused. The countdown goes on after the pause. |
+| `retry_held_until` | ISO-8601 | When a job whose countdown a pause stopped is due, if later than `retry_not_before`. |
 | `paused_by_schedule` | bool | A schedule's stop time paused it; the schedule's next start, **Run now** or **Resume** continues it. |
 
 Retries use `webhook_retry_count` and `webhook_retry_delay` ([Webhook follow-ups](guides.md#webhook-follow-ups)).

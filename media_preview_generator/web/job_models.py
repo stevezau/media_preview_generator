@@ -64,7 +64,7 @@ def job_pause_reasons(job: "Job") -> set[str]:
 
 
 # A waiting job's config keys for a countdown that Pause all or quiet hours stopped: the seconds it had left, saved when
-# the pause starts, and the moment they run out, saved when it ends. Restarts in between don't touch either.
+# the pause starts, and the moment they run out, saved when it ends (a preview retry's is its ``scheduled_at``).
 RETRY_WAIT_LEFT = "retry_wait_left_s"
 RETRY_HELD_UNTIL = "retry_held_until"
 

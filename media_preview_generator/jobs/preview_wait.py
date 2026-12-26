@@ -11,7 +11,7 @@ from ..web.job_gate import format_wait_message
 from ..web.job_models import RETRY_WAIT_LEFT, Job
 from ..web.jobs import JobManager
 from .job_messages import format_retry_wait_server_label, retry_wait_reasons
-from .lifecycle import countdown_end, is_force_fire_now_set, set_chain_state
+from .lifecycle import attempt_of, countdown_end, is_force_fire_now_set, set_chain_state
 
 
 def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
@@ -56,6 +56,9 @@ def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retr
 
         get_job_gate().defer_preflight(job_id)
     _show_retry_wait_start(job_manager, job_id, retry_job, retry_due, delay_sec)
+    if retry_head_id:
+        # A pause may have moved the due time since the head was given it.
+        job_manager.update_progress(retry_head_id, retry_eta=retry_due.isoformat())
 
     cancelled = False
     elapsed = 0
@@ -175,8 +178,7 @@ def slot_wait_reporter(job_manager: JobManager, job: Job, retry_head_id: str | N
                 job_manager,
                 retry_head_id,
                 "queued_for_slot",
-                attempt=int(job.config.get("retry_attempt") or 0),
-                max_attempts=int(job.config.get("max_retries") or 0),
+                **attempt_of(job.config),
                 wait_active=active,
             )
 
@@ -199,8 +201,7 @@ def mark_retry_chain_running(job_manager: JobManager, job_id: str) -> None:
         job_manager,
         parent_id,
         "running",
-        attempt=int(job.config.get("retry_attempt") or 0),
-        max_attempts=int(job.config.get("max_retries") or 0),
+        **attempt_of(job.config),
         basename=(parent.library_name or "") if parent else "",
         source=(parent.config or {}).get("source") if parent else None,
     )

@@ -17,6 +17,7 @@ from .job_control import JobControlMixin
 from .job_gate import format_wait_message
 from .job_models import (
     LAST_ACTIVE_AT,
+    RETRY_WAIT_LEFT,
     SLOT_WAIT_HEARTBEAT_S,
     SLOT_WAIT_SINCE,
     Job,
@@ -35,6 +36,11 @@ def _past_heartbeat(config: dict | None, key: str) -> datetime | None:
     """
     when = parse_utc((config or {}).get(key))
     return when if when is not None and when <= job_models.utc_now() else None
+
+
+def _held_by_a_pause(job: Job) -> bool:
+    """Whether a pause holds the job, or held it when the app stopped: its countdown is still where that left it."""
+    return bool(job_pause_reasons(job)) or RETRY_WAIT_LEFT in (job.config or {})
 
 
 class JobRecoveryMixin(JobControlMixin, JobRetentionMixin):
@@ -139,7 +145,7 @@ class JobRecoveryMixin(JobControlMixin, JobRetentionMixin):
             # while they wait), so a job queued behind a long scan is aged by the downtime only.
             for key in (SLOT_WAIT_SINCE, LAST_ACTIVE_AT):
                 ref_time = max(ref_time, _past_heartbeat(job.config, key) or ref_time)
-            held = processing_paused or bool(job_pause_reasons(job))
+            held = processing_paused or _held_by_a_pause(job)
             if ref_time < cutoff and not held and not (job.config or {}).get("resource_wait"):
                 logger.debug("Skipping revive of job {}: too old (ref={})", job.id[:8], ref_str)
                 not_revived.append(job)
@@ -155,16 +161,29 @@ class JobRecoveryMixin(JobControlMixin, JobRetentionMixin):
                     # Capture held-chain intent before watchers can finish/replace a retry child.
                     cfg = job.config or {}
                     parent = cfg.get("parent_job_id")
-                    if (
-                        (processing_paused or job_pause_reasons(job))
-                        and cfg.get("is_retry")
-                        and isinstance(parent, str)
-                    ):
+                    held = processing_paused or _held_by_a_pause(job)
+                    if held and cfg.get("is_retry") and isinstance(parent, str):
                         self._restored_capacity_chain_ids.add(parent)
 
         # Revived jobs leave the list; the ones left behind stay for fail_unrevived_interrupted_jobs.
         self._interrupted_jobs = not_revived
         return revived
+
+    def stop_countdown(self, job_id: str) -> None:
+        """Save what is left of a waiting job's countdown (``RETRY_WAIT_LEFT``). A runner that starts during a pause
+        and returns calls it: that pause began while the app was stopped, or before the job's own wait did.
+
+        Args:
+            job_id: Any job; one that isn't waiting, or whose countdown is saved already, changes nothing.
+        """
+        job = self._jobs.get(job_id)
+        config = (job.config or {}) if job is not None else {}
+        due = due_time(config)
+        if due is None or RETRY_WAIT_LEFT in config:
+            return
+        left = (due - job_models.utc_now()).total_seconds()
+        if left > 0:
+            self.merge_job_config(job_id, {RETRY_WAIT_LEFT: left})
 
     def _followed_job_end(self, job: Job) -> datetime | None:
         """When the preview job a follow-up belongs to (``follows_job_id``) finished, or None when it hasn't or is
