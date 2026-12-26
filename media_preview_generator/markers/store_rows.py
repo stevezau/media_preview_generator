@@ -95,8 +95,12 @@ class DecisionSaid(NamedTuple):
 
 
 def _phrase_pattern(phrase: str) -> str:
-    """A phrase as a regular expression, each ``{placeholder}`` standing for any text."""
-    return ".*?".join(re.escape(part) for part in re.split(r"\{\w+\}", phrase))
+    """A phrase as a regular expression: ``{count}`` and ``{n}`` stand for a number, any other ``{placeholder}`` for any
+    text."""
+    parts = re.split(r"\{(\w+)\}", phrase)  # text and placeholder names in turn
+    return "".join(
+        (r"\d+" if part in ("count", "n") else ".*?") if i % 2 else re.escape(part) for i, part in enumerate(parts)
+    )
 
 
 # Rules whose sentence is the whole reason: a reason that only starts like one is something else.
