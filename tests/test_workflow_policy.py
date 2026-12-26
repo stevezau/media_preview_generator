@@ -27,6 +27,8 @@ NOT_OWNER_PUSH = (
     f"{PUSH_OR_DISPATCH} && (github.actor != github.repository_owner "
     "|| github.triggering_actor != github.repository_owner)"
 )
+# A workflow a published release starts, in place of a push.
+NOT_OWNER_OTHERWISE = {"macos-icon-release.yml": NOT_OWNER_PUSH.replace("== 'push'", "== 'release'")}
 
 # The job that starts each publishing chain, and the exact `if` it must carry. Everything that publishes in the
 # same workflow has to reach one of these through `needs`, so a skipped root skips the rest.
@@ -162,8 +164,9 @@ def owner_job_violations(filename: str, doc: dict) -> list[str]:
     if job is None:
         return [f"{filename} has no owner-pushes-only job, so a stranger's push is skipped without a failure"]
     problems = []
-    if _normal(job.get("if", "")) != NOT_OWNER_PUSH:
-        problems.append(f"{filename} job owner-pushes-only has the wrong `if`; expected: {NOT_OWNER_PUSH}")
+    expected = NOT_OWNER_OTHERWISE.get(filename, NOT_OWNER_PUSH)
+    if _normal(job.get("if", "")) != expected:
+        problems.append(f"{filename} job owner-pushes-only has the wrong `if`; expected: {expected}")
     if not any("exit 1" in str(step.get("run", "")) for step in _steps(job)):
         problems.append(f"{filename} job owner-pushes-only must exit 1")
     if job.get("permissions") != {}:

@@ -1,7 +1,7 @@
 import Foundation
 import NodeIconCore
 
-/// Asks the nodes on this Mac, with each one's own key. Nothing here logs anything.
+/// Asks the nodes on this Mac, with each one's own key, once the port is confirmed theirs. Nothing here logs anything.
 enum NodeClient {
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -9,6 +9,8 @@ enum NodeClient {
         configuration.connectionProxyDictionary = [:]
         return URLSession(configuration: configuration)
     }()
+
+    private static let owner = PortOwner()
 
     static func installedNodes(home: String = NSHomeDirectory()) -> [InstalledNode] {
         NodeKind.allCases.compactMap { kind in
@@ -18,12 +20,10 @@ enum NodeClient {
         }
     }
 
-    /// The node's status, or nil when it gave none.
-    static func status(of node: InstalledNode) -> NodeStatus? {
-        guard let answer = send(node, to: node.statusURL, body: nil, timeout: 3), answer.status == 200 else {
-            return nil
-        }
-        return NodeStatus(data: answer.body)
+    /// What the node said of its status, or nil when it said nothing.
+    static func status(of node: InstalledNode) -> Observation? {
+        let answer = send(node, to: node.statusURL, body: nil, timeout: 3)
+        return answer.flatMap { observation(httpStatus: $0.status, body: $0.body) }
     }
 
     /// nil when the app took the switch, else why it didn't.
@@ -37,6 +37,8 @@ enum NodeClient {
     private static func send(_ node: InstalledNode, to url: URL, body: Data?, timeout: TimeInterval)
         -> (status: Int, body: Data)?
     {
+        // Anything else on the port gets nothing at all, and counts as no answer.
+        guard owner.confirms(node) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         // Read every time: a reinstall can change it.
         let identity = FileManager.default.contents(atPath: node.identityPath)
@@ -56,6 +58,7 @@ enum NodeClient {
             done.signal()
         }.resume()
         done.wait()
+        if answer?.status != 200 { owner.forget(node) }
         return answer
     }
 }

@@ -114,6 +114,25 @@ def test_uninstalling_keeps_the_icon_for_the_other_node(tmp_path, other_installe
     assert (tmp_path / AGENT).exists() is other_installed
 
 
+@needs_bash
+@pytest.mark.parametrize(
+    ("installed", "new", "kept"),
+    [("5.9.0", "5.8.0", "5.9.0"), ("5.10.0", "5.9.9", "5.10.0"), ("5.8.0", "5.8.0", "new"), ("5.8.0", "5.9.0", "new")],
+)
+def test_an_older_icon_never_replaces_a_newer_one(tmp_path, installed, new, kept):
+    # The stand-in plutil reads the version the download's folder is named for, from its program.
+    plutil = 'plutil() { if [[ "$1" == -extract ]]; then cat "${6%/Info.plist}/MacOS/MediaPreviewNode"; fi; }\n'
+    assert _install(tmp_path, _download(tmp_path / "a", installed)) == "added"
+    download = _download(tmp_path / "b", new)
+
+    script = _stubs(tmp_path) + plutil + f'install_icon "{download}" && echo added'
+    result = run_bash(script)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "added\n"
+    assert _installed(tmp_path) == (new if kept == "new" else kept)
+
+
 @pytest.mark.parametrize(
     ("script", "variable", "other"),
     [
@@ -133,10 +152,11 @@ def test_each_uninstaller_asks_after_the_other_node(script, variable, other):
     ("download", "install", "said"),
     [
         ("true", "true", "Added Media Preview Node to the menu bar."),
-        ("false", "true", "Couldn't download the menu bar icon. The node runs without it."),
+        ("echo 000; return 7", "true", "To add it, run the installer again."),
+        ("echo 404; return 22", "true", "Version 5.8.0 has no menu bar icon. The node runs without it."),
         ("true", "false", "Couldn't add the menu bar icon. The node runs without it."),
     ],
-    ids=["added", "release-without-it", "install-fails"],
+    ids=["added", "download-fails", "release-without-it", "install-fails"],
 )
 def test_the_worker_install_never_fails_over_the_icon(tmp_path, download, install, said):
     result = run_bash(f"""set -euo pipefail
@@ -158,6 +178,8 @@ echo "node installed"
         "120",
         "-o",
         str(tmp_path / "icon.zip"),
+        "-w",
+        "%{http_code}",
         "https://github.com/example/app/releases/download/5.8.0/icon.zip",
     ]
 

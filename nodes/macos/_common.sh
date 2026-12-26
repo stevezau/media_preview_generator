@@ -121,6 +121,15 @@ start_icon() {
     plutil -lint "$icon_agent" >/dev/null && launchctl bootstrap "gui/$(id -u)" "$icon_agent"
 }
 
+bundle_version() {
+    plutil -extract CFBundleVersion raw -o - "$1/Contents/Info.plist" 2>/dev/null || true
+}
+
+# newer_than <X.Y.Z> <X.Y.Z>
+newer_than() {
+    [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" == "$1" ]]
+}
+
 # put_icon <zip> <empty folder>: the icon from the zip into ~/Applications, started by launchd. An icon already there
 # stays, and runs again, when the new one can't take its place. Every step is checked: callers ignore set -e here.
 put_icon() {
@@ -128,6 +137,11 @@ put_icon() {
     ditto -x -k "$1" "$2" || return 1
     [[ -x "$_c_new/Contents/MacOS/MediaPreviewNode" ]] || return 1
     codesign --verify --strict "$_c_new" || return 1
+    # The other node's installer may have brought a newer icon: it stays, and runs.
+    if [[ -f "$icon_agent" ]] && newer_than "$(bundle_version "$icon_app")" "$(bundle_version "$_c_new")"; then
+        launchctl print "gui/$(id -u)/$icon_label" >/dev/null 2>&1 || start_icon || return 1
+        return 0
+    fi
     mkdir -p "$(dirname "$icon_app")" || return 1
     [[ ! -f "$icon_agent" ]] || cp "$icon_agent" "$_c_old_agent" || return 1
     bootout_agent "$icon_label" || return 1

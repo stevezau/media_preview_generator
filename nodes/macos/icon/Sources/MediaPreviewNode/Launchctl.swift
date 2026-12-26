@@ -5,10 +5,10 @@ import NodeIconCore
 enum Launchctl {
     private static let uid = getuid()
 
-    static func run(_ arguments: [String]) -> (status: Int32, output: String) {
+    static func run(_ arguments: [String], program: String = "/bin/launchctl") -> (status: Int32, output: String) {
         let process = Process()
         let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.executableURL = URL(fileURLWithPath: program)
         process.arguments = arguments
         process.standardOutput = pipe
         process.standardError = pipe
@@ -21,6 +21,11 @@ enum Launchctl {
     static func state(_ label: String) -> JobState {
         let (status, output) = run(["print", "gui/\(uid)/\(label)"])
         return JobState(printStatus: status, output: output)
+    }
+
+    static func pid(_ label: String) -> Int32? {
+        let (status, output) = run(["print", "gui/\(uid)/\(label)"])
+        return status == 0 ? jobPid(printOutput: output) : nil
     }
 
     /// nil on success, else what launchctl said.

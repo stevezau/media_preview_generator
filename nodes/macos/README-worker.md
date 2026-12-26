@@ -36,8 +36,9 @@ chmod +x install-worker.sh uninstall-worker.sh
 ```
 
 The installer puts Python and FFmpeg into `~/Library/Application Support/MediaPreviewGenerator/WorkerNode`, and starts
-the node at every login. A first install without `--app` prints an address and a key. Run it again with the new `--version` whenever
-you update the app: the connection and key stay. An update stops the node for a short time while it installs.
+the node at every login. A first install without `--app` prints an address and a key. Run it again with the new
+`--version` whenever you update the app: the connection and key stay. An update stops the node for a short time while it
+installs.
 
 The FFmpeg is jellyfin-ffmpeg's macOS build. If HDR10 files fail with "Filter not found", or Dolby Vision Profile 5
 files fail with a message about `tonemap_videotoolbox`, download `install-worker.sh` and its files again, then run
@@ -54,8 +55,7 @@ files fail with a message about `tonemap_videotoolbox`, download `install-worker
 
 The firewall entry is for the node's own `python`.
 
-The node also gets a [menu bar icon](../../docs/guides.md#menu-bar-icon). If the installer says it couldn't add it, run
-the installer again.
+The node also gets a [menu bar icon](../../docs/guides.md#menu-bar-icon).
 
 ## Finish in the app
 

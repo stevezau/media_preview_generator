@@ -13,6 +13,10 @@ public enum Look: Int, Comparable {
 /// What asking a node gave.
 public enum Observation: Equatable {
     case answered(NodeStatus)
+    /// A node from a release without /v1/status: it works, and says nothing.
+    case outdated
+    /// The node didn't take the key from its own node.json.
+    case refused
     /// No status. Whether launchd has the node's process running, and whether it has only just stopped answering, as a
     /// node that is starting does.
     case silent(processRunning: Bool, starting: Bool)
@@ -35,6 +39,28 @@ let listedFiles = 4
 /// A node that has just started finds its GPUs before it answers.
 public func isStarting(silentFor seconds: TimeInterval) -> Bool { seconds < 60 }
 
+/// What an HTTP answer to /v1/status says; nil when it counts as no answer.
+public func observation(httpStatus: Int, body: Data) -> Observation? {
+    switch httpStatus {
+    case 200: return NodeStatus(data: body).map(Observation.answered)
+    case 401: return .refused
+    case 404: return .outdated
+    default: return nil
+    }
+}
+
+/// Since when a node's process has given no status. A new process starts the count again, so that a restarted node
+/// reads as starting.
+public struct Silence: Equatable {
+    public let pid: Int32?
+    public let since: Date
+
+    public init(previous: Silence?, pid: Int32?, now: Date) {
+        self.pid = pid
+        since = previous.flatMap { $0.pid == pid ? $0.since : nil } ?? now
+    }
+}
+
 public func summarize(_ observation: Observation) -> NodeSummary {
     switch observation {
     case .silent(let processRunning, let starting):
@@ -42,6 +68,10 @@ public func summarize(_ observation: Observation) -> NodeSummary {
         return starting
             ? NodeSummary(look: .idle, statusLine: "Starting…")
             : NodeSummary(look: .trouble, statusLine: "Not answering")
+    case .outdated:
+        return NodeSummary(look: .idle, statusLine: "Running. Update this node to see what it does.")
+    case .refused:
+        return NodeSummary(look: .trouble, statusLine: "The node refused the icon's key.")
     case .answered(let status):
         return summarize(status)
     }
@@ -72,7 +102,7 @@ private func summarize(_ status: NodeStatus) -> NodeSummary {
             summary.statusLine = "Starting…"
         } else {
             summary.look = .trouble
-            summary.statusLine = "Can't reach the app. Trying again"
+            summary.statusLine = "Not connected to the app"
         }
     } else if app.paused == true {
         summary.look = .paused

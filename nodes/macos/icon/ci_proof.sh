@@ -144,10 +144,32 @@ wait_for "one icon" one_icon
 wait_for "the status line" menu_has "$ready"
 ok "opening the app starts the node and the icon"
 
-# Stopped by hand, then the app opened while it runs: the node starts again.
+# Stopped by hand, another program takes the port: it is sent no key.
+if [[ "$mode" == worker ]]; then
+    port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$HOME/Library/LaunchAgents/$node_label.plist")"
+else
+    port="$(plutil -extract ProgramArguments.2 raw -o - "$HOME/Library/LaunchAgents/$node_label.plist")"
+fi
 bootout_agent "$node_label"
+heard="$shots/$mode-port-heard.txt"
+python3 -u "$here/ci_listener.py" "$port" >"$heard" &
+listener=$!
+trap 'kill "$listener" 2>/dev/null || true' EXIT
+# It records what it is sent: asked here once, so that silence below means something.
+wait_for "the listener" curl -fsS --max-time 2 -H "Authorization: Bearer probe" "http://127.0.0.1:$port/probe"
+grep -F "Authorization: Bearer probe" "$heard" >/dev/null || bad "the listener records no headers"
 wait_for "the menu to say stopped" menu_has "Stopped"
 picture stopped
+# The open menu asks every 2 s and the closed one every 5 s.
+sleep 12
+menu_has "Stopped" || bad "the menu took another program for the node"
+[[ "$(grep -c "Authorization" "$heard")" == 1 ]] || { cat "$heard"; bad "another program on the port was sent a key"; }
+kill "$listener"
+wait "$listener" 2>/dev/null || true
+trap - EXIT
+ok "another program on the node's port is sent no key"
+
+# The app opened while it runs: the node starts again.
 open "$icon_app"
 wait_for "the node to start" loaded "$node_label"
 wait_for "the status line" menu_has "$ready"

@@ -28,9 +28,9 @@ final class PresentationTests: XCTestCase {
         check(status(app(paused: true)), .paused, "Paused. Takes no new files")
         check(status(app(paused: true), files: 1), .paused, "Paused. Finishing 1 file")
         check(status(app("connecting")), .idle, "Starting…")
-        check(status(app("connecting", problem: "no route")), .trouble, "Can't reach the app. Trying again")
-        check(status(app("refused", problem: "bad code")), .trouble, "Can't reach the app. Trying again")
-        check(status(app("something new")), .trouble, "Can't reach the app. Trying again")
+        check(status(app("connecting", problem: "no route")), .trouble, "Not connected to the app")
+        check(status(app("refused", problem: "bad code")), .trouble, "Not connected to the app")
+        check(status(app("something new")), .trouble, "Not connected to the app")
         check(.silent(processRunning: true, starting: true), .idle, "Starting…")
         check(.silent(processRunning: true, starting: false), .trouble, "Not answering")
         check(.silent(processRunning: false, starting: true), .trouble, "Stopped")
@@ -41,6 +41,26 @@ final class PresentationTests: XCTestCase {
             name: "mac", version: "1", stopping: true, running: [], app: app(), askedSeconds: nil)
         check(.answered(stopping), .idle, "Stopping…")
         XCTAssertNil(summarize(.answered(stopping)).paused)
+    }
+
+    func testWhatEachHTTPStatusMeans() {
+        let body = Data(#"{"running":[]}"#.utf8)
+        XCTAssertEqual(
+            observation(httpStatus: 200, body: body),
+            .answered(NodeStatus(name: "", version: "", running: [], app: nil, askedSeconds: nil)))
+        XCTAssertNil(observation(httpStatus: 200, body: Data("x".utf8)))
+        XCTAssertNil(observation(httpStatus: 429, body: body))
+        XCTAssertNil(observation(httpStatus: 500, body: body))
+        check(observation(httpStatus: 404, body: body)!, .idle, "Running. Update this node to see what it does.")
+        check(observation(httpStatus: 401, body: body)!, .trouble, "The node refused the icon's key.")
+    }
+
+    func testANewProcessStartsItsSilenceAgain() {
+        let first = Date(timeIntervalSince1970: 100)
+        let later = Date(timeIntervalSince1970: 400)
+        let silence = Silence(previous: nil, pid: 7, now: first)
+        XCTAssertEqual(Silence(previous: silence, pid: 7, now: later).since, first)
+        XCTAssertEqual(Silence(previous: silence, pid: 8, now: later).since, later)
     }
 
     func testANodeTheAppCalls() {
@@ -144,7 +164,7 @@ final class PresentationTests: XCTestCase {
     func testTheNodesReasonIsBelowTheStatusAndWraps() {
         let reason = String(repeating: "word ", count: 30)
         let model = MenuModel(nodes: [(.worker, summarize(status(app("connecting", problem: reason))))])
-        XCTAssertEqual(model.rows[0], .text("Can't reach the app. Trying again"))
+        XCTAssertEqual(model.rows[0], .text("Not connected to the app"))
         XCTAssertEqual(model.rows[1], .text(String(repeating: "word ", count: 12).dropLast().description))
         XCTAssertEqual(wrapped(""), [])
     }

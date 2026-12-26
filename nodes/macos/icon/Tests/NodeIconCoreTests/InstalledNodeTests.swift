@@ -71,6 +71,23 @@ final class InstalledNodeTests: XCTestCase {
         XCTAssertNil(startCommand(state: .running, label: "l", agent: "/a.plist", uid: 501))
     }
 
+    func testOnlyTheNodesOwnProcessGetsTheKey() {
+        XCTAssertTrue(listenersAreNode([10], job: 10, children: []))
+        XCTAssertTrue(listenersAreNode([11], job: 10, children: [11, 12]))
+        XCTAssertFalse(listenersAreNode([99], job: 10, children: [11]))
+        // Another program beside the node on the same port: still nothing is sent.
+        XCTAssertFalse(listenersAreNode([10, 99], job: 10, children: []))
+        XCTAssertFalse(listenersAreNode([], job: 10, children: []))
+        XCTAssertFalse(listenersAreNode([10], job: nil, children: [10]))
+    }
+
+    func testProcessIds() {
+        XCTAssertEqual(jobPid(printOutput: "x = {\n\tpid = 42\n\t\tpid = 7\n}"), 42)
+        XCTAssertNil(jobPid(printOutput: "x = {\n\tstate = spawn scheduled\n}"))
+        XCTAssertEqual(processIds("12\n13\n"), [12, 13])
+        XCTAssertEqual(processIds("lsof: nothing 0 -1"), [])
+    }
+
     func testWhoStartedTheIcon() {
         XCTAssertTrue(startedByLaunchd(environment: ["XPC_SERVICE_NAME": iconLabel]))
         XCTAssertFalse(startedByLaunchd(environment: ["XPC_SERVICE_NAME": "application.\(iconLabel).1.2"]))

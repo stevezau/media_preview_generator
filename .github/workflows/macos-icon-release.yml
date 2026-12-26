@@ -67,7 +67,7 @@ jobs:
   owner-pushes-only:
     # A run by anyone but the owner publishes nothing (see `build`). Fail, so the owner gets the failure email.
     if: >-
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'release' || github.event_name == 'workflow_dispatch')
       && (github.actor != github.repository_owner || github.triggering_actor != github.repository_owner)
     runs-on: ubuntu-latest
     timeout-minutes: 2

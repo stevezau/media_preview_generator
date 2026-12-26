@@ -8,8 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var model: MenuModel?
     private var timer: Timer?
     private var asking = false
-    /// When each node last began to give no status. Only the refresh under way touches it.
-    private var silentSince: [NodeKind: Date] = [:]
+    /// Since when each node has given no status. Only the refresh under way touches it.
+    private var silent: [NodeKind: Silence] = [:]
     /// An action is under way: a second press does nothing.
     private var busy = false
 
@@ -23,7 +23,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Opened again while already running.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        DispatchQueue.global().async { _ = Self.startNodes() }
+        DispatchQueue.global().async {
+            let problem = Self.startNodes()
+            DispatchQueue.main.async {
+                if let problem { self.report("Couldn't start the node", problem) }
+            }
+        }
         return false
     }
 
@@ -100,17 +105,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func observe(_ node: InstalledNode) -> Observation {
-        if let status = NodeClient.status(of: node) {
-            silentSince[node.kind] = nil
-            return .answered(status)
+        if let answer = NodeClient.status(of: node) {
+            silent[node.kind] = nil
+            return answer
         }
         guard Launchctl.state(node.kind.label) == .running else {
-            silentSince[node.kind] = nil
+            silent[node.kind] = nil
             return .silent(processRunning: false, starting: false)
         }
-        let since = silentSince[node.kind] ?? Date()
-        silentSince[node.kind] = since
-        return .silent(processRunning: true, starting: isStarting(silentFor: Date().timeIntervalSince(since)))
+        let silence = Silence(previous: silent[node.kind], pid: Launchctl.pid(node.kind.label), now: Date())
+        silent[node.kind] = silence
+        return .silent(processRunning: true, starting: isStarting(silentFor: Date().timeIntervalSince(silence.since)))
     }
 
     private func render(_ model: MenuModel) {

@@ -635,8 +635,14 @@ add_icon() {
     local _url="https://github.com/$repo/releases/download/$version/$icon_zip_name"
     if [[ -z "$_zip" ]]; then
         _zip="$src_dir/$icon_zip_name"
-        if ! download 120 -o "$_zip" "$_url" 2>/dev/null; then
-            echo "Couldn't download the menu bar icon. The node runs without it. To add it, run the installer again."
+        local _status
+        # The app is trusted as the rest of the release is: HTTPS, from this repository's release.
+        if ! _status="$(download 120 -o "$_zip" -w '%{http_code}' "$_url" 2>/dev/null)"; then
+            if [[ "${_status: -3}" == 404 ]]; then
+                echo "Version $version has no menu bar icon. The node runs without it."
+            else
+                echo "Couldn't download the menu bar icon. The node runs without it. To add it, run the installer again."
+            fi
             return 0
         fi
     fi

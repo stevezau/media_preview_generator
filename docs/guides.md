@@ -470,10 +470,10 @@ folder's `Applications`. The icon shows working (a dot), waiting (a triangle), p
 exclamation mark).
 
 Click it to read what the node is doing. **Show log** opens the node's log and **Restart** starts the node again.
-**Quit** stops the node and the icon until you next log in, or until you open **Media Preview Node**.
+**Quit** stops the icon and every node on this Mac until you next log in, or until you open **Media Preview Node**.
 
-A worker node that connects to the app also has **Open the app**, and **Pause** or **Resume**. A paused node finishes the
-files it is working on and takes no new ones.
+A worker node that connects to the app also has **Open the app**, and **Pause** or **Resume**, which work like the
+[buttons on its card](#pausing-a-node).
 
 To leave the icon out, add `--no-icon` to the install command.
 
