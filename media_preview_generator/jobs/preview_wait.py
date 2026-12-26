@@ -31,6 +31,8 @@ def _preview_retry_deadline(config: dict, now: datetime) -> datetime:
     return now + timedelta(seconds=max(1, int(config.get("retry_delay", 30))))
 
 
+# Not ``lifecycle.wait_for_retry_time``: this one saves the due time, so a restart keeps it even when a pause moved it,
+# and logs why it waits; that one follows a due time that joining files move, and words its countdown per kind of wait.
 def wait_before_retry(job_manager: JobManager, job_id: str, retry_job: Job, retry_head_id: str | None) -> bool:
     """Count down a retry job's backoff. It holds no start-up slot meanwhile.
 
