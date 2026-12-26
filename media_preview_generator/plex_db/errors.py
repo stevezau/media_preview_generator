@@ -84,21 +84,6 @@ class AgentUnreachableError(AgentError):
     """
 
 
-class NodeRefusedError(AgentError):
-    """This app sent nothing: the node's record is gone, or its new id is held (``remote.node_refusal``).
-
-    The Nodes page or the registry's next check lifts it at any moment, so a check that ends in one is never reused for
-    a job's next file (``details["node_refused"]``).
-    """
-
-    nothing_written = True
-
-
-class NodeHeldError(NodeRefusedError, AgentUnreachableError):
-    """This app sent nothing, and the work waits as for a node that is down: the node is paused or still to be checked
-    (``remote.NodeRefusal.waits``), or the check before a write found it away."""
-
-
 # What a write that couldn't happen this time promises when nothing retries the file sooner: a busy database (the
 # Inspector's publish, a check), or an item whose files changed under the write. ``RETRY_SOON`` is what a job that
 # queues a busy file's retry says instead.
@@ -334,7 +319,7 @@ def raise_unless_ready(report: CapabilityReport) -> None:
 
     Raises:
         DatabaseBusyError: The check gave up on a busy database, so the caller tries again later.
-        NodeHeldError: The work waits for the Plex database node (down, paused or still to be checked).
+        AgentUnreachableError: The work waits for the Plex database node (down, paused or still to be checked).
         PublishError: The check found another problem, whose state it carries.
     """
     if not report.ready:
@@ -342,7 +327,7 @@ def raise_unless_ready(report: CapabilityReport) -> None:
         if report.details.get("db_busy"):
             failure = DatabaseBusyError
         elif report.details.get("node_waits"):
-            failure = NodeHeldError
+            failure = AgentUnreachableError
         raise failure(report.message, state=report.state)
 
 

@@ -12,7 +12,8 @@ left on an item (``shows``) reads the database.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -24,11 +25,9 @@ from ...plex_db import locks
 from ...plex_db.codec import numeric_rating_key, shown_by_plex
 from ...plex_db.database import LOCAL_CHECK_TRUST_S, LocalPlexDb, PlexDatabase, trust_guard
 from ...plex_db.errors import (
-    AgentUnreachableError,
     Capability,
     CapabilityReport,
     ItemNotFoundError,
-    NodeHeldError,
     PublishError,
     beside_another_plex,
     node_wording,
@@ -72,6 +71,16 @@ STALE_READ_WAIT_S = 5.0
 # When a READY file check was made. Per database (``PlexDatabase.trust_key``), not per publisher: a publisher is built
 # for every file, so a cache on it never hit.
 _ready_file_checks: dict[object, tuple[float, CapabilityReport]] = {}
+
+
+@contextmanager
+def _nothing_written_yet() -> Iterator[None]:
+    """What fails in here fails before the write is sent, so the item still holds what it held."""
+    try:
+        yield
+    except PublishError as exc:
+        exc.nothing_written = True
+        raise
 
 
 class PlexMarkerPublisher(MarkerPublisher):
@@ -394,22 +403,20 @@ class PlexMarkerPublisher(MarkerPublisher):
             return unread
         rating_key = numeric_rating_key(item_id)
         deadline = self._db_deadline()
-        # capability() is cached per job; these checks (lock probe included) guard every write on their own.
-        raise_unless_ready(self._local_checks(deadline=deadline))
-        try:
+        with _nothing_written_yet():
+            # capability() is cached per job; these checks (lock probe included) guard every write on their own.
+            raise_unless_ready(self._local_checks(deadline=deadline))
             item = self._db.read_item(rating_key, deadline=deadline)
-        except AgentUnreachableError as exc:
-            raise NodeHeldError(str(exc), state=exc.state) from exc  # it went away before the write was sent
-        if not item.exists:
-            raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")
-        if not item.parts:
-            # Every version is deleted or in Plex's trash: nothing to show markers on until Plex finds a file again.
-            raise ItemNotFoundError(
-                f"Plex has no live files for this item ({rating_key}): they're deleted or in Plex's trash"
-            )
-        item_files = files_of_versions(item.parts)
-        # With no Plex connection or lock held: the sibling lookups take markers.db's lock.
-        desired = self._desired(item.parts, wanted, canonical_path, prior)
+            if not item.exists:
+                raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")
+            if not item.parts:
+                # Every version is deleted or in Plex's trash: nothing to show markers on until Plex finds a file again.
+                raise ItemNotFoundError(
+                    f"Plex has no live files for this item ({rating_key}): they're deleted or in Plex's trash"
+                )
+            item_files = files_of_versions(item.parts)
+            # With no Plex connection or lock held: the sibling lookups take markers.db's lock.
+            desired = self._desired(item.parts, wanted, canonical_path, prior)
         if not desired and not prior and not own_prior and not unread.kept_types:
             return replace(unread, item_files=item_files)
         calling = tuple(sorted(p.id for p in item.parts if canonical_path in self._local_candidates(p.file)))

@@ -43,8 +43,6 @@ from .errors import (
     ChapterError,
     DatabaseBusyError,
     ItemNotFoundError,
-    NodeHeldError,
-    NodeRefusedError,
     NotAnalysedError,
     PublishError,
     SourceChangedError,
@@ -148,6 +146,21 @@ LOUDNESS_WAITS_FOR_THE_NODE = "Loudness waits until it answers again; nothing is
 VOICE_WAITS_FOR_THE_NODE = "Voice activity waits until it answers again; nothing is lost."
 CHAPTERS_WAIT_FOR_THE_NODE = "Chapter thumbnails are tried again once it answers."
 LIBRARY_HEALTH_WAITS_FOR_THE_NODE = "Library Health counts these once it answers again."
+
+
+class NodeRefusedError(AgentError):
+    """This app sent nothing: the node's record is gone, or its new id is held (``node_refusal``).
+
+    The Nodes page or the registry's next check lifts it at any moment, so a check that ends in one is never reused for
+    a job's next file (``details["node_refused"]``).
+    """
+
+    nothing_written = True
+
+
+class NodeHeldError(NodeRefusedError, AgentUnreachableError):
+    """This app sent nothing, and the work waits as for a node that is down: the node is paused, or still to be checked
+    (``NodeRefusal.waits``)."""
 
 
 class NodeFullError(DatabaseBusyError):
