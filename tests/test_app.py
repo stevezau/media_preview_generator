@@ -777,11 +777,11 @@ class TestPrewarmCaches:
                 return_value=None,
             ) as mock_vulkan,
             patch(
-                "media_preview_generator.web.routes.api_system.read_version_info",
+                "media_preview_generator.web.system_info.read_version_info",
                 return_value={"current_version": "1.0.0"},
             ) as mock_version,
             patch(
-                "media_preview_generator.web.routes._helpers.ensure_gpu_cache",
+                "media_preview_generator.gpu.cache.ensure_gpu_cache",
             ) as mock_gpu,
         ):
             create_app(config_dir=config_dir)
@@ -805,10 +805,10 @@ class TestPrewarmCaches:
         return_value=None,
     )
     @patch(
-        "media_preview_generator.web.routes.api_system.read_version_info",
+        "media_preview_generator.web.system_info.read_version_info",
         return_value={"current_version": "1.0.0"},
     )
-    @patch("media_preview_generator.web.routes._helpers.ensure_gpu_cache")
+    @patch("media_preview_generator.gpu.cache.ensure_gpu_cache")
     def test_a_failing_tonemap_cuda_probe_still_warms_the_other_caches(
         self, mock_gpu, mock_version, mock_vulkan, mock_tonemap_cuda
     ):

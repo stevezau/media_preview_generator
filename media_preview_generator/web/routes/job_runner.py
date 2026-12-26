@@ -824,7 +824,7 @@ def build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
 
     """
     if detected is None:
-        from ._helpers import ensure_gpu_cache
+        from ...gpu.cache import ensure_gpu_cache
 
         detected = ensure_gpu_cache()
     cached_gpus = detected
@@ -866,8 +866,8 @@ def fit_pool_to_settings(pool, settings, config=None) -> bool:
     Returns:
         False when the pool couldn't be fitted and keeps the workers it has; the reason is logged as a warning.
     """
+    from ...gpu.cache import ensure_gpu_cache
     from ...jobs.group_runtime import refresh_worker_groups
-    from ._helpers import ensure_gpu_cache
 
     try:
         detected = None

@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
@@ -40,6 +40,9 @@ from .auth import log_token_on_startup, validate_proxy_auth_config
 from .job_models import JobStatus
 from .jobs import get_job_manager
 from .scheduler import get_schedule_manager
+
+if TYPE_CHECKING:
+    from .settings_manager import SettingsManager
 
 # Global SocketIO instance
 socketio = SocketIO()
@@ -245,7 +248,7 @@ def _prewarm_caches() -> None:
 
     def _warm_gpu() -> None:
         try:
-            from .routes._helpers import ensure_gpu_cache
+            from ..gpu.cache import ensure_gpu_cache
 
             gpus = ensure_gpu_cache()
             logger.debug("GPU cache pre-warmed")
@@ -257,9 +260,9 @@ def _prewarm_caches() -> None:
 
     def _warm_version() -> None:
         try:
-            from .routes.api_system import read_version_info
+            from . import system_info
 
-            read_version_info()
+            system_info.read_version_info()
             logger.debug("Version cache pre-warmed")
         except Exception as exc:
             logger.debug("Version cache pre-warm failed (non-fatal): {}", exc)
@@ -322,8 +325,7 @@ def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = No
         and has still to be seen with the secret.
     """
     from . import plex_webhook_registration as pwh
-    from .routes.api_plex_webhook import own_webhook_urls, server_token, stored_webhook_url
-    from .routes.api_settings import reregister_plex_webhooks_after_secret_rotation
+    from .plex_webhook_registration import own_webhook_urls, server_token, stored_webhook_url
 
     secret = str(settings.get("webhook_secret") or "").strip()
     attempted = set() if attempted is None else attempted
@@ -350,7 +352,7 @@ def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = No
                 outdated.add(webhook)
     if not outdated:
         return True
-    reregister_plex_webhooks_after_secret_rotation(settings)
+    pwh.reregister_plex_webhooks_after_secret_rotation(settings)
     attempted |= outdated
     return False
 
@@ -719,36 +721,8 @@ def _install_setup_redirect(app: Flask) -> None:
         return redirect(url_for("main.setup_wizard"))
 
 
-def create_app(config_dir: str | None = None) -> Flask:
-    """Create and configure the Flask application.
-
-    Args:
-        config_dir: Configuration directory path (default: /config or CONFIG_DIR env)
-
-    Returns:
-        Configured Flask application
-
-    """
-    _log_build_provenance()
-    validate_proxy_auth_config()
-    validate_timezone_setting()
-
-    if config_dir is None:
-        config_dir = get_config_dir()
-
-    # Preflight the config directory FIRST so a read-only / wrong-owner
-    # /config surfaces as one clear log line at boot (issue #278) instead of
-    # a flood of per-item "attempt to write a readonly database" failures.
-    # The dashboard reads the same probe via /api/system/config-health to
-    # render a banner; scan + schedule creation refuse to start when it fails.
-    from .config_health import log_config_health
-
-    log_config_health(config_dir)
-
-    # Create Flask app
-    app = Flask(__name__, template_folder="templates", static_folder="static")
-
-    # Configuration with persistent secret key
+def _configure_app(app: Flask, config_dir: str) -> None:
+    """The session, CSRF, request size and reverse-proxy settings."""
     app.config["SECRET_KEY"] = get_or_create_flask_secret(config_dir)
     app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
     # SESSION_COOKIE_SECURE marks the cookie with the Secure flag so the
@@ -781,7 +755,9 @@ def create_app(config_dir: str | None = None) -> Flask:
     # so request.scheme and request.remote_addr are correct behind nginx/traefik/etc.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)  # type: ignore[method-assign]  # Werkzeug-documented WSGI wrapping idiom
 
-    # Get CORS configuration
+
+def _init_extensions(app: Flask) -> None:
+    """CORS, CSRF and SocketIO for the origins ``CORS_ORIGINS`` names."""
     cors_origins, cors_is_default_wildcard = get_cors_origins()
     if cors_is_default_wildcard:
         logger.warning(
@@ -819,12 +795,13 @@ def create_app(config_dir: str | None = None) -> Flask:
         allow_upgrades=False,
     )
 
-    # Initialize settings manager with the config_dir FIRST
+
+def _load_settings(config_dir: str) -> "SettingsManager":
+    """The settings manager for ``config_dir``, migrated to this version."""
     from .settings_manager import get_settings_manager
 
     sm = get_settings_manager(config_dir)
 
-    # Run all pending settings migrations (env vars, schema upgrades)
     from ..upgrade import run_migrations
 
     run_migrations(sm)
@@ -840,7 +817,11 @@ def create_app(config_dir: str | None = None) -> Flask:
         sync_versions()
     except Exception as exc:
         logger.warning("Couldn't record the results versions: {}", exc)
+    return sm
 
+
+def _start_logging(sm: "SettingsManager") -> None:
+    """Log as the settings ask, with the lines also sent to the Logs page."""
     # Create the SocketIO log broadcaster so the live /logs page can stream
     # log messages in real time.  Must be registered before setup_logging().
     from ..logging_config import (
@@ -864,6 +845,94 @@ def create_app(config_dir: str | None = None) -> Flask:
     # logs the first one at ERROR. The tab simply reconnects, so it's dropped here; other engine.io errors still log.
     logging.getLogger("engineio.server").addFilter(lambda record: not record.getMessage().startswith("Invalid session"))
 
+
+def _register_routes(app: Flask) -> None:
+    """The pages, the API, the webhooks and everything that runs around a request."""
+    # Importing webhook_router registers its routes onto webhooks_bp.
+    # Side-effect import is intentional and matches the pattern routes/__init__.py
+    # uses for its sub-modules.
+    from . import webhook_router  # noqa: F401  (module side effects)
+    from .routes import api, limiter, main, register_socketio_handlers
+    from .webhook_history import load_history_from_disk
+    from .webhooks import webhooks_bp
+
+    app.register_blueprint(main)
+    app.register_blueprint(api)
+    app.register_blueprint(webhooks_bp)
+
+    @app.context_processor
+    def _inject_navbar_version() -> dict:
+        from .system_info import navbar_version_info
+
+        return {"navbar_version": navbar_version_info()}
+
+    @app.context_processor
+    def _inject_plex_requirements() -> dict[str, str]:
+        from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
+        from ..plex_db.errors import MIN_PMS_LABEL
+
+        return {
+            "plex_min_version": MIN_PMS_LABEL,
+            "plex_db_node_version": MIN_AGENT_VERSION,
+        }
+
+    load_history_from_disk()
+
+    _install_csrf_protection(app)
+
+    limiter.init_app(app)
+
+    _install_error_answers(app)
+
+    register_socketio_handlers(socketio)
+
+    _install_setup_redirect(app)
+
+    @app.after_request
+    def set_security_headers(response):
+        """Add standard security headers to every response."""
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(APP_INSTANCE_HEADER, app.config["APP_INSTANCE_ID"])
+        return response
+
+
+def create_app(config_dir: str | None = None) -> Flask:
+    """Create and configure the Flask application.
+
+    Args:
+        config_dir: Configuration directory path (default: /config or CONFIG_DIR env)
+
+    Returns:
+        Configured Flask application
+
+    """
+    _log_build_provenance()
+    validate_proxy_auth_config()
+    validate_timezone_setting()
+
+    if config_dir is None:
+        config_dir = get_config_dir()
+
+    # Preflight the config directory FIRST so a read-only / wrong-owner
+    # /config surfaces as one clear log line at boot (issue #278) instead of
+    # a flood of per-item "attempt to write a readonly database" failures.
+    # The dashboard reads the same probe via /api/system/config-health to
+    # render a banner; scan + schedule creation refuse to start when it fails.
+    from .config_health import log_config_health
+
+    log_config_health(config_dir)
+
+    # Create Flask app
+    app = Flask(__name__, template_folder="templates", static_folder="static")
+
+    _configure_app(app, config_dir)
+    _init_extensions(app)
+
+    sm = _load_settings(config_dir)
+    _start_logging(sm)
+
     # Initialize job manager with SocketIO
     job_manager = get_job_manager(config_dir=config_dir, socketio=socketio)
     on_shutdown(job_manager.write_liveness, name="job manager liveness")
@@ -883,57 +952,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     except Exception:
         logger.exception("Could not apply the Pause schedule on startup")
 
-    # Register blueprints
-    # Importing webhook_router registers its routes onto webhooks_bp.
-    # Side-effect import is intentional and matches the pattern routes/__init__.py
-    # uses for its sub-modules.
-    from . import webhook_router  # noqa: F401  (module side effects)
-    from .routes import api, limiter, main, register_socketio_handlers
-    from .webhook_history import load_history_from_disk
-    from .webhooks import webhooks_bp
-
-    app.register_blueprint(main)
-    app.register_blueprint(api)
-    app.register_blueprint(webhooks_bp)
-
-    @app.context_processor
-    def _inject_navbar_version() -> dict:
-        from .routes.api_system import navbar_version_info
-
-        return {"navbar_version": navbar_version_info()}
-
-    @app.context_processor
-    def _inject_plex_requirements() -> dict[str, str]:
-        from ..markers.publishers.plex_remote import MIN_AGENT_VERSION
-        from ..plex_db.errors import MIN_PMS_LABEL
-
-        return {
-            "plex_min_version": MIN_PMS_LABEL,
-            "plex_db_node_version": MIN_AGENT_VERSION,
-        }
-
-    load_history_from_disk()
-
-    _install_csrf_protection(app)
-
-    # Initialize rate limiter with app
-    limiter.init_app(app)
-
-    _install_error_answers(app)
-
-    # Register SocketIO handlers
-    register_socketio_handlers(socketio)
-
-    _install_setup_redirect(app)
-
-    @app.after_request
-    def set_security_headers(response):
-        """Add standard security headers to every response."""
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault(APP_INSTANCE_HEADER, app.config["APP_INSTANCE_ID"])
-        return response
+    _register_routes(app)
 
     # Auto-requeue jobs that were interrupted by the server restart. Kept ahead of schedule ticks; leftover Intro &
     # Credits jobs that aren't revived are settled by fail_unrevived_interrupted_jobs, so no tick skips on them.

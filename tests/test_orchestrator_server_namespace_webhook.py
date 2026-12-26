@@ -182,7 +182,7 @@ class TestOneFileUnderTwoLocalMounts:
         ids=["second-mount-outside", "both-outside"],
     )
     def test_every_local_path_is_held_to_media_root(self, root, processed, refused):
-        with patch("media_preview_generator.web.routes._helpers.MEDIA_ROOT", root):
+        with patch("media_preview_generator.allowed_paths.MEDIA_ROOT", root):
             dispatched, result = self._dispatch(self._configs(), {self.PLEX_PATH, self.EMBY_PATH})
 
         assert [item.canonical_path for item in dispatched] == processed
@@ -224,7 +224,7 @@ def test_an_intro_and_credits_job_says_a_path_outside_media_root_was_not_process
     registry = MagicMock()
     registry.configs.return_value = [_server("plex-1", "plex", "/plex-mount")]
     with (
-        patch("media_preview_generator.web.routes._helpers.MEDIA_ROOT", "/elsewhere"),
+        patch("media_preview_generator.allowed_paths.MEDIA_ROOT", "/elsewhere"),
         patch(
             "media_preview_generator.plex_client.expand_directory_to_media_files",
             side_effect=lambda paths, mappings, cancel_check=None: paths,

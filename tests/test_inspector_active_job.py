@@ -8,7 +8,7 @@ import pytest
 
 from media_preview_generator.web.job_models import JobStatus, WorkerStatus
 from media_preview_generator.web.jobs import get_job_manager
-from media_preview_generator.web.routes import api_inspector, api_markers
+from media_preview_generator.web.routes import _shared_requests, api_inspector
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = "signed_in"
@@ -21,7 +21,7 @@ def film(tmp_path, monkeypatch) -> str:
     media.mkdir()
     path = media / "Film.mkv"
     path.write_bytes(b"film")
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(media))
     monkeypatch.setattr(api_inspector, "MEDIA_ROOT", str(media))
     get_settings_manager().set(
         "media_servers",
@@ -56,23 +56,23 @@ def scan():
 
 def test_a_scan_has_the_file_its_worker_is_on(scan, film):
     job, work_on = scan
-    assert api_inspector.active_job_for(film) is None
+    assert _shared_requests.active_job_for(film) is None
 
     work_on(film)
 
-    found = api_inspector.active_job_for(film)
+    found = _shared_requests.active_job_for(film)
     assert (found["id"], found["status"], found["name"]) == (job.id, "running", "Library scan")
-    assert api_inspector.active_job_for(film + ".other") is None
+    assert _shared_requests.active_job_for(film + ".other") is None
 
 
 def test_an_idle_workers_row_and_a_finished_jobs_row_name_no_job(scan, film):
     job, work_on = scan
     work_on(film, job_id=None)
-    assert api_inspector.active_job_for(film) is None
+    assert _shared_requests.active_job_for(film) is None
 
     work_on(film)
     job.status = JobStatus.COMPLETED
-    assert api_inspector.active_job_for(film) is None
+    assert _shared_requests.active_job_for(film) is None
 
 
 def test_a_preview_is_not_deleted_while_a_scan_works_on_its_file(client, auth_headers, scan, film):

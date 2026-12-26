@@ -4,7 +4,7 @@ import os
 import time
 from unittest.mock import patch
 
-from media_preview_generator.web.routes.api_system import get_timezone_info
+from media_preview_generator.web.system_info import get_timezone_info
 
 
 class TestGetTimezoneInfo:

@@ -1517,7 +1517,7 @@ class TestJobsAPI:
 
         group = _save_test_worker_group()
         job = make_job(started=True, library_name="x")
-        with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings") as reconcile:
+        with patch("media_preview_generator.jobs.group_settings.reconcile_group_settings") as reconcile:
             reconcile.return_value = None
             for action, expected in (("add", 3), ("remove", 1)):
                 response = client.post(
@@ -1543,8 +1543,8 @@ class TestJobsAPI:
             [{"group_id": group["id"], "member_id": "m1", "finishing": 2}],
         ]
         with (
-            patch("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", return_value=pool),
-            patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None),
+            patch("media_preview_generator.jobs.shared_pool.get_shared_worker_pool", return_value=pool),
+            patch("media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None),
         ):
             response = client.post(
                 f"/api/jobs/{job.id}/workers/remove",
@@ -1611,7 +1611,7 @@ class TestJobsAPI:
 
         group = _save_test_worker_group(resource="gpu", count=1)
         with patch(
-            "media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None
+            "media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None
         ) as reconcile:
             response = client.post("/api/workers/add", headers=_api_headers(), json={"worker_type": "GPU", "count": 2})
         assert response.status_code == 200
@@ -1626,7 +1626,7 @@ class TestJobsAPI:
 
         group = _save_test_worker_group(count=3)
         with patch(
-            "media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None
+            "media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None
         ) as reconcile:
             response = client.post(
                 "/api/workers/remove", headers=_api_headers(), json={"worker_type": "CPU", "count": 1}
@@ -2051,7 +2051,7 @@ class TestSettingsAPI:
         sm.set("webhook_secret", "real-secret-xyz")
 
         with patch(
-            "media_preview_generator.web.routes.api_settings.reregister_plex_webhooks_after_secret_rotation",
+            "media_preview_generator.web.plex_webhook_registration.reregister_plex_webhooks_after_secret_rotation",
             return_value=[],
         ) as reregister:
             resp = client.post("/api/settings", headers=_api_headers(), json={"webhook_secret": None})
@@ -4514,22 +4514,22 @@ class TestPlexWebhookStatusLoopbackWarning:
     """``loopback_in_docker_warning`` warns only for loopback URLs inside Docker."""
 
     def test_loopback_url_in_docker_warns(self):
-        from media_preview_generator.web.routes.api_settings import loopback_in_docker_warning
+        from media_preview_generator.web.plex_webhook_registration import loopback_in_docker_warning
 
-        with patch("media_preview_generator.web.routes.api_settings.is_docker_environment", return_value=True):
+        with patch("media_preview_generator.web.plex_webhook_registration.is_docker_environment", return_value=True):
             warning = loopback_in_docker_warning("http://localhost:9191/api/webhooks/incoming")
         assert warning and "http://localhost:9191/api/webhooks/incoming" in warning
 
     def test_loopback_url_outside_docker_is_fine(self):
-        from media_preview_generator.web.routes.api_settings import loopback_in_docker_warning
+        from media_preview_generator.web.plex_webhook_registration import loopback_in_docker_warning
 
-        with patch("media_preview_generator.web.routes.api_settings.is_docker_environment", return_value=False):
+        with patch("media_preview_generator.web.plex_webhook_registration.is_docker_environment", return_value=False):
             assert loopback_in_docker_warning("http://localhost:9191/x") is None
 
     def test_lan_url_in_docker_is_fine(self):
-        from media_preview_generator.web.routes.api_settings import loopback_in_docker_warning
+        from media_preview_generator.web.plex_webhook_registration import loopback_in_docker_warning
 
-        with patch("media_preview_generator.web.routes.api_settings.is_docker_environment", return_value=True):
+        with patch("media_preview_generator.web.plex_webhook_registration.is_docker_environment", return_value=True):
             assert loopback_in_docker_warning("http://192.168.1.50:9191/x") is None
 
 
@@ -4621,7 +4621,7 @@ class TestFetchLibrariesViaHTTP:
 
     @patch("requests.get")
     def test_fetch_libraries_lists_every_type_previews_are_made_for(self, mock_get):
-        from media_preview_generator.web.routes.api_libraries import _fetch_libraries_via_http
+        from media_preview_generator.web.plex_libraries import _fetch_libraries_via_http
 
         mock_response = MagicMock()
         mock_response.json.return_value = {
@@ -4648,7 +4648,7 @@ class TestFetchLibrariesViaHTTP:
 
     @patch("requests.get")
     def test_fetch_libraries_can_disable_ssl_verification(self, mock_get):
-        from media_preview_generator.web.routes.api_libraries import _fetch_libraries_via_http
+        from media_preview_generator.web.plex_libraries import _fetch_libraries_via_http
 
         mock_response = MagicMock()
         mock_response.json.return_value = {"MediaContainer": {"Directory": []}}
@@ -4700,43 +4700,43 @@ class TestClassifyLibraryType:
     """Test classify_library_type() library-type derivation."""
 
     def test_movie_section_returns_movie(self):
-        from media_preview_generator.web.routes.api_libraries import classify_library_type
+        from media_preview_generator.web.plex_libraries import classify_library_type
 
         assert classify_library_type("movie", "tv.plex.agents.movie") == "movie"
 
     def test_movie_with_none_agent_returns_other_videos(self):
-        from media_preview_generator.web.routes.api_libraries import classify_library_type
+        from media_preview_generator.web.plex_libraries import classify_library_type
 
         assert classify_library_type("movie", "com.plexapp.agents.none") == "other_videos"
 
     def test_show_section_returns_show(self):
-        from media_preview_generator.web.routes.api_libraries import classify_library_type
+        from media_preview_generator.web.plex_libraries import classify_library_type
 
         assert classify_library_type("show", "tv.plex.agents.series") == "show"
 
     def test_show_with_sportarr_agent_returns_sports(self):
-        from media_preview_generator.web.routes.api_libraries import classify_library_type
+        from media_preview_generator.web.plex_libraries import classify_library_type
 
         assert classify_library_type("show", "dev.sportarr.agents.sports") == "sports"
 
     def test_show_with_sportscanner_agent_returns_sports(self):
-        from media_preview_generator.web.routes.api_libraries import classify_library_type
+        from media_preview_generator.web.plex_libraries import classify_library_type
 
         assert classify_library_type("show", "com.plexapp.agents.sportscanner") == "sports"
 
     def test_show_sports_pattern_is_case_insensitive(self):
-        from media_preview_generator.web.routes.api_libraries import classify_library_type
+        from media_preview_generator.web.plex_libraries import classify_library_type
 
         assert classify_library_type("show", "SportArr.Main") == "sports"
 
     def test_show_with_none_agent_falls_through_to_show(self):
-        from media_preview_generator.web.routes.api_libraries import classify_library_type
+        from media_preview_generator.web.plex_libraries import classify_library_type
 
         # agent=None should not crash and should fall through to plain "show"
         assert classify_library_type("show", None) == "show"
 
     def test_unknown_section_type_passes_through(self):
-        from media_preview_generator.web.routes.api_libraries import classify_library_type
+        from media_preview_generator.web.plex_libraries import classify_library_type
 
         assert classify_library_type("photo", "agent.photos") == "photo"
 
@@ -4752,13 +4752,13 @@ class TestGetVersionInfo:
     @pytest.fixture(autouse=True)
     def _reset_version_cache(self):
         """Reset module-level version cache around every test."""
-        from media_preview_generator.web.routes import api_system as api_sys
+        from media_preview_generator.web import system_info
 
-        api_sys.version_cache["result"] = None
-        api_sys.version_cache["fetched_at"] = 0.0
+        system_info.version_cache["result"] = None
+        system_info.version_cache["fetched_at"] = 0.0
         yield
-        api_sys.version_cache["result"] = None
-        api_sys.version_cache["fetched_at"] = 0.0
+        system_info.version_cache["result"] = None
+        system_info.version_cache["fetched_at"] = 0.0
 
     def test_local_docker_when_git_env_is_unknown(self, monkeypatch):
         """GIT_BRANCH=unknown + GIT_SHA=unknown → local_docker install_type."""
@@ -4769,7 +4769,7 @@ class TestGetVersionInfo:
             lambda: "3.4.1",
         )
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         result = read_version_info()
 
@@ -4787,7 +4787,7 @@ class TestGetVersionInfo:
             lambda: "3.4.1",
         )
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         result = read_version_info()
 
@@ -4805,7 +4805,7 @@ class TestGetVersionInfo:
             lambda: "3.4.1",
         )
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         result = read_version_info()
 
@@ -4822,7 +4822,7 @@ class TestGetVersionInfo:
             lambda _branch: "def5678901",
         )
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         result = read_version_info()
 
@@ -4840,7 +4840,7 @@ class TestGetVersionInfo:
             lambda _branch: "abc1234567890",
         )
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         result = read_version_info()
 
@@ -4860,7 +4860,7 @@ class TestGetVersionInfo:
 
         monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", _branch_head)
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         result = read_version_info()
 
@@ -4890,7 +4890,7 @@ class TestGetVersionInfo:
             _unexpected_branch_head,
         )
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         result = read_version_info()
 
@@ -4917,7 +4917,7 @@ class TestGetVersionInfo:
             lambda: "3.4.1",
         )
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         result = read_version_info()
 
@@ -4941,7 +4941,7 @@ class TestGetVersionInfo:
             counting_release,
         )
 
-        from media_preview_generator.web.routes.api_system import read_version_info
+        from media_preview_generator.web.system_info import read_version_info
 
         first = read_version_info()
         second = read_version_info()
@@ -6123,7 +6123,7 @@ class TestPerServerPlexWebhook:
         assert resp.get_json()["reason"] == reason
 
     def test_two_registrations_at_once_share_one_new_secret(self, client):
-        from media_preview_generator.web.routes.api_plex_webhook import plex_webhook_auth_token
+        from media_preview_generator.web.plex_webhook_registration import plex_webhook_auth_token
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         settings = get_settings_manager()
@@ -6186,7 +6186,7 @@ class TestPerServerPlexWebhook:
 
         with (
             patch("plexapi.myplex.MyPlexAccount", return_value=self._plex_tv()),
-            patch("media_preview_generator.web.routes.api_settings.is_docker_environment", return_value=True),
+            patch("media_preview_generator.web.plex_webhook_registration.is_docker_environment", return_value=True),
         ):
             resp = client.get("/api/settings/plex_webhook/status?server_id=plex-b", headers=_api_headers())
 
@@ -7546,7 +7546,7 @@ class TestLegacyWorkerScalingWithMembers:
 
     def test_unique_member_in_multi_member_group_is_scaled_and_reported(self, client):
         _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 3), shapes.member("c1", count=10)]))
-        with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None):
+        with patch("media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None):
             response = client.post("/api/workers/add", headers=_api_headers(), json={"worker_type": "CPU", "count": 1})
         assert response.status_code == 200
         body = response.get_json()
@@ -7564,7 +7564,7 @@ class TestLegacyWorkerScalingWithMembers:
 
     def test_member_id_picks_one_of_several(self, client):
         _save_groups(("a", [shapes.member("c1", count=2)]), ("b", [shapes.member("c9", count=4)]))
-        with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None):
+        with patch("media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None):
             response = client.post(
                 "/api/workers/add",
                 headers=_api_headers(),
@@ -7584,7 +7584,7 @@ class TestLegacyWorkerScalingWithMembers:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         _save_groups(("solo", [shapes.member("m1", count=1)]))
-        with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None):
+        with patch("media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None):
             response = client.post(
                 "/api/workers/remove", headers=_api_headers(), json={"worker_type": "CPU", "count": 1}
             )
@@ -7605,8 +7605,8 @@ class TestLegacyWorkerScalingWithMembers:
             ],
         ]
         with (
-            patch("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", return_value=pool),
-            patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None),
+            patch("media_preview_generator.jobs.shared_pool.get_shared_worker_pool", return_value=pool),
+            patch("media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None),
         ):
             response = client.post(
                 "/api/workers/remove", headers=_api_headers(), json={"worker_type": "CPU", "count": 1}
@@ -7621,7 +7621,7 @@ class TestLegacySettingsCountsWithMembers:
 
     @pytest.fixture(autouse=True)
     def _no_live_reconcile(self):
-        with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None):
+        with patch("media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None):
             yield
 
     def test_cpu_threads_sets_the_cpu_member_only(self, client):
@@ -7685,7 +7685,7 @@ class TestLegacySettingsOnSharedGroups:
 
     @pytest.fixture(autouse=True)
     def _no_live_reconcile(self):
-        with patch("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", return_value=None):
+        with patch("media_preview_generator.jobs.group_settings.reconcile_group_settings", return_value=None):
             yield
 
     def _save_shared(self, enabled=True):

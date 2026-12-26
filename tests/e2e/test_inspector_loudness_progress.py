@@ -29,7 +29,7 @@ from ._helpers import serve_flask, sign_in
 def test_real_worker_paths_drive_live_inspector(
     page: Page, served_app, signed_in_client, lifecycle, monkeypatch, source: str, open_during_work: bool
 ) -> None:
-    from media_preview_generator.web.routes import api_inspector, api_markers
+    from media_preview_generator.web.routes import _shared_requests, api_inspector, api_markers
 
     env = lifecycle
     env.api_ready = True
@@ -74,7 +74,7 @@ def test_real_worker_paths_drive_live_inspector(
     monkeypatch.setattr(api_inspector, "server_registry", lambda **kwargs: registry)
     monkeypatch.setattr(api_markers, "server_registry", lambda **kwargs: registry)
     monkeypatch.setattr(api_inspector, "MEDIA_ROOT", str(env.media))
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(env.media))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(env.media))
     env.manager.set_socketio(socketio)
     two_cpus = counted_groups(cpu_workers=2)
     get_settings_manager().set("worker_groups", two_cpus)
@@ -123,8 +123,8 @@ def test_real_worker_paths_drive_live_inspector(
                 assert both_started.wait(10), env.manager.get_file_results(parent.id)
             expect(page.locator("#inspJobBanner")).to_contain_text("Plex loudness job")
             assert sorted(parent.progress.current_files) == sorted(paths)
-            assert api_inspector.active_job_for(paths[0])["id"] == parent.id
-            assert api_inspector.active_job_for(paths[1])["id"] == parent.id
+            assert _shared_requests.active_job_for(paths[0])["id"] == parent.id
+            assert _shared_requests.active_job_for(paths[1])["id"] == parent.id
             release.set()
             expect(card).to_contain_text("Available in Plex", timeout=10000)
             expect(page.locator("#inspJobBanner")).to_be_hidden()

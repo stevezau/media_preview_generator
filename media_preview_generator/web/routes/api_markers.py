@@ -2,120 +2,44 @@
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 from flask import jsonify, request
 from loguru import logger
 
-from ...config.limits import DEFAULT_SERVER_TIMEOUT
 from ...job_kinds import PRIORITY_LOW
-from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config, pick_filter_config
 from ..auth import api_token_required
 from . import api
 from ._helpers import (
-    MEDIA_ROOT,
     PATH_NOT_IN_LIBRARY,
-    PATH_OUTSIDE_MEDIA_ROOT,
     SERVER_NOT_FOUND,
-    config_unwritable_response,
     log_failure,
     param_to_bool,
     read_json_object,
     read_priority,
     require_writable_config,
-    safe_resolve_within,
-    user_path_within,
 )
-from ._paths import library_roots
-from .api_bif import validate_path_under_any_server
-from .api_jobs import check_servers_answer, requested_server
+from ._shared_requests import (
+    check_servers_answer,
+    job_title,
+    library_file,
+    parse_job_request,
+    parse_scan_filters,
+    server_registry,
+    without_secrets,
+)
 
 FILE_NOT_CHECKED = "Intro & Credits hasn't checked this file yet. Click Check Intro & Credits now first."
 FILE_CHANGED_SINCE_CHECK = "This file changed on disk since Intro & Credits checked it. Check it again first."
 _ONLINE_SOURCE_IDS = ("theintrodb", "introdb", "skipdb")
-_AUTH_SECRET_KEYS = ("token", "api_key", "password", "access_token")
-_MASK = "****"
 # Item ids go into the media server's URL path: bare Plex rating keys, Jellyfin/Emby GUIDs (with or without dashes) or
 # Emby's numeric ids. Anything else is refused before the server is asked. ASCII only: ``\d`` would also take other
 # scripts' digits.
 _PLEX_ITEM_ID_RE = re.compile(r"[0-9]+")
 _EMBYISH_ITEM_ID_RE = re.compile(r"[0-9a-fA-F][0-9a-fA-F-]{0,35}|[0-9]+")
-
-
-def job_title(label: str, library_name: str | None, libraries: list, paths: list) -> str:
-    """A started job's title: the one sent, else ``<label>: N files``, ``<label>: N libraries`` or all libraries."""
-    if (library_name or "").strip():
-        return cast(str, library_name).strip()
-    if paths:
-        count = len(paths)
-        return f"{label}: {count} file{'' if count == 1 else 's'}"
-    if libraries:
-        count = len(libraries)
-        return f"{label}: {count} librar{'y' if count == 1 else 'ies'}"
-    return f"{label}: all libraries"
-
-
-def parse_job_request():
-    """Read a "start a job" body: ``libraries`` or ``file_paths``, ``priority`` and ``library_name``.
-
-    Returns:
-        ``((libraries, paths, priority, library_name, data), None)``, or ``(None, response)`` for an invalid
-        body or an unwritable config directory.
-    """
-    blocked = config_unwritable_response()
-    if blocked is not None:
-        return None, blocked
-    data = read_json_object(may_be_empty=True)
-    libraries = data.get("libraries") or []
-    file_paths = data.get("file_paths") or []
-    if not isinstance(libraries, list) or not all(
-        isinstance(x, dict) and str(x.get("server_id") or "").strip() and str(x.get("library_id") or "").strip()
-        for x in libraries
-    ):
-        return None, (jsonify({"error": "libraries must be a list of {server_id, library_id}"}), 400)
-    if not isinstance(file_paths, list) or not all(isinstance(p, str) and p.strip() for p in file_paths):
-        return None, (jsonify({"error": "file_paths must be a list of paths"}), 400)
-    if libraries and file_paths:
-        return None, (jsonify({"error": "Choose libraries or file_paths, not both"}), 400)
-    priority = read_priority(data, PRIORITY_LOW)
-    library_name = data.get("library_name")
-    if library_name is not None and not isinstance(library_name, str):
-        return None, (jsonify({"error": "library_name must be a string"}), 400)
-    paths = []
-    for raw in file_paths:
-        path = user_path_within(raw.strip(), MEDIA_ROOT)
-        if path is None:
-            return None, (jsonify({"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({raw.strip()})"}), 400)
-        paths.append(path)
-    libraries = [{"server_id": str(x["server_id"]), "library_id": str(x["library_id"])} for x in libraries]
-    for pair in libraries:
-        requested_server(pair["server_id"])  # 400 for a server that isn't configured
-    return (libraries, paths, priority, library_name, data), None
-
-
-def parse_scan_filters(data: dict) -> tuple[dict | None, Any]:
-    """Read the optional ``scan_filters`` object of a "start a job" body.
-
-    Returns:
-        ``(filters, None)`` with the validated filter keys (empty when none were sent), or ``(None, response)`` for
-        an invalid object.
-    """
-    raw = data.get("scan_filters")
-    if raw is None:
-        return {}, None
-    if not isinstance(raw, dict):
-        return None, (jsonify({"error": "scan_filters must be an object"}), 400)
-    unknown = sorted(set(raw) - FILTER_CONFIG_KEYS)
-    if unknown:
-        return None, (jsonify({"error": f"Unknown scan_filters keys: {', '.join(unknown)}"}), 400)
-    try:
-        return pick_filter_config(normalize_scan_filter_config(raw, full_scan=True)), None
-    except ValueError as exc:
-        return None, (jsonify({"error": str(exc)}), 400)
 
 
 @api.route("/markers/jobs", methods=["POST"])
@@ -171,71 +95,6 @@ def marker_reconcile():
 
     priority = read_priority(read_json_object(may_be_empty=True), PRIORITY_LOW)
     return check_servers_answer(run_markers_reconcile(priority=priority))
-
-
-def server_registry(*, timeout_s: int | None = None) -> Any:
-    """The configured servers.
-
-    Args:
-        timeout_s: Cap every server's request timeout at this many seconds. The editor's publish runs inside a web
-            request, so it shortens the transport instead of inheriting the 30 s a job can afford; a
-            server already configured below the cap keeps its own value.
-
-    Returns:
-        A ``ServerRegistry``.
-    """
-    from ...servers import ServerRegistry
-    from ..settings_manager import get_settings_manager
-
-    entries = list(get_settings_manager().get("media_servers") or [])
-    if timeout_s is not None:
-        entries = [{**entry, "timeout": _capped_timeout(entry.get("timeout"), timeout_s)} for entry in entries]
-    return ServerRegistry.from_settings(entries)
-
-
-def _capped_timeout(stored: object, cap: int) -> int:
-    """``stored`` seconds, never above ``cap``; the cap alone when settings.json holds something that isn't a number."""
-    try:
-        return min(int(cast(Any, stored) or DEFAULT_SERVER_TIMEOUT), cap)
-    except (TypeError, ValueError):
-        return cap
-
-
-def without_secrets(value: Any, registry: Any) -> Any:
-    """``value`` with every configured server credential replaced by ``****`` (error text can echo a request)."""
-    secrets = sorted(
-        {
-            str(cfg.auth.get(key))
-            for cfg in registry.configs()
-            for key in _AUTH_SECRET_KEYS
-            if isinstance(cfg.auth, dict) and cfg.auth.get(key)
-        },
-        key=len,
-        reverse=True,
-    )
-
-    def scrub(v: Any) -> Any:
-        if isinstance(v, str):
-            for secret in secrets:
-                v = v.replace(secret, _MASK)
-            return v
-        if isinstance(v, dict):
-            return {k: scrub(x) for k, x in v.items()}
-        if isinstance(v, list | tuple):
-            return [scrub(x) for x in v]
-        return v
-
-    return scrub(value) if secrets else value
-
-
-def library_file(path: object, registry: Any) -> str | None:
-    """A file inside a server library (and the media root), normalised; None for anything else."""
-    if not isinstance(path, str) or not path.strip():
-        return None
-    safe = validate_path_under_any_server(path, library_roots(registry))
-    if safe is None or not os.path.isfile(safe) or safe_resolve_within(safe, MEDIA_ROOT) is None:
-        return None
-    return safe
 
 
 def _server_off_response(cfg: Any) -> tuple[Any, int]:
@@ -434,7 +293,7 @@ def _reset_target(data: dict, *, needs_idle: bool = True) -> _ResetTarget | tupl
         The target, or a ``(response, status)`` refusal (the caller returns it as it is).
     """
     from ...markers.store import get_marker_store
-    from . import api_inspector
+    from . import _shared_requests
 
     safe = library_file(data.get("path"), server_registry())
     if safe is None:
@@ -442,7 +301,7 @@ def _reset_target(data: dict, *, needs_idle: bool = True) -> _ResetTarget | tupl
     rec = get_marker_store().get_file(safe)
     if rec is None:
         return (jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409)
-    if needs_idle and api_inspector.active_job_for(safe) is not None:
+    if needs_idle and _shared_requests.active_job_for(safe) is not None:
         return (jsonify({"error": JOB_WORKING_ON_FILE}), 409)
     return _ResetTarget(safe, rec.id)
 

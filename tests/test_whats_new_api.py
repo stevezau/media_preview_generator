@@ -56,7 +56,7 @@ class TestDismissWhatsNewWriteback:
 
     def _patch_version(self, current: str):
         return patch(
-            "media_preview_generator.web.routes.api_system.read_version_info",
+            "media_preview_generator.web.system_info.read_version_info",
             return_value={"current_version": current, "install_type": "docker"},
         )
 
@@ -196,7 +196,7 @@ class TestWhatsNewReadPathPoisonedLastSeen:
         _settings_manager().update({"last_seen_version": last_seen})
         with (
             patch(
-                "media_preview_generator.web.routes.api_system.read_version_info",
+                "media_preview_generator.web.system_info.read_version_info",
                 return_value={"current_version": current_version, "install_type": "docker"},
             ),
             patch(
@@ -273,7 +273,10 @@ def _releases(*versions: str) -> list[dict]:
 def _patched(current: str, releases: list[dict]):
     base = "media_preview_generator.web.routes.api_system"
     return (
-        patch(f"{base}.read_version_info", return_value={"current_version": current, "install_type": "docker"}),
+        patch(
+            "media_preview_generator.web.system_info.read_version_info",
+            return_value={"current_version": current, "install_type": "docker"},
+        ),
         patch(f"{base}._fetch_github_releases", return_value=releases),
     )
 

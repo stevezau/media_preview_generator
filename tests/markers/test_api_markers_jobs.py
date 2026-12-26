@@ -181,9 +181,9 @@ def test_non_object_body_is_rejected(client, created):
 
 
 def test_file_outside_the_media_root_is_rejected(client, created, media_root, monkeypatch):
-    from media_preview_generator.web.routes import api_markers
+    from media_preview_generator.web.routes import _shared_requests
 
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media_root))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(media_root))
     resp = client.post(
         "/api/markers/jobs", json={"file_paths": [str(media_root / ".." / "secrets.mkv")]}, headers=_api_headers()
     )
@@ -193,9 +193,9 @@ def test_file_outside_the_media_root_is_rejected(client, created, media_root, mo
 
 
 def test_file_inside_the_media_root_is_accepted(client, created, media_root, monkeypatch):
-    from media_preview_generator.web.routes import api_markers
+    from media_preview_generator.web.routes import _shared_requests
 
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(media_root))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(media_root))
     resp = client.post(
         "/api/markers/jobs", json={"file_paths": [str(media_root / "tv" / "a.mkv")]}, headers=_api_headers()
     )

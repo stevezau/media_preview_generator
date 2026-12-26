@@ -118,12 +118,12 @@ def reset_session() -> None:
 
 def _vulkan_failures() -> list[tuple[dict[str, Any], Any]]:
     """The detected GPUs that can't use Vulkan, each with its check; empty when none is known to fail."""
-    from ..gpu.vulkan_check import get_vulkan_checks
-    from .routes._helpers import ensure_gpu_cache
+    from ..gpu import vulkan_check
+    from ..gpu.cache import ensure_gpu_cache
 
     try:
         gpus = list(ensure_gpu_cache())
-        checks = get_vulkan_checks(gpus)
+        checks = vulkan_check.get_vulkan_checks(gpus)
     except Exception as exc:  # the card still shows, with the general text
         logger.debug("Couldn't check why Vulkan is unavailable for the notification: {}", exc)
         return []
@@ -134,8 +134,8 @@ def _vulkan_card_body(failures: list[tuple[dict[str, Any], Any]]) -> str:
     """The bell card's body: what this means, why, what to do (plain text escaped; NVIDIA keeps its detailed HTML)."""
     from markupsafe import escape
 
+    from ..gpu import vulkan_diagnosis
     from ..gpu.enumeration import VULKAN_WEBGPU_VENDORS
-    from .routes.api_vulkan import diagnose_vulkan_environment, nvidia_body_html
 
     several = len(failures) > 1
     effects = []
@@ -153,7 +153,9 @@ def _vulkan_card_body(failures: list[tuple[dict[str, Any], Any]]) -> str:
     for gpu, check in failures:
         name = escape(gpu.get("name") or gpu.get("type") or "GPU")
         if check.cause.startswith("nvidia_"):
-            detail = nvidia_body_html(check.cause, diagnose_vulkan_environment(), gpu.get("name") or "NVIDIA GPU")
+            detail = vulkan_diagnosis.nvidia_body_html(
+                check.cause, vulkan_diagnosis.diagnose_vulkan_environment(), gpu.get("name") or "NVIDIA GPU"
+            )
             why_items.append(detail)
             continue
         fix = (
@@ -184,12 +186,11 @@ def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
     GPU device tuning still says why Vulkan is missing). A GPU worker's CPU retry after a failed GPU run can then still
     tint a Profile 5 file; that file's job log says so. When a GPU's check says why it can't use Vulkan, the card names
     that GPU and the cause. Otherwise (no GPU known to fail) it keeps the general Dolby Vision text from
-    ``api_vulkan.get_vulkan_info``.
+    ``gpu.vulkan_diagnosis.get_vulkan_info``.
     """
-    # Imported here: the routes package loads every web route module, which this module doesn't otherwise need.
-    from .routes.api_vulkan import get_vulkan_info
+    from ..gpu import vulkan_diagnosis
 
-    info = get_vulkan_info()
+    info = vulkan_diagnosis.get_vulkan_info()
     warning_html = info.get("warning")
     if not warning_html:
         return None
@@ -204,10 +205,13 @@ def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
         "device": info.get("device"),
     }
     from ..gpu.vulkan_probe import dv5_needs_vulkan
-    from .routes.api_vulkan import cpu_preview_workers_configured
 
     failures = _vulkan_failures()
-    if failures and not any(dv5_needs_vulkan(gpu) for gpu, _ in failures) and not cpu_preview_workers_configured():
+    if (
+        failures
+        and not any(dv5_needs_vulkan(gpu) for gpu, _ in failures)
+        and not vulkan_diagnosis.cpu_preview_workers_configured()
+    ):
         return None
     if not failures:
         return card
@@ -248,10 +252,10 @@ def _build_nvidia_driver_missing_notification() -> dict[str, Any] | None:
 def _build_timezone_misconfigured_notification() -> dict[str, Any] | None:
     """Return a notification dict when the container is running UTC without TZ.
 
-    Reuses the warning HTML produced by ``api_system.get_timezone_info``
+    Reuses the warning HTML produced by ``system_info.get_timezone_info``
     so there's a single source of truth for the remediation text.
     """
-    from .routes.api_system import get_timezone_info
+    from .system_info import get_timezone_info
 
     info = get_timezone_info()
     warning_html = info.get("warning")

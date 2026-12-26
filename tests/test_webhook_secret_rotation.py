@@ -3,7 +3,7 @@
 When the user rotates ``webhook_secret``
 in Settings, Plex Media Server needs the NEW token to authenticate its
 webhooks. Without the post-save re-register hook,
-``api_settings.reregister_plex_webhooks_after_secret_rotation`` never
+``plex_webhook_registration.reregister_plex_webhooks_after_secret_rotation`` never
 fires and Plex keeps POSTing with the OLD token — the app silently
 rejects every event afterwards.
 
@@ -30,9 +30,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.web.app import create_app
-from media_preview_generator.web.routes.api_settings import (
-    reregister_plex_webhooks_after_secret_rotation,
-)
+from media_preview_generator.web.plex_webhook_registration import reregister_plex_webhooks_after_secret_rotation
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 pytest_plugins = ["tests.helpers.webhook_fixtures"]
@@ -274,7 +272,7 @@ class TestPostSettingsTriggersReregistration:
             _seed_servers([_plex_entry("plex-a")])
 
             with patch(
-                "media_preview_generator.web.routes.api_settings.reregister_plex_webhooks_after_secret_rotation",
+                "media_preview_generator.web.plex_webhook_registration.reregister_plex_webhooks_after_secret_rotation",
                 return_value=[],
             ) as mock_hook:
                 response = client.post(
@@ -307,7 +305,7 @@ class TestPostSettingsTriggersReregistration:
             _seed_servers([_plex_entry("plex-a")])
 
             with patch(
-                "media_preview_generator.web.routes.api_settings.reregister_plex_webhooks_after_secret_rotation",
+                "media_preview_generator.web.plex_webhook_registration.reregister_plex_webhooks_after_secret_rotation",
                 return_value=["Plex plex-a"],
             ):
                 response = client.post(
@@ -326,7 +324,7 @@ class TestPostSettingsTriggersReregistration:
             _seed_servers([_plex_entry("plex-a")])
 
             with patch(
-                "media_preview_generator.web.routes.api_settings.reregister_plex_webhooks_after_secret_rotation",
+                "media_preview_generator.web.plex_webhook_registration.reregister_plex_webhooks_after_secret_rotation",
                 return_value=[],
             ):
                 response = client.post(
@@ -346,7 +344,7 @@ class TestPostSettingsTriggersReregistration:
             _seed_servers([_plex_entry("plex-a")])  # stored secret: "rotated-token"
 
             with patch(
-                "media_preview_generator.web.routes.api_settings.reregister_plex_webhooks_after_secret_rotation",
+                "media_preview_generator.web.plex_webhook_registration.reregister_plex_webhooks_after_secret_rotation",
                 return_value=[],
             ) as mock_hook:
                 response = client.post(

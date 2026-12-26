@@ -592,10 +592,10 @@ def redetects(monkeypatch):
 @pytest.fixture
 def busy(monkeypatch):
     """``active_job_for`` answers with a running job for every path (or None when ``.job`` is cleared)."""
-    from media_preview_generator.web.routes import api_inspector
+    from media_preview_generator.web.routes import _shared_requests
 
     state = type("State", (), {"job": {"id": "j1", "kind": "intro_credits", "status": "running"}})()
-    monkeypatch.setattr(api_inspector, "active_job_for", lambda path: state.job)
+    monkeypatch.setattr(_shared_requests, "active_job_for", lambda path: state.job)
     return state
 
 

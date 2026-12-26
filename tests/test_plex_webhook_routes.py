@@ -331,7 +331,7 @@ def test_deleting_a_server_removes_its_legacy_entry_and_keeps_the_other_servers(
 
 
 def test_the_token_comes_from_the_global_setting_only_without_a_server_entry(monkeypatch):
-    from media_preview_generator.web.routes.api_plex_webhook import server_token
+    from media_preview_generator.web.plex_webhook_registration import server_token
 
     monkeypatch.setattr(
         "media_preview_generator.web.settings_manager.get_settings_manager",

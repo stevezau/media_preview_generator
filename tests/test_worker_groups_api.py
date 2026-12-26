@@ -194,7 +194,7 @@ def reconcile(monkeypatch):
     from unittest.mock import MagicMock
 
     mock = MagicMock(return_value=None)
-    monkeypatch.setattr("media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings", mock)
+    monkeypatch.setattr("media_preview_generator.jobs.group_settings.reconcile_group_settings", mock)
     return mock
 
 
@@ -203,7 +203,7 @@ def hardware(monkeypatch):
     """Detected GPUs for the payload; the test changes ``devices`` to move hardware in and out."""
     devices = ["cuda:0"]
     monkeypatch.setattr(
-        "media_preview_generator.web.routes._helpers.ensure_gpu_cache",
+        "media_preview_generator.gpu.cache.ensure_gpu_cache",
         lambda: [{"device": d, "name": f"GPU {d}", "type": "nvidia", "status": "ok"} for d in devices],
     )
     return devices
@@ -216,7 +216,7 @@ def live_pool(monkeypatch):
 
     rows = []
     pool = SimpleNamespace(member_snapshots=lambda: rows)
-    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", lambda: pool)
+    monkeypatch.setattr("media_preview_generator.jobs.shared_pool.get_shared_worker_pool", lambda: pool)
     return rows
 
 
@@ -338,7 +338,7 @@ class TestGetShape:
 
         gpu = [("nvidia", "cuda:0", {"name": "GPU cuda:0", "workers": 3, "ffmpeg_threads": 2})]
         pool = WorkerPool(gpu)
-        monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", lambda: pool)
+        monkeypatch.setattr("media_preview_generator.jobs.shared_pool.get_shared_worker_pool", lambda: pool)
         both = [group()]
         save(client, both)
         pool.reconcile_groups(both, gpu)
@@ -540,7 +540,7 @@ class TestRestoringAnOlderBackup:
         from media_preview_generator.jobs.worker import WorkerPool
 
         pool = WorkerPool([])
-        monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", lambda: pool)
+        monkeypatch.setattr("media_preview_generator.jobs.shared_pool.get_shared_worker_pool", lambda: pool)
         settings = get_settings_manager()
         save(client, [cpu_group(count=2)])
         backup = "settings.json.20261001-100000.bak"

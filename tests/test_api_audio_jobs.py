@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.web.routes import api_markers
+from media_preview_generator.web.routes import _shared_requests
 from tests.markers.conftest import api_headers, app, client, configured_servers, seed_servers  # noqa: F401 - fixtures
 
 KINDS = [
@@ -70,7 +70,7 @@ def test_redo_older_is_passed_only_when_asked(client, route, sent, forwarded):
 
 def test_libraries_and_files_together_are_refused(client, route, monkeypatch, tmp_path):
     # A file the route would accept on its own, so only the "not both" rule can refuse the request.
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(tmp_path))
     movie = tmp_path / "a.mkv"
     movie.write_bytes(b"x")
 

@@ -10,44 +10,26 @@ and :mod:`media_preview_generator.web.webhook_router` — this module only
 manages the registration metadata that tells Plex where to send them.
 """
 
-import secrets
 from collections.abc import Iterable
 from typing import Any
-from urllib.parse import urlparse, urlunparse
 
 from flask import jsonify, request
 from loguru import logger
 
 from ..auth import api_token_required
+from ..plex_webhook_registration import (
+    loopback_in_docker_warning,
+    other_webhook_urls,
+    plex_webhook_auth_token,
+    rebuild_path_preserving_host,
+    server_token,
+    stored_webhook_url,
+    webhook_url,
+)
 from ..webhooks import stored_webhook_secret
 from . import api
 from ._helpers import read_json_object, update_server_entry
-from .api_settings import loopback_in_docker_warning
-from .api_vendor_webhook import find_server_entry, webhook_url
-
-
-def _rebuild_path_preserving_host(url: str | None, server_id: str | None) -> str:
-    """Rewrite ``url``'s path to ``/api/webhooks/server/<id>`` while keeping scheme+host.
-
-    Existing installs persisted ``output.webhook_public_url`` pointing
-    at the legacy ``/api/webhooks/incoming`` route. The user's custom
-    host (e.g. a reverse-proxy domain like ``previews.example.com``) is
-    the load-bearing bit — Plex Media Server has to be able to reach
-    it. The path is ours to migrate. So: keep the host the user
-    configured, swap the path for the per-server form.
-
-    When ``url`` is empty or unparseable, falls back to
-    :func:`webhook_url`. When ``server_id`` is empty,
-    falls back to the legacy ``/incoming`` path because we have nothing
-    to pin to.
-    """
-    if not url:
-        return webhook_url(server_id)
-    parsed = urlparse(url.strip())
-    if not parsed.scheme or not parsed.netloc:
-        return webhook_url(server_id)
-    new_path = f"/api/webhooks/server/{server_id}" if server_id else "/api/webhooks/incoming"
-    return urlunparse((parsed.scheme, parsed.netloc, new_path, "", "", ""))
+from ._shared_requests import find_server_entry
 
 
 def _address_to_register(typed: str, stored: str, server_id: str | None) -> str:
@@ -58,9 +40,9 @@ def _address_to_register(typed: str, stored: str, server_id: str | None) -> str:
     """
     from .. import plex_webhook_registration as pwh
 
-    address = _rebuild_path_preserving_host(typed or stored, server_id)
+    address = rebuild_path_preserving_host(typed or stored, server_id)
     if stored and pwh.is_incoming(stored, stored):
-        return _rebuild_path_preserving_host(address, None)
+        return rebuild_path_preserving_host(address, None)
     return address
 
 
@@ -82,44 +64,6 @@ def _resolve_plex_server_for_webhook(server_id: str | None) -> tuple[dict | None
         None,
     )
     return plex_entry, None, None
-
-
-def server_token(server_entry: dict | None) -> str:
-    """The Plex token a server entry stores (``auth.token``).
-
-    The global token is the first enabled Plex server's, so it stands in only when there is no server entry at all:
-    a second server without its own token must not act on the first server's Plex account.
-    """
-    from ..settings_manager import get_settings_manager
-
-    if server_entry is None:
-        return (get_settings_manager().plex_token or "").strip()
-    return str((server_entry.get("auth") or {}).get("token") or "").strip()
-
-
-def stored_webhook_url(server_entry: dict | None) -> str:
-    """The webhook URL saved on a server entry, or ``""``."""
-    if not server_entry:
-        return ""
-    return str((server_entry.get("output") or {}).get("webhook_public_url") or "").strip()
-
-
-def own_webhook_urls(server_entry: dict) -> list[str]:
-    """The addresses a webhook of this server may be at: the stored URL and its per-server form."""
-    url = stored_webhook_url(server_entry)
-    return [url, _rebuild_path_preserving_host(url, server_entry.get("id"))]
-
-
-def other_webhook_urls(server_entry: dict | None) -> list[str]:
-    """The webhook URLs the other Plex servers store: the ones an action on this server leaves on plex.tv."""
-    from ..settings_manager import get_settings_manager
-
-    own_id = server_entry.get("id") if server_entry else None
-    return [
-        stored_webhook_url(other)
-        for other in get_settings_manager().get("media_servers") or []
-        if isinstance(other, dict) and (other.get("type") or "").lower() == "plex" and other.get("id") != own_id
-    ]
 
 
 def listed_in_plex(token: str, *urls: str, keep: Iterable[str]) -> bool:
@@ -150,25 +94,6 @@ def _persist_server_webhook_url(server_entry: dict | None, public_url: str) -> N
         entry["output"] = {**(entry.get("output") or {}), "webhook_public_url": public_url}
 
     update_server_entry(str(server_entry.get("id") or ""), set_url)
-
-
-def plex_webhook_auth_token() -> str:
-    """The webhook secret to embed in the registered Plex webhook URL, generated and saved if there is none.
-
-    Plex's webhook UI offers no way to set headers or HTTP Basic credentials, so the only way for Plex Media Server
-    to authenticate against this app is a ``?token=`` query parameter. The URL is stored at plex.tv, so it must never
-    carry the access token. Every Plex server shares the one global ``webhook_secret``.
-    """
-    from ..settings_manager import get_settings_manager
-
-    settings = get_settings_manager()
-    with settings.locked():
-        secret = str(settings.get("webhook_secret") or "").strip()
-        if not secret:
-            secret = secrets.token_urlsafe(32)
-            settings.set("webhook_secret", secret)
-            logger.info("Generated a webhook secret for the Plex webhook (Automation → Triggers → Settings).")
-    return secret
 
 
 @api.route("/settings/plex_webhook/status")
@@ -210,7 +135,7 @@ def plex_webhook_status() -> Any:
         error_reason = "missing_token"
     else:
         try:
-            own_url = _rebuild_path_preserving_host(stored_url, own_id)
+            own_url = rebuild_path_preserving_host(stored_url, own_id)
             registered = listed_in_plex(token, own_url, stored_url, keep=other_webhook_urls(server_entry))
             has_pass = True
         except pwh.PlexWebhookError as exc:

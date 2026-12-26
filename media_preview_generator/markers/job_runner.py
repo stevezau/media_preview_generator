@@ -780,9 +780,9 @@ def build_items(
         for the job, and for explicit paths the path each item was given as (a sender's view, before path mapping);
         empty for a listing.
     """
+    from ..allowed_paths import PATH_OUTSIDE_MEDIA_ROOT
     from ..jobs import orchestrator
     from ..plex_client import expand_directory_to_media_files
-    from ..web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT
 
     warnings: list[str] = []
     items: list[ProcessableItem] = []

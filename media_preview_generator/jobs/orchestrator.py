@@ -1626,7 +1626,7 @@ def webhook_path_forms(
         ``(local path, item ids)``, ``canonical_path``'s form first. With a pin there is one: the form the pinned
         server's own libraries hold. A form outside ``MEDIA_ROOT`` is left out, so there may be none.
     """
-    from ..web.routes._helpers import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, safe_resolve_within
+    from ..allowed_paths import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, safe_resolve_within
 
     if isinstance(pin, str):
         pinned = [cfg for cfg in server_configs if cfg.id == pin]
@@ -1686,9 +1686,9 @@ def _run_webhook_paths_phase(
     A file that owning servers see under different local paths is dispatched once per path
     (:func:`other_local_forms`); a pinned one only as the pinned server sees it.
     """
+    from ..allowed_paths import PATH_OUTSIDE_MEDIA_ROOT
     from ..plex_client import expand_directory_to_media_files
     from ..processing.types import ProcessableItem as _PI
-    from ..web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT
     from .worker import resolve_per_item_pin
 
     raw_paths = list(config.webhook_paths or [])

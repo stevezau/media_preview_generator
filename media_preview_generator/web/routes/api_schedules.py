@@ -33,7 +33,7 @@ from ..scheduler import (
 from ..settings_manager import get_settings_manager
 from . import api
 from ._helpers import config_unwritable_response, param_to_bool, read_json_object, read_priority
-from .api_jobs import requested_server
+from ._shared_requests import requested_server
 
 # What a schedule's config may hold, beside the scan filters.
 _CONFIG_KEYS = FILTER_CONFIG_KEYS | frozenset(

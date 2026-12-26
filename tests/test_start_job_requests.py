@@ -7,12 +7,13 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.allowed_paths import PATH_OUTSIDE_MEDIA_ROOT
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.ownership import server_owns_path
 from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.jobs import get_job_manager
-from media_preview_generator.web.routes import api_jobs, api_markers
-from media_preview_generator.web.routes._helpers import PATH_OUTSIDE_MEDIA_ROOT, SERVER_NOT_FOUND
+from media_preview_generator.web.routes import _shared_requests, api_jobs
+from media_preview_generator.web.routes._helpers import SERVER_NOT_FOUND
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.sign_in import sign_in
 
@@ -63,7 +64,7 @@ def episode(tmp_path, monkeypatch) -> Path:
     library.mkdir(parents=True)
     (library / "Show").symlink_to(disk)
     monkeypatch.setattr(api_jobs, "MEDIA_ROOT", str(tmp_path))
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(tmp_path))
     return library / "Show" / "S01E01.mkv"
 
 
@@ -215,7 +216,7 @@ class TestAFileBehindASymlinkedFolder:
     def test_a_link_out_of_the_media_folder_is_refused(self, client, started, episode, monkeypatch, path):
         media = str(episode.parent.parent.parent)
         monkeypatch.setattr(api_jobs, "MEDIA_ROOT", media)
-        monkeypatch.setattr(api_markers, "MEDIA_ROOT", media)
+        monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", media)
 
         response = client.post(path, json={"file_paths": [str(episode)]})
 

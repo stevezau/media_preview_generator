@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from media_preview_generator.gpu import cache
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
 from media_preview_generator.jobs import admission, group_runtime
 from media_preview_generator.markers import job_runner
@@ -24,7 +25,6 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.web.job_models import JobStatus
-from media_preview_generator.web.routes import _helpers
 from media_preview_generator.web.routes import job_runner as preview_runner
 from tests.helpers.pools import counted_pool
 from tests.markers.fakes import (
@@ -513,7 +513,7 @@ class TestRun:
             order.append(("gpus read", detected))
             return env.gpus
 
-        monkeypatch.setattr(_helpers, "ensure_gpu_cache", ensure_gpu_cache)
+        monkeypatch.setattr(cache, "ensure_gpu_cache", ensure_gpu_cache)
         monkeypatch.setattr(preview_runner, "build_selected_gpus", build_selected_gpus)
         monkeypatch.setattr(
             group_runtime,

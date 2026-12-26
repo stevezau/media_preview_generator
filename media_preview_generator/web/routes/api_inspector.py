@@ -16,16 +16,15 @@ from typing import Any, cast
 
 from flask import jsonify, request
 
+from ...allowed_paths import MEDIA_ROOT, clean_absolute_path, library_roots, path_under_roots, safe_resolve_within
 from ...config import VALID_TONEMAP_ALGORITHMS
 from ...servers.base import ItemLookupError
 from ...utils import log_failure
 from ..auth import api_token_required
-from . import api
-from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, limiter, read_json_object, safe_resolve_within
-from ._paths import clean_absolute_path, library_roots, path_under_roots
+from . import _shared_requests, api
+from ._helpers import PATH_NOT_IN_LIBRARY, limiter, read_json_object
 from ._request import int_arg
-from .api_bif import get_plex_config_folder
-from .api_markers import library_file, server_registry, without_secrets
+from ._shared_requests import get_plex_config_folder, library_file, server_registry, without_secrets
 
 MAX_STATUS_PATHS = 30
 MAX_SHOW_FOLDERS = 10
@@ -44,7 +43,6 @@ _lookup_locks: dict[str, threading.Lock] = {}
 _known_lock = threading.Lock()
 # No real video is two days long; a start past this is a bad query, not a time.
 _MAX_START_MS = 48 * 3600 * 1000
-_ACTIVE_STATUSES = ("pending", "running")
 
 
 def _json_paths(limit: int) -> tuple[list[str] | None, tuple[Any, int] | None]:
@@ -166,44 +164,6 @@ def _path_in_media_root(path: object) -> str | None:
     return cleaned
 
 
-def active_job_for(path: str) -> dict | None:
-    """The queued or running job that works on ``path``: one started for it, or one whose worker has it now.
-
-    Args:
-        path: The file's local path.
-
-    Returns:
-        ``id``, ``kind``, ``status``, ``name`` (the job's title) and ``percent``, running jobs first; None when no job
-        has it.
-    """
-    from ..job_details import job_file_paths
-    from ..jobs import get_job_manager
-
-    manager = get_job_manager()
-    # A scan's config names no files, so only its workers' live rows say which ones it has.
-    on_workers = {row.job_id for row in manager.get_worker_statuses() if row.current_file == path}
-    found = []
-    for job in manager.get_all_jobs():
-        status = getattr(job.status, "value", job.status)
-        if status not in _ACTIVE_STATUSES:
-            continue
-        cfg = job.config or {}
-        listed = path in job_file_paths(job) or path in (cfg.get("webhook_paths") or [])
-        in_progress = path == job.progress.current_file or path in job.progress.current_files
-        if listed or in_progress or job.id in on_workers:
-            found.append((status != "running", job))
-    if not found:
-        return None
-    _pending, job = sorted(found, key=lambda pair: pair[0])[0]
-    return {
-        "id": job.id,
-        "kind": job.kind,
-        "status": getattr(job.status, "value", job.status),
-        "name": job.library_name,
-        "percent": round(float(job.progress.percent or 0.0), 1),
-    }
-
-
 def _versions(path: str, previews: list[dict]) -> list[dict]:
     from ...inspector.statuses import quality_from_name
 
@@ -274,7 +234,7 @@ def inspector_file() -> Any:
     if not payload["exists"] or not payload["in_library"]:
         return jsonify(payload)
     try:
-        payload["job"] = active_job_for(path)
+        payload["job"] = _shared_requests.active_job_for(path)
     except Exception as exc:
         log_failure("DEBUG", "Inspector: couldn't list the jobs for a file", exc)
     owners = owning_servers(path, registry)
@@ -316,7 +276,7 @@ def inspector_delete_preview() -> Any:
     path = library_file(data.get("path"), registry)
     if path is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
-    if active_job_for(path) is not None:
+    if _shared_requests.active_job_for(path) is not None:
         return jsonify({"error": "A job is working on this file. Try again when it finishes."}), 409
     results = delete_file_previews(path, owning_servers(path, registry), plex_config_folder=get_plex_config_folder())
     return jsonify(without_secrets({"results": results}, registry))

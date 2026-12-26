@@ -9,24 +9,30 @@ import tempfile
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple
-from urllib.parse import urlparse
+from typing import Any
 
 from flask import jsonify, request, send_file
 from loguru import logger
 
+from ...allowed_paths import (
+    MEDIA_ROOT,
+    PATH_OUTSIDE_MEDIA_ROOT,
+    PLEX_DATA_ROOT,
+    clean_absolute_path,
+    safe_resolve_within,
+)
 from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
 from ...config.limits import DEFAULT_SERVER_TIMEOUT, SETTING_INT_RANGES, VALID_LOG_LEVELS
 from ...config.validation import PlexFolderLayout, plex_folder_layout
 from ...job_kinds import PRIORITY_HIGH
-from ...jobs import routing
+from ...jobs import group_settings, routing, shared_pool
 from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...servers.base import PLEX_SECTION_KINDS
 from ...setting_values import whole_number_setting
-from ...utils import app_backups, atomic_write_bytes, backup_max_age_days, backup_retention, is_docker_environment
+from ...utils import app_backups, atomic_write_bytes, backup_max_age_days, backup_retention
 from ...worker_groups import legacy_group_view
-from .. import auth
+from .. import auth, plex_webhook_registration
 from ..auth import api_token_required, login_required, setup_or_auth_required, validate_token
 from ..config_backup import (
     FULL_BACKUP_JSON_FILES,
@@ -37,70 +43,11 @@ from ..config_backup import (
     write_full_backup,
 )
 from ..job_models import PRIORITY_FROM_LABEL, PRIORITY_LABELS, parse_priority
+from ..server_entry import INVALID_PATH, check_jellyfin_config_folder
 from ..state_files import read_state_file
 from . import api
-from ._helpers import (
-    MEDIA_ROOT,
-    PATH_OUTSIDE_MEDIA_ROOT,
-    PLEX_DATA_ROOT,
-    read_json_object,
-    safe_resolve_within,
-)
-from ._paths import clean_absolute_path
+from ._helpers import read_json_object
 from ._request import json_str
-
-_FULL_PATH_NEEDED = "Enter the full path, starting with /."
-_INVALID_PATH = f"Invalid path. {_FULL_PATH_NEEDED}"
-
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-
-
-def _url_has_loopback_host(url: str) -> bool:
-    """True when the URL's hostname resolves to the local loopback interface."""
-    if not url:
-        return False
-    try:
-        host = (urlparse(url).hostname or "").lower()
-    except (ValueError, AttributeError):
-        return False
-    return host in _LOOPBACK_HOSTS
-
-
-def loopback_in_docker_warning(url: str) -> str | None:
-    """Return a user-facing warning when `url` points at localhost from a container.
-
-    Inside a Docker container, `localhost` refers to the container itself —
-    not the host — so any URL the user configured against `localhost` will be
-    unreachable from the running app. Outside Docker (native install) we
-    stay out of the way because loopback URLs work fine there.
-    """
-    if _url_has_loopback_host(url) and is_docker_environment():
-        return (
-            f"The webhook URL '{url}' points to localhost, which inside a Docker "
-            "container is the container itself, not the host. Use the "
-            "Docker host's LAN IP or a DNS name reachable from both this "
-            "container and your Plex Media Server "
-            "(e.g. http://192.168.1.50:9191/api/webhooks/incoming)."
-        )
-    return None
-
-
-def resize_text_detection_cpu_helpers() -> None:
-    """Resize credit text detection's CPU helpers (one per CPU worker) to the saved CPU worker count.
-
-    Called outside the settings lock: the helper pool reads the saved count itself, never while holding its own lock.
-    """
-    try:
-        from ...markers.credits.textdet_helper import reconcile_textdet_cpu_helpers
-
-        reconcile_textdet_cpu_helpers()
-    except Exception:
-        logger.opt(exception=True).warning(
-            "Could not resize credit text detection's CPU helpers to the new CPU worker count. "
-            "The setting was saved and applies to the next file; idle helpers stop on their own within 10 minutes. "
-            "The app log has the traceback.",
-        )
-
 
 _PER_SERVER_FIELDS = frozenset(
     {
@@ -225,7 +172,7 @@ def _route_legacy_plex_fields_into_media_servers(settings, updates: dict) -> tup
         token_val = None
     if plex_entry.get("url"):
         # A saved credential only goes to the address it was saved with: the Servers page's own rule.
-        from .api_servers import auth_block
+        from ..server_entry import auth_block
 
         posted = {"auth": {"token": token_val} if token_val else {}}
         plex_entry["auth"] = auth_block(posted, saved_entry, plex_entry["url"], is_update=True)
@@ -682,66 +629,6 @@ def _validate_and_coerce_settings_updates(
     return updates, None
 
 
-def reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
-    """Re-register each Plex server's direct webhook that is still on plex.tv, so Plex picks up the new token.
-
-    Rotating ``webhook_secret`` invalidates the ``?token=`` query embedded in
-    every previously-registered Plex webhook URL. Without re-registering, Plex
-    Media Server keeps posting with the stale token and we silently start
-    rejecting all of its events.
-
-    Only the token of an entry changes, never its address: that is for the Register button.
-
-    A saved ``webhook_public_url`` outlives Unregister (it pre-fills the user's
-    host on the server card), so only a webhook plex.tv still lists is
-    re-registered: one the user removed stays removed (#438).
-
-    Best-effort per server — one failed registration shouldn't block the
-    others or the save itself. Each failure logs a traceback so the operator
-    can re-register manually from Servers → Edit → Webhook & Scanner.
-
-    Returns:
-        The names of the servers whose webhook was re-registered.
-    """
-    reregistered: list[str] = []
-    try:
-        from .. import plex_webhook_registration as pwh
-        from .api_plex_webhook import (
-            own_webhook_urls,
-            plex_webhook_auth_token,
-            server_token,
-            stored_webhook_url,
-        )
-
-        for entry in settings.get("media_servers") or []:
-            if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
-                continue
-            token = server_token(entry)
-            if not token or not stored_webhook_url(entry):
-                continue
-            name = entry.get("name") or entry.get("id")
-            try:
-                urls = own_webhook_urls(entry)
-                if not pwh.app_webhooks(pwh.list_webhooks(token), urls):
-                    logger.info("Plex webhook for {!r} isn't registered on plex.tv; leaving it unregistered", name)
-                    continue
-                if pwh.swap_token(token, urls, plex_webhook_auth_token()):
-                    reregistered.append(str(name))
-                    logger.info("Plex webhook re-registered for {!r} after secret rotation", name)
-            except Exception:
-                logger.opt(exception=True).warning(
-                    "Could not re-register Plex webhook for {!r} after secret rotation. "
-                    "Plex will keep posting with the old token until you re-register from "
-                    "Servers → Edit → Webhook & Scanner.",
-                    name,
-                )
-    except Exception:
-        logger.opt(exception=True).warning(
-            "Webhook secret rotation re-registration failed unexpectedly.",
-        )
-    return reregistered
-
-
 def _apply_post_save_hooks(
     settings, updates: dict, incoming_field_keys: set[str], *, log_settings_changed: bool = False
 ) -> dict:
@@ -770,18 +657,15 @@ def _apply_post_save_hooks(
     response_fields: dict = {}
     warnings: list[str] = []
     if {"worker_groups", "gpu_config"} & updates.keys():
-        from .api_worker_groups import reconcile_group_settings
-
-        error = reconcile_group_settings(settings)
+        error = group_settings.reconcile_group_settings(settings)
         if error:
             warnings.append(error)
     if "cpu_threads" in incoming_field_keys:
-        from .api_jobs import get_shared_worker_pool
-        from .api_worker_groups import live_member_rows
-
-        pool = get_shared_worker_pool()
+        pool = shared_pool.get_shared_worker_pool()
         response_fields["cpu_workers_retiring"] = sum(
-            row.get("finishing", 0) for row in live_member_rows(pool).values() if row.get("resource") == "cpu"
+            row.get("finishing", 0)
+            for row in group_settings.live_member_rows(pool).values()
+            if row.get("resource") == "cpu"
         )
 
     ok, _ = validate_processing_thread_totals(settings.get_all())
@@ -789,7 +673,7 @@ def _apply_post_save_hooks(
         warnings.append("No workers are enabled. Jobs will wait until you enable a worker group.")
 
     if "webhook_secret" in updates:
-        reregistered = reregister_plex_webhooks_after_secret_rotation(settings)
+        reregistered = plex_webhook_registration.reregister_plex_webhooks_after_secret_rotation(settings)
         if reregistered:
             response_fields["plex_webhooks_reregistered"] = reregistered
 
@@ -928,7 +812,7 @@ def save_settings():
         # them, so the post-save hooks (cache invalidation, webhook re-register)
         # still fire even though the keys ended up nested under media_servers.
         incoming_field_keys = set(updates.keys())
-        from .api_servers import InvalidPayload
+        from ..server_entry import InvalidPayload
 
         try:
             updates, new_media_servers = _route_legacy_plex_fields_into_media_servers(settings, updates)
@@ -1005,7 +889,7 @@ def validate_local_path():
         return jsonify({"exists": False, "readable": False, "error": None})
     path = clean_absolute_path(raw_path)
     if path is None:
-        return jsonify({"exists": False, "readable": False, "error": _INVALID_PATH})
+        return jsonify({"exists": False, "readable": False, "error": INVALID_PATH})
 
     resolved = safe_resolve_within(path, MEDIA_ROOT)
     if resolved is None:
@@ -1154,7 +1038,7 @@ def validate_plex_config_folder():
         return _resp()
     path = clean_absolute_path(raw_path)
     if path is None:
-        return _resp(error=_INVALID_PATH)
+        return _resp(error=INVALID_PATH)
 
     resolved = safe_resolve_within(path, PLEX_DATA_ROOT)
     if resolved is None:
@@ -1209,49 +1093,6 @@ def validate_plex_config_folder():
         detail = "new Plex config folder: Media/localhost has no hash folders yet. They appear as previews are made."
 
     return _resp(exists=True, valid=True, shard_count=shard_count, writable=True, detail=detail)
-
-
-class JellyfinFolderCheck(NamedTuple):
-    """What :func:`check_jellyfin_config_folder` found. ``error`` is ``""`` when the app can use the folder."""
-
-    exists: bool = False
-    valid: bool = False
-    writable: bool = False
-    error: str = ""
-
-
-def check_jellyfin_config_folder(raw_path: str) -> JellyfinFolderCheck:
-    """Check that a typed path is a Jellyfin config folder the app can write into (off-media trickplay).
-
-    The folder is an admin-chosen mount with no fixed allowed root, so the typed path is checked directly.
-    """
-    from ...output.jellyfin_trickplay import jellyfin_config_data_marker, looks_like_jellyfin_config_dir
-
-    path = clean_absolute_path(raw_path)
-    if path is None:
-        return JellyfinFolderCheck(error=_INVALID_PATH)
-    probe = os.path.realpath(path)
-    if not os.path.isdir(probe):
-        return JellyfinFolderCheck(error="Folder not found in this container")
-    writable = os.access(probe, os.W_OK)
-    if not looks_like_jellyfin_config_dir(probe):
-        marker = jellyfin_config_data_marker()
-        return JellyfinFolderCheck(
-            exists=True,
-            writable=writable,
-            error=(
-                f"This doesn't look like Jellyfin's config folder: it has no '{marker}/', 'plugins/' or "
-                "'config/' inside. Use the folder mounted into Jellyfin as /config "
-                f"(the one containing '{marker}/')."
-            ),
-        )
-    if not writable:
-        return JellyfinFolderCheck(
-            exists=True,
-            valid=True,
-            error="This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
-        )
-    return JellyfinFolderCheck(exists=True, valid=True, writable=True)
 
 
 @api.route("/settings/validate-jellyfin-config-folder", methods=["POST"])
@@ -1604,9 +1445,7 @@ def _settings_replaced(settings: Any) -> str | None:
     get_registry().settings_replaced()
     # A server's cached check names only its Plex database node: the restored file can give that node another address.
     clear_capability_cache()
-    from .api_worker_groups import reconcile_group_settings
-
-    return reconcile_group_settings(settings)
+    return group_settings.reconcile_group_settings(settings)
 
 
 def _restored_pause_applied(settings: Any, paused_before: bool) -> None:

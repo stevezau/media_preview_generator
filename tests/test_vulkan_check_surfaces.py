@@ -8,14 +8,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.gpu import vulkan_check as vc
-from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult, _reset_vulkan_device_cache
-from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device as real_probe_vulkan_device
-from media_preview_generator.web.routes._helpers import _gpu_cache
+from media_preview_generator.gpu.cache import _gpu_cache
 
 # The real function: the autouse fixture below stubs the module's own name for every test.
-from media_preview_generator.web.routes.api_vulkan import (
+from media_preview_generator.gpu.vulkan_diagnosis import (
     cpu_preview_workers_configured as _REAL_CPU_PREVIEW_WORKERS_CONFIGURED,
 )
+from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult, _reset_vulkan_device_cache
+from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device as real_probe_vulkan_device
 from tests.helpers import worker_groups as shapes
 from tests.helpers.vulkan_diag import nvidia_diagnosis
 
@@ -57,21 +57,20 @@ SHARED_FLASK_APP = True
 
 @pytest.fixture(autouse=True)
 def _software_vulkan(monkeypatch):
-    from media_preview_generator.gpu import vulkan_probe
-    from media_preview_generator.web.routes import api_vulkan
+    from media_preview_generator.gpu import vulkan_diagnosis, vulkan_probe
 
-    api_vulkan._loader_rejected_logged = False
+    vulkan_diagnosis._loader_rejected_logged = False
     _reset_vulkan_device_cache()
     # Stand-ins for the two modules' own ``glob`` names, so neither looks at this machine's devices or drivers. Set
     # with monkeypatch because some tests replace them again: one undo stack puts the real module back last.
     no_files = SimpleNamespace(glob=lambda pattern: [])
-    monkeypatch.setattr(api_vulkan, "glob", no_files)
+    monkeypatch.setattr(vulkan_diagnosis, "glob", no_files)
     monkeypatch.setattr(vulkan_probe, "glob", no_files)
     with (
         patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
-        patch("media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment", return_value=DIAG),
+        patch("media_preview_generator.gpu.vulkan_diagnosis.diagnose_vulkan_environment", return_value=DIAG),
         # A default install has one CPU worker that makes previews.
-        patch("media_preview_generator.web.routes.api_vulkan.cpu_preview_workers_configured", return_value=True),
+        patch("media_preview_generator.gpu.vulkan_diagnosis.cpu_preview_workers_configured", return_value=True),
     ):
         yield
     _reset_vulkan_device_cache()
@@ -101,9 +100,9 @@ def tonemap_cuda(monkeypatch):
 def no_cpu_workers(monkeypatch):
     """No CPU worker makes previews, so only a GPU worker's CPU retry could tone-map Dolby Vision Profile 5 on the
     CPU."""
-    from media_preview_generator.web.routes import api_vulkan
+    from media_preview_generator.gpu import vulkan_diagnosis
 
-    monkeypatch.setattr(api_vulkan, "cpu_preview_workers_configured", lambda: False)
+    monkeypatch.setattr(vulkan_diagnosis, "cpu_preview_workers_configured", lambda: False)
 
 
 def _card(monkeypatch, gpus, checks):
@@ -233,7 +232,7 @@ class TestDolbyVisionWarningWithCpuWorkers:
 
     @staticmethod
     def _info(gpus):
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         _gpu_cache["result"] = gpus
         return get_vulkan_info()
@@ -319,7 +318,7 @@ class TestDolbyVisionWarningWithCpuWorkers:
         pool = None if gpu_runs is None else MagicMock(**{"runs_kind_on_other_gpu.return_value": gpu_runs})
         with (
             patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings),
-            patch("media_preview_generator.web.routes.api_jobs.get_shared_worker_pool", return_value=pool),
+            patch("media_preview_generator.jobs.shared_pool.get_shared_worker_pool", return_value=pool),
         ):
             assert _REAL_CPU_PREVIEW_WORKERS_CONFIGURED() is expected
         if pool is not None and saved_rules.get("dolby_vision", True):
@@ -334,10 +333,8 @@ class TestDolbyVisionWarningWithCpuWorkers:
 
 class TestGpuListApi:
     def test_status_adds_vulkan_to_each_gpu_and_leaves_the_cache_alone(self, client, auth_headers, monkeypatch):
-        from media_preview_generator.web.routes import api_vulkan
-
         _gpu_cache["result"] = [INTEL, AMD]
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [OLD_KERNEL, None])
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus: [OLD_KERNEL, None])
         gpus = client.get("/api/system/status", headers=auth_headers).get_json()["gpus"]
         assert gpus[0]["vulkan"]["cause"] == "kernel_too_old"
         assert gpus[0]["vulkan"]["fix"] == OLD_KERNEL.fix
@@ -347,19 +344,16 @@ class TestGpuListApi:
     @pytest.mark.parametrize("has_filter", [True, False], ids=["tonemap_cuda", "no_tonemap_cuda"])
     def test_vulkan_says_whether_dolby_vision_needs_it_on_each_gpu(self, client, auth_headers, monkeypatch, has_filter):
         from media_preview_generator.gpu import ffmpeg_capabilities
-        from media_preview_generator.web.routes import api_vulkan
 
         monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
         _gpu_cache["result"] = [NVIDIA, INTEL]
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [NVIDIA_NO_CAPS, OLD_KERNEL])
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus: [NVIDIA_NO_CAPS, OLD_KERNEL])
         gpus = client.get("/api/system/status", headers=auth_headers).get_json()["gpus"]
         assert gpus[0]["vulkan"]["dv5_needs_vulkan"] is not has_filter
         assert gpus[1]["vulkan"]["dv5_needs_vulkan"] is False
 
     def test_rescan_clears_the_check_cache_and_includes_vulkan(self, client, auth_headers, monkeypatch):
-        from media_preview_generator.web.routes import api_vulkan
-
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [READY] * len(gpus))
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus: [READY] * len(gpus))
         cleared = []
         monkeypatch.setattr(vc, "clear_vulkan_check_cache", lambda: cleared.append(1))
         with patch(
@@ -371,13 +365,11 @@ class TestGpuListApi:
         assert gpus[0]["vulkan"]["ok"] is True
 
     def test_a_failing_check_leaves_the_gpu_list_without_vulkan(self, client, auth_headers, monkeypatch):
-        from media_preview_generator.web.routes import api_vulkan
-
         def boom(gpus, diag=None):
             raise RuntimeError("probe broke")
 
         _gpu_cache["result"] = [INTEL]
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", boom)
+        monkeypatch.setattr(vc, "get_vulkan_checks", boom)
         response = client.get("/api/system/status", headers=auth_headers)
         assert response.status_code == 200
         assert response.get_json()["gpus"][0]["vulkan"] is None
@@ -385,8 +377,6 @@ class TestGpuListApi:
 
 class TestDiagnosticBundle:
     def test_has_the_host_check_and_credits_sections(self, client, auth_headers, monkeypatch):
-        from media_preview_generator.web.routes import api_vulkan
-
         _gpu_cache["result"] = [INTEL]
         failing = vc.VulkanCheck(
             False,
@@ -396,7 +386,7 @@ class TestDiagnosticBundle:
             "fix",
             {"node": "/dev/dri/renderD128", "driver": "i915", "opened": True, "params": {"I915_PARAM_HAS_LLC": 1}},
         )
-        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus: [failing])
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus: [failing])
         monkeypatch.setattr(
             "media_preview_generator.markers.credits.textdet_helper.credits_text_devices",
             lambda: [{"key": "/dev/dri/renderD128", "backend": "cpu", "reason": "Vulkan reports no hardware GPU"}],

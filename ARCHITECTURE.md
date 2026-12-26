@@ -54,14 +54,16 @@ Inside `media_preview_generator/`:
   `@api_token_required`), `settings_manager.py` (`settings.json`), `scheduler.py` (APScheduler),
   `jobs.py` (`JobManager`, the saved jobs; its parts are the `job_*.py` files), `webhooks.py` and `webhook_router.py`
   (every webhook address queues through `queue_webhook_files`; its `Grouping` says whether files join one job or get
-  their own; `webhook_batching.py` holds what is waiting), `routes/` (one `api_*.py` module per area), `templates/`,
-  `static/`.
+  their own; `webhook_batching.py` holds what is waiting), `routes/` (one `api_*.py` module per area, thin),
+  `server_entry.py` (reading and checking a server from the browser), `plex_libraries.py`, `system_info.py`,
+  `templates/`, `static/`.
 - `config/`: the `Config` dataclass, `load_config()`, paths and validation.
 - `upgrade.py`: first-start migration of env vars and the settings schema steps (`_migrate_schema`).
 - `jobs/`: `orchestrator.py` (`run_processing`), `dispatcher.py` (`JobDispatcher`, several jobs at once; its
   parts are `job_tracker.py` and the `dispatch_*.py` files),
   `worker.py` (`Worker`, `WorkerPool`, `resolve_per_item_pin`), `gpu_fallback.py` (files in a row
-  that needed the CPU, per GPU), `file_results.py` (each file's outcome to its job's Files panel).
+  that needed the CPU, per GPU), `file_results.py` (each file's outcome to its job's Files panel), `scan_jobs.py`
+  (starts a library scan), `group_settings.py` (applies saved worker groups to the running workers).
 - `servers/`: one client per server type (`plex.py`, `emby.py`, `jellyfin.py`, with their parts in `plex_*.py` and
   `jellyfin_*.py`) behind `MediaServer` in `base.py`;
   `registry.py` (`ServerRegistry`) and `ownership.py` (`find_owning_servers`) decide who owns a path;
@@ -77,7 +79,8 @@ Inside `media_preview_generator/`:
   `jellyfin_trickplay.py`, built by `factory.py` from a server's settings. `journal.py` keeps the `.meta` notes that
   tell whether an output is current, `temp_files.py` the temp files writes go through, `delete_preview.py` removes a
   file's previews and `plex_hash.py` derives Plex's bundle hash.
-- `gpu/`: GPU discovery for NVIDIA, AMD, Intel and Apple, VAAPI and Vulkan probes, FFmpeg capabilities.
+- `gpu/`: GPU discovery for NVIDIA, AMD, Intel and Apple, VAAPI and Vulkan probes, FFmpeg capabilities; `cache.py`
+  keeps what was found, `vulkan_diagnosis.py` says why Vulkan doesn't work and what to change.
 - `markers/`: Intro & Credits detection (`sources/`, `credits/`, `audio/`), the decision (`decide.py`) and one
   publisher per server (`publishers/`).
 - `plex_db/`: reading and writing Plex's own database safely (locks, value encoding, what to write). Markers, loudness
@@ -96,6 +99,7 @@ Inside `media_preview_generator/`:
 - Jobs and scheduling: `job_kinds.py` (the contract for job types other than previews),
   `job_sources.py` (what started a job: its names, and whether a sender listed its files), `worker_groups.py`,
   `quiet_hours.py`, `join_delay.py`, `scan_filters.py`, `shutdown.py`.
+- `allowed_paths.py`: the folders a path from a browser or webhook may be in (`safe_resolve_within`).
 - Small shared modules, kept free of app imports where a Plex database node loads them: `bounded_process.py` (run a
   child process without waiting on it without limit), `supervise.py` (run a long one under the job's pause, cancel and
   time limit), `ffmpeg_text.py` (reading FFmpeg's stderr),

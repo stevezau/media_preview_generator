@@ -433,10 +433,10 @@ def test_item_path_outside_every_library_is_400(client, servers, media_root, tmp
 
 
 def test_item_path_outside_the_media_root_is_400(client, servers, media_root, tmp_path, item_calls, monkeypatch):
-    from media_preview_generator.web.routes import api_markers
+    from media_preview_generator.web.routes import _shared_requests
 
     (tmp_path / "elsewhere").mkdir()
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(tmp_path / "elsewhere"))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(tmp_path / "elsewhere"))
     resp = client.get(
         "/api/markers/item",
         query_string={"path": str(media_root / "tv" / "Show" / "S01E01.mkv")},

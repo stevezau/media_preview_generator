@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from media_preview_generator.allowed_paths import clean_absolute_path, library_roots, path_under_roots
 from media_preview_generator.servers import ServerRegistry
-from media_preview_generator.web.routes._paths import clean_absolute_path, library_roots, path_under_roots
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.conftest import write_bif
 

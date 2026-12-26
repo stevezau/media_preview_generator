@@ -110,9 +110,9 @@ def _live_pool(app, *, cpu: int, gpu: int = 0) -> WorkerPool:
     pool = WorkerPool(selected_gpus=selected)
     pool.reconcile_groups(_groups(cpu, gpu), selected)
     if gpu:
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
-        _helpers._gpu_cache["result"] = [{"type": "nvidia", "device": GPU_DEVICE, "name": "Fake GPU"}]
+        cache._gpu_cache["result"] = [{"type": "nvidia", "device": GPU_DEVICE, "name": "Fake GPU"}]
     get_dispatcher(pool)
     return pool
 
@@ -140,9 +140,9 @@ def _gpu_config(workers: int) -> list[dict]:
 
 def _fake_detected_gpu():
     """Stand in for GPU detection, so selections come from the saved gpu_config (not a patched result)."""
-    from media_preview_generator.web.routes import _helpers
+    from media_preview_generator.gpu import cache
 
-    return patch.dict(_helpers._gpu_cache, {"result": [{"type": "nvidia", "device": GPU_DEVICE, "name": "Fake GPU"}]})
+    return patch.dict(cache._gpu_cache, {"result": [{"type": "nvidia", "device": GPU_DEVICE, "name": "Fake GPU"}]})
 
 
 class TestSaveSettingsReconcilesCpuWorkers:
@@ -802,7 +802,7 @@ class TestGpuDetection:
     @pytest.fixture()
     def detections(self, monkeypatch):
         """Stub detection with one fake GPU; record, per run, whether this thread held the settings lock."""
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
         runs: list[bool] = []
 
@@ -811,21 +811,21 @@ class TestGpuDetection:
             return [("nvidia", GPU_DEVICE, {"name": "Fake GPU"})]
 
         monkeypatch.setattr("media_preview_generator.gpu.detect.detect_all_gpus", detect_all_gpus)
-        _helpers.clear_gpu_cache()
+        cache.clear_gpu_cache()
         yield runs
-        _helpers.clear_gpu_cache()
+        cache.clear_gpu_cache()
 
     @staticmethod
     def _rescan_lands_when_the_lock_is_taken():
         """Clear the GPU cache right after the settings lock is taken, as a "Rescan GPUs" landing then would."""
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
         real_locked = SettingsManager.locked
 
         @contextmanager
         def locked(self):
             with real_locked(self) as sm:
-                _helpers.clear_gpu_cache()
+                cache.clear_gpu_cache()
                 yield sm
 
         return patch.object(SettingsManager, "locked", locked)
@@ -842,14 +842,14 @@ class TestGpuDetection:
         assert len(_gpu_workers(pool)) == 3
 
     def test_job_start_never_detects_gpus_while_holding_the_settings_lock(self, app, tmp_path, detections):
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
         _save(app, {"gpu_config": _gpu_config(2)})
         callback = TestJobStartReconcilesCpuWorkers._capture_pool_callback(app, tmp_path, cpu_threads=1)
         pool = counted_pool(gpu_workers=1, cpu_workers=0, selected_gpus=[("nvidia", GPU_DEVICE, dict(GPU_INFO))])
         # Starting the job cached the empty list its patched detection returned; start this check from a cold cache
         # so the job-start warm-up detects the fake GPU.
-        _helpers.clear_gpu_cache()
+        cache.clear_gpu_cache()
         detections.clear()
 
         with self._rescan_lands_when_the_lock_is_taken():
@@ -859,7 +859,7 @@ class TestGpuDetection:
         assert len(_gpu_workers(pool)) == 2
 
     def test_concurrent_callers_share_one_detection(self, monkeypatch):
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
         calls: list[int] = []
         second_detection_started = threading.Event()
@@ -875,16 +875,16 @@ class TestGpuDetection:
             return [("nvidia", GPU_DEVICE, {"name": "Fake GPU"})]
 
         monkeypatch.setattr("media_preview_generator.gpu.detect.detect_all_gpus", detect_all_gpus)
-        _helpers.clear_gpu_cache()
+        cache.clear_gpu_cache()
         results: list = []
         try:
-            threads = [threading.Thread(target=lambda: results.append(_helpers.ensure_gpu_cache())) for _ in range(2)]
+            threads = [threading.Thread(target=lambda: results.append(cache.ensure_gpu_cache())) for _ in range(2)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join(timeout=10)
         finally:
-            _helpers.clear_gpu_cache()
+            cache.clear_gpu_cache()
 
         assert len(calls) == 1
         assert len(results) == 2
@@ -902,24 +902,24 @@ class TestGpuListSurvivesARescan:
 
     @pytest.fixture(autouse=True)
     def _detect_one_gpu(self, monkeypatch):
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
         monkeypatch.setattr(
             "media_preview_generator.gpu.detect.detect_all_gpus",
             lambda *args, **kwargs: [("NVIDIA", GPU_DEVICE, {"name": "Fake GPU"})],
         )
-        _helpers.clear_gpu_cache()
+        cache.clear_gpu_cache()
         yield
-        _helpers.clear_gpu_cache()
+        cache.clear_gpu_cache()
 
     @staticmethod
     def _rescan_lands_after_the_warm_up(route_module: str):
         """Clear the GPU cache as soon as the route's warm-up returns, as a re-scan landing then would."""
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
         def warm_up_then_rescan_clears() -> list[dict]:
-            gpus = _helpers.ensure_gpu_cache()
-            _helpers.clear_gpu_cache()
+            gpus = cache.ensure_gpu_cache()
+            cache.clear_gpu_cache()
             return gpus
 
         return patch(f"media_preview_generator.web.routes.{route_module}.ensure_gpu_cache", warm_up_then_rescan_clears)
@@ -973,7 +973,7 @@ class TestGpuListSurvivesARescan:
             ),
             patch("media_preview_generator.web.routes.api_vulkan.glob.glob", return_value=[]),
             patch(
-                "media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment",
+                "media_preview_generator.gpu.vulkan_diagnosis.diagnose_vulkan_environment",
                 return_value=no_graphics_capability,
             ),
         ):
@@ -1000,12 +1000,13 @@ class TestGpuListSurvivesARescan:
 def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monkeypatch):
     """The GPU list is read before the settings lock. A late check ending in between adds workers the older list,
     applied after it, would take away again."""
-    from media_preview_generator.web.routes import _helpers, job_runner
+    from media_preview_generator.gpu import cache
+    from media_preview_generator.web.routes import job_runner
 
     pool = _live_pool(app, cpu=1)
     found = [{"type": "NVIDIA", "device": GPU_DEVICE, "name": "Fake GPU"}]
     lists = [[], found]
-    monkeypatch.setattr(_helpers, "ensure_gpu_cache", lambda: lists.pop(0) if len(lists) > 1 else lists[0])
+    monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: lists.pop(0) if len(lists) > 1 else lists[0])
     with app.app_context():
         settings = get_settings_manager()
         settings.update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
@@ -1014,16 +1015,17 @@ def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monke
 
 
 def test_a_pool_that_cannot_be_fitted_is_warned_about_and_the_save_says_so(app, monkeypatch, loguru_caplog):
-    from media_preview_generator.web.routes import api_jobs, api_worker_groups, job_runner
+    from media_preview_generator.jobs import group_settings, shared_pool
+    from media_preview_generator.web.routes import job_runner
 
     def broken(*args, **kwargs):
         raise RuntimeError("no GPU list")
 
     pool = _live_pool(app, cpu=1)
     monkeypatch.setattr(job_runner, "build_selected_gpus", broken)
-    monkeypatch.setattr(api_jobs, "get_shared_worker_pool", lambda: pool)
+    monkeypatch.setattr(shared_pool, "get_shared_worker_pool", lambda: pool)
     with app.app_context(), loguru_caplog.at_level("WARNING"):
-        warning = api_worker_groups.reconcile_group_settings(get_settings_manager())
+        warning = group_settings.reconcile_group_settings(get_settings_manager())
 
     assert "live worker refresh failed" in warning
     logged = [r for r in loguru_caplog.records if "match the running workers" in r.getMessage()]
@@ -1032,8 +1034,8 @@ def test_a_pool_that_cannot_be_fitted_is_warned_about_and_the_save_says_so(app, 
 
 
 def test_a_gpu_found_by_a_late_check_gets_its_workers_in_the_running_pool(app, monkeypatch):
+    from media_preview_generator.gpu import cache
     from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
-    from media_preview_generator.web.routes import _helpers
 
     def silent():
         raise FFmpegNoAnswerError("didn't answer within 30 seconds")
@@ -1041,22 +1043,22 @@ def test_a_gpu_found_by_a_late_check_gets_its_workers_in_the_running_pool(app, m
     pool = _live_pool(app, cpu=1)
     with app.app_context():
         get_settings_manager().update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
-    monkeypatch.setattr(_helpers, "_start_gpu_retries", lambda: None)
-    monkeypatch.setattr(_helpers, "_gpu_retry_running", False)
-    _helpers.clear_gpu_cache()
+    monkeypatch.setattr(cache, "_start_gpu_retries", lambda: None)
+    monkeypatch.setattr(cache, "_gpu_retry_running", False)
+    cache.clear_gpu_cache()
     try:
         monkeypatch.setattr("media_preview_generator.gpu.detect.detect_all_gpus", silent)
-        assert _helpers.ensure_gpu_cache() == []
+        assert cache.ensure_gpu_cache() == []
         assert _gpu_workers(pool) == []
 
         monkeypatch.setattr(
             "media_preview_generator.gpu.detect.detect_all_gpus",
             lambda: [("NVIDIA", GPU_DEVICE, {"name": "Fake GPU"})],
         )
-        _helpers._retry_unanswered_detection(sleep=lambda s: None)
+        cache._retry_unanswered_detection(sleep=lambda s: None)
         for thread in threading.enumerate():
             if thread.name == "late-gpu-workers":
                 thread.join(10)
         assert len(_gpu_workers(pool)) == 2
     finally:
-        _helpers.clear_gpu_cache()
+        cache.clear_gpu_cache()

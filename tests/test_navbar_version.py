@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from media_preview_generator.web.routes import api_system
+from media_preview_generator.web import system_info
 
 RELEASES = "https://github.com/stevezau/media_preview_generator/releases/latest"
 
@@ -26,16 +26,16 @@ def _isolated_version_cache(monkeypatch):
     monkeypatch.setattr("media_preview_generator.version_check.get_branch_head_sha", _no_github)
     for var in ("GIT_BRANCH", "GIT_SHA"):
         monkeypatch.delenv(var, raising=False)
-    api_system.version_cache["result"] = None
-    api_system.version_cache["fetched_at"] = 0.0
+    system_info.version_cache["result"] = None
+    system_info.version_cache["fetched_at"] = 0.0
     yield
-    api_system.version_cache["result"] = None
-    api_system.version_cache["fetched_at"] = 0.0
+    system_info.version_cache["result"] = None
+    system_info.version_cache["fetched_at"] = 0.0
 
 
 def _cache(result: dict, fetched_at: float | None = None) -> None:
-    api_system.version_cache["result"] = result
-    api_system.version_cache["fetched_at"] = time.monotonic() if fetched_at is None else fetched_at
+    system_info.version_cache["result"] = result
+    system_info.version_cache["fetched_at"] = time.monotonic() if fetched_at is None else fetched_at
 
 
 class TestNavbarVersionInfo:
@@ -53,19 +53,19 @@ class TestNavbarVersionInfo:
         monkeypatch.setenv("GIT_BRANCH", branch)
         monkeypatch.setenv("GIT_SHA", sha)
 
-        assert api_system.navbar_version_info() == {"label": label, "update_available": False, "latest_version": None}
+        assert system_info.navbar_version_info() == {"label": label, "update_available": False, "latest_version": None}
 
     def test_a_source_install_shows_the_package_version(self, monkeypatch):
         monkeypatch.setattr("media_preview_generator.version_check.get_current_version", lambda: "3.9.0")
 
-        assert api_system.navbar_version_info()["label"] == "v3.9.0"
+        assert system_info.navbar_version_info()["label"] == "v3.9.0"
 
     def test_a_cached_update_shows_the_new_version(self):
         _cache(
             {"current_version": "3.4.0", "latest_version": "3.4.1", "update_available": True, "install_type": "docker"}
         )
 
-        assert api_system.navbar_version_info() == {
+        assert system_info.navbar_version_info() == {
             "label": "v3.4.0",
             "update_available": True,
             "latest_version": "3.4.1",
@@ -79,10 +79,10 @@ class TestNavbarVersionInfo:
                 "update_available": True,
                 "install_type": "dev_docker",
             },
-            fetched_at=time.monotonic() - 10 * api_system._VERSION_CACHE_TTL,
+            fetched_at=time.monotonic() - 10 * system_info._VERSION_CACHE_TTL,
         )
 
-        info = api_system.navbar_version_info()
+        info = system_info.navbar_version_info()
 
         assert info["label"] == "dev@a9c8177"
         assert info["update_available"] is True

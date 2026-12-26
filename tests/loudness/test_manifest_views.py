@@ -11,7 +11,7 @@ from media_preview_generator.web.job_details import (
     job_library_scope,
     scope_library_names,
 )
-from media_preview_generator.web.routes.api_inspector import active_job_for
+from media_preview_generator.web.routes._shared_requests import active_job_for
 
 SHARED_FLASK_APP = "api_token"
 

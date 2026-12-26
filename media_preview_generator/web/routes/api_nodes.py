@@ -324,15 +324,15 @@ def _this_app() -> dict[str, Any]:
         ``{"gpus", "cpu": {"cores"}, "busy", "used_by": {"groups"}}``: the GPUs the Workers settings offer, the CPU
         cores this app may use, the files its own workers are running and the worker groups with a member here.
     """
-    from ._helpers import ensure_gpu_cache
-    from .api_jobs import get_shared_worker_pool
+    from ...gpu.cache import ensure_gpu_cache
+    from ...jobs import shared_pool
 
     gpus = [
         {key: gpu.get(key) for key in ("device", "name", "type", "status", "error")}
         for gpu in ensure_gpu_cache()
         if isinstance(gpu, dict)
     ]
-    pool = get_shared_worker_pool()
+    pool = shared_pool.get_shared_worker_pool()
     snapshots = pool.member_snapshots() if pool is not None else []
     busy = sum(row.get("running", 0) for row in snapshots if not row.get("node"))
     groups = [

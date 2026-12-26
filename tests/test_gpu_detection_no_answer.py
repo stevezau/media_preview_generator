@@ -8,11 +8,10 @@ import threading
 import pytest
 
 from media_preview_generator import bounded_process, upgrade
-from media_preview_generator.gpu import detect
+from media_preview_generator.gpu import cache, detect
 from media_preview_generator.gpu.detect import detect_all_gpus as real_detect_all_gpus
 from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 from media_preview_generator.nodes.server import info
-from media_preview_generator.web.routes import _helpers
 from media_preview_generator.web.settings_manager import SettingsManager
 
 SILENT = FFmpegNoAnswerError("didn't answer within 30 seconds")
@@ -33,8 +32,8 @@ class Detection:
         self.retry_threads = 0
         self.pool_refreshed = threading.Event()
         monkeypatch.setattr(detect, "detect_all_gpus", self._detect)
-        monkeypatch.setattr(_helpers, "_start_gpu_retries", self._count_thread)
-        monkeypatch.setattr(_helpers, "_add_late_gpu_workers", self.pool_refreshed.set)
+        monkeypatch.setattr(cache, "_start_gpu_retries", self._count_thread)
+        monkeypatch.setattr(cache, "_add_late_gpu_workers", self.pool_refreshed.set)
 
     def _detect(self):
         self.calls += 1
@@ -49,9 +48,9 @@ class Detection:
 
 @pytest.fixture
 def detection(monkeypatch):
-    monkeypatch.setattr(_helpers, "_gpu_no_answer", "")
-    monkeypatch.setattr(_helpers, "_gpu_retry_running", False)
-    monkeypatch.setattr(_helpers, "_gpu_last_found", [])
+    monkeypatch.setattr(cache, "_gpu_no_answer", "")
+    monkeypatch.setattr(cache, "_gpu_retry_running", False)
+    monkeypatch.setattr(cache, "_gpu_last_found", [])
     return Detection(monkeypatch)
 
 
@@ -93,56 +92,56 @@ def test_one_detection_asks_for_the_accelerators_once(monkeypatch):
 class TestTheAppsCache:
     def test_no_answer_is_no_gpu_for_now_and_one_retry_thread(self, detection, loguru_caplog):
         detection.answers = [SILENT]
-        assert _helpers.ensure_gpu_cache() == []
-        assert _helpers.ensure_gpu_cache() == []
-        assert _helpers.gpu_check_unfinished() == UNFINISHED
-        assert _helpers.rescan_gpu_cache() == []
+        assert cache.ensure_gpu_cache() == []
+        assert cache.ensure_gpu_cache() == []
+        assert cache.gpu_check_unfinished() == UNFINISHED
+        assert cache.rescan_gpu_cache() == []
         assert (detection.calls, detection.retry_threads) == (2, 1)
         levels = [r.levelname for r in loguru_caplog.records if r.getMessage() == UNFINISHED]
         assert levels == ["WARNING", "DEBUG"]
 
     def test_retries_wait_longer_each_time_until_the_gpus_are_found(self, detection):
         detection.answers = [SILENT, SILENT, SILENT, SILENT, SILENT, FOUND]
-        _helpers.ensure_gpu_cache()
+        cache.ensure_gpu_cache()
         waits: list[float] = []
-        _helpers._retry_unanswered_detection(sleep=waits.append)
+        cache._retry_unanswered_detection(sleep=waits.append)
         assert waits == [60, 300, 900, 900, 900]
-        assert [gpu["device"] for gpu in _helpers.ensure_gpu_cache()] == ["/dev/dri/renderD128"]
-        assert _helpers.gpu_check_unfinished() == ""
+        assert [gpu["device"] for gpu in cache.ensure_gpu_cache()] == ["/dev/dri/renderD128"]
+        assert cache.gpu_check_unfinished() == ""
         assert detection.pool_refreshed.is_set()
-        assert _helpers._gpu_retry_running is False
+        assert cache._gpu_retry_running is False
 
     def test_a_late_answer_of_no_gpus_is_kept_and_leaves_the_pool_alone(self, detection):
         detection.answers = [SILENT, []]
-        _helpers.ensure_gpu_cache()
-        _helpers._retry_unanswered_detection(sleep=lambda s: None)
-        assert _helpers.ensure_gpu_cache() == []
-        assert _helpers.gpu_check_unfinished() == ""
+        cache.ensure_gpu_cache()
+        cache._retry_unanswered_detection(sleep=lambda s: None)
+        assert cache.ensure_gpu_cache() == []
+        assert cache.gpu_check_unfinished() == ""
         assert not detection.pool_refreshed.is_set()
 
     def test_a_rescan_that_finds_the_gpus_ends_the_retries_and_refreshes_the_pool(self, detection):
         detection.answers = [SILENT, FOUND]
-        _helpers.ensure_gpu_cache()
-        assert len(_helpers.rescan_gpu_cache()) == 1
+        cache.ensure_gpu_cache()
+        assert len(cache.rescan_gpu_cache()) == 1
         assert detection.pool_refreshed.wait(5)
-        _helpers._retry_unanswered_detection(sleep=lambda s: None)
+        cache._retry_unanswered_detection(sleep=lambda s: None)
         assert detection.calls == 2
 
         detection.answers = [SILENT]  # a later silence gets a thread of its own
-        _helpers.rescan_gpu_cache()
+        cache.rescan_gpu_cache()
         assert detection.retry_threads == 2
 
     @pytest.mark.parametrize("second", [SILENT, RuntimeError("boom")], ids=["silent", "other_error"])
     def test_rescans_without_an_answer_keep_the_gpus_found_before(self, detection, second):
         detection.answers = [FOUND, SILENT, second, []]
-        before = _helpers.ensure_gpu_cache()
-        assert _helpers.rescan_gpu_cache() == before != []
-        assert _helpers.rescan_gpu_cache() == before
-        assert _helpers.ensure_gpu_cache() == before
-        assert "keeps the GPUs it found before until then" in _helpers.gpu_check_unfinished()
+        before = cache.ensure_gpu_cache()
+        assert cache.rescan_gpu_cache() == before != []
+        assert cache.rescan_gpu_cache() == before
+        assert cache.ensure_gpu_cache() == before
+        assert "keeps the GPUs it found before until then" in cache.gpu_check_unfinished()
         assert not detection.pool_refreshed.wait(0.2)  # nothing new was found
-        _helpers._retry_unanswered_detection(sleep=lambda s: None)
-        assert _helpers.ensure_gpu_cache() == []  # an answer of "none" is believed
+        cache._retry_unanswered_detection(sleep=lambda s: None)
+        assert cache.ensure_gpu_cache() == []  # an answer of "none" is believed
 
     @pytest.mark.parametrize(
         ("later", "refreshed"),
@@ -157,21 +156,21 @@ class TestTheAppsCache:
     def test_a_retry_never_takes_workers_from_the_running_pool(self, detection, later, refreshed):
         # A busy GPU can fail its decode test; refreshing the pool then would drop a running job's GPU workers.
         detection.answers = [FOUND, SILENT, later]
-        _helpers.ensure_gpu_cache()
-        _helpers.rescan_gpu_cache()
-        _helpers._retry_unanswered_detection(sleep=lambda s: None)
+        cache.ensure_gpu_cache()
+        cache.rescan_gpu_cache()
+        cache._retry_unanswered_detection(sleep=lambda s: None)
         assert detection.calls == 3
         assert detection.pool_refreshed.wait(5 if refreshed else 0.2) is refreshed
 
     def test_others_read_the_old_list_while_a_rescan_runs(self, detection, monkeypatch):
-        before = _helpers.ensure_gpu_cache()
+        before = cache.ensure_gpu_cache()
         seen = []
-        monkeypatch.setattr(detect, "detect_all_gpus", lambda: seen.append(_helpers.ensure_gpu_cache()) or [])
-        assert _helpers.rescan_gpu_cache() == []
+        monkeypatch.setattr(detect, "detect_all_gpus", lambda: seen.append(cache.ensure_gpu_cache()) or [])
+        assert cache.rescan_gpu_cache() == []
         assert seen == [before]
 
     def test_an_ordinary_first_detection_leaves_the_pool_alone(self, detection):
-        assert len(_helpers.ensure_gpu_cache()) == 1
+        assert len(cache.ensure_gpu_cache()) == 1
         assert not detection.pool_refreshed.wait(0.2)
         assert detection.retry_threads == 0
 

@@ -270,11 +270,12 @@ class TestUnfinishedCheck:
         assert real_get_vulkan_checks([INTEL])[0].cause == "driver_refused"
 
     def test_no_bell_card_says_the_gpu_is_broken(self, ffmpeg, monkeypatch):
+        from media_preview_generator.gpu import cache, vulkan_diagnosis
         from media_preview_generator.web import notifications
-        from media_preview_generator.web.routes import _helpers, api_vulkan
+        from media_preview_generator.web.routes import api_vulkan
 
         monkeypatch.setattr(vc, "get_vulkan_checks", real_get_vulkan_checks)
-        for module in (_helpers, api_vulkan):
+        for module in (cache, vulkan_diagnosis, api_vulkan):
             monkeypatch.setattr(module, "ensure_gpu_cache", lambda: [INTEL])
         ffmpeg.init = "timeout"
         assert notifications._build_vulkan_software_fallback_notification() is None

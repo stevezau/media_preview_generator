@@ -992,17 +992,17 @@ class TestBuildSelectedGpus:
     @pytest.fixture(autouse=True)
     def _stub_gpu_cache(self, monkeypatch):
         """Control the GPU cache directly and bypass live detection."""
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
-        _helpers._gpu_cache["result"] = []
-        monkeypatch.setattr(_helpers, "ensure_gpu_cache", lambda: _helpers._gpu_cache["result"])
+        cache._gpu_cache["result"] = []
+        monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: cache._gpu_cache["result"])
         yield
-        _helpers._gpu_cache["result"] = None
+        cache._gpu_cache["result"] = None
 
     def _set_cache(self, gpus):
-        from media_preview_generator.web.routes import _helpers
+        from media_preview_generator.gpu import cache
 
-        _helpers._gpu_cache["result"] = gpus
+        cache._gpu_cache["result"] = gpus
 
     def _make_settings(self, gpu_config):
         from media_preview_generator.worker_groups import groups_from_legacy

@@ -210,7 +210,7 @@ SYSTEM_DIAGNOSTICS = ["/api/system/notifications", "/api/system/timezone", "/api
 def test_system_diagnostics_need_the_access_token_once_setup_is_done(make_client, path):
     """GPU, driver and notice details stay private to signed-in users on the network."""
     client = make_client({"setup_complete": True})
-    with patch("media_preview_generator.web.routes.api_vulkan.get_vulkan_info", return_value={}):
+    with patch("media_preview_generator.gpu.vulkan_diagnosis.get_vulkan_info", return_value={}):
         assert client.get(path).status_code == 401
         assert client.get(path, headers=AUTH).status_code == 200
 
@@ -218,5 +218,5 @@ def test_system_diagnostics_need_the_access_token_once_setup_is_done(make_client
 @pytest.mark.parametrize("path", SYSTEM_DIAGNOSTICS)
 def test_system_diagnostics_answer_the_setup_wizard_before_setup_is_done(make_client, path):
     client = make_client({"setup_complete": False})
-    with patch("media_preview_generator.web.routes.api_vulkan.get_vulkan_info", return_value={}):
+    with patch("media_preview_generator.gpu.vulkan_diagnosis.get_vulkan_info", return_value={}):
         assert client.get(path).status_code == 200

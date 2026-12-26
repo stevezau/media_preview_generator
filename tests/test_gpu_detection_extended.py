@@ -2147,7 +2147,7 @@ class TestGetVulkanInfoAPI:
     """Unit tests for get_vulkan_info() in api_system (the HTML warning builder)."""
 
     def setup_method(self):
-        from media_preview_generator.web.routes._helpers import _gpu_cache
+        from media_preview_generator.gpu.cache import _gpu_cache
 
         # Force-populate the shared GPU cache with an empty list so
         # ensure_gpu_cache() inside get_vulkan_info() skips real
@@ -2156,7 +2156,7 @@ class TestGetVulkanInfoAPI:
         _gpu_cache["result"] = []
 
     def teardown_method(self):
-        from media_preview_generator.web.routes._helpers import _gpu_cache
+        from media_preview_generator.gpu.cache import _gpu_cache
 
         # Leave the cache in the default "not yet detected" state so
         # unrelated tests that follow behave like a fresh process.
@@ -2164,13 +2164,13 @@ class TestGetVulkanInfoAPI:
 
     @staticmethod
     def _set_gpus(gpus):
-        from media_preview_generator.web.routes._helpers import _gpu_cache
+        from media_preview_generator.gpu.cache import _gpu_cache
 
         _gpu_cache["result"] = gpus
 
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_hardware_device_returns_no_warning(self, mock_probe):
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "Intel(R) Graphics (RPL-S)"
         info = get_vulkan_info()
@@ -2179,7 +2179,7 @@ class TestGetVulkanInfoAPI:
 
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_llvmpipe_returns_warning_with_fix_instructions(self, mock_probe):
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "llvmpipe (software)"
         # setup_method sets an empty GPU cache → Case E (no GPU detected);
@@ -2195,7 +2195,7 @@ class TestGetVulkanInfoAPI:
 
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_no_vulkan_returns_no_warning(self, mock_probe):
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = None
         info = get_vulkan_info()
@@ -2210,14 +2210,14 @@ class TestGetVulkanInfoAPI:
     # diagnose_vulkan_environment() returns. Each test mocks the
     # diagnostic helper to target one sub-case deterministically.
 
-    @patch("media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment")
+    @patch("media_preview_generator.gpu.vulkan_diagnosis.diagnose_vulkan_environment")
     @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_case_a1_missing_graphics_capability(self, mock_probe, mock_glob, mock_diag):
         """Case A1: NVIDIA-only + NVIDIA_DRIVER_CAPABILITIES missing 'graphics'
         → warning names the specific env var and gives the fix.
         """
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
@@ -2243,14 +2243,14 @@ class TestGetVulkanInfoAPI:
         assert "nvidia-container-toolkit#1559" not in warning
         assert "already forwarded" not in warning
 
-    @patch("media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment")
+    @patch("media_preview_generator.gpu.vulkan_diagnosis.diagnose_vulkan_environment")
     @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_case_a2_graphics_set_but_icd_json_missing(self, mock_probe, mock_glob, mock_diag):
         """Case A2: 'graphics' capability is set but the NVIDIA ICD JSON
         is missing → blame the driver 570–579 regression or CDI mode.
         """
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
@@ -2272,14 +2272,14 @@ class TestGetVulkanInfoAPI:
         assert "570" in warning
         assert "572.56" in warning  # echoes the detected driver version back
 
-    @patch("media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment")
+    @patch("media_preview_generator.gpu.vulkan_diagnosis.diagnose_vulkan_environment")
     @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_case_a3_icd_present_but_libnvidia_glvkspirv_missing(self, mock_probe, mock_glob, mock_diag):
         """Case A3: ICD JSON is present but libnvidia-glvkspirv.so is not
         → blame the CDI manifest bug and point at legacy-mode workaround.
         """
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
@@ -2300,7 +2300,7 @@ class TestGetVulkanInfoAPI:
         assert "nvidia-container-toolkit#1559" in warning
         assert "legacy" in warning  # points at mode = "legacy" workaround
 
-    @patch("media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment")
+    @patch("media_preview_generator.gpu.vulkan_diagnosis.diagnose_vulkan_environment")
     @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_case_a4_all_checks_pass_but_loader_still_rejected(self, mock_probe, mock_glob, mock_diag):
@@ -2308,7 +2308,7 @@ class TestGetVulkanInfoAPI:
         satisfied but Vulkan still fell back to software → tell the
         user to file an issue with the diagnostic bundle.
         """
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
@@ -2328,7 +2328,7 @@ class TestGetVulkanInfoAPI:
         assert "diagnostic bundle" in warning
         assert "/api/system/vulkan/debug" in warning
 
-    @patch("media_preview_generator.web.routes.api_vulkan.diagnose_vulkan_environment")
+    @patch("media_preview_generator.gpu.vulkan_diagnosis.diagnose_vulkan_environment")
     @patch("media_preview_generator.web.routes.api_vulkan.glob.glob")
     @patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device")
     def test_pure_nvidia_with_dri_mapped_still_dispatches_into_case_a(self, mock_probe, mock_glob, mock_diag):
@@ -2338,7 +2338,7 @@ class TestGetVulkanInfoAPI:
         broken). Mounting /dev/dri on a Mesa-less host does nothing —
         the fix has to come from the NVIDIA side.
         """
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = ["/dev/dri/renderD128"]  # IS mapped
@@ -2367,7 +2367,7 @@ class TestGetVulkanInfoAPI:
         rendering still fell back → diagnose host drivers or render-node
         permissions rather than repeating the mount instructions.
         """
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = ["/dev/dri/renderD128"]
@@ -2396,7 +2396,7 @@ class TestGetVulkanInfoAPI:
         explain that no hardware is visible to the container and give
         per-vendor forwarding hints.
         """
-        from media_preview_generator.web.routes.api_vulkan import get_vulkan_info
+        from media_preview_generator.gpu.vulkan_diagnosis import get_vulkan_info
 
         mock_probe.return_value = "llvmpipe (software)"
         mock_glob.return_value = []
@@ -2414,9 +2414,7 @@ class TestDiagnoseVulkanEnvironment:
     dispatch and the ``/api/system/vulkan/debug`` endpoint."""
 
     def _diag(self):
-        from media_preview_generator.web.routes.api_vulkan import (
-            diagnose_vulkan_environment,
-        )
+        from media_preview_generator.gpu.vulkan_diagnosis import diagnose_vulkan_environment
 
         return diagnose_vulkan_environment()
 

@@ -11,7 +11,12 @@ paths:
   - "media_preview_generator/nodes/**"
   - "media_preview_generator/web/webhooks.py"
   - "media_preview_generator/web/webhook_*.py"
+  - "media_preview_generator/web/plex_webhook_registration.py"
+  - "media_preview_generator/web/plex_libraries.py"
+  - "media_preview_generator/web/server_entry.py"
+  - "media_preview_generator/web/system_info.py"
   - "media_preview_generator/web/routes/**"
+  - "media_preview_generator/allowed_paths.py"
   - "media_preview_generator/utils.py"
   - "tests/**"
 ---
@@ -52,7 +57,7 @@ that break them.
      used only when it is exactly 40 hex digits (`_BUNDLE_HASH_RE` in `output/plex_bundle.py`); otherwise the app
      hashes the file itself.
    - Paths from users, webhooks and server responses go through `utils.sanitize_path()`. A user-supplied path that
-     must stay inside a root goes through `safe_resolve_within()` (`web/routes/_helpers.py`), which returns `None`
+     must stay inside a root goes through `safe_resolve_within()` (`allowed_paths.py`), which returns `None`
      for a null byte or an escape from the root. Never call `os.path.join` on a user path and write to it directly.
 
 4. **Delete only what this app made.**

@@ -54,7 +54,7 @@ def client_fixture(app):
 @pytest.fixture(name="media")
 def media_fixture(tmp_path, monkeypatch):
     """A media folder (the media root) with a film, a show and a folder no library holds; a file outside the root."""
-    from media_preview_generator.web.routes import api_inspector, api_markers
+    from media_preview_generator.web.routes import _shared_requests, api_inspector
 
     root = tmp_path.resolve() / "media"
     film_dir = root / "movies" / "Film (2020) {tmdb-1}"
@@ -68,7 +68,7 @@ def media_fixture(tmp_path, monkeypatch):
     (root / "other").mkdir()
     (root / "other" / "loose.mkv").write_bytes(b"x")
     (tmp_path / "secret.mkv").write_bytes(b"x")
-    monkeypatch.setattr(api_markers, "MEDIA_ROOT", str(root))
+    monkeypatch.setattr(_shared_requests, "MEDIA_ROOT", str(root))
     monkeypatch.setattr(api_inspector, "MEDIA_ROOT", str(root))
     return root
 

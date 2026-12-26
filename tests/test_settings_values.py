@@ -6,13 +6,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.web import plex_webhook_registration
 from media_preview_generator.web.routes import api_settings
 from media_preview_generator.web.routes.job_runner import _job_retry_budget
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = "signed_in"
 
-RECONCILE = "media_preview_generator.web.routes.api_worker_groups.reconcile_group_settings"
+RECONCILE = "media_preview_generator.jobs.group_settings.reconcile_group_settings"
 
 
 @pytest.fixture
@@ -221,7 +222,7 @@ class TestWebhookSecret:
     def test_one_stored_with_a_space_is_not_rotated_by_the_page_resending_it(self, save):
         get_settings_manager().set("webhook_secret", " padded-secret ")
 
-        with patch.object(api_settings, "reregister_plex_webhooks_after_secret_rotation") as rotate:
+        with patch.object(plex_webhook_registration, "reregister_plex_webhooks_after_secret_rotation") as rotate:
             assert save(webhook_secret=" padded-secret ").status_code == 200
 
         rotate.assert_not_called()

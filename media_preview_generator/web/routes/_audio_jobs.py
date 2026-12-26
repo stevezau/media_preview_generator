@@ -9,7 +9,7 @@ from flask import jsonify
 
 from ...config import SORT_ORDERS
 from ._helpers import param_to_bool
-from .api_markers import job_title, parse_job_request, parse_scan_filters
+from ._shared_requests import job_title, parse_job_request, parse_scan_filters
 
 
 def create_audio_job_response(create_job: Callable[..., Any], title_prefix: str):

@@ -138,7 +138,7 @@ def test_a_path_outside_media_root_is_not_processed(tmp_path):
         captured["items"] = items
         return {"completed": len(items), "failed": 0, "cancelled": False, "outcome": {}}
 
-    with patch("media_preview_generator.web.routes._helpers.MEDIA_ROOT", str(tmp_path / "media")):
+    with patch("media_preview_generator.allowed_paths.MEDIA_ROOT", str(tmp_path / "media")):
         result = _run(config, registry, fake_dispatch)
 
     assert [item.canonical_path for item in captured["items"]] == [str(inside)]

@@ -18,27 +18,27 @@ class TestSafeResolveWithin:
     """
 
     def test_null_byte_injection_returns_none(self, tmp_path):
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         result = safe_resolve_within(f"{tmp_path}/foo\x00.mkv", str(tmp_path))
         assert result is None, "null-byte must short-circuit BEFORE realpath"
 
     def test_dotdot_traversal_rejected(self, tmp_path):
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         # /tmp/pytest-of-data/.../allowed/../../../etc/passwd → /etc/passwd
         result = safe_resolve_within(f"{tmp_path}/../../../../../../etc/passwd", str(tmp_path))
         assert result is None, "dot-dot traversal must be rejected"
 
     def test_absolute_path_outside_root_rejected(self, tmp_path):
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         result = safe_resolve_within("/etc/passwd", str(tmp_path))
         assert result is None, "absolute path outside root must be rejected"
 
     def test_symlink_escape_rejected(self, tmp_path):
         """Symlinks pointing outside ``allowed_root`` must be rejected after realpath."""
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         root = tmp_path / "root"
         root.mkdir()
@@ -55,7 +55,7 @@ class TestSafeResolveWithin:
         assert result is None, "symlink escape must be caught by realpath guard"
 
     def test_path_inside_root_allowed(self, tmp_path):
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         target = tmp_path / "subdir" / "file.mkv"
         target.parent.mkdir()
@@ -73,7 +73,7 @@ class TestSafeResolveWithin:
         Production returns ``os.path.realpath(allowed_root)`` when input
         equals root — pin that contract.
         """
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         result = safe_resolve_within(str(tmp_path), str(tmp_path))
         assert result == os.path.realpath(str(tmp_path)), f"exact root match must return realpath(root); got {result!r}"
@@ -81,7 +81,7 @@ class TestSafeResolveWithin:
     def test_root_equals_filesystem_root_allows_anything(self, tmp_path):
         """When ``allowed_root='/'`` the guard is a no-op (intentional —
         operators who want unconstrained file access set MEDIA_ROOT='/')."""
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         target = tmp_path / "x.mkv"
         target.touch()
@@ -89,7 +89,7 @@ class TestSafeResolveWithin:
 
     def test_relative_path_is_resolved_against_cwd_before_the_check(self, tmp_path, monkeypatch):
         """A relative path is normalised and anchored at the CWD; a ``..`` that stays inside the root is fine."""
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         sub = tmp_path / "sub"
         sub.mkdir()
@@ -109,7 +109,7 @@ class TestSafeResolveWithin:
         Production correctly appends the os.sep to defeat this; the
         test pins it so a refactor that drops the sep is caught loudly.
         """
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         root = tmp_path / "root"
         root.mkdir()
@@ -135,7 +135,7 @@ class TestSafeResolveWithin:
         pass cleanly. A regression that started requiring the path to
         exist would break every fresh-download webhook.
         """
-        from media_preview_generator.web.routes._helpers import safe_resolve_within
+        from media_preview_generator.allowed_paths import safe_resolve_within
 
         not_yet = tmp_path / "subdir" / "fresh_download.mkv"
         # Don't create it — that's the whole point.
