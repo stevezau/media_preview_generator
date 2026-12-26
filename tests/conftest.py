@@ -955,7 +955,7 @@ def _sync_start_job_async(request, monkeypatch):
 
     Route handlers (``POST /api/jobs``, webhook endpoints, settings resume, …)
     normally spawn a daemon ``run_job`` thread: previews in
-    ``web/routes/job_runner``, Intro & Credits in ``markers/job_runner``,
+    ``jobs/preview_job``, Intro & Credits in ``markers/job_runner``,
     loudness and voice activity in ``audio_jobs/runner``. That
     thread escapes the test's ``with patch(...)`` scope and keeps running
     after teardown — enumerating the real Plex library (if ``PLEX_URL`` is

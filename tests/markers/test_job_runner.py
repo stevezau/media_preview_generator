@@ -656,7 +656,7 @@ class TestRun:
                 {"error": "All 3 file(s) failed. See the Files panel. | Couldn't list X"},
             ),
             ({"markers_published": 0, "failed": 0}, [], {"warning": None}),
-            # The preview runner's rule (web/routes/job_runner.py all_not_found): a job whose files are all missing
+            # The preview runner's rule (classify_job_completion's all_not_found): a job whose files are all missing
             # from disk, with no retry waiting for them, is red, not green.
             (
                 {"skipped_file_not_found": 3},
