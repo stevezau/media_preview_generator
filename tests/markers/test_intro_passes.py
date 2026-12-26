@@ -35,6 +35,8 @@ class Passes:
         }
         for name, stub in stubs.items():
             monkeypatch.setattr(intro_passes, name, stub)
+        in_order = tuple(stubs.get(step.__name__, step) for step in intro_passes._INTRO_PASSES)
+        monkeypatch.setattr(intro_passes, "_INTRO_PASSES", in_order)
         monkeypatch.setattr(intro_passes, "late_titles_named", lambda *_a, **_k: None)
         monkeypatch.setattr(intro_passes, "_told_by_the_name", lambda c, _rec: c.told)
         monkeypatch.setattr(intro_passes, "_ends_heard_first", lambda *_a: heard_to)

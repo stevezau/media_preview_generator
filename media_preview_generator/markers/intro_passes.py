@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import replace
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 
 from .audio.fingerprint import ChromaprintState
 from .audio.matcher import QUORUM
@@ -79,36 +79,6 @@ def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: Pip
         if text not in logged:
             logged.add(text)
             write_line(titled(display_name(rec.canonical_path), text), "WARNING")
-
-
-def decide_from_stored(
-    ctx: PipelineContext,
-    rec: FileRecord,
-    types: frozenset[MarkerType],
-    intro_chapter_limit: int | None = None,
-) -> dict[MarkerType, TypeDecision]:
-    """Decide from everything stored for the enabled sources, so a forced and a normal run always agree.
-
-    An intro after 35% of the file comes last, on two separate proofs (:func:`_with_a_late_intro`).
-
-    Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does:
-    too few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they
-    don't give one either, the show's other episodes can (:func:`_decide_by_other_episodes`). What sources that
-    contradict each other have in common comes after every other step.
-
-    Args:
-        ctx: The job's context.
-        rec: The file.
-        types: The enabled types.
-        intro_chapter_limit: The season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
-
-    Returns:
-        A decision for every type.
-    """
-    decisions = _decide_early(ctx, rec, types, intro_chapter_limit)
-    if MarkerType.INTRO not in types:
-        return decisions
-    return _with_a_late_intro(ctx, rec, types, decisions, intro_chapter_limit)
 
 
 def _with_a_late_intro(
@@ -199,39 +169,6 @@ def _unavailable_sources(ctx: PipelineContext) -> set[str]:
     return unavailable
 
 
-def _decide_early(
-    ctx: PipelineContext,
-    rec: FileRecord,
-    types: frozenset[MarkerType],
-    intro_chapter_limit: int | None,
-) -> dict[MarkerType, TypeDecision]:
-    """:func:`decide_from_stored` by the rules that take an intro only in the first 35% of the file, which a card read
-    after it says nothing about."""
-    stored = ctx.store.get_evidence(rec.id)
-    late_card = late_titles_named(ctx, rec, stored)
-    evidence = [c for c in stored if c is not late_card]
-    others = [c for c in evidence if not _told_by_the_name(c, rec)]
-    heard_to = None
-    if len(others) < len(evidence):
-        heard_to = _ends_heard_first(ctx, rec, evidence)
-        decisions = _decide_by(ctx, rec, types, others, intro_chapter_limit, heard_to_ms=heard_to)
-        intro = decisions[MarkerType.INTRO]
-        if intro.status is not DecisionStatus.NO_EVIDENCE:
-            return decisions
-    decisions = _decide_by(ctx, rec, types, evidence, intro_chapter_limit)
-    if MarkerType.INTRO not in types or decisions[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
-        return decisions
-    if heard_to is not None:  # else the first decision here asked the same; an empty tuple is an answer
-        heard = _decide_by(ctx, rec, types, others, intro_chapter_limit)
-        if heard[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
-            return heard
-    return (
-        _decide_by_other_episodes(ctx, rec, types, evidence, intro_chapter_limit)
-        or _decide_over_other_listings(ctx, rec, types, evidence, intro_chapter_limit)
-        or _decide_by(ctx, rec, types, evidence, intro_chapter_limit, settle_intro=True)
-    )
-
-
 def intro_settled(
     ctx: PipelineContext, rec: FileRecord, found: Iterable[Candidate], intro_chapter_limit: int | None
 ) -> bool:
@@ -240,6 +177,69 @@ def intro_settled(
     evidence = [c for c in ctx.store.get_evidence(rec.id) if c.source not in SEASON_AUDIO_SOURCES]
     decided = _decide_by(ctx, rec, frozenset({MarkerType.INTRO}), [*evidence, *found], intro_chapter_limit)
     return decided[MarkerType.INTRO].status is DecisionStatus.DECIDED
+
+
+@dataclass(frozen=True)
+class _Inputs:
+    """What the passes over a file's intro are asked about."""
+
+    ctx: PipelineContext
+    rec: FileRecord
+    types: frozenset[MarkerType]
+    intro_chapter_limit: int | None
+    # The stored answers without a late name card, which says nothing about the first 35% of the file.
+    evidence: list[Candidate]
+    # ``evidence`` without the titles only the show's name tells.
+    others: list[Candidate]
+    # ``_ends_heard_first``, asked only when the two differ.
+    heard_to: tuple[int, ...] | None
+
+
+def _inputs(
+    ctx: PipelineContext, rec: FileRecord, types: frozenset[MarkerType], intro_chapter_limit: int | None
+) -> _Inputs:
+    stored = ctx.store.get_evidence(rec.id)
+    late_card = late_titles_named(ctx, rec, stored)
+    evidence = [c for c in stored if c is not late_card]
+    others = [c for c in evidence if not _told_by_the_name(c, rec)]
+    heard_to = _ends_heard_first(ctx, rec, evidence) if len(others) < len(evidence) else None
+    return _Inputs(ctx, rec, types, intro_chapter_limit, evidence, others, heard_to)
+
+
+def _if_it_answers_the_intro(decisions: dict[MarkerType, TypeDecision]) -> dict[MarkerType, TypeDecision] | None:
+    """``decisions``, unless they leave the intro without evidence: one that is off or locked is answered."""
+    return None if decisions[MarkerType.INTRO].status is DecisionStatus.NO_EVIDENCE else decisions
+
+
+def _held_back(asked: _Inputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when titles only the show's name tells are stored and the intro is answered without them, a listed
+    opening heard to end short of them."""
+    if len(asked.others) == len(asked.evidence):
+        return None
+    decisions = _decide_by(
+        asked.ctx, asked.rec, asked.types, asked.others, asked.intro_chapter_limit, heard_to_ms=asked.heard_to
+    )
+    return _if_it_answers_the_intro(decisions)
+
+
+def _all_answers(asked: _Inputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when all stored answers give the intro, or no intro is asked for."""
+    decisions = _decide_by(asked.ctx, asked.rec, asked.types, asked.evidence, asked.intro_chapter_limit)
+    return decisions if MarkerType.INTRO not in asked.types else _if_it_answers_the_intro(decisions)
+
+
+def _held_back_any_end(asked: _Inputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when the titles only the show's name tells stay out and a listed opening may end anywhere. Only where
+    :func:`_held_back` held one to an end (``heard_to`` may be empty), else it already asked this."""
+    if asked.heard_to is None:
+        return None
+    decisions = _decide_by(asked.ctx, asked.rec, asked.types, asked.others, asked.intro_chapter_limit)
+    return _if_it_answers_the_intro(decisions)
+
+
+def _contradicted_settled(asked: _Inputs) -> dict[MarkerType, TypeDecision]:
+    """Always answers: all stored answers, with an intro that agreeing sources leave contradicted settled."""
+    return _decide_by(asked.ctx, asked.rec, asked.types, asked.evidence, asked.intro_chapter_limit, settle_intro=True)
 
 
 def _told_by_the_name(found: Candidate, rec: FileRecord) -> bool:
@@ -263,23 +263,19 @@ def _ends_heard_first(ctx: PipelineContext, rec: FileRecord, evidence: Iterable[
     return listed_opening_ends_ms([c for c in found if c.source is not Source.SEASON_AUDIO], rec.duration_ms or 0)
 
 
-def _decide_over_other_listings(
-    ctx: PipelineContext,
-    rec: FileRecord,
-    types: frozenset[MarkerType],
-    evidence: list[Candidate],
-    intro_chapter_limit: int | None,
-) -> dict[MarkerType, TypeDecision] | None:
-    """:func:`decide_from_stored` without the intros listed online, where season audio heard the titles elsewhere:
-    people also list the recap or a scene, and no two sources agree on one here. The titles show the show's name; or
+def _decide_over_other_listings(asked: _Inputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when season audio heard the titles elsewhere than listed online, and the intro is decided without
+    those listings.
+
+    People also list the recap or a scene, and no two sources agree on one here. The titles show the show's name; or
     neither they nor what is listed do, or a server has the same titles, and enough other episodes play them after a
     scene; or a server has the same titles and only one database answers, with times that overlap them (one timed on
     another release can miss by a few seconds). None for a short opening (a promo names the show too), where an answer
     that isn't online contradicts them, or with an intro chapter: one that doesn't decide is contradicted by listings
     that agree."""
-    order = decision_order(ctx.settings)
-    enabled = [c for c in evidence if c.source.value in order]
-    duration_ms = rec.duration_ms or 0
+    order = decision_order(asked.ctx.settings)
+    enabled = [c for c in asked.evidence if c.source.value in order]
+    duration_ms = asked.rec.duration_ms or 0
     online = [c for c in enabled if c.type is MarkerType.INTRO and is_online(c)]
     if not online:
         return None  # nothing to leave out: the answers here already left the intro undecided
@@ -297,7 +293,7 @@ def _decide_over_other_listings(
     ):
         return None
     heard = [c for c in enabled if c.type is not MarkerType.INTRO or not is_online(c)]
-    decisions = _decide_by(ctx, rec, types, heard, intro_chapter_limit)
+    decisions = _decide_by(asked.ctx, asked.rec, asked.types, heard, asked.intro_chapter_limit)
     intro = decisions[MarkerType.INTRO]
     if intro.status is not DecisionStatus.DECIDED:
         return None
@@ -327,15 +323,11 @@ def _heard_where_a_server_has_it(evidence: Iterable[Candidate], duration_ms: int
     ]
 
 
-def _decide_by_other_episodes(
-    ctx: PipelineContext,
-    rec: FileRecord,
-    types: frozenset[MarkerType],
-    evidence: list[Candidate],
-    intro_chapter_limit: int | None,
-) -> dict[MarkerType, TypeDecision] | None:
-    """:func:`decide_from_stored` with the titles the show's other episodes tell in place of what season audio found in
-    the season: the ones listed online that they play too (``listed_titles``), or the ones they have as their intro, by
+def _decide_by_other_episodes(asked: _Inputs) -> dict[MarkerType, TypeDecision] | None:
+    """Answers when the titles the show's other episodes tell, in place of what season audio found in the season,
+    decide the intro.
+
+    They are the ones listed online that they play too (``listed_titles``), or the ones they have as their intro, by
     their sound (``known_titles``) or their pictures (``pictured_titles``). None when they tell none, or the other
     sources contradict them. Season audio looks first, and where a server has the titles it heard too, none elsewhere
     replace them: every episode can also open on the same prologue, which people list (Battlestar Galactica: 0-18 s, the
@@ -344,6 +336,7 @@ def _decide_by_other_episodes(
     One online listing alone doesn't contradict their own intros: it can be timed on another release, or list the recap.
     In a sample of 22 files where one did, these were the titles each time.
     """
+    ctx, rec, evidence = asked.ctx, asked.rec, asked.evidence
     if not answered_at_this_version(ctx, rec, Source.SEASON_AUDIO):
         return None
     enabled = decision_order(ctx.settings)
@@ -365,13 +358,49 @@ def _decide_by_other_episodes(
         if any(titles_end_ms <= c.start_ms or titles.start_ms >= resolve_end_ms(c, duration_ms) for c in heard):
             continue
         for answers in against:
-            decisions = _decide_by(ctx, rec, types, [*answers, titles], intro_chapter_limit)
+            decisions = _decide_by(ctx, rec, asked.types, [*answers, titles], asked.intro_chapter_limit)
             intro = decisions[MarkerType.INTRO]
             if intro.status is DecisionStatus.DECIDED:
                 reason = f"{told_by}; {intro.reason.removeprefix(f'{NAME_SHOWN_REASON}; ')}"
                 told = replace(intro, reason=reason, told_by_others=from_their_intros)
                 return {**decisions, MarkerType.INTRO: told}
     return None
+
+
+# The passes over a file's intro, in order. The first that answers gives every type, the others' from the same call.
+# They take an intro only in the first 35% of the file; a later one comes after (``_with_a_late_intro``).
+_INTRO_PASSES: tuple[Callable[[_Inputs], dict[MarkerType, TypeDecision] | None], ...] = (
+    _held_back,
+    _all_answers,
+    _held_back_any_end,
+    _decide_by_other_episodes,
+    _decide_over_other_listings,
+    _contradicted_settled,
+)
+
+
+def decide_from_stored(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    intro_chapter_limit: int | None = None,
+) -> dict[MarkerType, TypeDecision]:
+    """Decide from everything stored for the enabled sources, so a forced and a normal run always agree.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        types: The enabled types.
+        intro_chapter_limit: The season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
+
+    Returns:
+        A decision for every type.
+    """
+    asked = _inputs(ctx, rec, types, intro_chapter_limit)
+    decisions = next(found for intro_pass in _INTRO_PASSES if (found := intro_pass(asked)) is not None)
+    if MarkerType.INTRO not in types:
+        return decisions
+    return _with_a_late_intro(ctx, rec, types, decisions, intro_chapter_limit)
 
 
 def _decide_by(
@@ -410,8 +439,6 @@ def _decide_by(
     )
     unheard = MarkerType.INTRO in types and copied_opening_unheard(ctx, rec, evidence, set(order))
     shifts = listing_shifts(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else {}
-    heard: Candidate | None = None
-    later = False
     unavailable = _unavailable_sources(ctx)
     # A rule waiting for a local detector's answer (credit text checking a credits chapter SkipDB contradicts) must not
     # wait for one with nothing stored that can't run here, that found nothing at its version now, or that failed to
@@ -426,12 +453,15 @@ def _decide_by(
         and (source_id in unavailable or not _may_still_answer(ctx, rec, Source(source_id)))
     )
 
-    def decide_from(sources: tuple[str, ...]) -> dict[MarkerType, TypeDecision]:
+    def decide_from(
+        sources: tuple[str, ...], heard: Candidate | None = None, later: bool = False
+    ) -> dict[MarkerType, TypeDecision]:
         enabled = set(sources)
         dctx = replace(
             file_ctx,
             source_order=sources,
-            answered_sources=cant_answer,
+            # Season audio is waited for where it has no answer, unless other episodes heard the listed opening.
+            answered_sources=cant_answer - {Source.SEASON_AUDIO} if heard else cant_answer,
             season_opening_ends_ms=season_openings.others,
             confirmed_opening_ends_ms=season_openings.confirmed_before,
             copied_opening_unheard=unheard,
@@ -445,6 +475,8 @@ def _decide_by(
         return decide(fitted.candidates, dctx, locked, settle_intro=settle_intro)
 
     decisions = decide_from(order)
+    heard: Candidate | None = None
+    later = False
     audio = Source.SEASON_AUDIO.value
     undecided = MarkerType.INTRO in types and decisions[MarkerType.INTRO].status is not DecisionStatus.DECIDED
     if undecided and audio in order and audio not in unavailable:
@@ -456,13 +488,11 @@ def _decide_by(
                 heard_ms = resolve_end_ms(heard, rec.duration_ms or 0)
                 if all(abs(heard_ms - end) > SEASON_OPENING_TOLERANCE_MS for end in heard_to_ms):
                     heard = None
-            if heard is not None:
-                cant_answer -= {Source.SEASON_AUDIO}
         if heard or later:
-            decisions = decide_from(order)
+            decisions = decide_from(order, heard, later)
     if not any(c.source.value in unavailable and c.source.value in order for c in evidence):
         return decisions
-    without = decide_from(tuple(source_id for source_id in order if source_id not in unavailable))
+    without = decide_from(tuple(source_id for source_id in order if source_id not in unavailable), heard, later)
     return {
         mtype: _decided_again_without_them(decision, without[mtype])
         if decision.status is DecisionStatus.DECIDED
