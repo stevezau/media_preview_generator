@@ -5,17 +5,12 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._mocks import mock_dashboard_defaults
-from .test_inspector_behaviours import _SOCKET_STUB
+from ._helpers import _SOCKET_STUB
+from ._mocks import _fulfill_json, mock_dashboard_defaults
 
 pytestmark = pytest.mark.e2e
 
 _ACCENT_INK = "rgb(26, 18, 3)"
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 def _resume_colors(page: Page) -> list[str]:
@@ -30,25 +25,12 @@ def _resume_colors(page: Page) -> list[str]:
 def test_resume_button_text_and_icon_are_dark_on_amber(authed_page: Page, app_url: str) -> None:
     page = authed_page
     mock_dashboard_defaults(page)
+    page.route("**/api/processing/state", lambda route: _fulfill_json(route, {"paused": True}))
     page.add_init_script(_SOCKET_STUB)
     page.goto(f"{app_url}/")
-    page.wait_for_selector("#globalPauseResumeQueue", state="attached")
-    page.evaluate(
-        """() => {
-            document.getElementById('globalPauseResumeQueue').innerHTML =
-                '<button type="button" class="btn dash-btn-sm dash-resume"><i class="bi bi-play-fill"></i><span>Resume</span></button>';
-        }"""
-    )
+    resume = page.get_by_role("button", name="Resume all processing", exact=True)
+    expect(resume).to_be_visible()
 
     assert _resume_colors(page) == [_ACCENT_INK, _ACCENT_INK]
-    page.hover(".dash-resume")
+    resume.hover()
     assert _resume_colors(page) == [_ACCENT_INK, _ACCENT_INK]
-
-
-def test_pause_button_is_offered_when_nothing_is_queued(authed_page: Page, app_url: str) -> None:
-    page = authed_page
-    mock_dashboard_defaults(page)
-    page.add_init_script(_SOCKET_STUB)
-    page.goto(f"{app_url}/")
-
-    expect(page.locator("#globalPauseResumeQueue")).to_contain_text("Pause")

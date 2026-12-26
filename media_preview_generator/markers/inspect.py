@@ -17,22 +17,42 @@ from typing import Any, cast
 
 from loguru import logger
 
+from ..filesystem import is_network_filesystem
+from ..marker_types import (
+    EOF_CLAMP_MS,
+    MAX_CREDITS_SPANS,
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    Candidate,
+    Marker,
+    MarkerType,
+    resolve_end_ms,
+)
+from ..path_mapping import apply_path_mappings
+from ..plex_db.codec import shown_by_plex
+from ..plex_db.errors import Capability
 from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
-from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..servers.ownership import OwnershipMatch
+from ..utils import log_swallowed
 from . import share
-from .audio.season import season_group, season_size, season_videos
-from .decide import CHAPTER_OVER_STORY_DETAIL, DecisionStatus, shortened_by
-from .external_ids import ids_from_path, is_season_folder
-from .models import SERVER_SOURCES, Marker, MarkerType, Source
+from .audio.season_files import season_group, season_size, season_videos
+from .decide import SAME_EDGE_MS
+from .decide_agreement import marker_agreement
+from .decide_model import DecisionStatus
+from .decide_refine import shortened_by
+from .decide_sources import CHAPTER_OVER_STORY_DETAIL
+from .decision_rules import RowState, Rule
+from .external_ids import ids_from_path, season_label
+from .job_log import show_name
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
-from .publishers.base import Capability, versions_agree
-from .publishers.emby import CREDENTIALS_REJECTED, credits_note, native_credits_supported
+from .publishers.base import SERVER_MARKERS_OFF, versions_agree
+from .publishers.emby import credits_note, native_credits_supported
 from .publishers.factory import publisher_for
-from .publishers.plex_db import SAME_HOST_PATH_ADVICE
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
-from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
+from .store import MarkerStore
+from .store_rows import DecisionRow, EvidenceRow, FileRecord, PublishStateRow
 from .versions import AnswerVersion, answer_versions
 
 # The marker types each server can show at all. The editor refuses a type no enabled owner is in this table for
@@ -43,32 +63,27 @@ CAN_SHOW: dict[ServerType, tuple[str, ...]] = {
     ServerType.JELLYFIN: ("intro", "credits", "recap", "preview"),
     ServerType.EMBY: ("intro", "credits"),
 }
-PLEX_SAME_HOST_PATH_HINT = (
-    "Map Plex's config folder into both containers from the identical host path "
-    "(on unRAID, don't mix /mnt/user and /mnt/cache)."
-)
 # A ready Plex whose Plex Pass check didn't answer: jobs wait (and retry) instead of writing.
 PLEX_PASS_UNCHECKED_WARNING = "Can't reach Plex to confirm Plex Pass, so markers wait until Plex answers"
 VERSIONS_DISAGREE_REASON = "versions don't agree yet"
-SERVER_OFF_REASON = "Intro & Credits is off for this server"
 LIBRARY_OFF_REASON = "This library isn't selected for Intro & Credits on this server"
 # Servers report "credits to the end" differently (Plex leaves out the end of final credits, Emby has no end at all),
 # and a file's runtime can differ slightly between servers, so shown times are compared within a second and an end
-# within 2 s of the file's end counts as the end.
+# within ``EOF_CLAMP_MS`` of the file's end counts as the end.
 _SAME_TOLERANCE_MS = 1_000
-_END_OF_FILE_MS = 2_000
 CAPABILITY_TTL_S = 60.0
 # Problems (plugin missing, server restarting after a plugin install) usually clear up soon.
 NOT_READY_TTL_S = 5.0
-# The longest a UI capability check waits for Plex's SQLite locks, per check. ``plex_db.BUSY_TIMEOUT_S`` (120 s) is a
-# job's budget and ``capability()`` spends it twice, so an unhealthy Plex would cost a Servers-page load minutes — and,
-# through an agent that accepts but never answers, the same again. A job keeps the full wait; a page must answer.
+# The longest a UI capability check waits for Plex's SQLite locks, per check. ``plex_db.locks.BUSY_TIMEOUT_S`` (120 s)
+# is a job's budget and ``capability()`` spends it twice, so an unhealthy Plex would cost a Servers-page load minutes,
+# and through a Plex database node that accepts but never answers the same again. A job keeps the full wait; a page
+# must answer.
 UI_DB_WAIT_S = 5.0
 # How long a page load waits for Plex's database to say which of its markers were made for an earlier file. Only a
-# label hangs on the answer, so a busy database or a slow Plex marker agent costs the page this much at most and the
+# label hangs on the answer, so a busy database or a slow Plex database node costs the page this much at most and the
 # markers are shown without it.
 UI_STALE_WAIT_S = 2.0
-# Where that read runs. Its own deadline bounds only the database's lock waits; through the Plex marker agent each of
+# Where that read runs. Its own deadline bounds only the database's lock waits; through the Plex database node each of
 # its two requests also gets a connect and an answer allowance, so the page waits on the future instead, and a read
 # that outlives the page finishes (or gives up) here. Two threads: at most two slow reads are ever in hand.
 _STALE_CHECKS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="inspector-stale")
@@ -261,7 +276,7 @@ def _settings_block(config: ServerConfig, settings: ServerMarkersSettings) -> di
         block["plex"] = {
             "db_write_confirmed_at": settings.db_write_confirmed_at,
             "on_plex_redetect": settings.on_plex_redetect,
-            # The agent's key is never in a response: only whether its node has one (``has_token``).
+            # The node's key is never in a response: only whether its node has one (``has_token``).
             "agent": {
                 "enabled": settings.agent_enabled,
                 "node_id": settings.agent_node_id,
@@ -288,7 +303,7 @@ def _plex_status(server: Any) -> dict:
     try:
         status = server.get_server_status()
     except Exception as exc:
-        logger.debug("Plex status for the Intro & Credits tab failed: {}", type(exc).__name__)
+        log_swallowed("DEBUG", "Plex status for the Intro & Credits tab failed: {!r}", exc, exc=exc)
         status = None
     status = status or {}
     return {"plex_pass": status.get("plex_pass"), "plex_version": status.get("version")}
@@ -304,7 +319,7 @@ def _preview_capability(server: Any, config: ServerConfig, settings: ServerMarke
         return _CAPABILITY_CACHE.get(config, "status", lambda: _checked_as_if_on(server, config, settings))
     except Exception as exc:
         # Not cached: the next load checks again.
-        logger.warning("Couldn't check whether {} can receive markers: {}", config.name, type(exc).__name__)
+        log_swallowed("WARNING", "Couldn't check whether {} can receive markers: {!r}", config.name, exc, exc=exc)
         return _capability(CAPABILITY_UNKNOWN, f"Couldn't check this server ({type(exc).__name__})")
 
 
@@ -317,27 +332,19 @@ def _checked_as_if_on(server: Any, config: ServerConfig, settings: ServerMarkers
     # stays on — Plex's own detection settings are one HTTP request, and both this tab and the Setup Health card's
     # "Plex's own detection can replace your markers" row are built from them.
     publisher = publisher_for(server, config, settings=preview, db_timeout_s=UI_DB_WAIT_S)
-    if publisher is None:
-        return _capability(Capability.NEEDS_PLUGIN, "No marker publisher for this server type")
     report = publisher.capability()
     details = dict(report.details)
     warning = ""
     if config.type is ServerType.PLEX:
         if "plex_version" not in details:
             details.update(_plex_status(server))
-        needs_same_path = report.state is Capability.NEEDS_LOCAL_DB and details.get("lock_holder") is False
-        if needs_same_path and SAME_HOST_PATH_ADVICE not in report.message:
-            details["hint"] = PLEX_SAME_HOST_PATH_HINT
+        if report.state is Capability.NEEDS_LOCAL_DB:
+            # Tells the tab a network share from a disk this app doesn't recognise as local.
+            details["network_filesystem"] = is_network_filesystem(details.get("fs_type"))
         if report.ready and details.get("plex_pass") is None:
             warning = PLEX_PASS_UNCHECKED_WARNING
-        if isinstance(details.get("agent"), dict) and settings.agent_node_id:
-            details["agent"] = {
-                **details["agent"],
-                "node_id": settings.agent_node_id,
-                "node_name": settings.agent_node_name,
-            }
     # Not asked of an Emby that can't be reached or rejects the credentials: the read would only fail, and slowly.
-    emby_answers = report.state is not Capability.UNREACHABLE and report.message != CREDENTIALS_REJECTED
+    emby_answers = report.state is not Capability.UNREACHABLE and not details.get("credentials_rejected")
     if config.type is ServerType.EMBY and emby_answers:
         registered = _emby_intro_skip_registered(server, config)
         if registered is not None:
@@ -350,7 +357,7 @@ def _emby_intro_skip_registered(server: Any, config: ServerConfig) -> bool | Non
     try:
         registered = server.intro_skip_registered()
     except Exception as exc:
-        logger.debug("Couldn't read {}'s Emby Premiere registration: {}", config.name, type(exc).__name__)
+        log_swallowed("DEBUG", "Couldn't read {}'s Emby Premiere registration: {!r}", config.name, exc, exc=exc)
         return None
     return registered if isinstance(registered, bool) else None
 
@@ -392,17 +399,17 @@ def server_status_payload(server: Any, config: ServerConfig) -> dict:
 
 
 VERSION_NOT_HERE = "This version's file isn't on this disk"
+VERSION_GONE = "This version isn't on the server any more"
 
 
 class VersionNotHereError(LookupError):
-    """The server has the version asked for, but its file isn't on this app's disk."""
+    """The version asked for can't be opened: the server no longer has it, or its file isn't on this app's disk."""
 
 
 def _same_item(version_id: str, item_id: str) -> bool:
-    # Emby names a version's media source "mediasource_<item id>"; Jellyfin's primary source id is the item's id,
-    # sometimes written with dashes.
+    # Jellyfin's primary source id is the item's id, sometimes written with dashes.
     def plain(value: str) -> str:
-        return str(value).removeprefix("mediasource_").replace("-", "").lower()
+        return str(value).replace("-", "").lower()
 
     return plain(version_id) == plain(item_id)
 
@@ -413,8 +420,8 @@ def resolve_local_path(server: Any, config: ServerConfig, item_id: str, version_
     The version is the one whose file ``version_file`` names (the Preview Inspector's search row, needed for Plex,
     where every version shares the item's id), else the one whose own id is ``item_id`` (a Jellyfin version, or an Emby
     item, whose media sources list its other versions too), else the item's only version. Another version is never
-    opened in its place. Only a Plex item with several versions asked for without ``version_file`` (or an id naming
-    none of an item's versions) opens the first version that is on this disk.
+    opened in its place. Only a Plex item with several versions asked for without ``version_file`` opens the first
+    version that is on this disk.
 
     Args:
         server: Live client for ``config``.
@@ -429,13 +436,14 @@ def resolve_local_path(server: Any, config: ServerConfig, item_id: str, version_
         the item's files is here.
 
     Raises:
-        VersionNotHereError: The version asked for (or the item's only version) has no file on this disk, or
-            ``version_file`` names none of a Plex item's versions.
+        VersionNotHereError: The version asked for (or the item's only version) has no file on this disk
+            (``VERSION_NOT_HERE``), or neither ``version_file`` nor ``item_id`` names one of an item's several versions
+            (``VERSION_GONE``).
     """
     try:
         versions = [(vid, remote) for vid, remote in server.resolve_item_to_remote_paths(item_id) or [] if remote]
     except Exception as exc:
-        logger.debug("Item {} lookup on {} failed: {}", item_id, config.name, type(exc).__name__)
+        log_swallowed("DEBUG", "Item {} lookup on {} failed: {!r}", item_id, config.name, exc, exc=exc)
         return None
     mappings = list(config.path_mappings or [])
 
@@ -450,8 +458,8 @@ def resolve_local_path(server: Any, config: ServerConfig, item_id: str, version_
             asked = own
         elif len(versions) == 1:
             asked = versions
-        elif version_file and versions:
-            raise VersionNotHereError(VERSION_NOT_HERE)
+        elif versions and (version_file or not own):
+            raise VersionNotHereError(VERSION_GONE)
     for _version_id, remote in asked or versions:
         for candidate in local_files(remote):
             if os.path.isfile(candidate):
@@ -468,7 +476,7 @@ def _owners(canonical_path: str, registry: Any) -> Iterator[tuple[ServerConfig, 
 
 def _off_reason(cfg: ServerConfig, settings: ServerMarkersSettings, matches: list[OwnershipMatch]) -> str:
     if not settings.enabled:
-        return SERVER_OFF_REASON
+        return SERVER_MARKERS_OFF
     # The library rule marker_matches applies, on the matches already found.
     return "" if allowed_matches(cfg, matches) else LIBRARY_OFF_REASON
 
@@ -477,15 +485,14 @@ def _capability_state(server: Any, cfg: ServerConfig) -> str:
     try:
         return _CAPABILITY_CACHE.get(cfg, "inspector", lambda: _checked_state(server, cfg))
     except Exception as exc:
-        logger.warning("Couldn't check whether {} can receive markers: {}", cfg.name, type(exc).__name__)
+        log_swallowed("WARNING", "Couldn't check whether {} can receive markers: {!r}", cfg.name, exc, exc=exc)
         return CAPABILITY_UNKNOWN
 
 
 def _checked_state(server: Any, cfg: ServerConfig) -> str:
     # Only the state is shown: Plex's own detection settings (one more Plex request) are the Edit tab's. Bounded like
     # the Edit tab's check — this too is a page load, not a job.
-    publisher = publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_DB_WAIT_S)
-    return Capability.NEEDS_PLUGIN.value if publisher is None else publisher.capability().state.value
+    return publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_DB_WAIT_S).capability().state.value
 
 
 def _item_id(
@@ -497,7 +504,7 @@ def _item_id(
         # The libraries holding the file, as the pipeline looks it up (Plex otherwise searches preview libraries only).
         return server.resolve_remote_path_to_item_id(canonical_path, library_ids=[m.library_id for m in matches])
     except Exception as exc:
-        logger.debug("Item id lookup on {} failed for {}: {}", cfg.name, canonical_path, type(exc).__name__)
+        log_swallowed("DEBUG", "Item id lookup on {} failed for {}: {!r}", cfg.name, canonical_path, exc, exc=exc)
         return None
 
 
@@ -508,7 +515,7 @@ def _current(server: Any, cfg: ServerConfig, item_id: str | None, can_show: tupl
         # What clients see now, ours included (for Jellyfin too): the Inspector shows the server's real state.
         found = read_server_markers(server, cfg, item_id, include_ours=True)
     except Exception as exc:
-        logger.debug("Reading markers on {} failed for item {}: {}", cfg.name, item_id, type(exc).__name__)
+        log_swallowed("DEBUG", "Reading markers on {} failed for item {}: {!r}", cfg.name, item_id, exc, exc=exc)
         return None
     if found is None:
         return None
@@ -531,7 +538,7 @@ def _server_duration(server: Any, cfg: ServerConfig, item_id: str | None) -> int
             return max(known)
         runtime = server.get_runtime_ms(item_id)
     except Exception as exc:
-        logger.debug("Reading the length of item {} on {} failed: {}", item_id, cfg.name, type(exc).__name__)
+        log_swallowed("DEBUG", "Reading the length of item {} on {} failed: {!r}", item_id, cfg.name, exc, exc=exc)
         return None
     return runtime if isinstance(runtime, int) and runtime > 0 else None
 
@@ -556,9 +563,11 @@ def _read_stale_types(server: Any, cfg: ServerConfig, item_id: str) -> frozenset
     try:
         # Its lock waits end with the page's wait, so a busy database frees this thread as soon as the page gives up.
         publisher = publisher_for(server, cfg, ui_details=False, db_timeout_s=UI_STALE_WAIT_S)
-        stale = publisher.types_not_made_for_file(item_id) if publisher is not None else None
+        stale = publisher.types_not_made_for_file(item_id)
     except Exception as exc:
-        logger.debug("Couldn't ask {} which markers were made for an earlier file: {}", cfg.name, type(exc).__name__)
+        log_swallowed(
+            "DEBUG", "Couldn't ask {} which markers were made for an earlier file: {!r}", cfg.name, exc, exc=exc
+        )
         return frozenset()
     return stale if isinstance(stale, frozenset) else frozenset()
 
@@ -584,16 +593,18 @@ def _version_count(server: Any, cfg: ServerConfig, item_id: str | None) -> int |
     try:
         return server.get_version_count(item_id)
     except Exception as exc:
-        logger.debug("Reading the versions of item {} on {} failed: {}", item_id, cfg.name, type(exc).__name__)
+        log_swallowed("DEBUG", "Reading the versions of item {} on {} failed: {!r}", item_id, cfg.name, exc, exc=exc)
         return None
 
 
 def _same_end(shown_end: int | None, wanted_end: int, duration_ms: int, server_type: ServerType) -> bool:
-    to_the_end = wanted_end >= duration_ms - _END_OF_FILE_MS
+    """Whether a shown end is the wanted one. ``duration_ms`` is 0 when the file's length isn't known."""
+    end_of_file_from = duration_ms - EOF_CLAMP_MS
     if shown_end is None:
-        # Plex leaves out the end of credits that run to the end; Emby's markers never have an end to compare.
-        return server_type is ServerType.EMBY or to_the_end
-    if to_the_end and shown_end >= duration_ms - _END_OF_FILE_MS:
+        # Plex leaves out the end of credits that run to the end, so without the file's length the wanted end is taken
+        # as that; Emby's markers never have an end to compare.
+        return server_type is ServerType.EMBY or wanted_end >= end_of_file_from
+    if duration_ms > 0 and min(shown_end, wanted_end) >= end_of_file_from:
         return True
     return abs(shown_end - wanted_end) <= _SAME_TOLERANCE_MS
 
@@ -637,12 +648,12 @@ def _kept_on_server(
     """The types a server set to keep its own markers ("Keep Plex's", "Keep Emby's") leaves as its own on the next run.
 
     Kept on an earlier run, or a decided (or recorded) type the server shows markers of that are neither what we'd
-    write nor what we left there, while the server still shows markers of the type (``plex_db._kept_types``; Emby's
-    plugin leaves such a type alone). A recorded type no longer decided whose markers aren't ours is left alone by the
-    job, so it is left out here too.
+    write nor what we left there, while the server still shows markers of the type (``plex_db.plan.types_to_keep``;
+    Emby's plugin leaves such a type alone). A recorded type no longer decided whose markers aren't ours is left
+    alone by the job, so it is left out here too.
 
-    Locks are not read here, as in ``plex_db._kept_types``: this answers only what the **setting** would keep, and
-    ``_plan`` takes the locked types back out and says so instead.
+    Locks are not read here, as in ``plex_db.plan.types_to_keep``: this answers only what the **setting** would keep,
+    and ``_plan`` takes the locked types back out and says so instead.
     """
     kept = set()
     for mtype in MarkerType:
@@ -774,17 +785,11 @@ def _plan(
     return ("will_replace" if shown else "will_add"), reason
 
 
-# The detectors that read the file itself (``versions.AnswerVersion.key``). A run reads the file for none of them while
-# every server its markers go to keeps its own markers of the type (``pipeline._kept_by_every_destination``).
-_FILE_DETECTORS = frozenset({"credits_text", "season_audio"})
-
-
 def _older_answer(store: MarkerStore, rec: FileRecord, marker: Marker, answer: AnswerVersion) -> bool:
     """Whether a marker rests on an answer this detector stored at an older version than its version now."""
-    step = answer.version_step
     for source in answer.sources:
         stored = store.evidence_version(rec.id, source) if source.value in marker.decided_by else None
-        if stored is not None and (stored % step if step else stored) < answer.version:
+        if stored is not None and answer.is_older(stored):
             return True
     return False
 
@@ -820,10 +825,11 @@ def _left_to_servers(
     """
     if rec is None or store.is_use_ours(rec.id):
         return {}
+    # A run asks none of the detectors that read the file itself while every server its markers go to keeps its own
+    # markers of the type (``pipeline_server_markers.kept_by_every_destination``).
     left = {
         mtype
         for answer in answer_versions()
-        if answer.key in _FILE_DETECTORS
         for mtype, spans in markers.items()
         if mtype in answer.types and any(not m.locked and _older_answer(store, rec, m, answer) for m in spans)
     }
@@ -834,7 +840,9 @@ def _left_to_servers(
         try:
             settings = load_server(cfg.markers, cfg.type.value)
         except Exception as exc:
-            logger.warning("Couldn't read the saved Intro & Credits settings of {}: {}", cfg.name, type(exc).__name__)
+            log_swallowed(
+                "WARNING", "Couldn't read the saved Intro & Credits settings of {}: {!r}", cfg.name, exc, exc=exc
+            )
             return {}
         if _off_reason(cfg, settings, matches):
             continue  # nothing of this file goes there
@@ -843,7 +851,8 @@ def _left_to_servers(
         left &= item.kept_types if item is not None and settings.keeps_server_markers else frozenset()
         if left:
             # Kept at the last publish isn't kept now: a server that lost its own marker since gets ours from the next
-            # job (``pipeline._kept_by_every_destination`` reads the server too), so the decision reads as stored.
+            # job (``pipeline_server_markers.kept_by_every_destination`` reads the server too), so the decision reads as
+            # stored.
             asked = unreadable is None or cfg.id not in unreadable
             shown = (
                 _current(server, cfg, cast(PublishStateRow, state).item_id, CAN_SHOW.get(cfg.type, ()))
@@ -867,7 +876,14 @@ def _read_as_left(
         return decisions, markers
     read = {
         mtype: dataclasses.replace(
-            d, status=DecisionStatus.DISABLED, reason=left[mtype], proposed_start_ms=None, proposed_end_ms=None
+            d,
+            status=DecisionStatus.DISABLED,
+            reason=left[mtype],
+            proposed_start_ms=None,
+            proposed_end_ms=None,
+            rule=Rule.KEPT_OWN,
+            notes=frozenset(),
+            shortening_servers=(),
         )
         if mtype in left
         else d
@@ -893,8 +909,11 @@ def _server_row(
     use_ours = rec is not None and store.is_use_ours(rec.id)
     # ``markers`` are the stored ones: the publish basis below was recorded for all of them. The types read as left to
     # the servers' own markers (``_left_to_servers``) are taken out after it.
+    decided = [m for spans in markers.values() for m in spans]
+    if cfg.type is ServerType.PLEX:
+        decided = shown_by_plex(decided)  # as ``PlexMarkerPublisher.project`` makes them for the job
     stored = sorted(
-        (m for spans in markers.values() for m in spans if m.type.value in can_show),
+        (m for m in decided if m.type.value in can_show),
         key=lambda m: (m.start_ms, m.type.value),
     )
     wanted = [m for m in stored if m.type not in left_to_servers]
@@ -938,9 +957,7 @@ def _server_row(
         recorded_kept=item_state.kept_types if item_state is not None else frozenset(),
         kept_own=left_to_servers
         | frozenset(
-            mtype
-            for mtype, d in (store.get_decisions(rec.id) if rec else {}).items()
-            if is_kept_own(d.status, d.reason)
+            mtype for mtype, d in (store.get_decisions(rec.id) if rec else {}).items() if is_kept_own(d.status, d.rule)
         ),
         other_versions=(version_count or 0) > 1,
         native_credits=native_credits,
@@ -982,8 +999,8 @@ def _server_row(
 
 def _degraded_row(cfg: ServerConfig, exc: Exception) -> dict:
     """A row for a server whose state couldn't be read, so one server never breaks the whole Inspector."""
-    # Exception text can carry paths or credentials: the row and the log name the exception type only.
-    logger.warning("Inspector row for {} failed: {}", cfg.name, type(exc).__name__)
+    # Exception text can carry paths: the row names the exception type only (the log masks credentials).
+    logger.warning("Inspector row for {} failed: {!r}", cfg.name, exc)
     return {
         "server_id": cfg.id,
         "server_name": cfg.name,
@@ -1007,7 +1024,7 @@ def _degraded_row(cfg: ServerConfig, exc: Exception) -> dict:
 
 def _shortened_by(decision: Any, registry: Any) -> dict | None:
     """The servers whose own markers shortened a decided credits/preview start, by name."""
-    server_ids = shortened_by(decision.reason) if decision.status is DecisionStatus.DECIDED else None
+    server_ids = shortened_by(decision) if decision.status is DecisionStatus.DECIDED else None
     if server_ids is None:
         return None
     names = []
@@ -1113,26 +1130,26 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         store: The markers store.
 
     Returns:
-        ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``sharing`` (per type, what sharing with TheIntroDB did or will do: ``{status, at, detail}``; None when sharing is
-        off), ``use_ours`` (the file is set to send this app's
-        markers to servers that keep their own: a type left to the servers reads as decided and plans replace, not
-        keep), ``decisions`` by type (a type of
-        ``_left_to_servers`` reads with the kept status, not as decided; ``marker.locked_at`` when
-        the user locked it, ``proposed.decided_by`` = the sources behind a proposal the editor would override, and
-        ``shortened_by``:
-        ``{"servers": [names]}`` when the servers' own markers shortened a decided credits/preview start, else None), ``evidence`` rows (empty
-        lookups have ``type`` None) and one row per owning server with what it shows now (``current``, read live;
-        None when that failed; each marker with ``ours``: this app sent it there, and ``stale``: a Plex marker made for
-        an earlier file at this path, which only a ready Plex's database can tell; the page waits at most
-        ``UI_STALE_WAIT_S`` for it), the
-        item's length as that server has it (``duration_ms``: read only for a file with no stored length whose server
-        shows markers, else None), whether it keeps its own markers (``keeps_server_markers``: "Keep Plex's" / "Keep
-        Emby's"), what is ours there, this file's last publish (``publish_status``, ``publish_message``), the server
-        item's last publish (``item_status``; another version of a shared Plex item may have written or failed
-        since), and the ``plan``: ``will_add``, ``will_replace``, ``will_remove``, ``up_to_date``, ``waiting`` (Plex
-        versions disagree), ``keeps_plex`` / ``keeps_emby`` (the server shows its own markers of a decided type and is
-        set to keep them; ``plan_reason`` names the kept types, also on other plans, and on Emby says when decided
-        credits end before the file does),
+        ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``sharing`` (per type, what sharing with
+        TheIntroDB did or will do: ``{status, at, detail}``; None when sharing is off), ``max_credits_sections`` and
+        ``share_max_ms`` (the limits the page enforces and names: how many credits sections a file may hold, and the
+        longest span of each type TheIntroDB takes), ``use_ours`` (the file is set to
+        send this app's markers to servers that keep their own: a type left to the servers reads as decided and plans
+        replace, not keep), ``decisions`` by type (a type of ``_left_to_servers`` reads with the kept status, not as
+        decided; ``marker.locked_at`` when the user locked it, ``proposed.decided_by`` = the sources behind a proposal
+        the editor would override, and ``shortened_by``: ``{"servers": [names]}`` when the servers' own markers
+        shortened a decided credits/preview start, else None), ``evidence`` rows (empty lookups have ``type`` None;
+        ``stale``: a server's own marker made for an earlier file; ``verdict``: :func:`_verdict`) and one row per owning
+        server with what it shows now (``current``, read live; None when that failed; each marker with ``ours``: this
+        app sent it there, and ``stale``: a Plex marker made for an earlier file at this path, which only a ready Plex's
+        database can tell; the page waits at most ``UI_STALE_WAIT_S`` for it), the item's length as that server has it
+        (``duration_ms``: read only for a file with no stored length whose server shows markers, else None), whether it
+        keeps its own markers (``keeps_server_markers``: "Keep Plex's" / "Keep Emby's"), what is ours there, this file's
+        last publish (``publish_status``, ``publish_message``), the server item's last publish (``item_status``; another
+        version of a shared Plex item may have written or failed since), and the ``plan``: ``will_add``,
+        ``will_replace``, ``will_remove``, ``up_to_date``, ``waiting`` (Plex versions disagree), ``keeps_plex`` /
+        ``keeps_emby`` (the server shows its own markers of a decided type and is set to keep them; ``plan_reason``
+        names the kept types, also on other plans, and on Emby says when decided credits end before the file does),
         ``not_enabled``, ``nothing_to_publish``, or ``unknown`` (the server's markers couldn't be read, or its row
         failed: then ``error`` says why), with ``plan_reason``, and ``version_count`` (a Plex item's versions, which
         share one marker set; None for other servers or when it couldn't be read).
@@ -1154,6 +1171,8 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         "decisions": {},
         "evidence": [],
         "sharing": None,
+        "max_credits_sections": MAX_CREDITS_SPANS,
+        "share_max_ms": {mtype.value: longest for mtype, longest in share.MAX_SPAN_MS.items()},
         "servers": [],
     }
     for mtype in MarkerType:
@@ -1163,7 +1182,9 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
             "shortened_by": _shortened_by(d, registry) if d else None,
         }
     if rec:
-        payload["evidence"] = [_evidence_dict(r) for r in store.evidence_rows(rec.id)]
+        shown = {t: markers.get(t, ()) for t, d in decisions.items() if d.status is DecisionStatus.DECIDED}
+        recorded = _recorded_outcomes(store.get_decisions(rec.id))
+        payload["evidence"] = [_evidence_dict(r, shown, rec.duration_ms, recorded) for r in store.evidence_rows(rec.id)]
         payload["sharing"] = _sharing(store, rec, stored_markers)
     for cfg, server, matches in owners:
         try:
@@ -1183,9 +1204,60 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
     return payload
 
 
-def _evidence_dict(row: EvidenceRow) -> dict:
+def _verdict(answer: Candidate, markers: tuple[Marker, ...], duration_ms: int | None) -> dict | None:
+    """What the decision made of one answer, against the nearest decided section by the edge the decision checks.
+
+    Args:
+        answer: One source's stored times.
+        markers: The decided sections of its type, in the order the payload lists them.
+        duration_ms: The file's length.
+
+    Returns:
+        ``kind`` (``used``: its source is behind that section, with the ``edges`` it shares with it; ``agrees``;
+        ``differs``), ``gap_ms`` between the checked edges and ``section`` (the index in the type's markers); None when
+        nothing is decided for the type, or the file's length isn't known.
+    """
+    if not markers or duration_ms is None:
+        return None
+    compared = [marker_agreement(answer, marker, duration_ms) for marker in markers]
+    section = min(range(len(markers)), key=lambda i: compared[i][1])
+    agrees, gap = compared[section]
+    marker = markers[section]
+    if answer.source.value not in marker.decided_by:
+        return {"kind": "agrees" if agrees else "differs", "gap_ms": gap, "section": section}
+    ends = (("start", answer.start_ms, marker.start_ms), ("end", resolve_end_ms(answer, duration_ms), marker.end_ms))
+    edges = [edge for edge, mine, theirs in ends if abs(mine - theirs) <= SAME_EDGE_MS]
+    return {"kind": "used", "gap_ms": gap, "section": section, "edges": edges}
+
+
+def _recorded_outcomes(decisions: dict[MarkerType, DecisionRow]) -> dict[tuple, dict]:
+    """What the last check made of each answer (``decide.answer_outcomes``), by the answer."""
+    return {
+        (answer["source"], answer["origin"], mtype, answer["start_ms"], answer["end_ms"]): answer
+        for mtype, row in decisions.items()
+        for answer in row.answers
+    }
+
+
+def _evidence_dict(
+    row: EvidenceRow,
+    decided: dict[MarkerType, tuple[Marker, ...]],
+    duration_ms: int | None,
+    recorded: dict[tuple, dict] | None = None,
+) -> dict:
     """One evidence row for the Inspector; a credits chapter found on story is an answer without times."""
     on_story = row.type is not None and row.found_nothing
+    verdict = None
+    if row.type is not None and row.start_ms is not None and not on_story:
+        markers = decided.get(row.type, ())
+        key = (row.source.value, row.label or row.origin, row.type, row.start_ms, row.end_ms)
+        verdict = (recorded or {}).get(key)
+        # One compared with a section the page doesn't show (the type is left to the servers now) says nothing.
+        if verdict is not None and verdict["kind"] != "set_aside" and verdict["section"] >= len(markers):
+            verdict = None
+        elif verdict is None:
+            # Stored since the last check, or checked before the outcome was recorded.
+            verdict = _verdict(Candidate(row.type, row.start_ms, row.end_ms, row.source), markers, duration_ms)
     return {
         "source": row.source.value,
         "origin": row.origin,
@@ -1196,6 +1268,8 @@ def _evidence_dict(row: EvidenceRow) -> dict:
         "detail": CHAPTER_OVER_STORY_DETAIL if on_story else row.detail,
         "fetched_at": row.fetched_at,
         "label": row.label,
+        "stale": row.state is RowState.MADE_FOR_EARLIER_FILE,
+        "verdict": verdict,
     }
 
 
@@ -1204,12 +1278,11 @@ def _sharing(store: MarkerStore, rec: FileRecord, markers: dict[MarkerType, tupl
     try:
         return share.inspector_sharing(store, rec, markers, store.get_evidence(rec.id), get_global_settings())
     except Exception as exc:
-        logger.debug("Sharing status for {} failed: {}", rec.canonical_path, type(exc).__name__)
+        log_swallowed("DEBUG", "Sharing status for {} failed: {!r}", rec.canonical_path, exc, exc=exc)
         return None
 
 
 _SEASON_TYPES = (MarkerType.INTRO, MarkerType.CREDITS)
-_SEASON_AUDIO_SOURCES = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
 _DOT_STATES = {"written": "ok", "waiting": "waiting", "failed": "failed", "skipped": "skipped"}
 
 
@@ -1227,23 +1300,19 @@ def _chips(rows: list[Any]) -> list[dict]:
     chips: dict[str, str] = {}
     for row in rows:
         if row.type in _SEASON_TYPES and row.source not in SERVER_SOURCES and not row.found_nothing:
-            chips.setdefault(row.source.value, row.label if row.source in _SEASON_AUDIO_SOURCES else "")
+            chips.setdefault(row.source.value, row.label if row.source in SEASON_AUDIO_SOURCES else "")
     return [{"source": source, "label": label} for source, label in chips.items()]
 
 
-def _season_header(episode: str, folder: str) -> tuple[str, str]:
+def _season_header(episode: str) -> tuple[str, str]:
     """The show and season the Season view names, as the Publish job names them (``triggers._season_job_name``).
 
-    The show is the season folder's parent, or the folder itself when episodes sit straight in the show folder; the
-    season comes from the episode's name ("Season 2" / "Specials"), so two seasons of one flat folder read apart.
+    The show is named as the job log names it (``job_log.show_name``); the season comes from the episode's name ("Season
+    2" / "Specials"), so two seasons of one flat folder read apart.
     """
-    show_folder = os.path.dirname(folder) if is_season_folder(os.path.basename(folder)) else folder
     season = ids_from_path(episode).season
-    if season is None:
-        label = os.path.basename(folder)
-    else:
-        label = "Specials" if season == 0 else f"Season {season}"
-    return os.path.basename(show_folder), label
+    label = os.path.basename(os.path.dirname(episode)) if season is None else season_label(season)
+    return show_name(episode), label
 
 
 def _dot(cfg: ServerConfig, matches: list[OwnershipMatch], rec: FileRecord | None, store: MarkerStore) -> dict:
@@ -1269,17 +1338,17 @@ def season_payload(canonical_path: str, *, registry: Any, store: MarkerStore) ->
         store: The markers store.
 
     Returns:
-        ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name; "Season N" or
-        "Specials"); ``servers`` (the enabled servers owning the asked file, in registry order, with
-        ``markers_enabled``: Intro & Credits on there and its library selected); ``episodes`` (the season group's
-        files from every disk of the library, sorted; each with ``path``, ``name``, ``episode`` "E01", ``known``, ``duration_ms``, ``intro`` and
-        ``credits`` in ``item_payload``'s decision shape without ``shortened_by`` (read the same way: a type of
-        ``_left_to_servers`` has the kept status and doesn't count as ready), ``evidence`` chips
-        ``{source, label}``, and ``servers`` dots ``{server_id: {state, message}}``: ``off`` (Intro & Credits off
-        there, or this episode's library not selected or excluded), ``ok`` (last publish wrote markers of ours),
-        ``none`` (written with nothing of ours, or never published), ``waiting``, ``failed`` or ``skipped``); and
-        ``counts``: ``episodes`` (the files listed), ``total_episodes`` (the season's size before the 40-nearest
-        cap) and ``ready`` (at least one decided marker of any type: what Publish sends).
+        ``folder``; ``show`` and ``season`` as the Publish job names them (the show folder's name without its ids and
+        tags; "Season N" or "Specials"); ``servers`` (the enabled servers owning the asked file, in registry order, with
+        ``markers_enabled``: Intro & Credits on there and its library selected); ``episodes`` (the season group's files
+        from every disk of the library, sorted; each with ``path``, ``name``, ``episode`` "E01", ``known``,
+        ``duration_ms``, ``intro`` and ``credits`` in ``item_payload``'s decision shape without ``shortened_by`` (read
+        the same way: a type of ``_left_to_servers`` has the kept status and doesn't count as ready), ``evidence`` chips
+        ``{source, label}``, and ``servers`` dots ``{server_id: {state, message}}``: ``off`` (Intro & Credits off there,
+        or this episode's library not selected or excluded), ``ok`` (last publish wrote markers of ours), ``none``
+        (written with nothing of ours, or never published), ``waiting``, ``failed`` or ``skipped``); and ``counts``:
+        ``episodes`` (the files listed), ``total_episodes`` (the season's size before the 40-nearest cap) and ``ready``
+        (at least one decided marker of any type: what Publish sends).
     """
     videos = season_videos(canonical_path, registry.configs())
     group = season_group(canonical_path, videos)
@@ -1324,7 +1393,7 @@ def season_payload(canonical_path: str, *, registry: Any, store: MarkerStore) ->
                 },
             }
         )
-    show, season = _season_header(canonical_path, group.folder)
+    show, season = _season_header(canonical_path)
     return {
         "folder": group.folder,
         "show": show,

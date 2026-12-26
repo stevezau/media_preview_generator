@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
 import pytest
 import yaml
+
+from scripts.node_release_check import node_module_files
 
 pytestmark = pytest.mark.tooling
 
@@ -38,6 +41,27 @@ def _watched(path: str, filters: list[str]) -> bool:
         if _glob_regex(pattern.lstrip("!")).match(path):
             watched = not negated
     return watched
+
+
+def _imported_test_modules(files: list[str]) -> set[str]:
+    """``files`` and every module under tests/ they import, directly or through one another."""
+    seen: set[str] = set()
+    todo = list(files)
+    while todo:
+        path = todo.pop()
+        if path in seen or not (REPO_ROOT / path).is_file():
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))):
+            modules: list[str] = []
+            if isinstance(node, ast.ImportFrom):
+                package = path.split("/")[: -node.level] if node.level else []
+                base = ".".join([*package, *([node.module] if node.module else [])])
+                modules = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+            elif isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            todo += [f"{m.replace('.', '/')}.py" for m in modules if m.startswith("tests.")]
+    return seen
 
 
 def _test_files_run(workflow: dict) -> list[str]:
@@ -73,10 +97,9 @@ class TestGlobMatching:
 
 
 class TestNodeWorkflows:
-    @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml"])
+    @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml", "macos-worker-node.yml"])
     def test_a_change_to_any_test_file_it_runs_starts_it(self, name: str) -> None:
-        # Before, tests/markers/test_plex_remote.py ran on macOS and Windows but a pull request changing only that
-        # file started neither, so a timing bug in it showed up only on the next node change.
+        # A test file that runs on macOS and Windows but starts neither shows its own bug only on the next node change.
         workflow = _load(name)
         files = _test_files_run(workflow)
         assert files, f"{name} runs no test files this test can find"
@@ -86,11 +109,42 @@ class TestNodeWorkflows:
             assert (REPO_ROOT / f).is_file(), f"{name} lists {f}, which doesn't exist"
 
     @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml"])
+    def test_a_change_to_a_helper_its_tests_import_starts_it(self, name: str) -> None:
+        workflow = _load(name)
+        files = _test_files_run(workflow)
+        # The test runner also loads the conftest.py of every folder above a test file, and what those import.
+        conftests = [f"{folder.as_posix()}/conftest.py" for f in files for folder in Path(f).parents if folder.name]
+        helpers = _imported_test_modules([*files, *conftests])
+        assert {"tests/markers/plex_db_fixture.py", "tests/conftest.py", "tests/module_app.py"} <= helpers
+        filters = _triggers(workflow)["pull_request"]["paths"]
+        assert sorted(f for f in helpers if not _watched(f, filters)) == []
+
+    def test_every_installer_script_test_runs_on_a_mac_and_their_helper_starts_it(self) -> None:
+        # run_bash picks macOS's bash 3.2 only on a Mac; anywhere else a bash 4 feature in a script passes.
+        workflow = _load("macos-worker-node.yml")
+        helpers_users = sorted(
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in (REPO_ROOT / "tests" / "nodes").glob("test_*.py")
+            if "tests.nodes.macos_sh" in path.read_text(encoding="utf-8")
+        )
+
+        # test_plex_db_macos.py runs on the node's Mac.
+        on_a_mac = set(_test_files_run(workflow)) | set(_test_files_run(_load("macos-node.yml")))
+        assert helpers_users and set(helpers_users) <= on_a_mac
+        assert _watched("tests/nodes/macos_sh.py", _triggers(workflow)["pull_request"]["paths"])
+
+    @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml"])
     def test_a_change_to_the_chapter_module_they_test_starts_them(self, name: str) -> None:
         filters = _triggers(_load(name))["pull_request"]["paths"]
         assert _watched("media_preview_generator/processing/chapters.py", filters)
 
+    @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml"])
+    def test_a_change_to_any_module_the_node_loads_starts_it(self, name: str) -> None:
+        filters = _triggers(_load(name))["pull_request"]["paths"]
+        assert [f for f in node_module_files() if not _watched(f, filters)] == []
 
+
+@pytest.mark.docs
 class TestDocsWorkflows:
     def test_docs_check_watches_only_pushes_ci_skips(self) -> None:
         # ci.yml runs the docs tests (typecheck + tooling) on every other push to dev; docs-check covering those too

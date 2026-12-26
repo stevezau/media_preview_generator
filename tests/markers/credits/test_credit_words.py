@@ -20,20 +20,20 @@ def _kinds(window: list[list[str]]) -> list[CardKind]:
 
 class TestWindows:
     def test_every_credit_window_has_a_credit_card(self) -> None:
-        missed = [wid for wid, cards in WINDOWS["credits"].items() if CardKind.CREDIT not in _kinds(cards)]
+        missed = [wid for wid, window in WINDOWS["credits"].items() if CardKind.CREDIT not in _kinds(window)]
 
         assert missed == []
 
     def test_no_story_window_has_a_credit_card(self) -> None:
-        wrong = [wid for wid, cards in WINDOWS["story"].items() if CardKind.CREDIT in _kinds(cards)]
+        wrong = [wid for wid, window in WINDOWS["story"].items() if CardKind.CREDIT in _kinds(window)]
 
         assert wrong == []
 
     def test_the_misread_spanish_card_needs_the_fuzzy_match(self) -> None:
-        cards = [lines for lines in sum(WINDOWS["credits"].values(), []) if "DIREGCIÓN" in lines]
-        assert cards
+        card_lines = [lines for lines in sum(WINDOWS["credits"].values(), []) if "DIREGCIÓN" in lines]
+        assert card_lines
 
-        assert credit_words.has_role(cards[0])
+        assert credit_words.has_role(card_lines[0])
 
 
 class TestRoles:
@@ -52,8 +52,9 @@ class TestRoles:
         assert credit_words.has_role(["DIRECCION"])
         assert credit_words.has_role(["Dirección"])
 
-    def test_present_day_is_not_a_role(self) -> None:
-        assert not credit_words.has_role(["PRESENT DAY"])
+    def test_presents_alone_is_not_a_role(self) -> None:
+        # A studio's presenting card, not a credit.
+        assert not credit_words.has_role(["PRESENTS"])
 
     def test_kamera_matches_exactly_only(self) -> None:
         # One edit would make "Camera 2" (a live shot's label) a German credit.
@@ -62,9 +63,9 @@ class TestRoles:
         assert not credit_words.has_role(["LIVE", "Camera 2"])
 
     def test_everyday_words_one_letter_from_a_role_are_not_misreads(self) -> None:
-        # A weigh-in board ("STARTING WEIGHT") and a marquee ("FRIDAY NIGHTS") say what they say.
+        # A weigh-in board ("STARTING WEIGHT") and a menu ("TASTING NOTES") say what they say.
         assert not credit_words.has_role(["STARTING WEIGHT", "CURRENT WEIGHT"])
-        assert not credit_words.has_role(["FRIDAY NIGHTS"])
+        assert not credit_words.has_role(["TASTING NOTES"])
         # Misreads seen on real credits still match, and so do a role's own forms.
         assert credit_words.has_role(["PRADUCER"])
         assert credit_words.has_role(["Superuisor"])
@@ -131,8 +132,9 @@ class TestCardKind:
         assert card_kind(["Glenn McQueen"]) is CardKind.OTHER
 
     def test_prose_wins_over_a_role(self) -> None:
-        lines = ["The producers would like to thank the people of the town for their kindness."]
+        lines = ["The producer of the show was arrested in 1994 and", "Executive Producer", "died in prison."]
 
+        assert credit_words.has_role(lines)
         assert card_kind(lines) is CardKind.PROSE
 
 
@@ -151,6 +153,14 @@ class TestDocuments:
         form = ["STATE OF MARYLAND", "BALTIMORE POLICE DEPARTMENT", "FORM 204/3 rev. 4", "Name", "JENKINS", "H383",
                 "9477", "CHARLIE", "Supervisor", "SOUTHEASTERN DISTRICT", "2C09", "RUN SHEET", "1500"]  # fmt: skip
         assert card_kind(form) is CardKind.OTHER
+
+    @pytest.mark.parametrize(
+        ("codes", "kind"),
+        [(["H383", "9477", "2C09"], CardKind.OTHER), (["H383", "9477"], CardKind.CREDIT)],
+        ids=["three-code-lines-make-a-document", "two-do-not"],
+    )
+    def test_lines_of_bare_codes_make_a_card_a_document(self, codes: list[str], kind: CardKind) -> None:
+        assert card_kind([*codes, "Supervisor"]) is kind
 
     def test_a_cast_list_with_numbered_parts_is_a_credit(self) -> None:
         cast = ["CAST", "Medical Officer #1", "JOHN DOE", "Medical Officer #2", "JANE ROE", "© 2024"]
@@ -413,6 +423,13 @@ def test_a_roll_of_names_in_japanese_is_a_roll() -> None:
     assert cards.is_roll(lines)
 
 
+@pytest.mark.parametrize("letter", ["か", "カ", "\u3400", "漢", "한", "\uf900"])
+def test_every_script_told_from_latin_letters_can_also_spell_a_name(letter: str) -> None:
+    # Hiragana, katakana, rare and common Han, Hangul, and the Han letters kept for old encodings.
+    assert credit_words.is_cjk(f"Mr {letter}")
+    assert credit_words.cjk_name_lines([f"{letter}・{letter}"]) == 1
+
+
 def test_a_sentence_in_japanese_is_no_name() -> None:
     assert credit_words.cjk_name_lines(["夕焼けの街で君を待っていたんだよ。", "そうだね、行こう"]) == 0
 
@@ -434,3 +451,27 @@ def test_a_staff_card_in_japanese_is_one() -> None:
 )
 def test_a_time_caption_over_places_is_no_cast_list(lines: list[str]) -> None:
     assert not credit_words.is_cast_list(lines)
+
+
+@pytest.mark.parametrize(
+    ("line", "role"),
+    [("Yap\u0131mc\u0131", "yapimci"), ("regiss\u00f8r", "regissor"), ("Instrukt\u00f8r", "instruktor")],
+)
+def test_letters_nfkd_leaves_whole_fold_to_their_plain_letter(line: str, role: str) -> None:
+    assert credit_words.roles_in([line]) == (role,)
+
+
+def test_a_title_card_folds_the_same_letters() -> None:
+    assert credit_words.title_key("\u0141\u00f3d\u017a \u0110\u00f8\u0131") == "lodzdoi"
+
+
+@pytest.mark.parametrize("line", ["In Memoriam.", "In loving memory.", "EN MEMORIA."])
+def test_a_full_stop_does_not_hide_a_dedication(line: str) -> None:
+    lines = [line, "CARLOS PAEZ", "ROBERTO CANESSA", "ALFREDO DELGADO"]
+    assert credit_words.is_dedication(lines)
+    assert not credit_words.is_cast_list(lines)
+    assert not cards.is_billing(lines)
+
+
+def test_a_trailing_full_stop_bills_the_same_person() -> None:
+    assert credit_words.billed_words(["CHRIS PRATT."]) == credit_words.billed_words(["CHRIS PRATT"])

@@ -13,17 +13,20 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+pytestmark = pytest.mark.docs
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SITE_IMG = REPO_ROOT / "docs" / "assets" / "img"
 APP_IMG = REPO_ROOT / "media_preview_generator" / "web" / "static" / "images"
 BASE_HTML = REPO_ROOT / "media_preview_generator" / "web" / "templates" / "base.html"
-# The preview-frame path that makes option A option A.
-LOGO_A_FRAME = "M25 8H51A5 5 0 0 1 56 13V27A5 5 0 0 1 51 32H42L38 36L34 32H25A5 5 0 0 1 20 27V13A5 5 0 0 1 25 8Z"
+HEAD_HTML = BASE_HTML.with_name("_head_common.html")
+# The path of the preview frame in the logo.
+LOGO_FRAME = "M25 8H51A5 5 0 0 1 56 13V27A5 5 0 0 1 51 32H42L38 36L34 32H25A5 5 0 0 1 20 27V13A5 5 0 0 1 25 8Z"
 
 
-def test_every_copy_of_the_logo_is_logo_a() -> None:
+def test_every_svg_copy_of_the_logo_is_the_same() -> None:
     logo = (SITE_IMG / "logo.svg").read_bytes()
-    assert LOGO_A_FRAME.encode() in logo
+    assert LOGO_FRAME.encode() in logo
     assert (REPO_ROOT / "docs" / "images" / "icon.svg").read_bytes() == logo
     assert (APP_IMG / "icon.svg").read_bytes() == logo
 
@@ -51,11 +54,22 @@ def test_rendered_pngs_have_their_declared_size(path: Path, size: int) -> None:
         assert image.mode == "RGBA"
 
 
-def test_app_pages_use_the_favicon_and_show_the_mark() -> None:
-    base = BASE_HTML.read_text(encoding="utf-8")
-    assert "filename='images/favicon.svg'" in base
-    assert "filename='images/favicon-32.png'" in base
-    assert 'class="navbar-brand-mark' in base
+@pytest.mark.parametrize(
+    ("app_copy", "site_copy"),
+    [
+        (APP_IMG / "icon.png", REPO_ROOT / "docs" / "images" / "icon.png"),
+        (APP_IMG / "favicon-32.png", SITE_IMG / "favicon-32.png"),
+    ],
+    ids=["icon-512", "favicon-32"],
+)
+def test_app_and_site_share_their_pngs(app_copy: Path, site_copy: Path) -> None:
+    assert app_copy.read_bytes() == site_copy.read_bytes()
+
+
+def test_app_pages_use_the_favicon() -> None:
+    head = HEAD_HTML.read_text(encoding="utf-8")
+    assert "filename='images/favicon.svg'" in head
+    assert "filename='images/favicon-32.png'" in head
 
 
 # The brand mark replaces the film-strip glyph only where it stands in for the product's own

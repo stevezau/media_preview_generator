@@ -3,7 +3,9 @@
 import sqlite3
 import unicodedata
 
-from media_preview_generator.library_health.markers_db import markers_db_path, nothing_found
+import pytest
+
+from media_preview_generator.library_health.markers_db import MarkersDbError, markers_db_path, nothing_found
 from media_preview_generator.library_health.models import Feature
 from media_preview_generator.markers.store import MarkerStore
 
@@ -38,14 +40,15 @@ def test_missing_file_returns_empty(tmp_path):
     assert nothing_found(str(tmp_path / "nope.db")) == {}
 
 
-def test_unreadable_file_returns_empty(tmp_path):
+def test_a_damaged_file_is_an_error_not_an_empty_answer(tmp_path):
     bad = tmp_path / "markers.db"
     bad.write_bytes(b"not a database at all" * 100)
-    assert nothing_found(str(bad)) == {}
+    with pytest.raises(MarkersDbError, match="not a database"):
+        nothing_found(str(bad))
 
 
 def test_markers_db_path_uses_config_dir(monkeypatch):
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: "/cfg")
+    monkeypatch.setenv("CONFIG_DIR", "/cfg")
     assert markers_db_path() == "/cfg/markers.db"
 
 

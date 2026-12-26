@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 
 from media_preview_generator.markers.publishers.emby import EmbyMarkerPublisher
-from media_preview_generator.markers.publishers.factory import publisher_for
+from media_preview_generator.markers.publishers.factory import publisher_for, supported_types_for
 from media_preview_generator.markers.publishers.jellyfin import JellyfinMarkerPublisher
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
 from media_preview_generator.servers.base import ServerConfig, ServerType
@@ -99,3 +99,17 @@ def test_settings_override_replaces_the_stored_block(stype, cls):
     )
     assert type(pub) is cls
     assert pub._settings is override
+
+
+@pytest.mark.parametrize("stype", list(ServerType))
+def test_every_server_type_has_a_publisher(stype):
+    pub = publisher_for(create_autospec(_SERVER_CLASS[stype], instance=True), _cfg(stype, _MARKERS))
+    assert supported_types_for(stype) == pub.supported_types != frozenset()
+
+
+def test_an_unknown_server_type_fails_loudly():
+    with pytest.raises(ValueError, match="No marker publisher"):
+        supported_types_for("kodi")
+    cfg = MagicMock(type="kodi", markers=None)
+    with pytest.raises(ValueError, match="No marker publisher"):
+        publisher_for(MagicMock(), cfg, settings=MagicMock())

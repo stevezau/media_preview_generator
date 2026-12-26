@@ -18,8 +18,9 @@ from typing import Any
 
 from loguru import logger
 
-from .client import NodeClient
-from .protocol import NOT_VISIBLE_MISSING, PathMapping, map_app_path
+from ..utils import VIDEO_EXTENSIONS
+from .client import NodeClient, NodeError
+from .protocol import NOT_VISIBLE_MISSING, PathMapping, app_folder, covering_row, map_app_path
 from .settings import MAX_MAPPINGS
 
 SAMPLES_PER_ROOT = 3
@@ -52,12 +53,6 @@ SAMPLE_BUDGET_S = 20.0
 SUGGEST_BUDGET_S = 3.0
 
 
-def _video_extensions() -> frozenset[str]:
-    from ..plex_client import VIDEO_EXTENSIONS
-
-    return VIDEO_EXTENSIONS
-
-
 @dataclass(frozen=True)
 class LibraryRoot:
     """One library folder as this app sees it."""
@@ -80,23 +75,19 @@ def library_roots(servers: list[dict]) -> list[LibraryRoot]:
     Returns:
         One entry per distinct (server, library, folder), in settings order.
     """
-    from ..servers.ownership import apply_path_mappings
-    from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+    from ..path_mapping import library_local_folders
+    from ..servers.registry import saved_server_configs
 
     out: list[LibraryRoot] = []
     seen: set[tuple[str, str, str]] = set()
-    for entry in servers or []:
-        if not isinstance(entry, dict) or not entry.get("enabled", True):
-            continue
-        try:
-            cfg = server_config_from_dict(entry)
-        except UnsupportedServerTypeError:
+    for cfg in saved_server_configs(servers):
+        if not cfg.enabled:
             continue
         for lib in cfg.libraries:
             if not lib.enabled:
                 continue
             for remote in lib.remote_paths:
-                for local in apply_path_mappings(remote, cfg.path_mappings):
+                for local in library_local_folders(remote, cfg.path_mappings):
                     root = local.rstrip("/") or "/"
                     key = (cfg.id, lib.id, root)
                     if key in seen:
@@ -117,25 +108,10 @@ class _Sampling:
     done: threading.Event = field(default_factory=threading.Event)
 
 
-def sample_files(root: str, *, limit: int = SAMPLES_PER_ROOT, walk_limit: int = WALK_LIMIT) -> list[dict]:
-    """Up to ``limit`` video files under ``root``, breadth first, with their size and ``mtime_ns``.
-
-    Args:
-        root: A folder as this app sees it.
-        limit: Files wanted.
-        walk_limit: Directory entries looked at before stopping.
-
-    Returns:
-        ``[{"path", "size", "mtime_ns"}]``; empty when the folder is missing or holds no video in reach.
-    """
-    sampling = _Sampling()
-    _sample_into(sampling, root, limit=limit, walk_limit=walk_limit, deadline=None)
-    return sampling.found
-
-
 def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int, deadline: float | None) -> None:
-    """:func:`sample_files` into ``sampling``, stopping (``timed_out``) at ``deadline`` between directory reads."""
-    extensions = _video_extensions()
+    """Put up to ``limit`` video files under ``root`` into ``sampling``, breadth first, with their size and
+    ``mtime_ns``; nothing when the folder is missing or holds no video within ``walk_limit`` entries. Past ``deadline``
+    it stops between directory reads and marks ``sampling.timed_out``."""
     found = sampling.found
     seen = 0
     queue: deque[str] = deque([root])
@@ -182,7 +158,7 @@ def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int,
                         linked.add(real)
                     queue.append(entry.path)
                     continue
-                if os.path.splitext(entry.name)[1].lower() not in extensions:
+                if os.path.splitext(entry.name)[1].lower() not in VIDEO_EXTENSIONS:
                     continue
                 stat = entry.stat()
             except OSError:
@@ -220,10 +196,10 @@ def _rows_inside(app_root: str, mappings: list[PathMapping]) -> list[str]:
 
     The node runs those folders' files (a file is matched by its own path), so they are the ones to test.
     """
-    if _covering_row(app_root, mappings):
+    if covering_row(app_root, mappings):
         return []
     base = app_root.rstrip("/") + "/"
-    return sorted({row.app_prefix.rstrip("/") for row in mappings if row.app_prefix.rstrip("/").startswith(base)})
+    return sorted({app_folder(row) for row in mappings if app_folder(row).startswith(base)})
 
 
 def _inner_row_problem(folder: str, sampling: _Sampling) -> str | None:
@@ -250,35 +226,17 @@ def _interleave(lists: list[list[dict]], limit: int) -> list[dict]:
     return list(picked.values())
 
 
-def _covering_row(app_root: str, mappings: list[PathMapping]) -> PathMapping | None:
-    best: PathMapping | None = None
-    for row in mappings:
-        prefix = row.app_prefix.rstrip("/") or "/"
-        covers = app_root == prefix or app_root.startswith(prefix.rstrip("/") + "/")
-        if covers and (best is None or len(prefix) > len(best.app_prefix.rstrip("/"))):
-            best = row
-    return best
-
-
-def _node_sep(path: str) -> str:
-    return "\\" if "\\" in path or (len(path) >= 2 and path[1] == ":") else "/"
-
-
 def _join(folder: str, name: str) -> str:
-    sep = _node_sep(folder)
-    return folder if not name else (folder if folder.endswith(sep) else folder + sep) + name
+    return folder if not name else (folder if folder.endswith("/") else folder + "/") + name
 
 
 def _parent(path: str, levels: int) -> str:
-    sep = _node_sep(path)
     for _ in range(levels):
-        trimmed = path.rstrip(sep)
-        cut = trimmed.rfind(sep)
+        trimmed = path.rstrip("/")
+        cut = trimmed.rfind("/")
         if cut <= 0:
             return trimmed[: cut + 1] if cut == 0 else trimmed
         path = trimmed[:cut]
-        if len(path) == 2 and path[1] == ":":
-            path += sep
     return path
 
 
@@ -299,16 +257,8 @@ def _closest_name(wanted: str, names: list) -> str | None:
 
 
 def _same_node_path(a: str, b: str) -> bool:
-    """Whether two node paths name one folder (Windows ignores case)."""
-    sep = _node_sep(a)
-    a, b = a.rstrip("/\\") or a, b.rstrip("/\\") or b
-    return a.casefold() == b.casefold() if sep == "\\" else a == b
-
-
-def _node_root(app_root: str, mappings: list[PathMapping]) -> str | None:
-    """Where the rows put ``app_root`` on the node."""
-    row = _covering_row(app_root, mappings)
-    return None if row is None else map_app_path(app_root, mappings, node_sep=_node_sep(row.node_prefix))
+    """Whether two node paths name one folder."""
+    return (a.rstrip("/") or a) == (b.rstrip("/") or b)
 
 
 def suggest_row(
@@ -319,7 +269,7 @@ def suggest_row(
     When a listing on the node holds a folder named like the app root's last component (ignoring case and Unicode
     form), that folder is where the node sees the root, so the row's ``node_prefix`` moves to match. The moved row
     must then put ``app_root`` exactly on that folder: when the root sits below the row's folder, the folders between
-    keep the app's names (and their case, except on Windows), or the row would point the library somewhere else.
+    keep the app's names (and their case), or the row would point the library somewhere else.
 
     Args:
         app_root: The library folder as this app sees it.
@@ -330,10 +280,10 @@ def suggest_row(
     Returns:
         ``{"from", "to"}`` (the row's current and suggested ``node_prefix``), or None.
     """
-    row = _covering_row(app_root, mappings)
+    row = covering_row(app_root, mappings)
     if row is None or not isinstance(nearby, dict):
         return None
-    prefix = row.app_prefix.rstrip("/") or "/"
+    prefix = app_folder(row)
     rest = [part for part in app_root[len(prefix) :].split("/") if part]
     last = rest[-1] if rest else app_root.rstrip("/").rsplit("/", 1)[-1]
     if not last:
@@ -354,15 +304,14 @@ def suggest_row(
             mapped = _join(mapped, part)
         if not _same_node_path(mapped, seen_root):
             continue
-        if new_prefix.rstrip("/\\") != row.node_prefix.rstrip("/\\"):
+        if new_prefix.rstrip("/") != row.node_prefix.rstrip("/"):
             return {"from": row.node_prefix, "to": new_prefix}
     return None
 
 
 def _under(path: str, folder: str) -> bool:
-    sep = _node_sep(folder)
-    base = folder.rstrip(sep)
-    return path == base or path.startswith(base + sep)
+    base = folder.rstrip("/")
+    return path == base or path.startswith(base + "/")
 
 
 def _nearby_for(rows: list[dict], nearby: dict) -> dict[str, list]:
@@ -393,8 +342,8 @@ def _suggest_for(
     lacks this library's folder.
     """
     app_root = library["app_root"]
-    row = _covering_row(app_root, mappings)
-    passed_rows = {id(_covering_row(lib["app_root"], mappings)) for lib in libraries if lib["ok"]}
+    row = covering_row(app_root, mappings)
+    passed_rows = {id(covering_row(lib["app_root"], mappings)) for lib in libraries if lib["ok"]}
     if row is not None and id(row) in passed_rows:
         if all(f["kind"] == NOT_VISIBLE_MISSING for f in library["files"] if not f["ok"]):
             return None, (
@@ -405,7 +354,7 @@ def _suggest_for(
     taken = {
         node_root
         for lib in libraries
-        if lib["app_root"] != app_root and (node_root := _node_root(lib["app_root"], mappings)) is not None
+        if lib["app_root"] != app_root and (node_root := map_app_path(lib["app_root"], mappings)) is not None
     }
     return suggest_row(app_root, mappings, library["nearby"], taken=taken), None
 
@@ -459,7 +408,7 @@ def run_test_access(
         )
 
     def covered(root: LibraryRoot) -> bool:
-        return root in inside or _covering_row(root.app_root, mappings) is not None
+        return root in inside or covering_row(root.app_root, mappings) is not None
 
     # A copy: a thread that timed out may still be adding to its list.
     samples = {root: list(samplings[root].found) for root in roots}
@@ -472,6 +421,9 @@ def run_test_access(
     for root in roots:
         picked = samples[root]
         sampling = samplings[root]
+        if root not in inside and not picked and not sampling.opened and not sampling.timed_out:
+            if (root.server_id, root.library_id, root.remote) in held:
+                continue
         if not covered(root):
             libraries.append(
                 {
@@ -490,9 +442,6 @@ def run_test_access(
                 }
             )
             continue
-        if root not in inside and not picked and not sampling.opened and not sampling.timed_out:
-            if (root.server_id, root.library_id, root.remote) in held:
-                continue
         rows = []
         for f in picked:
             result = results.get(f["path"]) or {}
@@ -548,8 +497,8 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
     Every library a row covers, as Test access samples them: one file per mapping row passes while a library under
     the same row is out of the node's sight. A library holding rows inside it is checked through those rows' folders,
     and fails as in Test access when this app can't open one of them or reads no file from it in time. Reading this
-    app's folders has the same budget as Test access, so a stalled mount fails the check instead of holding up the
-    node's check.
+    app's folders has the same budget as Test access; a covered library folder that doesn't answer in it is left out,
+    as Test access leaves it out, and the files sampled are judged.
 
     Args:
         client: The node.
@@ -557,36 +506,59 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
         servers: The stored ``media_servers`` list.
 
     Returns:
-        Whether every sampled file was visible (from every library a row covers or holds a row inside).
+        Whether every sampled file was visible (from every library a row covers or holds a row inside); False when the
+        node couldn't be asked.
     """
     roots = library_roots(servers)
     inner = list(dict.fromkeys(folder for root in roots for folder in _rows_inside(root.app_root, mappings)))
-    whole = [root.app_root for root in roots if _covering_row(root.app_root, mappings)]
+    whole = [root.app_root for root in roots if covering_row(root.app_root, mappings)]
     folders = list(dict.fromkeys(whole + inner))
     samplings = _sample_folders(folders, SAMPLE_BUDGET_S, limit=1)
     by_folder = dict(zip(folders, samplings, strict=True))
-    if any(by_folder[folder].timed_out for folder in whole):
-        logger.debug("Quick access check gave up: this app's own library folder didn't answer")
-        return False
     if any(_inner_row_problem(folder, by_folder[folder]) for folder in inner):
         logger.debug("Quick access check failed: a mapped folder inside a library can't be read here")
         return False
-    files = [f for sampling in samplings for f in sampling.found]
+    # A copy: a thread that timed out may still be adding to its list.
+    files = [f for sampling in samplings for f in list(sampling.found)]
     if not files:
         return False
     try:
         results, _ = _check(client, mappings, files)
-    except Exception as exc:
+    except NodeError as exc:
         logger.debug("Quick access check failed: {}", exc)
         return False
     return all(bool((results.get(f["path"]) or {}).get("ok")) for f in files)
+
+
+def _stat_files(paths: list[str], budget_s: float) -> list[dict] | None:
+    """Each of ``paths`` this app still has, with its size and ``mtime_ns``; None when they weren't all read in time.
+
+    On a daemon thread, as the library folders are read: a stat on a stalled mount blocks where no timeout reaches it.
+    """
+    files: list[dict] = []
+    done = threading.Event()
+
+    def run() -> None:
+        for path in paths:
+            try:
+                st = os.stat(path)
+            except OSError:
+                # Gone here too (a replaced file's old name): there is nothing left for the node to see.
+                continue
+            files.append({"path": path, "size": st.st_size, "mtime_ns": st.st_mtime_ns})
+        done.set()
+
+    threading.Thread(target=run, name="access-recheck-stat", daemon=True).start()
+    return files if done.wait(budget_s) else None
 
 
 def files_visible(client: NodeClient, mappings: list[PathMapping], paths: list[str]) -> bool:
     """True when the node now sees each of ``paths`` this app still has, as this app sees it.
 
     The files a node couldn't see, checked again before its pause is lifted: one file per library passing says
-    nothing about the folder that failed, and lifting the pause on it alone paused the node again minutes later.
+    nothing about the folder that failed, and lifting the pause on it alone paused the node again minutes later. Reading
+    them here has the same budget as the library folders, so a stalled mount fails the check instead of holding up the
+    node's check.
 
     Args:
         client: The node.
@@ -594,21 +566,18 @@ def files_visible(client: NodeClient, mappings: list[PathMapping], paths: list[s
         paths: The files it couldn't see, by this app's paths.
 
     Returns:
-        Whether every one this app can still read was visible (True when none is left to check).
+        Whether every one this app can still read was visible (True when none is left to check); False when this app's
+        own mount, or the node, didn't answer.
     """
-    files: list[dict] = []
-    for path in paths:
-        try:
-            st = os.stat(path)
-        except OSError:
-            # Gone here too (a replaced file's old name): there is nothing left for the node to see.
-            continue
-        files.append({"path": path, "size": st.st_size, "mtime_ns": st.st_mtime_ns})
+    files = _stat_files(paths, SAMPLE_BUDGET_S)
+    if files is None:
+        logger.debug("Re-check of the files a node couldn't see gave up: this app's own copy didn't answer")
+        return False
     if not files:
         return True
     try:
         results, _ = _check(client, mappings, files)
-    except Exception as exc:
+    except NodeError as exc:
         logger.debug("Re-check of the files a node couldn't see failed: {}", exc)
         return False
     return all(bool((results.get(f["path"]) or {}).get("ok")) for f in files)

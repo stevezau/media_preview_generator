@@ -14,28 +14,24 @@
 
     const MODAL_ID = 'folderPickerModal';
     let _onPickCallback = null;
-    let _currentPath = '/';
+    // The folder whose contents are listed; '' until one has opened, because the start path can be a wrong one the
+    // user came here to fix. Nothing can be picked while it is '' and nothing is ticked.
+    let _currentPath = '';
     let _showHidden = false;
-    // When true, the browse API also returns video files, and clicking a file
-    // selects it as the pick target (instead of navigating). _selectedFile holds
-    // that file path; null means "the current folder is the selection".
-    // In includeFiles mode the picker is multi-select: _selected maps each
-    // ticked path -> isDir and persists as the user navigates between folders,
-    // so they can gather files/folders from several places before confirming.
-    // Legacy (folder-only) mode leaves _selected empty and confirms the
-    // currently-open folder.
+    // In includeFiles mode the browse API also returns video files and the picker is multi-select: _selected maps
+    // each ticked path -> isDir and persists as the user navigates between folders, so they can gather files/folders
+    // from several places before confirming. Folder-only mode leaves _selected empty and confirms the open folder.
     let _includeFiles = false;
     let _selected = new Map();
-    let _entries = [];
 
     function _ensureModalMarkup() {
         if (document.getElementById(MODAL_ID)) return;
         const html = `
-            <div class="modal fade" id="${MODAL_ID}" tabindex="-1" aria-hidden="true">
+            <div class="modal fade" id="${MODAL_ID}" tabindex="-1" aria-hidden="true" aria-labelledby="folderPickerTitle">
                 <div class="modal-dialog modal-dialog-centered modal-lg">
                     <div class="modal-content">
                         <div class="modal-header">
-                            <h5 class="modal-title"><i class="bi bi-folder2-open me-2"></i>Pick a folder</h5>
+                            <h5 class="modal-title" id="folderPickerTitle"><i class="bi bi-folder2-open me-2"></i>Pick a folder</h5>
                             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                         </div>
                         <div class="modal-body">
@@ -55,12 +51,12 @@
                                 <input class="form-check-input" type="checkbox" id="folderPickerShowHidden">
                                 <label class="form-check-label" for="folderPickerShowHidden">Show hidden directories</label>
                             </div>
-                            <div id="folderPickerList" class="list-group small" style="max-height: 360px; overflow-y: auto;"></div>
+                            <div id="folderPickerList" class="list-group small" tabindex="-1" style="max-height: 360px; overflow-y: auto;"></div>
                             <div id="folderPickerError" class="alert alert-warning small mt-2 d-none"></div>
                         </div>
                         <div class="modal-footer">
                             <div class="me-auto small text-muted">
-                                Selected: <code id="folderPickerSelectedPath">/</code>
+                                Selected: <code id="folderPickerSelectedPath">—</code>
                             </div>
                             <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                             <button type="button" class="btn btn-primary" id="folderPickerConfirmBtn">
@@ -77,7 +73,7 @@
 
         document.getElementById('folderPickerShowHidden').addEventListener('change', (ev) => {
             _showHidden = ev.target.checked;
-            _loadPath(_currentPath);
+            _loadPath(_openOrTypedPath());
         });
         document.getElementById('folderPickerConfirmBtn').addEventListener('click', () => {
             // Ticked items win; with nothing ticked, fall back to the current
@@ -89,8 +85,7 @@
             if (_onPickCallback) {
                 try { picks.forEach((p) => _onPickCallback(p.path, { isDir: p.isDir })); } catch (e) { console.error(e); }
             }
-            const modal = bootstrap.Modal.getInstance(document.getElementById(MODAL_ID));
-            if (modal) modal.hide();
+            hideModalSafely(document.getElementById(MODAL_ID));
         });
 
         // Path input — Enter key navigates to the typed path, mirroring the
@@ -100,23 +95,25 @@
         pathInput.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter') {
                 ev.preventDefault();
-                const target = (pathInput.value || '').trim() || '/';
-                _loadPath(target);
+                _loadPath(_typedPath());
             }
         });
         document.getElementById('folderPickerGoBtn').addEventListener('click', () => {
-            const target = (pathInput.value || '').trim() || '/';
-            _loadPath(target);
+            _loadPath(_typedPath());
         });
 
-        // Up button — go to parent of the current path. _loadPath updates
-        // _currentPath after a successful API response, so reading it here
-        // always reflects what the user is actually browsing.
         document.getElementById('folderPickerUpBtn').addEventListener('click', () => {
-            if (_currentPath === '/' || !_currentPath) return;
-            const parent = _currentPath.replace(/\/+[^/]+\/?$/, '') || '/';
-            _loadPath(parent);
+            _loadPath(_openOrTypedPath().replace(/\/+[^/]+\/?$/, '') || '/');
         });
+    }
+
+    function _typedPath() {
+        return document.getElementById('folderPickerPathInput').value.trim() || '/';
+    }
+
+    // Before any folder has opened, Up and Show hidden work from the path in the box, so Up climbs out of a wrong path.
+    function _openOrTypedPath() {
+        return _currentPath || _typedPath();
     }
 
     function _renderBreadcrumb(path) {
@@ -142,15 +139,7 @@
         });
     }
 
-    function _toggleSelect(path, isDir) {
-        if (_selected.has(path)) _selected.delete(path);
-        else _selected.set(path, isDir);
-        _renderEntries(_entries);
-        _syncChrome();
-    }
-
     function _renderEntries(entries) {
-        _entries = entries;
         const list = document.getElementById('folderPickerList');
         if (!entries.length) {
             list.innerHTML = `<div class="list-group-item text-muted">No ${_includeFiles ? 'subfolders or videos' : 'subfolders'}.</div>`;
@@ -158,7 +147,7 @@
         }
         // ``is_dir`` is absent on responses from before files were supported;
         // treat a missing flag as a directory so legacy callers keep working.
-        list.innerHTML = entries.map((e) => {
+        list.innerHTML = entries.map((e, index) => {
             const isDir = e.is_dir !== false;
             // Legacy folder-only mode: dirs are plain navigable rows.
             if (!_includeFiles) {
@@ -167,23 +156,21 @@
                     <i class="bi bi-chevron-right text-muted"></i>
                 </button>`;
             }
-            // Multi-select mode: checkbox to tick + a name that navigates
-            // (folders) or toggles its own checkbox (files).
+            // Multi-select mode: a checkbox to tick, and a name that opens the folder or labels the file's checkbox.
+            const checkId = `folderPickerCheck${index}`;
             const checked = _selected.has(e.path) ? ' checked' : '';
-            const icon = isDir ? 'bi-folder2' : 'bi-film';
-            const navAttr = isDir ? `data-fp-dir="${escapeHtml(e.path)}"` : `data-fp-file="${escapeHtml(e.path)}"`;
-            const chevron = isDir ? '<i class="bi bi-chevron-right text-muted flex-shrink-0"></i>' : '';
+            const checkbox = `<input type="checkbox" class="form-check-input mt-0 flex-shrink-0 fp-check" id="${checkId}" data-fp-path="${escapeHtml(e.path)}" data-fp-isdir="${isDir ? '1' : '0'}"${checked} aria-label="Select ${escapeHtml(e.name)}">`;
+            const name = isDir
+                ? `<button type="button" class="flex-grow-1 text-truncate text-start text-reset bg-transparent border-0 p-0 fp-nav" data-fp-dir="${escapeHtml(e.path)}"><i class="bi bi-folder2 me-2"></i>${escapeHtml(e.name)}</button>
+                <i class="bi bi-chevron-right text-muted flex-shrink-0"></i>`
+                : `<label class="flex-grow-1 text-truncate" style="cursor: pointer;" for="${checkId}"><i class="bi bi-film me-2"></i>${escapeHtml(e.name)}</label>`;
             return `<div class="list-group-item d-flex align-items-center gap-2">
-                <input type="checkbox" class="form-check-input mt-0 flex-shrink-0 fp-check" data-fp-path="${escapeHtml(e.path)}" data-fp-isdir="${isDir ? '1' : '0'}"${checked} aria-label="Select ${escapeHtml(e.name)}">
-                <span class="flex-grow-1 text-truncate fp-nav" role="button" style="cursor: pointer;" ${navAttr}><i class="bi ${icon} me-2"></i>${escapeHtml(e.name)}</span>
-                ${chevron}
+                ${checkbox}
+                ${name}
             </div>`;
         }).join('');
-        list.querySelectorAll('button[data-fp-dir], .fp-nav[data-fp-dir]').forEach((el) => {
+        list.querySelectorAll('button[data-fp-dir]').forEach((el) => {
             el.addEventListener('click', () => _loadPath(el.dataset.fpDir));
-        });
-        list.querySelectorAll('.fp-nav[data-fp-file]').forEach((el) => {
-            el.addEventListener('click', () => _toggleSelect(el.dataset.fpFile, false));
         });
         list.querySelectorAll('.fp-check').forEach((cb) => {
             cb.addEventListener('change', () => {
@@ -195,19 +182,16 @@
     }
 
     function _syncChrome() {
-        const pathInput = document.getElementById('folderPickerPathInput');
-        if (pathInput) pathInput.value = _currentPath;
-        const upBtn = document.getElementById('folderPickerUpBtn');
-        if (upBtn) upBtn.disabled = _currentPath === '/' || !_currentPath;
+        document.getElementById('folderPickerUpBtn').disabled = _openOrTypedPath() === '/';
         const n = _selected.size;
-        const sel = document.getElementById('folderPickerSelectedPath');
-        if (sel) sel.textContent = n ? `${n} item${n === 1 ? '' : 's'} selected` : _currentPath;
+        document.getElementById('folderPickerSelectedPath').textContent = n
+            ? `${n} item${n === 1 ? '' : 's'} selected`
+            : _currentPath || '—';
         const confirmBtn = document.getElementById('folderPickerConfirmBtn');
-        if (confirmBtn) {
-            confirmBtn.innerHTML = n
-                ? `<i class="bi bi-check2 me-1"></i>Add ${n} selected`
-                : '<i class="bi bi-check2 me-1"></i>Pick this folder';
-        }
+        confirmBtn.disabled = !n && !_currentPath;
+        confirmBtn.innerHTML = n
+            ? `<i class="bi bi-check2 me-1"></i>Add ${n} selected`
+            : '<i class="bi bi-check2 me-1"></i>Pick this folder';
     }
 
     let _loadSeq = 0;
@@ -216,8 +200,13 @@
         const seq = ++_loadSeq;
         const errEl = document.getElementById('folderPickerError');
         const list = document.getElementById('folderPickerList');
+        const pathInput = document.getElementById('folderPickerPathInput');
         errEl.classList.add('d-none');
         errEl.textContent = '';
+        // On failure the box keeps this path, so the user can edit it instead of typing it again.
+        pathInput.value = path;
+        // The row that was pressed is about to go; without this, focus would drop out of the dialog and Escape with it.
+        if (list.contains(document.activeElement)) list.focus();
         list.innerHTML = '<div class="list-group-item text-muted"><span class="spinner-border spinner-border-sm me-1"></span>Loading…</div>';
         // Selections persist across navigation in multi-select mode, so we do
         // NOT clear them here — the user can gather picks from several folders.
@@ -227,7 +216,8 @@
             if (_includeFiles) qs.set('include_files', '1');
             const data = await apiGet('/api/system/browse?' + qs.toString());
             if (seq !== _loadSeq) return;
-            _currentPath = data.path || path || '/';
+            _currentPath = data.path || path;
+            pathInput.value = _currentPath;
             _renderBreadcrumb(_currentPath);
             _renderEntries(data.entries || []);
             _syncChrome();
@@ -237,12 +227,7 @@
             }
         } catch (e) {
             if (seq !== _loadSeq) return;
-            // API errored (404 not-found / 403 denied / etc). Show the
-            // message but keep the typed path in the input so the user
-            // can edit it instead of losing their work.
             list.innerHTML = '';
-            const pathInput = document.getElementById('folderPickerPathInput');
-            if (pathInput) pathInput.value = path;
             errEl.textContent = (e && e.message) || "Couldn't open this folder.";
             errEl.classList.remove('d-none');
         }
@@ -251,7 +236,7 @@
     window.openFolderPicker = function (initialPath, onPick, options) {
         _ensureModalMarkup();
         _onPickCallback = typeof onPick === 'function' ? onPick : null;
-        _currentPath = initialPath || '/';
+        _currentPath = '';
         _showHidden = false;
         _includeFiles = !!(options && options.includeFiles);
         _selected = new Map();
@@ -262,8 +247,10 @@
                 ? '<i class="bi bi-folder2-open me-2"></i>Pick folders or video files'
                 : '<i class="bi bi-folder2-open me-2"></i>Pick a folder';
         }
-        _loadPath(_currentPath);
-        const modal = new bootstrap.Modal(document.getElementById(MODAL_ID));
-        modal.show();
+        document.getElementById('folderPickerBreadcrumb').innerHTML = '';
+        _loadPath(initialPath || '/');
+        _syncChrome();
+        const modalEl = document.getElementById(MODAL_ID);
+        openModal(modalEl);
     };
 })();

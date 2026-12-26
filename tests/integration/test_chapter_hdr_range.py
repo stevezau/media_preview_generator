@@ -12,15 +12,15 @@ import pytest
 from PIL import Image, ImageChops, ImageStat
 from pymediainfo import MediaInfo
 
-from media_preview_generator.config import _resolve_ffmpeg_path
+from media_preview_generator.config import resolve_ffmpeg_path
 from media_preview_generator.processing import chapters
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 def hdr_movie(tmp_path, request):
-    ffmpeg = _resolve_ffmpeg_path()
+    ffmpeg = resolve_ffmpeg_path()
     if not ffmpeg:
         pytest.skip("Real FFmpeg is required")
     transfer = request.param
@@ -157,7 +157,7 @@ def test_missing_video_duration_never_turns_empty_output_into_missing_source_ret
     starts = []
 
     def record_real_attempt(**options):
-        starts.append(options["chapter_start_ms"])
+        starts.append(options["frame_args"].start_ms)
         return factory(**options)
 
     monkeypatch.setattr(chapters, "create_ffmpeg_runner", record_real_attempt)

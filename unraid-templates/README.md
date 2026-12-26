@@ -8,11 +8,11 @@ Search for **media-preview-generator** in the Community Applications plugin.
 
 If you installed the old `plex_generate_vid_previews` image, switch the container's repository to `stevezzau/media_preview_generator`. The old image is no longer updated.
 
-Or add the template by URL:
+Or add the template by hand:
 
-1. Go to **Docker** → **Add Container** and open the **Template** dropdown.
-2. Click **Add Template Repository** and enter `https://github.com/stevezau/media_preview_generator`.
-3. Save, then select **media-preview-generator** from the templates.
+1. Save [`media-preview-generator.xml`](media-preview-generator.xml) to `/boot/config/plugins/dockerMan/templates-user/` on the flash drive.
+2. Go to **Docker** → **Add Container** and open the **Template** dropdown.
+3. Under the user templates, pick **media-preview-generator**.
 
 ## Files
 

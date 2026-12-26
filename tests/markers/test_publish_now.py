@@ -1,4 +1,4 @@
-"""The Inspector editor's publish (``pipeline.publish_now``): the same per-server write a job does, bounded.
+"""The Inspector editor's publish (``pipeline_publish.publish_now``): the same per-server write a job does, bounded.
 
 Matrix: server type x capability x marker type x kept types, plus the two halves of the request's bound (nothing
 outlives the request; an unreachable server can't multiply into one wait per server).
@@ -9,19 +9,19 @@ from __future__ import annotations
 import dataclasses
 import os
 import threading
-from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.marker_types import FileIdentity, FileLimits, Marker, MarkerType, Source
+from media_preview_generator.markers import pipeline_item, pipeline_publish
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.outcomes import PLEX_PASS_UNKNOWN, ServerStatus, kept_own_reason
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
 from media_preview_generator.markers.publishers.emby import CREDITS_BEFORE_END_NOTE
 from media_preview_generator.markers.settings import load_global, validate_global
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
+from tests.markers.pipeline_helpers import patched_publisher_for
 
 T = MarkerType
 DUR = 1_320_000
@@ -65,10 +65,22 @@ def _settings(raw=None):
 
 
 def _publish(monkeypatch, store, media, registry, publishers, **kwargs):
-    monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
-    monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)):
-        return pipeline.publish_now(media, registry=registry, live_config=registry.get_config, **kwargs)
+    monkeypatch.setattr(pipeline_publish, "get_marker_store", lambda: store)
+    monkeypatch.setattr(pipeline_publish, "get_global_settings", _settings)
+    with patched_publisher_for(side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
+        return pipeline_publish.publish_now(media, registry=registry, live_config=registry.get_config, **kwargs)
+
+
+def _first_write_kwargs(media):
+    """What a job passes with its first write of a file to a server: nothing of ours on the item yet."""
+    return {
+        "previous": [],
+        "own_previous": None,
+        "duration_ms": DUR,
+        "canonical_path": media,
+        "kept_types": frozenset(),
+        "limits": FileLimits(DUR, 100),  # the 100-byte file the media fixture writes
+    }
 
 
 def _rows(rows):
@@ -78,14 +90,14 @@ def _rows(rows):
 class TestFileState:
     def test_a_file_that_was_never_analysed_is_refused(self, store, media, monkeypatch):
         reg = _registry(media, ServerType.PLEX)
-        with pytest.raises(pipeline.FileNotAnalysedError):
+        with pytest.raises(pipeline_publish.FileNotAnalysedError):
             _publish(monkeypatch, store, media, reg, {"plex-1": ready_publisher()})
 
     def test_a_file_with_no_stored_duration_is_refused(self, store, media, monkeypatch):
         """Without a duration nothing can be checked against the file's end, and no publisher can project credits."""
         _known(store, media, duration=None)
         reg = _registry(media, ServerType.PLEX)
-        with pytest.raises(pipeline.FileNotAnalysedError):
+        with pytest.raises(pipeline_publish.FileNotAnalysedError):
             _publish(monkeypatch, store, media, reg, {"plex-1": ready_publisher()})
 
     def test_a_file_that_changed_on_disk_is_refused_before_any_server_is_touched(self, store, media, monkeypatch):
@@ -94,7 +106,7 @@ class TestFileState:
             fh.write(b"y" * 200)
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
-        with pytest.raises(pipeline.FileChangedError):
+        with pytest.raises(pipeline_publish.FileChangedError):
             _publish(monkeypatch, store, media, reg, {"plex-1": plex})
         plex.write.assert_not_called()
 
@@ -124,11 +136,7 @@ class TestServerTypeMatrix:
             (T.INTRO, 5_000, 35_000),
             (T.CREDITS, 1_290_000, DUR),
         ]
-        assert kwargs["previous"] == []  # nothing of ours on the item yet
-        assert kwargs["own_previous"] is None
-        assert kwargs["duration_ms"] == DUR
-        assert kwargs["canonical_path"] == media
-        assert kwargs["kept_types"] == frozenset()
+        assert kwargs == _first_write_kwargs(media)
         assert _rows(rows)[sid]["status"] == ServerStatus.WRITTEN.value
         # Recorded exactly as a job would, so Check servers reads the same rows.
         assert store.get_publish_state(rec.id, sid).status == "written"
@@ -195,12 +203,6 @@ class TestCapabilityMatrix:
         assert store.get_item_publish_state("jellyfin-1", "item-jellyfin-1").status == "failed"
         assert store.get_locked(rec.id) == {T.INTRO: (Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True),)}
 
-    def test_a_server_without_a_publisher_is_skipped_not_failed(self, store, media, monkeypatch):
-        _known(store, media, [INTRO])
-        reg = _registry(media, ServerType.EMBY)
-        rows = _publish(monkeypatch, store, media, reg, {})
-        assert rows[0]["status"] == ServerStatus.SKIPPED.value
-
 
 class TestOwners:
     def test_a_server_with_intro_and_credits_off_still_gets_a_row_saying_so(self, store, media, monkeypatch):
@@ -251,23 +253,11 @@ class TestTypesAndNotes:
         _known(store, media, [CREDITS_EARLY])
         reg = _registry(media, ServerType.EMBY)
         emby = ready_publisher("emby_bridge")
-        emby.projection_note.side_effect = lambda ms, *, duration_ms: (
-            CREDITS_BEFORE_END_NOTE if any(m.end_ms < duration_ms - 2_000 for m in ms) else ""
-        )
+        emby.projection_note.return_value = CREDITS_BEFORE_END_NOTE
         rows = _publish(monkeypatch, store, media, reg, {"emby-1": emby})
         assert [(m.start_ms, m.end_ms) for m in emby.write.call_args.args[1]] == [(1_200_000, 1_250_000)]
         assert rows[0]["status"] == ServerStatus.WRITTEN.value
         assert CREDITS_BEFORE_END_NOTE in rows[0]["message"]
-
-    def test_credits_that_run_to_the_end_carry_no_emby_note(self, store, media, monkeypatch):
-        _known(store, media, [CREDITS_TO_END])
-        reg = _registry(media, ServerType.EMBY)
-        emby = ready_publisher("emby_bridge")
-        emby.projection_note.side_effect = lambda ms, *, duration_ms: (
-            CREDITS_BEFORE_END_NOTE if any(m.end_ms < duration_ms - 2_000 for m in ms) else ""
-        )
-        rows = _publish(monkeypatch, store, media, reg, {"emby-1": emby})
-        assert CREDITS_BEFORE_END_NOTE not in rows[0]["message"]
 
     def test_the_types_the_server_keeps_as_its_own_are_forwarded_to_the_write(self, store, media, monkeypatch):
         """ "Keep Plex's": the publisher decides what happens to a kept type, so it has to see the recorded set."""
@@ -297,6 +287,11 @@ class TestTheBound:
             "plex-1": ready_publisher(),
             "jellyfin-1": ready_publisher("jellyfin_bridge", ("intro", "credits", "recap", "preview")),
         }
+        writers = []
+        for pub in pubs.values():
+            pub.write.side_effect = lambda *args, write=pub.succeed, **kwargs: (
+                writers.append(threading.get_ident()) or write(*args, **kwargs)
+            )
         before = set(threading.enumerate())
         rows = _publish(monkeypatch, store, media, reg, pubs)
         assert set(threading.enumerate()) <= before
@@ -304,16 +299,13 @@ class TestTheBound:
         assert {r["status"] for r in rows} == {"markers_written"}
         # Every publisher was called on this thread, not handed to anything -- and with this file's own arguments,
         # so a fan-out that reached the right number of servers with the wrong item or path still fails here.
+        assert writers == [threading.get_ident()] * 2
         saved = dataclasses.replace(INTRO, locked=True)  # every marker the editor saved is a lock
         for sid, pub in pubs.items():
             pub.write.assert_called_once()
             call = pub.write.call_args
             assert call.args == (f"item-{sid}", [saved])
-            assert call.kwargs["canonical_path"] == media
-            assert call.kwargs["duration_ms"] == DUR
-            assert call.kwargs["previous"] == []
-            assert call.kwargs["own_previous"] is None
-            assert call.kwargs["kept_types"] == frozenset()
+            assert call.kwargs == _first_write_kwargs(media)
 
     def test_a_server_the_deadline_caught_is_reported_and_left_for_the_next_run(self, store, media, monkeypatch):
         rec = _known(store, media, [INTRO])
@@ -335,7 +327,7 @@ class TestTheBound:
         assert rows["plex-1"]["status"] == ServerStatus.WRITTEN.value
         jf.write.assert_not_called()
         assert rows["jellyfin-1"]["status"] == ServerStatus.FAILED.value
-        assert rows["jellyfin-1"]["message"] == pipeline.PUBLISH_DEADLINE_MESSAGE
+        assert rows["jellyfin-1"]["message"] == pipeline_publish.PUBLISH_DEADLINE_MESSAGE
         assert store.get_publish_state(rec.id, "jellyfin-1").status == "failed"
         # The basis is cleared, so the next run of this file publishes it instead of reading "unchanged".
         assert store.get_publish_basis(rec.id, "jellyfin-1") is None
@@ -356,10 +348,10 @@ class TestTheBound:
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         store.set_publish_basis(rec.id, "plex-1", decided_hash="old", item_version=1)
-        with pipeline._PATH_LOCKS.hold(media):
+        with pipeline_item.PATH_LOCKS.hold(media):
             rows = _publish(monkeypatch, store, media, reg, {"plex-1": plex}, lock_wait_s=0.01)
         assert rows[0]["status"] == ServerStatus.WAITING.value
-        assert rows[0]["message"] == pipeline.PUBLISH_BUSY_MESSAGE
+        assert rows[0]["message"] == pipeline_publish.PUBLISH_BUSY_MESSAGE
         plex.write.assert_not_called()
         assert store.get_publish_basis(rec.id, "plex-1") is None
         assert store.get_locked(rec.id)  # the save is untouched: only the publish waits

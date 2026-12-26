@@ -1,17 +1,13 @@
 /* Nodes page: the node list, the Add node dialog and the node dialog. Tokens (--ok, --bad, --warn, --inset, --line,
  * --accent ...) live in style.css; the dialog frame, fields and Setup Health buckets come from server_modal.css. */
-.nodes-page .page-header .page-title { font-size: 24px; font-weight: 700; }
 .nodes-page .page-header .page-subtitle { color: var(--muted); }
 .nodes-page .page-header .btn-primary { font-weight: 600; }
 
 .nodes-page .pill,
-.nd-modal .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; background: var(--inset); color: var(--muted); border: 1px solid var(--line); }
-.nodes-page .pill.ok, .nd-modal .pill.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
-.nodes-page .pill.bad, .nd-modal .pill.bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
-.nodes-page .pill.warn, .nd-modal .pill.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
-.nodes-page .pill.role, .nd-modal .pill.role { background: var(--run-soft); color: var(--run); border-color: transparent; }
+.nd-modal .pill { max-width: 100%; line-height: 1; }
+.nodes-page .pill.role, .nd-modal .pill.role { background: var(--run-soft); color: var(--run); }
 .nodes-page .pill.mono, .nd-modal .pill.mono { font: 600 12px var(--mono); }
-.nd-faint { color: var(--faint); font-size: 12.5px; min-width: 0; }
+.nd-faint { color: var(--faint); font-size: 12px; min-width: 0; }
 .nd-mono { font-family: var(--mono); }
 
 /* ---------- list ------------------------------------------------------------------------------------------- */
@@ -29,7 +25,7 @@
 .nd-chips, .nd-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
 .nd-acts .btn { min-width: 72px; }
 .nd-this-app-list:not(:empty) { margin-bottom: 12px; }
-.nd-main { margin-left: 6px; font-size: 11px; vertical-align: middle; cursor: help; }
+.nd-main { margin-left: 6px; vertical-align: middle; cursor: help; }
 .nd-empty { display: grid; gap: 10px; justify-items: center; padding: 36px 20px; text-align: center; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); color: var(--muted); }
 .nd-empty strong { color: var(--bs-body-color); font-size: 16px; }
 .nd-empty p { max-width: 560px; margin: 0; }
@@ -75,7 +71,7 @@
 .nd-health-sum { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .nd-log { margin: 0; min-height: 280px; max-height: 52vh; overflow: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--inset); font: 12px/1.5 var(--mono); color: var(--bs-body-color); white-space: pre-wrap; overflow-wrap: anywhere; }
 .nd-gpus { display: grid; gap: 8px; }
-.nd-gpu { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--inset); font-size: 13.5px; }
+.nd-gpu { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: var(--inset); font-size: 13px; }
 .nd-gpu b { min-width: 0; }
 
 /* ---------- path mappings + Test access ---------------------------------------------------------------------- */
@@ -107,7 +103,7 @@ details.nd-note { display: block; }
 details.nd-note summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
 details.nd-note ul { margin: 8px 0; padding-left: 22px; display: grid; gap: 4px; }
 #nodeHealthBody .nd-note { margin-bottom: 12px; }
-.nd-diff { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font: 12.5px var(--mono); }
+.nd-diff { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font: 12px var(--mono); }
 .nd-diff s { color: var(--bad); }
 .nd-diff b { color: var(--ok); }
 
@@ -142,5 +138,5 @@ details.nd-note ul { margin: 8px 0; padding-left: 22px; display: grid; gap: 4px;
 }
 
 /* The Settings sidebar beside this page (laid out by settings.css); there is no sticky page header to clear here. */
-.nodes-settings-layout { --settings-nav-h: 3.5rem; --settings-header-h: 0rem; }
+.nodes-settings-layout { --settings-nav-h: var(--navbar-h); --settings-header-h: 0rem; }
 .nodes-settings-layout .settings-mobile-nav { margin: 0 0 0.75rem; }

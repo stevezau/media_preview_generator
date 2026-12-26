@@ -67,11 +67,6 @@ def same_recorded_source(recorded: Sequence[int] | None, current: Sequence[int] 
     return tuple(recorded[2:4]) == tuple(current[2:4])
 
 
-def _opened_is(opened: SourceFingerprint, expected: SourceFingerprint) -> bool:
-    """Whether the file just opened (its ``os.fstat``) is the one ``expected`` (an ``os.stat``) describes."""
-    return same_source(opened, expected)
-
-
 def get_source_fingerprint(path: str | os.PathLike[str]) -> SourceFingerprint:
     """Return identity and change markers for a regular media file.
 
@@ -94,7 +89,7 @@ def get_source_fingerprint(path: str | os.PathLike[str]) -> SourceFingerprint:
 def _hash_stable_source(path: str, expected: SourceFingerprint) -> str:
     with open(path, "rb") as source:
         opened = _fingerprint(os.fstat(source.fileno()))
-        if not _opened_is(opened, expected):
+        if not same_source(opened, expected):
             raise SourceFileChangedError(f"Media source changed before hashing: {path}")
         size = expected[2]
         first = source.read(_BLOCK_SIZE)

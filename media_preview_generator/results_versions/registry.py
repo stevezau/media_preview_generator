@@ -2,8 +2,8 @@
 
 A developer bumps a version here (or at its owner, for Intro & Credits) when a change makes finished results better
 enough that a user may want them redone. No expensive finished result (previews, chapter thumbnails, loudness, the
-Intro & Credits answers that read the file itself) is redone for a version reason unless the user asks. The cheap Intro &
-Credits re-checks (server markers, online parsers, chapter rules, decision rules) still run again automatically.
+Intro & Credits answers that read the file itself) is redone for a version reason unless the user asks. The cheap Intro
+& Credits re-checks (server markers, online parsers, chapter rules, decision rules) still run again automatically.
 
 The module top level imports nothing heavy so the owners of a version can import its constant.
 """
@@ -43,6 +43,9 @@ def record_store(key: str) -> ModuleType:
 #: Config key a redo job (and each of its retries) carries so the end of the chain can mark the feature redone and a
 #: second Redo finds the job.
 REDO_MARKER = "results_versions_redo"
+#: Config key for a warning of a job's first run that no file's outcome holds (a library that couldn't be listed). The
+#: retry chain writes its own error over the job's, so the warning is kept here.
+HEAD_WARNING_KEY = "head_warning"
 
 #: The features whose job option ``redo_older`` is a list of feature keys (the others have their own option).
 REDO_SCOPE_KEYS = ("previews", "chapter_thumbnails")
@@ -119,8 +122,8 @@ def current_version(key: str) -> Version:
     if key == "voice":
         return (VOICE_VERSION,)
     if key == "intro_credits":
-        from ..markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
-        from ..markers.credits.detector import CREDITS_TEXT_VERSION
+        from ..markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
+        from ..markers.credits.detector_due import CREDITS_TEXT_VERSION
 
         return (CREDITS_TEXT_VERSION, SEASON_AUDIO_ANSWER_VERSION)
     raise KeyError(key)

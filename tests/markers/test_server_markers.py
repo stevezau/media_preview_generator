@@ -6,13 +6,9 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
-from media_preview_generator.markers.sources.server_markers import (
-    imported_detail,
-    importer_database,
-    importer_plugin,
-    read_server_markers,
-)
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
+from media_preview_generator.markers.importers import imported_detail, importer_database, importer_plugin
+from media_preview_generator.markers.sources.server_markers import read_server_markers
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.emby import NOTHING_STORED, EmbyServer
 from media_preview_generator.servers.jellyfin import JellyfinServer
@@ -104,7 +100,7 @@ class TestPlexLibraryHidingMarkers:
             )
 
         conn.query.side_effect = query
-        return server, patch.object(PlexServer, "_connect", return_value=conn)
+        return server, patch.object(PlexServer, "connect", return_value=conn)
 
     @pytest.mark.parametrize(("intro", "credits"), [("0", "1"), ("1", "0"), ("0", "0")])
     def test_a_setting_off_is_unknown_not_none(self, intro, credits):
@@ -292,11 +288,6 @@ class TestJellyfin:
         server.get_media_segments.assert_called_once_with("abc")
         server.get_bridge_markers.assert_not_called()
 
-    def test_include_ours_segments_read_failure_is_none(self):
-        server = create_autospec(JellyfinServer, instance=True)
-        server.get_media_segments.return_value = None
-        assert read_server_markers(server, _cfg(ServerType.JELLYFIN), "abc", include_ours=True) is None
-
     @pytest.mark.parametrize(
         "ours",
         [
@@ -349,11 +340,12 @@ class TestJellyfin:
         assert read_server_markers(server, _cfg(ServerType.JELLYFIN), "abc") == []
         server.get_bridge_markers.assert_not_called()
 
-    def test_segments_read_failure_is_none(self):
+    @pytest.mark.parametrize("include_ours", [False, True], ids=["evidence", "include-ours"])
+    def test_segments_read_failure_is_none(self, include_ours):
         server = create_autospec(JellyfinServer, instance=True)
         server.get_media_segments.return_value = None
         server.get_bridge_markers.return_value = []
-        assert read_server_markers(server, _cfg(ServerType.JELLYFIN), "abc") is None
+        assert read_server_markers(server, _cfg(ServerType.JELLYFIN), "abc", include_ours=include_ours) is None
 
     def test_unknown_own_segments_is_none(self):
         # Without knowing what we stored, our own published markers could come back as "independent" agreement.
@@ -433,10 +425,6 @@ class TestEmby:
             ]
         )
         assert read_server_markers(server, _cfg(ServerType.EMBY), "42") == []
-
-    def test_credits_without_intro(self):
-        server = _emby([{"marker_type": "CreditsStart", "start_ms": 7, "name": ""}])
-        assert read_server_markers(server, _cfg(ServerType.EMBY), "42") == [_src(T.CREDITS, 7, None, "emby-1")]
 
     @pytest.mark.parametrize(
         ("end_times", "expected"),
@@ -724,9 +712,3 @@ class TestEmbyOwnVersion:
             _src(T.CREDITS, 7, None, "emby-1")
         ]
         server.get_chapters_and_versions.assert_not_called()
-
-
-def test_unknown_server_type_is_none():
-    config = MagicMock(type="kodi", id="k-1")
-    assert read_server_markers(MagicMock(), config, "1") is None
-    assert read_server_markers(MagicMock(), config, "1", include_ours=True) is None

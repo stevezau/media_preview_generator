@@ -1,0 +1,93 @@
+"""Build the output adapter a server's settings ask for.
+
+The publisher and everything that shows, counts or deletes an Emby or Jellyfin preview go through here, so they agree
+on the format, the width, the interval and the folder. Plex previews are looked up with
+:meth:`PlexBundleAdapter.bundle_bif_path` and the hash Plex itself holds.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from loguru import logger
+
+from ..config import resolve_frame_interval
+from ..servers.base import MediaServer, ServerConfig, ServerType
+from .base import BifBundle, OutputAdapter
+from .emby_sidecar import EmbyBifAdapter
+from .jellyfin_trickplay import JellyfinTrickplayAdapter
+from .plex_bundle import PlexBundleAdapter
+
+
+def adapter_name(server_config: ServerConfig) -> str:
+    """The server's preview format: ``output.adapter``, else the default for its server type."""
+    name = str((server_config.output or {}).get("adapter") or "").strip().lower()
+    return name or {
+        ServerType.PLEX: "plex_bundle",
+        ServerType.EMBY: "emby_sidecar",
+        ServerType.JELLYFIN: "jellyfin_trickplay",
+    }.get(server_config.type, "")
+
+
+def adapter_for_server(server_config: ServerConfig) -> OutputAdapter | None:
+    """Construct the right :class:`OutputAdapter` for a server's settings.
+
+    Args:
+        server_config: The server's settings.
+
+    Returns:
+        The adapter, or ``None`` (with a warning) when the format is unknown, so the caller can skip that server
+        rather than crash the whole batch.
+    """
+    output = server_config.output or {}
+    name = adapter_name(server_config)
+    frame_interval = resolve_frame_interval()
+
+    if name == "plex_bundle":
+        # An unset folder is the adapter's to report (``destination_problem``), on the file's own row.
+        return PlexBundleAdapter(
+            plex_config_folder=str(output.get("plex_config_folder") or ""), frame_interval=frame_interval
+        )
+    if name == "emby_sidecar":
+        return EmbyBifAdapter(frame_interval=frame_interval)
+    if name == "jellyfin_trickplay":
+        # ``save_with_media`` defaults true (the media-adjacent layout). When false, ``jellyfin_config_folder`` is
+        # this container's RW mount of the Jellyfin config dir; the adapter then publishes into the off-media data
+        # folder and needs the item GUID first.
+        return JellyfinTrickplayAdapter(
+            save_with_media=bool(output.get("save_with_media", True)),
+            jellyfin_config_folder=(str(output.get("jellyfin_config_folder") or "") or None),
+        )
+
+    logger.warning(
+        "Server {!r} has an unsupported preview format ({!r}), so it is skipped. "
+        "Edit the server on the Servers page to fix it.",
+        server_config.name,
+        name,
+    )
+    return None
+
+
+def preview_file(
+    server_config: ServerConfig,
+    canonical_path: str,
+    *,
+    server: MediaServer | None = None,
+    item_id: str | None = None,
+) -> Path:
+    """The file the server's adapter writes for a video: the sidecar BIF, or the first tile sheet.
+
+    Args:
+        server_config: The server's settings.
+        canonical_path: The video's local path.
+        server: Its live client when the caller has one; off-media Jellyfin asks it where Jellyfin keeps trickplay.
+        item_id: The video's item id on that server; off-media Jellyfin needs it.
+
+    Raises:
+        ValueError: There is no path to name (no usable format, no config folder, no or a bad item id, or a trickplay
+            folder outside Jellyfin's config folder).
+    """
+    adapter = adapter_for_server(server_config)
+    if adapter is None:
+        raise ValueError(f"{server_config.name} has no usable preview format")
+    return adapter.compute_output_paths(BifBundle.for_lookup(canonical_path), server, item_id)[0]

@@ -11,7 +11,8 @@ from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.web import jobs
-from media_preview_generator.web.jobs import JobManager, JobStatus
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
 
 from .conftest import Lifecycle
 

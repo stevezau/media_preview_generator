@@ -1,4 +1,4 @@
-"""README.md, DOCKERHUB_README.md and docs/llms.txt: the shape they must keep.
+"""README.md, DOCKERHUB_README.md, pyproject.toml's one-line description and docs/llms.txt: the shape they must keep.
 
 Each fails on a regression someone would actually ship: a relative link on Docker Hub (which has no
 repo to resolve it against), a README section that drifted back, a badge in the wrong colour, or an
@@ -8,13 +8,14 @@ llms.txt that stopped listing a docs page.
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 README = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
@@ -85,6 +86,13 @@ class TestDockerHubReadme:
     def test_section_matches_the_readme(self, heading: str) -> None:
         # Both files carry the same copy by hand; an edit that reached only one of them fails here.
         assert _shared_section(DOCKERHUB, heading) == _shared_section(README, heading)
+
+    def test_the_one_line_description_fits(self) -> None:
+        # The release workflow copies this line to Docker Hub, which rejects more than 100 characters.
+        description = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+            "description"
+        ]
+        assert len(description) <= 100, f"{len(description)} characters"
 
 
 class TestLlmsTxt:

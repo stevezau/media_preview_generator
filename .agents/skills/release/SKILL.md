@@ -1,151 +1,102 @@
 ---
 name: release
-description: Use when the user wants to cut a release of media_preview_generator — opens the dev to main release PR for the owner to merge, drafts plain-English release notes from the commits since the last tag, suggests the next semver tag, and publishes a GitHub release after explicit confirmation.
+description: Use when the owner says "release" for media_preview_generator. Drafts the notes, suggests the version, opens the dev to main release PR for the owner to merge, and publishes the GitHub release after an explicit OK.
 ---
 
 # Release
 
-Cuts a release: opens a release pull request from `dev` to `main`, waits for the owner to merge it in the GitHub UI,
-then publishes a GitHub release (which creates the version tag atomically). The agent never pushes `dev` or `main`.
-The owner merges the release PR with a merge commit, not squash or rebase, so `main` contains `dev` but is no
-longer identical to it. The git tag drives the package version (`pyproject.toml` uses setuptools-scm with
-`write_to = _version.py`), so the tag must be bare semver with **no `v` prefix** (`4.1.0`, not `v4.1.0`).
+Run only when the owner says "release". "Finish" or "do it all" doesn't mean release.
 
-Run only when the user explicitly asks to release. Per project policy, "finish"
-or "do it all" does NOT authorize a release on its own.
+Never push `dev` or `main`, never force-push, and never delete a tag or release. If a check below fails, stop and report;
+don't repair a dirty tree or a diverged branch yourself.
 
-## Guardrails
-
-- Never force-push. Never delete tags or releases.
-- Never touch `/data` (read-only Plex media).
-- The `plugin-v*`, `emby-plugin-v*` and `marker-agent-v*` tags belong to separate components — ignore them entirely
-  when finding the last release or computing the next version. The Plex database node (`marker-agent-v*`) is the
-  exception to "separate": step 2b checks it on every release, because an app release never rebuilds it.
-- Stop and report if any preflight check fails. Do not "fix" a dirty tree or
-  divergence automatically.
-
-## Procedure
-
-### 1. Preflight
-
-```bash
-git rev-parse --abbrev-ref HEAD          # must be "dev"
-git status --porcelain                   # must be empty (clean tree)
-git fetch origin --quiet
-git rev-list --left-right --count origin/dev...dev    # must print "0<TAB>0": local dev equals origin/dev
-git log origin/dev..origin/main --no-merges --oneline # must be empty: main has nothing dev lacks but merge commits
-```
-
-- Branch is not `dev` → stop, tell the user to switch to `dev`.
-- Tree is dirty → stop, list the uncommitted files.
-- Local `dev` is ahead of or behind `origin/dev` (either count is not 0) → stop. The agent can't push `dev`; the
-  owner pushes or merges first.
-- `main` has commits `dev` lacks (other than merge commits from earlier releases) → stop. It has diverged. Report and
-  let the user resolve it.
-
-- Bumping micromamba (`nodes/macos/micromamba.pins`) or a conda pin: run `nodes/macos/lock-worker-env.sh` and commit `worker-env.lock`.
-
-Everything downstream (notes, release PR, tag) describes `origin/dev`, which the preflight made equal to local `dev`.
-
-### 2. Find the last release and draft notes
-
-```bash
-LAST_TAG=$(git tag --list --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
-git log "$LAST_TAG"..dev --pretty='%s'   # commit subjects since last release
-git diff "$LAST_TAG"..dev --stat         # files touched, for context
-```
-
-If `$LAST_TAG` is empty (no semver tag found) → stop and report. Do not run the
-`git log`/`git diff` with an empty left side; `..dev` would dump the entire
-history and silently mis-scope the notes.
-
-Write release notes for **end users**, not commit-speak:
-
-- **Title**: short, plain English, names the headline change
-  (e.g. "Stale-mount diagnostics & job-log polish"). No version number.
-- **Description**: tight bullets grouped as **New** (from `feat:`) and
-  **Fixes** (from `fix:`). Translate each into what a user notices. Drop
-  pure-internal commits (`test:`, `chore:`, refactors) unless user-visible.
-- Follow `.claude/rules/writing.md` ("Release notes"): one line per change, issue link at the end, a **Before you
-  upgrade** section when the reader must act, no internal names, `@` mentions, measurements or dashes. The body is
-  shown in the app's "What's new" popup, so run `python scripts/check_prose.py` on a draft file before publishing.
-
-### 2b. Does the Plex database node need a release too?
-
-The node (Docker image, Windows zip, macOS tar.gz) is built only from a `marker-agent-vX.Y.Z` tag. Node fixes on dev
-reach nobody until that tag is pushed, so check on every release:
-
-```bash
-python scripts/node_release_check.py --ref dev
-```
-
-- Exit 0: the node is unchanged since its last release. Nothing to do; say so in the confirmation block.
-- Exit 1, "Node code changed": the node goes out with this release. Run it again with `--bump`, check the diff (only
-  `AGENT_VERSION` and the two image tags change), and put the bump on a branch with its own PR to `dev`
-  (`chore(nodes): Plex database node <NEW>`). The owner merges it; then restart from step 1. If the commits since
-  the last node tag changed what a node user sees, add a line to the notes telling them to update the node (link the
-  node release).
-- Exit 1, "AGENT_VERSION is X but the last node release is Y": dev was bumped and never tagged. Release X with it.
-- Exit 2: stop and report.
-
-### 3. Suggest the next version
-
-Parse the commit subjects from step 2 against `$LAST_TAG` (MAJOR.MINOR.PATCH):
-
-- Any `feat:` since the last tag → bump **MINOR**, reset PATCH (`4.0.1` → `4.1.0`).
-- Otherwise → bump **PATCH** (`4.0.1` → `4.0.2`).
-- Breaking changes (`feat!:`, `BREAKING CHANGE`) → confirm a MAJOR bump with the user.
-
-Propose the computed version and **ask the user to confirm or type a different
-tag**. Always wait for their answer — the tag is theirs to decide.
-
-### 4. Confirmation gate
-
-Show the user one block: final **tag**, **title**, **description**, and the **Plex database node** line from step 2b
-(unchanged, or `marker-agent-v<NEW>`). State plainly that approving runs **open the release PR → owner merges it →
-publish release** (and the node tag when there is one), and that publishing is the point of no return (it triggers any
-CI/release pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
-
-### 5. Publish (only after OK)
-
-First run `safety-review` with `model: opus` on `git diff origin/main...dev`. The release pull request gets only
-architecture-review in CI, so this is the one safety read of what ships. Fix HIGH findings first, and stop and report
-if one can't be fixed. Then open the release pull request, and stop and tell the owner its URL:
-
-```bash
-gh pr create --base main --head dev --title "Release <TAG>" --body "<NOTES>"
-```
-
-The owner merges it in the GitHub UI. It needs the `ai-review (main)` check, which runs
-architecture-review on release pull requests. After changing a pull request's base, push a commit or close and reopen
-it so the new base's check runs. Wait for the owner to say it is merged, then publish against the merged commit:
+## 1. Preflight
 
 ```bash
 git fetch origin --quiet
-COMMIT=$(git rev-parse origin/main)       # the merge commit the owner made
-gh release create "<TAG>" --target "$COMMIT" --title "<TITLE>" --notes "<NOTES>"
+git rev-parse --abbrev-ref HEAD                       # dev
+git status --porcelain                                # empty
+git rev-list --left-right --count origin/dev...dev    # 0  0
+git log origin/dev..origin/main --no-merges --oneline # empty: main has nothing dev lacks
 ```
 
-Pass the captured `$COMMIT` SHA as `--target`, not `main` — this tags the exact
-merged commit, even if `main` advances concurrently. Tag pushes stay allowed.
-`gh release create` creates the tag and publishes the release in one step.
-Report the release URL it prints.
+CI has no graphics cards. Run `pytest -m gpu --no-cov` on a machine that has them: a failure stops the release. If there is
+no such machine, say so in the confirmation block.
 
-When step 2b bumped the node, tag the same commit right after the app release (the app tag first, so the node reports
-this app version):
+## 2. Nodes, plugins and system packages
+
+An app release rebuilds none of the Plex database node, the Emby plugin or the Jellyfin plugin. Each is built only from its
+own tag, so a fix on `dev` reaches nobody until that tag is pushed.
 
 ```bash
-git tag -a "marker-agent-v<NEW>" "$COMMIT" -m "Plex database node <NEW>"
-git push --no-verify origin "marker-agent-v<NEW>"
+python scripts/node_release_check.py --ref dev             # the node
+python scripts/node_release_check.py --plugins --ref dev   # both plugins
 ```
 
-`marker-agent.yml` then builds the Docker image, the Windows zip and the macOS tar.gz, and publishes the node release
-(not marked latest, so the app's update check still sees the app release). Wait for it and report its URL. A job that
-fails on a registry rate limit (HTTP 429) is not the code: rerun the failed jobs once the run finishes.
+- Exit 0: unchanged. Exit 2: stop and report.
+- "Node code changed": run it again with `--bump` (only `AGENT_VERSION` and the two image tags change) and open a PR to
+  `dev`, `chore(nodes): Plex database node <NEW>`.
+- "AGENT_VERSION is X but the last node release is Y": it was bumped and never tagged. Release X now.
+- A plugin it reports as "changed since" goes out with this release, at its newest tag's version plus one.
+- When a node or plugin user will notice the change, add a line to the notes telling them to update.
 
-## Failure handling
+CI caches the image's system packages, and Dependabot doesn't raise them. On a branch with its own PR to `dev`
+(`chore(docker): refresh system packages`):
 
-- The release PR can't merge (conflicts, or `ai-review` failing) → stop and report. The owner decides; never force
-  anything.
-- `gh release create` fails because the tag already exists → stop and report;
-  do not overwrite. The user picks a new tag or deletes the bad one themselves.
+- set `ARG APT_PACKAGES_DATE` in the `Dockerfile` to today;
+- raise both `linuxserver/ffmpeg:<version>-cli-lsNN` lines if a newer `lsNN` exists (`docker manifest inspect`), and check
+  its labels against `_BASE_IMAGE_LABELS` in `tests/test_dockerfile_runtime.py`;
+- raise `ARG JELLYFIN_FFMPEG_VERSION` if `jellyfin-ffmpeg8` has a newer release, with `ffmpeg_version` and its sha256 in
+  `nodes/macos/install-worker.sh`.
+
+After the owner merges either PR, start again from step 1.
+
+## 3. Notes and version
+
+```bash
+LAST_TAG=$(git tag --list --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | head -1)   # empty: stop
+git log "$LAST_TAG"..dev --pretty='%s'
+```
+
+- App tags are bare (`4.1.0`, no `v`): the tag sets the package version. The `plugin-v*`, `emby-plugin-v*` and
+  `marker-agent-v*` tags belong to other parts; never count them here.
+- Write the title and notes for the person upgrading, as `.claude/rules/writing.md` ("Release notes") says. The app shows
+  them in its What's new popup. Run `python scripts/check_prose.py` on the draft.
+- A `feat:` since the last tag raises MINOR, otherwise PATCH. A breaking change may be MAJOR: ask.
+
+## 4. Confirmation
+
+Show one block: the tag, the title, the notes, and a line each for the node and the plugins (unchanged, or the new tag). Say
+that an OK means: open the release PR, the owner merges it, then publish, which can't be undone. Wait for an explicit OK. The
+tag is the owner's to choose.
+
+## 5. Publish
+
+1. Run `safety-review` with `model: opus` on `git diff origin/main...dev`. CI gives a release PR only architecture-review, so
+   this is the one safety read of what ships. A HIGH finding stops the release until it is fixed.
+2. Open the PR, give the owner its URL and wait until they say it is merged. They use a merge commit, not squash or rebase.
+
+   ```bash
+   gh pr create --base main --head dev --title "Release <TAG>" --body "<NOTES>"
+   ```
+
+3. Tag the exact commit they made, not `main`, which can move:
+
+   ```bash
+   git fetch origin --quiet
+   COMMIT=$(git rev-parse origin/main)
+   gh release create "<TAG>" --target "$COMMIT" --title "<TITLE>" --notes "<NOTES>"
+   ```
+
+4. Then tag the same commit for the node and each plugin from step 2. The app tag comes first, so the node reports this app
+   version.
+
+   ```bash
+   git tag -a "marker-agent-v<NEW>" "$COMMIT" -m "Plex database node <NEW>"   # emby-plugin-v<NEW>, plugin-v<NEW> (Jellyfin)
+   git push --no-verify origin "marker-agent-v<NEW>"
+   ```
+
+5. Wait for each workflow and report every release URL. A job that failed on a registry rate limit (HTTP 429) can be rerun
+   once the run ends.
+
+If the PR can't merge or a tag already exists, stop and report. Never overwrite a tag.

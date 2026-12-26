@@ -5,58 +5,20 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import fingerprint as fingerprint_mod
 from media_preview_generator.loudness import plex_db
-from media_preview_generator.markers.publishers.base import DatabaseBusyError, PublishError
-from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, encode_extra_data, plex_db_path
+from media_preview_generator.plex_db import errors, schema
+from media_preview_generator.plex_db.codec import encode_extra_data
+from media_preview_generator.plex_db.errors import DatabaseBusyError, PublishError
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.loudness import plex_fixture
+from tests.loudness.plex_fixture import BEFORE, FIELDS, FILE, PLEX_ANALYSED, SILENT
 
-FIX = Path(__file__).resolve().parents[1] / "fixtures" / "markers"
-# A stream Plex analysed itself (Plex 1.43.4).
-PLEX_ANALYSED = (
-    '{"ln:gainOffset":"0.21","ln:loudness":"-23.23","ln:loudnessAnalysisVersion":"0.02","ln:lra":"7.30",'
-    '"ln:peak":"-8.57","ln:threshold":"-33.93","ma:audioChannelLayout":"stereo","ma:profile":"he-aac",'
-    '"ma:samplingRate":"48000","ma:streamIdentifier":"2","url":"ln%3AgainOffset=0%2E21&ln%3Aloudness=-23%2E23&'
-    "ln%3AloudnessAnalysisVersion=0%2E02&ln%3Alra=7%2E30&ln%3Apeak=-8%2E57&ln%3Athreshold=-33%2E93&"
-    'ma%3AaudioChannelLayout=stereo&ma%3Aprofile=he-aac&ma%3AsamplingRate=48000&ma%3AstreamIdentifier=2"}'
-)
-FIELDS = {k: v for k, v in json.loads(PLEX_ANALYSED).items() if k.startswith("ln:")}
-BEFORE = encode_extra_data({k: v for k, v in json.loads(PLEX_ANALYSED).items() if k.startswith("ma:")})
-FILE = "/data/kids/Puffin Rock S01E34.mp4"
-# metadata_items' title-update search triggers, from production 1.43.4 (2026-09-30). Their FTS table needs Plex's own
-# tokenizer and is left out, so a write that fired one would fail with "no such table".
-PLEX_ITEM_TRIGGERS = """
-CREATE TRIGGER fts4_metadata_titles_before_update_icu BEFORE UPDATE OF title, title_sort, original_title ON
-metadata_items BEGIN DELETE FROM fts4_metadata_titles_icu WHERE docid=old.rowid; END;
-CREATE TRIGGER fts4_metadata_titles_after_update_icu AFTER UPDATE OF title, title_sort, original_title ON
-metadata_items BEGIN INSERT INTO fts4_metadata_titles_icu(docid, title, title_sort, original_title)
-VALUES(new.rowid, new.title, new.title_sort, new.original_title); END;
-"""
-
-
-@pytest.fixture
-def db(tmp_path, monkeypatch):
-    path = Path(plex_db_path(str(tmp_path / "Plex Media Server")))
-    path.parent.mkdir(parents=True)
-    conn = sqlite3.connect(path)
-    conn.executescript("BEGIN;\n" + (FIX / "plex_schema_1_43.sql").read_text() + PLEX_ITEM_TRIGGERS + "\nCOMMIT;")
-    conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (1, 4, 'Ep')")
-    conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (1, 1, 424000)")
-    conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (1, 1, ?)", (FILE,))
-    streams = [(10, 1, 0, "h264", None), (11, 2, 1, "aac", BEFORE), (12, 2, 2, "aac", None)]
-    conn.executemany(
-        'INSERT INTO media_streams (id, stream_type_id, "index", codec, extra_data, media_part_id, media_item_id) '
-        "VALUES (?, ?, ?, ?, ?, 1, 1)",
-        streams,
-    )
-    conn.commit()
-    conn.close()
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    return LocalPlexDb(lambda: str(path))
+db = plex_fixture.db
 
 
 def _extra(db, stream_id):
@@ -83,23 +45,12 @@ def test_write_is_byte_identical_to_plexs_own(db):
     assert _extra(db, 11) == PLEX_ANALYSED
 
 
-@pytest.mark.parametrize("abort", [False, True], ids=["commit", "rollback"])
-def test_native_title_control_is_preserved_by_atomic_loudness_write(db, tmp_path, monkeypatch, abort):
+def test_native_title_control_is_preserved_by_atomic_loudness_write(db, tmp_path):
     original = {"ma:title": "Commentary with Person A \x16and Person B", "ma:profile": "he-aac"}
     canonical = encode_extra_data(original)
     raw = canonical.replace("\\u0016", "\x16")
     with sqlite3.connect(db._path()) as conn:
         conn.execute("UPDATE media_streams SET extra_data=? WHERE id=11", (raw,))
-    if abort:
-
-        def fail_receipt(*args, **kwargs):
-            raise OSError("Receipt disk unavailable")
-
-        monkeypatch.setattr(plex_db, "_log_write", fail_receipt)
-        with pytest.raises(OSError, match="Receipt disk unavailable"):
-            plex_db.write_stream(db, 11, FIELDS, deadline=1e12)
-        assert _extra(db, 11) == raw
-        return
 
     assert plex_db.write_stream(db, 11, FIELDS, deadline=1e12) is True
     after = _extra(db, 11)
@@ -146,7 +97,7 @@ def test_missing_stream_is_an_error(db):
         plex_db.write_stream(db, 999, FIELDS, deadline=1e12)
 
 
-def test_a_database_another_program_keeps_locked_is_busy_and_nothing_is_written(db):  # noqa: F811
+def test_a_database_another_program_keeps_locked_is_busy_and_nothing_is_written(db):
     holder = sqlite3.connect(db._path(), isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
     try:
@@ -158,7 +109,7 @@ def test_a_database_another_program_keeps_locked_is_busy_and_nothing_is_written(
     assert _extra(db, 11) == BEFORE
 
 
-def test_a_url_form_row_stays_in_url_form(db):  # noqa: F811
+def test_a_url_form_row_stays_in_url_form(db):
     url_form = encode_extra_data(json.loads(BEFORE), url_form=True)
     conn = sqlite3.connect(db._path())
     conn.execute("UPDATE media_streams SET extra_data = ? WHERE id = 11", (url_form,))
@@ -275,7 +226,7 @@ def test_a_database_error_while_reading_or_writing_is_a_publish_error(db, monkey
 def test_a_write_the_read_back_doesnt_show_is_an_error(db, monkeypatch):
     for stream_id in (11, 12):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
-    monkeypatch.setattr(plex_db, "_same_extra_data", lambda stored, written: False)
+    monkeypatch.setattr(plex_db, "same_extra_data", lambda stored, written: False)
     conn = sqlite3.connect(db._path())
     conn.execute("UPDATE media_streams SET extra_data = ? WHERE id = 12", (BEFORE,))
     conn.commit()
@@ -346,7 +297,7 @@ def test_write_refuses_a_changed_indexed_audio_target(db, mutation):
     with sqlite3.connect(db._path()) as conn:
         conn.execute(mutation)
     conn.close()
-    with pytest.raises(plex_db.SourceChangedError, match="source changed"):
+    with pytest.raises(errors.SourceChangedError, match="source changed"):
         plex_db.write_stream(db, 11, FIELDS, deadline=1e12, expected=stream)
     assert _extra(db, 11) == BEFORE
 
@@ -354,9 +305,9 @@ def test_write_refuses_a_changed_indexed_audio_target(db, mutation):
 def test_source_bytes_changed_during_analysis_are_not_written(db, tmp_path):
     source = tmp_path / "local.mkv"
     source.write_bytes(b"old")
-    fingerprint = plex_db.SourceFingerprint.read(str(source))
+    fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
     source.write_bytes(b"new")
-    with pytest.raises(plex_db.SourceChangedError, match="source changed"):
+    with pytest.raises(errors.SourceChangedError, match="source changed"):
         plex_db.write_stream(db, 11, FIELDS, deadline=1e12, source=fingerprint)
     assert _extra(db, 11) == BEFORE
 
@@ -366,7 +317,7 @@ def test_a_metadata_only_change_during_analysis_still_verifies(tmp_path, how):
     """A hard link, chmod or *arr re-import moves the change time, not the audio that was analysed."""
     source = tmp_path / "local.mkv"
     source.write_bytes(b"audio")
-    fingerprint = plex_db.SourceFingerprint.read(str(source))
+    fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
 
     change_ctime_only(source, how)
 
@@ -377,11 +328,11 @@ def test_a_metadata_only_change_during_analysis_still_verifies(tmp_path, how):
 def test_a_real_change_during_analysis_fails_verification(tmp_path, how):
     source = tmp_path / "local.mkv"
     source.write_bytes(b"audio")
-    fingerprint = plex_db.SourceFingerprint.read(str(source))
+    fingerprint = fingerprint_mod.SourceFingerprint.read(str(source))
 
     change_source(source, how)
 
-    with pytest.raises(plex_db.SourceChangedError, match="source changed"):
+    with pytest.raises(errors.SourceChangedError, match="source changed"):
         fingerprint.verify()
 
 
@@ -391,7 +342,7 @@ def test_item_mark_refuses_a_version_added_after_analysis_started(db):
         plex_db.write_stream(db, stream_id, FIELDS, deadline=1e12)
     _add_version(db, 2, "/data/kids/new-version.mkv")
     plex_db.write_stream(db, 20, FIELDS, deadline=1e12)
-    with pytest.raises(plex_db.SourceChangedError, match="versions changed"):
+    with pytest.raises(errors.SourceChangedError, match="versions changed"):
         plex_db.mark_item(db, 1, deadline=1e12, expected=snapshot)
     assert _item_extra(db) is None
     assert plex_db.mark_item(db, 1, deadline=1e12, expected=plex_db.read_item_snapshot(db, 1, deadline=1e12))
@@ -419,9 +370,9 @@ def test_journal_contains_database_and_row_identity(db, tmp_path):
 @pytest.mark.parametrize(
     ("metadata_type", "said"),
     [
-        (10, "music isn't analyzed"),
+        (10, "music isn't analysed"),
         # A trailer used to be refused as music.
-        (12, "trailers and other extras aren't analyzed"),
+        (12, "trailers and other extras aren't analysed"),
         (13, "this item is neither (Plex type 13)"),
     ],
     ids=["music-track", "extra", "photo"],
@@ -478,9 +429,6 @@ def test_cancellation_after_transaction_admission_prevents_mutation(db, tmp_path
     assert (log.read_text() if log.exists() else "") == before_log
 
 
-SILENT = {**FIELDS, "ln:loudness": "-inf", "ln:gainOffset": "inf"}
-
-
 @pytest.mark.parametrize(
     "stored, replace_silent, replaced",
     [
@@ -517,7 +465,7 @@ def _also_in_a_photo_library(db, *, item_type: int) -> None:
     conn = sqlite3.connect(db._path())
     conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (item_type,))
     conn.execute(
-        "INSERT INTO metadata_items (id, metadata_type, title) VALUES (2, ?, 'Clip')", (plex_db.PLEX_TYPE_EXTRA,)
+        "INSERT INTO metadata_items (id, metadata_type, title) VALUES (2, ?, 'Clip')", (schema.PLEX_TYPE_EXTRA,)
     )
     conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (2, 2, 424000)")
     conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, ?)", (FILE,))
@@ -539,12 +487,12 @@ def test_a_file_also_in_a_photo_library_gives_only_the_movie_or_episode_streams(
 
 def test_a_file_only_in_a_photo_library_is_not_analysed(db):
     conn = sqlite3.connect(db._path())
-    conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (plex_db.PLEX_TYPE_EXTRA,))
+    conn.execute("UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (schema.PLEX_TYPE_EXTRA,))
     conn.commit()
     conn.close()
-    with pytest.raises(plex_db.NotAnalysedError) as caught:
+    with pytest.raises(errors.NotAnalysedError) as caught:
         plex_db.read_streams(db, [FILE], deadline=1e12)
     assert str(caught.value) == (
-        "Loudness analysis supports Plex movies and TV episodes; trailers and other extras aren't analyzed"
+        "Loudness analysis supports Plex movies and TV episodes; trailers and other extras aren't analysed"
     )
-    assert caught.value.plex_type == plex_db.PLEX_TYPE_EXTRA
+    assert caught.value.plex_type == schema.PLEX_TYPE_EXTRA

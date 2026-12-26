@@ -17,24 +17,32 @@ from typing import Any, NamedTuple
 import numpy as np
 from loguru import logger
 
+from ...freeze import Freeze
 from ..credits import credit_words, frames
-from ..freeze import Freeze
 from ..progress import WorkerProgress
+from . import gpu_decode
 
 FPS = 2
 # 640x360: the smallest frame title cards read well at.
 SCALE = 2
 # The card can come right after the music ends (Here We Go S01E01's by half a second, Citadel S02E03's by a second).
 PAST_END_S = 2.0
+# The fewest letters a name needs to be told from part of it, or with one letter misread. A convention.
 MISREAD_MIN_CHARS = 8
 # How much of the show's name, or of the episode's, a card must read: a logo's small or slanted words are missed ("bug's
 # life" of "A Real Bug's Life"), and an episode's card can leave some out ("GHOULS" of "The Ghouls").
 NAME_SHARE = 0.6
 # Text up this long while the name isn't is a channel's mark ("BBC THREE"). A promo's words come and go with the name.
 MARK_MIN_S = 3.0
-# The name an episode's file gives it, up to its quality ("S02E03 - The Waldo Moment [Bluray-1080p]"), and the fewest
-# letters of it a card must read.
-_EPISODE_NAME = re.compile(r"S\d+E\d+(?:-?E?\d+)* - ([^\[(]+)", re.IGNORECASE)
+# The name an episode's file gives it: what follows its number, up to a bracket or the release's resolution, source or
+# codec, with the words that come just before those ("S02E03 - The Waldo Moment Bluray-1080p",
+# "S02E01.Be.Right.Back.INTERNAL.HDTV.x264").
+_RELEASE = (
+    r"(?:[ ._-]+(?:proper|repack|internal|extended|uncut))*"
+    r"[ ._-]+(?:\d{3,4}[ip]|web-?(?:dl|rip)|blu-?ray|(?:bd|br|dvd|hd)-?rip|[hsp]dtv|remux|[hx][ .]?26[45]|hevc|xvid)"
+    r"(?![a-z0-9])"
+)
+_EPISODE_NAME = re.compile(rf"S\d+E\d+(?:[ ._-]*E\d+|-\d+)*[ ._-]+(.*?)(?={_RELEASE}|[\[({{]|$)", re.IGNORECASE)
 _NUMBERED = re.compile(r"(?:episode|part|chapter)\d+")
 # How a recap's card starts, as :func:`..credits.credit_words.title_key` leaves it, and how long around it the show's
 # name is that card's too: its smaller words fade in later (The Night Agent).
@@ -63,6 +71,14 @@ class NameShown(NamedTuple):
         return NameShown(*([time for time in times if start_s <= time <= end_s] for times in self))
 
 
+class FramesRead(NamedTuple):
+    """An opening's frames as read: the words on each, and each frame's time, seconds into the file (None when the
+    times can't be told, from a node too old to send them for one: each is then counted from where the read starts)."""
+
+    words: list[list[str]]
+    times: list[float] | None = None
+
+
 def read_opening(
     path: str,
     end_s: float,
@@ -77,8 +93,10 @@ def read_opening(
     ffmpeg_threads: int | None = None,
     fallback_callback: Callable[[str], None] | None = None,
     progress_callback: WorkerProgress | None = None,
-) -> list[list[str]]:
+) -> FramesRead:
     """The words on each frame from ``start_s`` to ``PAST_END_S`` past an opening's end.
+
+    A video track can start later than the file does, so a frame's time is its own timestamp, not its number.
 
     Args:
         path: The media file (read only).
@@ -95,7 +113,7 @@ def read_opening(
         progress_callback: The worker row's progress callback.
 
     Returns:
-        One frame's text per frame, one entry per line found on it.
+        One frame's text per frame, one entry per line found on it, and when each frame is.
 
     Raises:
         Everything :func:`frames.decode_rows` and ``TextDetectorPool.read_text`` raise, but a GPU's own decode failure.
@@ -111,30 +129,44 @@ def read_opening(
         cancel_check=cancel_check,
     )
 
-    def decoded(device: str | None, device_path: str | None, threads: int | None) -> list[list[str]]:
+    start_time_s = _container_start_s(path, ffmpeg)
+
+    def decoded(device: str | None, device_path: str | None, threads: int | None) -> FramesRead:
         words: list[list[str]] = []
 
         def read(planes: np.ndarray) -> list[tuple]:
             words.extend(read_text(planes))
             return [()] * len(planes)
 
-        frames.decode_rows(
+        rows = frames.decode_rows(
             path, ffmpeg=ffmpeg, start_s=start_s, length_s=end_s + PAST_END_S - start_s, keyframes_only=False, fps=FPS, gpu=device,
-            gpu_device_path=device_path, detect_boxes=read, cancel_check=cancel_check, start_time_s=0.0, scale=SCALE,
+            gpu_device_path=device_path, detect_boxes=read, cancel_check=cancel_check,
+            start_time_s=start_time_s or 0.0, scale=SCALE,
             pause_check=pause_check, ffmpeg_threads=threads, progress_callback=progress_callback,
         )  # fmt: skip
-        return words
+        times = [row[0] for row in rows]
+        return FramesRead(words, times if start_time_s is not None and len(times) == len(words) else None)
 
+    return gpu_decode.decode_or_on_cpu(
+        decoded,
+        read="intro title read",
+        path=path,
+        gpu=gpu,
+        gpu_device_path=gpu_device_path,
+        ffmpeg_threads=ffmpeg_threads,
+        row_message=f"Couldn't read the opening of {os.path.basename(path)} on the GPU, so reading it on the CPU",
+        fallback_callback=fallback_callback,
+    )
+
+
+def _container_start_s(path: str, ffmpeg: str) -> float | None:
+    """The container's first timestamp, which the decode's row times count from; None when it can't be read, which
+    doesn't stop the read."""
     try:
-        return decoded(gpu, gpu_device_path, ffmpeg_threads)
-    except frames.GpuDecodeError as exc:
-        if gpu is None:
-            raise
-        reason = f"Couldn't read the opening of {os.path.basename(path)} on the GPU, so reading it on the CPU: {exc}"
-        logger.info(reason)
-        if fallback_callback is not None:
-            fallback_callback(reason)
-    return decoded(None, None, None)
+        return frames.container_start_s(path, ffmpeg)
+    except frames.FrameDecodeError as exc:
+        logger.debug("No start time for {}, so its frames are timed by number: {}", os.path.basename(path), exc)
+        return None
 
 
 def name_shown_at(
@@ -143,6 +175,7 @@ def name_shown_at(
     original_title: str | None = None,
     *,
     start_s: float = 0.0,
+    times: Sequence[float] | None = None,
     other_shows: Callable[[], Collection[str]] = tuple,
 ) -> NameShown:
     """When the show's name is on screen, by whether anything else is: a channel's promo names the show beside other
@@ -154,7 +187,8 @@ def name_shown_at(
         words: :func:`read_opening`'s.
         path: The episode, whose folder and file name give the show's name.
         original_title: Its original-language title, when known.
-        start_s: Where the first frame is.
+        start_s: Where the first frame is, without ``times``.
+        times: Each frame's own time (:class:`FramesRead`).
         other_shows: The names of shows a channel could announce, as ``credit_words.title_key`` gives them; only asked
             for when the show's own name is found.
 
@@ -162,6 +196,7 @@ def name_shown_at(
         The frames that show it alone, those that show it on lines of its own beside other words, those that show the
         episode's name, and those with a "Previously on" card.
     """
+    at = times if times is not None else [start_s + frame / FPS for frame in range(len(words))]
     names = credit_words.title_keys(path, either_and=True) | credit_words.title_keys_of(original_title)
     frames_read = [[credit_words.title_key(line) for line in lines] for lines in words]
     recap = [frame for frame, lines in enumerate(frames_read) if any(map(_RECAP.match, lines))]
@@ -181,14 +216,10 @@ def name_shown_at(
     ]
     promo = _promo(frames_read, names, other_shows()) if any(alone) or any(named) else range(0)
     return NameShown(
-        [start_s + frame / FPS for frame, shown in enumerate(alone) if shown and frame not in promo],
-        [
-            start_s + frame / FPS
-            for frame, shown in enumerate(named)
-            if shown and not alone[frame] and frame not in promo
-        ],
-        [start_s + frame / FPS for frame, lines in enumerate(frames_read) if _names_episode(lines, path)],
-        [start_s + frame / FPS for frame in recap],
+        [at[frame] for frame, shown in enumerate(alone) if shown and frame not in promo],
+        [at[frame] for frame, shown in enumerate(named) if shown and not alone[frame] and frame not in promo],
+        [at[frame] for frame, lines in enumerate(frames_read) if _names_episode(lines, path)],
+        [at[frame] for frame in recap],
     )
 
 
@@ -273,10 +304,8 @@ def look_for_name(
     from ..credits.textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError
 
     try:
-        if current_placement() is not None:
-            words = remote_ops.read_opening(path, end_s, start_s=start_s, **how)
-        else:
-            words = read_opening(path, end_s, ffmpeg=ffmpeg, start_s=start_s, **how)
+        read = remote_ops.read_opening if current_placement() is not None else read_opening
+        frames_read = read(path, end_s, ffmpeg=ffmpeg, start_s=start_s, **how)
     except (TextDetCancelledError, TextDetShuttingDownError) as exc:
         raise frames.DecodeCancelledError(str(exc)) from exc
     except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
@@ -285,4 +314,6 @@ def look_for_name(
             raise frames.DecodeCancelledError("cancelled") from exc
         logger.info("Couldn't look for the show's name in {}: {}", os.path.basename(path), exc)
         return None
-    return name_shown_at(words, path, original_title, start_s=start_s, other_shows=other_shows)
+    return name_shown_at(
+        frames_read.words, path, original_title, start_s=start_s, times=frames_read.times, other_shows=other_shows
+    )

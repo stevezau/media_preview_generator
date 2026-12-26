@@ -5,9 +5,9 @@ from datetime import UTC, datetime
 import pytest
 
 from media_preview_generator import worker_groups
+from media_preview_generator.gpu import cache
 from media_preview_generator.quiet_hours import quiet_hours_weekly_mask
 from media_preview_generator.upgrade import _USER_FACING_NOTES, _migrate_to_v21, _migrate_to_v22
-from media_preview_generator.web.routes import _helpers as helpers
 from media_preview_generator.web.settings_manager import SettingsManager
 
 
@@ -93,7 +93,7 @@ def _detected(*devices):
 def test_detected_gpu_missing_from_gpu_config_gets_a_one_worker_group(tmp_path, monkeypatch):
     settings = SettingsManager(str(tmp_path))
     settings.update({"setup_complete": True, "cpu_threads": 0, "gpu_config": []})
-    monkeypatch.setattr(helpers, "_ensure_gpu_cache", lambda: _detected("cuda:0"))
+    monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: _detected("cuda:0"))
     notes = _migrate_to_v21(settings)
     (group,) = settings.worker_groups
     assert group["enabled"] is True
@@ -111,7 +111,7 @@ def test_disabled_configured_gpu_stays_disabled_and_is_not_duplicated(tmp_path, 
             "gpu_config": [{"device": "cuda:0", "name": "GPU", "workers": 2, "enabled": False}],
         }
     )
-    monkeypatch.setattr(helpers, "_ensure_gpu_cache", lambda: _detected("cuda:0"))
+    monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: _detected("cuda:0"))
     _migrate_to_v21(settings)
     (group,) = settings.worker_groups
     assert group["enabled"] is False
@@ -125,14 +125,14 @@ def test_gpu_detection_failure_adds_nothing_and_does_not_fail_the_migration(tmp_
     def boom():
         raise RuntimeError("no driver")
 
-    monkeypatch.setattr(helpers, "_ensure_gpu_cache", boom)
+    monkeypatch.setattr(cache, "ensure_gpu_cache", boom)
     _migrate_to_v21(settings)
     assert [g["members"][0]["device"] for g in settings.worker_groups] == ["cuda:0"]
 
 
 def test_hand_edited_gpu_config_migrates_without_raising(tmp_path, monkeypatch):
     settings = SettingsManager(str(tmp_path))
-    monkeypatch.setattr(helpers, "_ensure_gpu_cache", lambda: [])
+    monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: [])
     settings.update(
         {
             "cpu_threads": 0,
@@ -310,12 +310,12 @@ def test_v22_refuses_a_stored_list_that_fails_validation(tmp_path):
 
 
 def test_full_chain_from_v21_gives_the_v22_note_and_revision_bump(tmp_path):
-    from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION, _migrate_schema
 
     settings = _store_v21(tmp_path)
     settings.set("_schema_version", 21)
     _migrate_schema(settings)
-    assert settings.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+    assert settings.get("_schema_version") == CURRENT_SCHEMA_VERSION
     assert settings.worker_groups_revision == 7
     assert settings.get("_pending_migration_notice")["notes"] == [_USER_FACING_NOTES[22]]
     assert settings.worker_groups[0]["members"][0]["id"] == "m1"
@@ -334,7 +334,7 @@ def test_full_chain_from_v20_runs_v21_then_a_noop_v22(tmp_path):
 
 
 def test_crash_after_v22_wrote_groups_but_before_the_stamp_only_restamps(tmp_path):
-    from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+    from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION, _migrate_schema
 
     settings = _store_v21(tmp_path)
     _migrate_to_v22(settings)
@@ -343,7 +343,7 @@ def test_crash_after_v22_wrote_groups_but_before_the_stamp_only_restamps(tmp_pat
 
     _migrate_schema(settings)
 
-    assert settings.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+    assert settings.get("_schema_version") == CURRENT_SCHEMA_VERSION
     assert settings.get("worker_groups") == converted
     assert settings.worker_groups_revision == 7
     assert settings.get("_pending_migration_notice") is None
@@ -375,6 +375,6 @@ def test_fresh_install_does_not_detect_gpus_during_migration(tmp_path, monkeypat
     def must_not_detect():
         raise AssertionError("fresh installs choose GPUs in setup")
 
-    monkeypatch.setattr(helpers, "_ensure_gpu_cache", must_not_detect)
+    monkeypatch.setattr(cache, "ensure_gpu_cache", must_not_detect)
     _migrate_to_v21(settings)
     assert [g["members"][0]["resource"] for g in settings.worker_groups] == ["cpu"]

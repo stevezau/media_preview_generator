@@ -1,36 +1,22 @@
-"""Shared worker-row labelling so every code path agrees on the same shape.
+"""Worker row labels for the Workers panel.
 
-Two independent code paths build the rows the dashboard's Workers panel
-renders:
-
-1. :class:`media_preview_generator.jobs.worker.WorkerPool` — the live worker
-   snapshots for every active job (webhooks, single-Plex scans, and the
-   multi-server scans that now feed the shared :class:`~media_preview_generator.jobs.dispatcher.JobDispatcher`).
-2. :func:`media_preview_generator.web.routes.api_jobs._build_idle_workers_from_config`
-   — synthesised idle entries returned by ``GET /api/jobs/workers`` when no
-   job is currently active.
-
-Without a shared helper, each path drifted into its own label format and
-the panel visibly changed shape between mid-job and idle states (the user
-saw "GPU Worker 1 (NVIDIA TITAN RTX)" while a job ran, then
-"NVIDIA TITAN RTX #1" the moment the job ended). This module is the single
-source of truth so the panel reads identically regardless of which path
-populated the row.
+``JobDispatcher.build_worker_statuses`` builds the live rows and ``idle_workers`` the idle ones. Both name a row with
+these functions, so it keeps its name when a job starts.
 """
 
 from __future__ import annotations
 
 import re
 
-# ``[UHD Graphics 770]`` — the bracketed marketing name lspci-style detection
-# embeds in the middle of long Intel iGPU strings like
-# "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)". Pulling
-# this out gives the user-recognisable identifier without dragging the
+# The marketing name lspci-style detection embeds in Intel and AMD strings, in their last [brackets], like
+# "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)" or
+# "Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon RX 7900 XT]". Pulling
+# it out gives the user-recognisable identifier without dragging the
 # vendor / silicon revision noise into a 200px-wide card row.
 _BRACKETED = re.compile(r"\[([^\]]+)\]")
 
 
-def friendly_device_label(gpu_info, gpu_device: str | None, gpu_type: str | None) -> str:
+def friendly_device_label(gpu_info: dict, gpu_device: str | None, gpu_type: str | None) -> str:
     """Compact human-readable name for a GPU device.
 
     Examples::
@@ -42,16 +28,13 @@ def friendly_device_label(gpu_info, gpu_device: str | None, gpu_type: str | None
 
     Falls back to the device path, then the type, then ``"GPU"``.
     """
-    if isinstance(gpu_info, dict):
-        name = (gpu_info.get("name") or "").strip()
-    else:
-        name = (getattr(gpu_info, "name", "") or "").strip()
+    name = (gpu_info.get("name") or "").strip()
     if not name:
         return gpu_device or (gpu_type or "GPU")
 
-    m = _BRACKETED.search(name)
-    if m:
-        bracketed = m.group(1).strip()
+    brackets = _BRACKETED.findall(name)
+    if brackets:
+        bracketed = brackets[-1].strip()
         vendor = (gpu_type or name.split()[0] or "").strip()
         v_low = vendor.lower()
         if v_low == "intel":
@@ -63,16 +46,16 @@ def friendly_device_label(gpu_info, gpu_device: str | None, gpu_type: str | None
 
 
 def gpu_worker_label(seq: int, device_label: str) -> str:
-    """Stable per-job label for a GPU worker row.
+    """Label for a GPU worker row.
 
-    ``seq`` is the per-job GPU-worker counter (1..N), not a global identifier.
+    ``seq`` numbers the GPU workers of one machine across the pool (1..N); it is not a worker id.
     Format ``"GPU Worker {n} ({device_name})"`` — kept stable so users don't see the labels shift around.
     """
     return f"GPU Worker {int(seq)} ({device_label})"
 
 
 def cpu_worker_label(seq: int) -> str:
-    """Stable per-job label for a CPU worker row."""
+    """Label for a CPU worker row, numbered like :func:`gpu_worker_label`."""
     return f"CPU Worker {int(seq)}"
 
 

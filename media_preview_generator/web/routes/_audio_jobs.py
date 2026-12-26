@@ -7,9 +7,9 @@ from typing import Any
 
 from flask import jsonify
 
-from .api_markers import _param_to_bool, job_title, parse_job_request, parse_scan_filters
-
-SORT_ORDERS = ("default", "newest", "oldest", "random")
+from ...config import SORT_ORDERS
+from ._helpers import param_to_bool
+from ._shared_requests import job_title, parse_job_request, parse_scan_filters
 
 
 def create_audio_job_response(create_job: Callable[..., Any], title_prefix: str):
@@ -40,6 +40,6 @@ def create_audio_job_response(create_job: Callable[..., Any], title_prefix: str)
         file_paths=resolved_paths,
         scan_filters=scan_filters,
         sort_by=None if sort_by == "default" else sort_by,
-        **({"redo_older": True} if _param_to_bool(data.get("redo_older"), False) else {}),
+        **({"redo_older": True} if param_to_bool(data.get("redo_older"), False) else {}),
     )
     return jsonify(job.to_dict()), 201

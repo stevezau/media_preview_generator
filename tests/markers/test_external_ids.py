@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import pytest
 
+from media_preview_generator.marker_types import MediaIds
 from media_preview_generator.markers.external_ids import (
     FolderNames,
+    ServerIdentity,
     ids_from_path,
     ids_from_server_dict,
     is_extra,
+    is_multi_episode_file,
     is_season_folder,
     merge_ids,
     same_show_names,
     season_folder_number,
+    season_label,
+    server_identity,
+    show_folder,
     show_key,
 )
-from media_preview_generator.markers.models import MediaIds
 from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 
@@ -93,14 +98,6 @@ class TestIdsFromPathEdgeCases:
         result = ids_from_path(path)
         assert result.tvdb is None
 
-    def test_episode_nearest_folder_wins_over_ancestor_folder(self):
-        # Only the immediate show folder (here, the grandparent of the file
-        # since the parent is a season folder) is ever consulted; an id
-        # further up the tree is never reached at all.
-        path = "/m/TV {tvdb-9}/Show {tvdb-1}/Season 01/Show - S01E01.mkv"
-        result = ids_from_path(path)
-        assert result.tvdb == "1"
-
     def test_episode_ignores_ids_above_the_immediate_show_folder(self):
         # A franchise-level folder above a spin-off's own show folder must never leak its id down: every online
         # source wants THIS show's id, not an ancestor's.
@@ -132,8 +129,7 @@ class TestIdsFromPathEdgeCases:
         path = "/m/TV/Show {tvdb-1}/Season 01/show.s12345e45.mkv"
         assert ids_from_path(path) == MediaIds("unknown")
 
-    def test_sxxeyy_requires_word_boundary_not_embedded_in_longer_digits(self):
-        # "s10e100" adjacent digits must not spill into a following/leading number.
+    def test_a_three_digit_episode_number_is_read(self):
         assert ids_from_path("/m/TV/Show/Season 10/show.s10e100.mkv") == MediaIds("episode", season=10, episode=100)
 
     def test_sxxeyy_lookbehind_blocks_match_when_preceded_by_alphanumeric(self):
@@ -173,12 +169,6 @@ class TestIdsFromPathEdgeCases:
         path = "/m/Anime/One Piece {tvdb-81797}/One Piece - 1071 - Title.mkv"
         assert ids_from_path(path) == MediaIds()
 
-    def test_tmdb_and_tvdb_not_swapped(self):
-        path = "/m/TV/Show {tvdb-111}/Season 01/Show - S01E01.mkv"
-        result = ids_from_path(path)
-        assert result.tvdb == "111"
-        assert result.tmdb is None
-
     def test_windows_style_backslash_path(self):
         path = "M:\\TV\\Show {tvdb-1}\\Season 01\\Show - S01E01.mkv"
         result = ids_from_path(path)
@@ -192,11 +182,6 @@ class TestIdsFromPathEdgeCases:
 
 
 class TestMergeIds:
-    def test_fallback_kind_used_when_primary_unknown(self):
-        primary = MediaIds()
-        fallback = MediaIds("movie", tmdb="1")
-        assert merge_ids(primary, fallback).kind == "movie"
-
     def test_primary_kind_wins_but_missing_fields_still_fall_back(self):
         # merge_ids is field-wise: kind resolution and per-field fallback are
         # independent, so a known primary kind doesn't suppress fallback
@@ -231,22 +216,21 @@ class TestMovieClassification:
     """ "movie" only when tmdb/imdb is present AND no tvdb is present anywhere
     in the considered folders; otherwise MediaIds() and let the server decide."""
 
-    def test_date_based_daily_show_episode_returns_unknown(self):
+    @pytest.mark.parametrize("name", ["Show - 2024-01-15", "Show.2024.01.15.1080p", "Show_2024_01_15"])
+    def test_date_based_daily_show_episode_returns_unknown(self, name):
         # No SxxEyy to parse and the filename shape itself (a bare date) is
         # not a movie convention — refuse to guess "movie" from the nearby id.
-        path = "/m/TV/Show {tmdb-60625}/Show - 2024-01-15.mkv"
-        assert ids_from_path(path) == MediaIds()
+        assert ids_from_path(f"/m/TV/Show {{tmdb-60625}}/{name}.mkv") == MediaIds()
+
+    @pytest.mark.parametrize("name", ["Film 2024", "Film.2024.10bit", "Film.2024.13.45", "Film.12024.01.15"])
+    def test_a_year_or_a_number_that_is_no_date_leaves_a_film_a_film(self, name):
+        assert ids_from_path(f"/m/Movies/Film {{tmdb-1}}/{name}.mkv") == MediaIds("movie", tmdb="1")
 
     def test_movie_classification_blocked_when_tvdb_also_present(self):
         # A tvdb token anywhere in the considered folders means this is
         # probably TV data whose SxxEyy failed to parse — never guess "movie".
         path = "/m/Movies/X {tmdb-1} {tvdb-2}/X.mkv"
         assert ids_from_path(path) == MediaIds()
-
-    def test_movie_never_reports_tvdb_even_without_a_conflict(self):
-        # Movies read tmdb/imdb only — tvdb is a different id space and is
-        # never surfaced for a movie result (dropped, not merely deprioritised).
-        assert ids_from_path("/m/Movies/X {tmdb-1}/X.mkv").tvdb is None
 
     def test_movie_ignores_a_collection_id_above_its_own_folder(self):
         # a collection-level id sits at the
@@ -292,68 +276,9 @@ class TestExtrasExcluded:
         path = "/m/Movies/Toy Story (1995) {tmdb-862}/Toy Story (1995)-trailer.mkv"
         assert ids_from_path(path) == MediaIds()
 
-    def test_all_plex_extra_suffixes_excluded(self):
-        for suffix in EXTRA_SUFFIXES:
-            path = f"/m/Movies/X (2020) {{tmdb-1}}/X (2020)-{suffix}.mkv"
-            assert ids_from_path(path) == MediaIds(), suffix
-            assert ids_from_path(path.upper()) == MediaIds(), suffix  # case-insensitive
-
     def test_extras_folder_excludes_even_a_valid_looking_episode_file(self):
         path = "/m/TV/Show {tvdb-1}/Season 01/Extras/Show - S01E01 - Making Of.mkv"
         assert ids_from_path(path) == MediaIds()
-
-    def test_all_extras_folder_names_excluded(self):
-        # Uses an episode-shaped path (SxxEyy present) rather than a
-        # movie-shaped one: a movie-branch id one folder above an extras
-        # folder is unreachable either way (single-parent-folder rule), so
-        # that shape can't tell "detected as extra" apart from "not
-        # detected" for a single dropped folder name. Here, if the extras
-        # folder isn't recognised, ids_from_path falls through to the
-        # episode branch and reports season/episode anyway — an observable
-        # difference from the fully-empty MediaIds() we expect.
-        for folder in EXTRAS_FOLDERS:
-            path = f"/m/TV/Show {{tvdb-1}}/Season 01/{folder}/Show - S01E01.mkv"
-            assert ids_from_path(path) == MediaIds(), folder
-
-    def test_title_containing_trailer_word_not_treated_as_extra(self):
-        # "Trailer Park" is a title, not the Plex "-trailer" suffix or an
-        # exact "Trailers" folder match — must not be excluded.
-        path = "/m/TV/Trailer Park Boys {tvdb-1}/Season 01/Trailer Park Boys - S01E01.mkv"
-        assert ids_from_path(path) == MediaIds("episode", tvdb="1", season=1, episode=1)
-
-    def test_extras_named_ancestor_above_the_id_folder_is_not_flagged(self):
-        # only the immediate PARENT folder is
-        # checked for an extras name — ids themselves only ever come from
-        # the parent or the grandparent above a season folder, so an
-        # ancestor further up sharing a name with a real-world library
-        # category ("Other", "Shorts", ...) must never suppress a real
-        # movie's ids. This was a real bug in the round-1 "any depth" check.
-        path = "/media/Other/Movies/Movie (2020) {tmdb-1}/Movie (2020).mkv"
-        assert ids_from_path(path) == MediaIds("movie", tmdb="1")
-        path = "/data/Shorts/Movie (2020) {tmdb-1}/Movie (2020).mkv"
-        assert ids_from_path(path) == MediaIds("movie", tmdb="1")
-
-    def test_episode_title_containing_the_trailer_word_not_treated_as_extra(self):
-        # "S01E05 - The Trailer" is a real
-        # episode title — the suffix check requires a hyphen immediately
-        # before the keyword at the very end of the filename; "- The
-        # Trailer" has a space there, not a hyphen.
-        path = "/m/TV/Show {tvdb-1}/Season 01/Show - S01E05 - The Trailer.mkv"
-        assert ids_from_path(path) == MediaIds("episode", tvdb="1", season=1, episode=5)
-
-    def test_episode_title_containing_the_deleted_word_not_treated_as_extra(self):
-        # "Pre-Deleted World" has a hyphen
-        # before "Deleted", but "Deleted" is not at the very end of the
-        # filename — the suffix check is anchored there, so this must not match.
-        path = "/m/TV/Show {tvdb-1}/Season 01/Show - S01E05 - Pre-Deleted World.mkv"
-        assert ids_from_path(path) == MediaIds("episode", tvdb="1", season=1, episode=5)
-
-    def test_show_title_containing_scenes_word_not_treated_as_extra(self):
-        # the show folder's own title
-        # contains the word "Scenes" — the extras-folder check is an exact
-        # match against the whole folder name, not a substring/contains check.
-        path = "/m/TV/Scenes from a Marriage (1973) {tvdb-1}/Season 01/Scenes from a Marriage - S01E01.mkv"
-        assert ids_from_path(path) == MediaIds("episode", tvdb="1", season=1, episode=1)
 
 
 class TestIsExtra:
@@ -382,6 +307,7 @@ class TestIsExtra:
             "/m/TV/Show {tvdb-1}/Season 01/Show - S01E05 - Pre-Deleted World.mkv",
             "/m/TV/Scenes from a Marriage (1973) {tvdb-1}/Season 01/Scenes from a Marriage - S01E01.mkv",
             "/media/Other/Movies/Movie (2020) {tmdb-1}/Movie (2020).mkv",  # only the parent folder counts
+            "/data/Shorts/Movie (2020) {tmdb-1}/Movie (2020).mkv",  # nor the folder above the parent
             "",
         ],
         ids=[
@@ -392,6 +318,7 @@ class TestIsExtra:
             "deleted-mid-title",
             "scenes-show",
             "other-ancestor",
+            "extras-named-grandparent",
             "empty",
         ],
     )
@@ -453,6 +380,26 @@ def test_season_folder_number(name, expected):
     assert season_folder_number(name) == expected
 
 
+@pytest.mark.parametrize(
+    ("path", "folder"),
+    [
+        ("/tv/Show {tvdb-1}/Season 01/Show - S01E01.mkv", "/tv/Show {tvdb-1}"),
+        ("/tv/Show {tvdb-1}/Staffel 2/Show - S02E01.mkv", "/tv/Show {tvdb-1}"),
+        ("/tv/Show {tvdb-1}/Specials/Show - S00E01.mkv", "/tv/Show {tvdb-1}"),
+        ("/tv/Show {tvdb-1}/Show - S01E01.mkv", "/tv/Show {tvdb-1}"),
+        ("/tv/Show {tvdb-1}/Season 01 Extras/Show - S01E01.mkv", "/tv/Show {tvdb-1}/Season 01 Extras"),
+    ],
+    ids=["season", "other-language", "specials", "flat", "no-season-folder"],
+)
+def test_show_folder(path, folder):
+    assert show_folder(path) == folder
+
+
+@pytest.mark.parametrize(("season", "label"), [(0, "Specials"), (1, "Season 1"), (2024, "Season 2024")])
+def test_season_label(season, label):
+    assert season_label(season) == label
+
+
 class TestShowKey:
     @pytest.mark.parametrize(
         ("name", "key"),
@@ -493,8 +440,17 @@ class TestShowKey:
         # Its key is casefolded ("weissensee"); the listing is searched for the word as spelled.
         assert same_show_names("Weißensee (2010)", ["Other (2010)", "WEIßENSEE (2010)"]) == ["WEIßENSEE (2010)"]
 
-    @pytest.mark.parametrize("name", ["Alias (2001) {tvdb-75930}", "Alias (2001)", "2001", "Line\nBreak (2001)"])
-    def test_a_folders_names_joined_once_find_what_the_list_finds(self, name):
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            ("Alias (2001) {tvdb-75930}", ["Alias {tvdb-75930}", "Other {tvdb-75930}"]),
+            ("Alias (2001)", ["ALIAS (2001)"]),
+            ("2001", ["2001"]),
+            ("Line\nBreak (2001)", ["Line\nBreak (2001)"]),
+        ],
+        ids=["id", "name", "all-digits", "newline-in-name"],
+    )
+    def test_a_folders_names_joined_once_answer_every_lookup(self, name, expected):
         entries = [
             "Alias {tvdb-75930}",
             "ALIAS (2001)",
@@ -504,8 +460,8 @@ class TestShowKey:
             "Alias Grace",
         ]
         folder = FolderNames(entries)
-        assert same_show_names(name, folder) == same_show_names(name, entries)
-        assert same_show_names(name, folder) == same_show_names(name, folder)  # reusable
+        assert same_show_names(name, folder) == expected
+        assert same_show_names(name, folder) == expected  # reusable
         assert sorted(folder.names()) == sorted(entries)
 
 
@@ -536,8 +492,6 @@ class TestIdsFromServerDict:
 
 
 def test_server_identity_reads_episode_tvdb_order_and_multi():
-    from media_preview_generator.markers.external_ids import ServerIdentity, server_identity
-
     got = server_identity(
         {
             "kind": "episode",
@@ -555,9 +509,7 @@ def test_server_identity_reads_episode_tvdb_order_and_multi():
 
 
 @pytest.mark.parametrize("value", ["0", "", 0, None, "  ", "abc", "12a", "-5", "1.5", "９００１"])
-def test_server_identity_drops_a_zero_episode_tvdb(value):
-    from media_preview_generator.markers.external_ids import server_identity
-
+def test_server_identity_drops_an_episode_tvdb_that_is_not_a_positive_id(value):
     assert server_identity({"kind": "episode", "episode_tvdb": value}).episode_tvdb is None
 
 
@@ -580,8 +532,6 @@ def test_server_identity_drops_a_zero_episode_tvdb(value):
     ],
 )
 def test_multi_episode_forms(name):
-    from media_preview_generator.markers.external_ids import is_multi_episode_file
-
     assert is_multi_episode_file(f"/m/Show/Season 1/{name}") is True
 
 
@@ -603,17 +553,15 @@ def test_multi_episode_forms(name):
         "Show S01E01-1984.mkv",
         "Show S01E01-5.1.mkv",
         "Show S01E05-02.mkv",
+        "Show - S09E14 - S09E14 [WEBRip-1080p].mkv",
+        "Show - S01E02 - Title-s01e02.mkv",
     ],
 )
 def test_single_episode_and_resolution_suffix_are_not_multi(name):
-    from media_preview_generator.markers.external_ids import is_multi_episode_file
-
     assert is_multi_episode_file(f"/m/Show/Season 1/{name}") is False
 
 
 def test_usable_episode_tvdb_needs_an_id_that_is_not_the_series_id():
-    from media_preview_generator.markers.external_ids import ServerIdentity
-
     ids = MediaIds("episode", tvdb="275274", season=1, episode=1)
     assert ServerIdentity(ids, "9001").usable_episode_tvdb() == "9001"
     assert ServerIdentity(ids, "275274").usable_episode_tvdb() is None

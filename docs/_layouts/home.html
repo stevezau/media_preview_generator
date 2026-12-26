@@ -56,9 +56,8 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
       </div>
       {%- comment -%}
       Markup and behaviour are Shortlist's tour: see its comments in main.css and site.js. Additions:
-      a capture more than 0.6 as tall as it is wide gets .tour-panel--tall, which main.css narrows to the
-      scale of the wide strips around it (today that is the webhook page, step 1); each picture links to
-      the full-size capture; --shot-w (its CSS width) lets a phone show it at a readable size and scroll.
+      each picture links to the full-size capture; --shot-w (its CSS width) lets a phone show it at a
+      readable size and scroll.
       {%- endcomment %}
       <div class="tour" style="--tour-steps:{{ site.data.tour | size }}">
         <div class="tour__rail" aria-hidden="true"><span class="tour__rail-fill"></span></div>
@@ -68,8 +67,7 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
           <h3 class="tour-step__title">{{ s.title }}</h3>
           <p class="tour-step__body">{{ s.body }}</p>
         </div>
-        {%- assign strip_height = s.width | times: 0.6 %}
-        <figure class="tour-panel{% if s.height > strip_height %} tour-panel--tall{% endif %}">
+        <figure class="tour-panel">
           <div class="frame frame--chrome">
             <div class="frame__bar">
               <span class="frame__title">{{ site.demo_host }}{{ s.path }}</span>
@@ -89,7 +87,7 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
       <div class="section__head">
         <h2>The same preview in Plex, Jellyfin and Emby</h2>
         <p class="section__lede">
-          Plex gets a BIF in its config folder, Emby a BIF next to the video, Jellyfin trickplay tiles. A
+          Plex gets a BIF in its config folder, Emby a BIF next to the video, Jellyfin trickplay images. A
           file several servers hold is read once.
         </p>
       </div>
@@ -114,7 +112,7 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
         <h2>HDR previews in the right colors</h2>
         <p class="section__lede">
           The app tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profiles 7 and
-          8. Profile 5 needs a GPU with a hardware Vulkan driver.
+          8. Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver.
         </p>
       </div>
       <figure class="pair">

@@ -18,8 +18,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 readonly here
 readonly lock="$here/worker-env.lock"
 
-# The micromamba pin install-worker.sh uses (micromamba_version, micromamba_url, micromamba_sha256), so both solve with
-# the same release.
+# The micromamba pin install-worker.sh uses, so both solve with the same release.
 # shellcheck source=nodes/macos/micromamba.pins
 source "$here/micromamba.pins"
 
@@ -28,18 +27,18 @@ trap 'rm -rf "$work"' EXIT
 
 # The solve needs no osx-arm64 binary: a build for this machine of the same release does it with --platform.
 case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) url="$micromamba_url" ;;
-    Darwin-x86_64) url="${micromamba_url%osx-arm64}osx-64" ;;
-    Linux-x86_64) url="${micromamba_url%osx-arm64}linux-64" ;;
-    Linux-aarch64) url="${micromamba_url%osx-arm64}linux-aarch64" ;;
+    Darwin-arm64) url="$micromamba_url" sha256="$micromamba_sha256" ;;
+    Darwin-x86_64) url="${micromamba_url%osx-arm64}osx-64" sha256="$micromamba_sha256_osx_64" ;;
+    Linux-x86_64) url="${micromamba_url%osx-arm64}linux-64" sha256="$micromamba_sha256_linux_64" ;;
+    Linux-aarch64) url="${micromamba_url%osx-arm64}linux-aarch64" sha256="$micromamba_sha256_linux_aarch64" ;;
     *) echo "No micromamba build for $(uname -s) $(uname -m)." >&2; exit 1 ;;
 esac
+checksum=(shasum -a 256)
+command -v shasum >/dev/null || checksum=(sha256sum)
 echo "Downloading micromamba $micromamba_version."
 curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$work/micromamba" "$url"
-if [[ "$url" == "$micromamba_url" ]]; then
-    [[ "$(shasum -a 256 "$work/micromamba" | cut -d' ' -f1)" == "$micromamba_sha256" ]] \
-        || { echo "The micromamba download doesn't match the pinned checksum." >&2; exit 1; }
-fi
+[[ "$("${checksum[@]}" "$work/micromamba" | cut -d' ' -f1)" == "$sha256" ]] \
+    || { echo "The micromamba download doesn't match the pinned checksum." >&2; exit 1; }
 chmod 700 "$work/micromamba"
 
 echo "Solving for osx-arm64."

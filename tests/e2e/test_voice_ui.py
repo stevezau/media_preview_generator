@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Generator
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -23,41 +22,32 @@ from media_preview_generator.library_health.models import (
 )
 from media_preview_generator.library_health.store import HealthStore
 
-from ._mocks import _fulfill_json
-from .test_intro_credits_jobs_ui import _job, dashboard  # noqa: F401  (a fixture)
-from .test_intro_credits_server_tab import (
+from ._helpers import (
+    _AGENT_BLOCKS,
+    _capture_schedule_writes,
+    _job,
     _mock_server_page,
+    _open_manual,
+    _open_new_schedule,
     _open_tab,
+    _paste_paths,
     _plex_markers_on,
     _plex_ready_details,
     _plex_server,
     _save_and_read_put,
-    _status,
-    _switch_tab,
-)
-from .test_manual_job_kinds import _open_manual, _paste_paths, creation_page  # noqa: F401  (a fixture)
-from .test_schedules import (
-    _capture_schedule_writes,
-    _open_new_schedule,
     _save_schedule,
     _seed_servers_for_schedule_modal,
+    _status,
+    _switch_tab,
+    open_worker_groups_settings,
 )
-from .test_worker_groups import group_api, settings_page  # noqa: F401  (a fixture)
+from ._mocks import _fulfill_json
 
 pytestmark = pytest.mark.e2e
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _voice_plex(voice: dict | None = None) -> dict:
     server = _plex_server(_plex_markers_on())
-    # Plex names a TV library's kind "episode"; the shared fixture says "show".
-    server["libraries"] = [
-        {**lib, "kind": "episode" if lib["kind"] == "show" else lib["kind"]} for lib in server["libraries"]
-    ]
     server["voice"] = voice or {"enabled": False, "library_ids": None}
     return server
 
@@ -65,6 +55,23 @@ def _voice_plex(voice: dict | None = None) -> dict:
 def _open_voice(page: Page, app_url: str, server: dict) -> None:
     _mock_server_page(page, server, _status(server, "ready", details=_plex_ready_details()))
     _open_tab(page, app_url, server, tab="processing")
+
+
+@pytest.mark.parametrize(("agent", "through_a_node"), _AGENT_BLOCKS)
+def test_the_node_version_line_follows_how_plex_is_reached(
+    authed_page: Page, app_url: str, agent: dict | None, through_a_node: bool
+) -> None:
+    server = _voice_plex()
+    if agent is not None:
+        server["markers"]["plex"]["agent"] = agent
+    _open_voice(authed_page, app_url, server)
+    expect(authed_page.locator("#voiceEnabled")).to_be_visible()
+    hint = authed_page.locator("#voiceHelperHint")
+    if through_a_node:
+        expect(hint).to_be_visible()
+        expect(hint).to_contain_text("1.3.0 or newer")
+    else:
+        expect(hint).to_be_hidden()
 
 
 def test_server_tab_saves_and_reloads(authed_page: Page, app_url: str) -> None:
@@ -99,19 +106,18 @@ def test_server_tab_saves_and_reloads(authed_page: Page, app_url: str) -> None:
     assert body["voice"] == stored
 
 
-def test_manual_modal_starts_voice_job(creation_page) -> None:  # noqa: F811
+def test_manual_modal_starts_voice_job(creation_page) -> None:
     page, writes = creation_page
     _open_manual(page, "manualKindVoice")
-    card = page.locator("#manualTriggerModal .ov-tcard[data-type='voice']")
+    card = page.locator("#manualTriggerModal .ov-tcard[data-kind='voice']")
     expect(card).to_contain_text("Plex voice activity")
     # Bootstrap's tooltip moves the title into data-bs-original-title and adds "Click for more."
     expect(card.locator(".info-icon")).to_have_attribute(
         "data-bs-original-title",
-        re.compile(
-            r"^Finds where people speak, using CPU workers, on Plex libraries with Voice activity turned on\. "
-            r"Plex Pass users can then turn on Auto-Sync Subtitles\."
-        ),
+        re.compile(r"^About Plex voice activity"),
     )
+    detail = page.locator("#infoManualVoiceTpl").evaluate("tpl => tpl.content.textContent")
+    assert "Plex Pass users can then turn on Auto-Sync Subtitles." in detail
     expect(page.locator("#manualKindHelp")).to_have_text("Speech map for subtitle auto-sync, stored in Plex.")
     expect(page.locator("#manualStartLabel")).to_have_text("Start voice activity job")
     expect(page.locator("#manualPriority")).to_have_value("3")
@@ -130,7 +136,7 @@ def test_schedule_offers_voice(authed_page: Page, app_url: str) -> None:
     _open_new_schedule(page, app_url)
     expect(page.locator("#scheduleKindVoice")).not_to_be_checked()
     expect(page.locator("#scheduleKindVoiceInfo")).to_have_attribute("data-bs-toggle", "tooltip")
-    expect(page.locator(".ov-tcard[data-type='voice'] .ov-tp").first).to_have_text(
+    expect(page.locator(".ov-tcard[data-kind='voice'] .ov-tp").first).to_have_text(
         "Speech map for subtitle auto-sync, stored in Plex."
     )
     page.locator("#scheduleName").fill("Voice nightly")
@@ -182,12 +188,9 @@ def _voice_health(server_id: str = "e2e-plex", server_type: str = "plex") -> Ser
 
 
 @pytest.fixture
-def seeded_voice_health(tmp_path_factory) -> Generator[HealthStore, None, None]:
-    config_dir = next(tmp_path_factory.getbasetemp().glob("config_main*"))
-    store = HealthStore(str(config_dir / "library_health.db"))
-    store.replace_server(_voice_health())
-    yield store
-    store.remove_missing_servers(set())
+def seeded_voice_health(health_store: HealthStore) -> HealthStore:
+    health_store.replace_server(_voice_health())
+    return health_store
 
 
 def test_library_health_voice_column_and_start(
@@ -235,7 +238,7 @@ def test_library_health_voice_column_and_start(
     )
 
 
-def test_job_details_outcome_filter(dashboard) -> None:  # noqa: F811
+def test_job_details_outcome_filter(dashboard) -> None:
     job = _job(
         "7c1f09aa-0000-4000-8000-0000000000aa",
         library_name="Plex voice activity: All Libraries",
@@ -278,6 +281,7 @@ def test_job_details_outcome_filter(dashboard) -> None:  # noqa: F811
         "voice_no_owners",
         "voice_skipped",
         "failed",
+        "partly_failed",
         "skipped_file_not_found",
         "skipped_source_gone",
     ]
@@ -285,12 +289,32 @@ def test_job_details_outcome_filter(dashboard) -> None:  # noqa: F811
         page.locator("#fileOutcomeFilter").select_option(label="Voice activity written")
 
 
-def test_worker_group_cpu_only(authed_page: Page, app_url: str, group_api: dict) -> None:  # noqa: F811
+def test_a_finished_voice_job_names_its_outcomes(dashboard) -> None:
+    job = _job(
+        "7c1f09aa-0000-4000-8000-0000000000ab",
+        library_name="Plex voice activity: All Libraries",
+        kind="voice",
+        status="completed",
+        config={"kind": "voice", "source": "manual", "libraries": [], "file_paths": []},
+        progress={"outcome": {"voice_written": 5, "voice_no_owners": 2}},
+    )
+    page = dashboard([job])
+    row = page.locator(f"#job-row-{job['id']}")
+    expect(row).to_be_visible(timeout=5000)
+
+    badge = row.locator(".status-dot")
+    tooltip = badge.get_attribute("data-bs-original-title") or badge.get_attribute("title") or ""
+    assert "Voice activity written: 5" in tooltip, tooltip
+    row.locator(".queue-job-main button").first.click()
+    expect(page.locator(f"#queue-publishers-{job['id']}")).to_contain_text("No server with Voice activity on")
+
+
+def test_worker_group_cpu_only(authed_page: Page, app_url: str, group_api: dict) -> None:
     group_api["state"]["groups"][0]["members"][0]["job_types"] = ["voice"]
-    settings_page(authed_page, app_url)
+    open_worker_groups_settings(authed_page, app_url)
     page = authed_page
     page.locator('[data-edit="cpu-night"]').click()
-    voice = page.locator('[data-member="m-cpu"] [data-kind="voice"]')
+    voice = page.locator('[data-member="m-cpu"] .jchip[data-kind="voice"]')
     expect(voice).to_be_enabled()
     expect(voice).to_have_attribute("aria-pressed", "true")
     page.locator('[data-member="m-cpu"] [data-pick]').select_option("nvidia0")

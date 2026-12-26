@@ -29,12 +29,9 @@ from pathlib import Path
 import pytest
 import requests
 
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    process_canonical_path,
-)
-from media_preview_generator.servers import ServerRegistry
-from tests.integration.conftest import BIF_MAGIC, JPEG_SOI
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus
+from tests.integration.conftest import BIF_MAGIC, JPEG_SOI, movie_path, skip_or_fail
 
 # Plex's docker-compose container name + the in-container config dir.
 PLEX_CONTAINER = "previews-test-plex"
@@ -64,37 +61,13 @@ def _docker_exec(*args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.fixture
-def plex_visible_config(live_config, plex_credentials, tmp_path):
-    live_config.plex_url = plex_credentials["PLEX_URL"]
-    live_config.plex_token = plex_credentials["PLEX_ACCESS_TOKEN"]
-    live_config.plex_libraries = ["Movies"]
-    live_config.plex_config_folder = str(tmp_path / "plex_config")
-    Path(live_config.plex_config_folder).mkdir(parents=True, exist_ok=True)
-    return live_config
+def _remove_copied_previews() -> None:
+    """Delete every preview BIF in the live Plex's bundle folders, so none left by an earlier run can be served.
 
-
-@pytest.fixture
-def plex_visible_registry(plex_credentials, plex_visible_config, media_root):
-    raw_servers = [
-        {
-            "id": "plex-visible",
-            "type": "plex",
-            "name": "Test Plex (visible)",
-            "enabled": True,
-            "url": plex_credentials["PLEX_URL"],
-            "auth": {"method": "token", "token": plex_credentials["PLEX_ACCESS_TOKEN"]},
-            "server_identity": plex_credentials["PLEX_SERVER_ID"],
-            "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/media/Movies"], "enabled": True}],
-            "path_mappings": [{"remote_prefix": "/media", "local_prefix": str(media_root)}],
-            "output": {
-                "adapter": "plex_bundle",
-                "plex_config_folder": str(plex_visible_config.plex_config_folder),
-                "frame_interval": 5,
-            },
-        }
-    ]
-    return ServerRegistry.from_settings(raw_servers)
+    Only the ``.bif`` files: Plex keeps its own images in the same bundles.
+    """
+    proc = _docker_exec("find", f"{PLEX_IN_CONTAINER_CONFIG}/Media/localhost", "-name", "index-sd.bif", "-delete")
+    assert proc.returncode == 0, proc.stderr
 
 
 def _bundle_subpath_from_test_path(test_bif_path: Path, plex_config_root: str) -> str:
@@ -112,32 +85,41 @@ def _bundle_subpath_from_test_path(test_bif_path: Path, plex_config_root: str) -
     return str(rel.parent.parent.parent)  # Media/localhost/<h0>/<h[1:]>.bundle
 
 
+@pytest.fixture
+def plex_without_copied_previews():
+    """Skip without the Plex container; otherwise start and end with no preview BIF inside it."""
+    try:
+        # inspect, unlike `ps -f name=`, fails for a missing container and isn't fooled by previews-test-plex-proxy.
+        subprocess.run(["docker", "container", "inspect", PLEX_CONTAINER], check=True, capture_output=True)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        skip_or_fail(f"docker / {PLEX_CONTAINER} not available")
+    mkdir = _docker_exec("mkdir", "-p", f"{PLEX_IN_CONTAINER_CONFIG}/Media/localhost")
+    assert mkdir.returncode == 0, mkdir.stderr
+    _remove_copied_previews()
+    yield
+    _remove_copied_previews()
+
+
 @pytest.mark.integration
 @pytest.mark.real_plex_server
-@pytest.mark.slow
 class TestPlexServesPublishedBif:
     """Real proof: Plex returns valid JPEG bytes when its API serves our BIF."""
 
     def test_plex_serves_bif_thumbnail_after_publish_and_scan(
         self,
-        plex_visible_registry,
-        plex_visible_config,
+        plex_registry,
+        plex_legacy_config,
         plex_credentials,
         media_root,
+        plex_without_copied_previews,
     ):
-        # Skip if docker isn't reachable from this runner.
-        try:
-            subprocess.run(["docker", "ps", "-q", "-f", f"name={PLEX_CONTAINER}"], check=True, capture_output=True)
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            pytest.skip(f"docker / {PLEX_CONTAINER} not available")
-
-        canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
+        canonical = str(movie_path(media_root))
 
         # ----- 1. Publish to test plex_config_folder -----
         result = process_canonical_path(
             canonical_path=canonical,
-            registry=plex_visible_registry,
-            config=plex_visible_config,
+            registry=plex_registry,
+            config=plex_legacy_config,
             gpu=None,
             gpu_device_path=None,
         )
@@ -154,7 +136,7 @@ class TestPlexServesPublishedBif:
 
         # ----- 2. docker cp the whole bundle dir into the live Plex container -----
         # Compute Media/localhost/<h0>/<bundle> subpath.
-        bundle_subpath = _bundle_subpath_from_test_path(bif_path, plex_visible_config.plex_config_folder)
+        bundle_subpath = _bundle_subpath_from_test_path(bif_path, plex_legacy_config.plex_config_folder)
         # Local source is the .bundle dir (containing Contents/Indexes/index-sd.bif).
         local_bundle = bif_path.parent.parent.parent  # ...bundle/
         # Container destination — parent dir of the .bundle.

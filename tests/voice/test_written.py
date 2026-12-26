@@ -13,7 +13,8 @@ from media_preview_generator.voice import written
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "VOICE_VERSION", 1)  # the tests bump it to make a record older
     return str(tmp_path / "voice.db")
 
 
@@ -138,7 +139,7 @@ def test_two_connections_racing_on_first_creation_copy_each_row_once(store):
             barrier.wait()
             with closing(written._connect(store)) as conn:
                 assert conn.execute("SELECT COUNT(*) FROM written_by_server").fetchone()[0] == 200
-        except BaseException as exc:  # noqa: BLE001 - surfaced below
+        except BaseException as exc:  # surfaced below
             errors.append(exc)
 
     threads = [threading.Thread(target=connect) for _ in range(4)]

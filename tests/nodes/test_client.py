@@ -9,7 +9,6 @@ import json
 import shutil
 import socket
 import ssl
-import struct
 import subprocess
 import sys
 import threading
@@ -21,6 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
+from media_preview_generator import __version__
 from media_preview_generator.nodes import client as client_mod
 from media_preview_generator.nodes import executor, protocol
 from media_preview_generator.nodes import registry as reg
@@ -31,12 +31,19 @@ from media_preview_generator.nodes.client import (
     NodeClient,
     NodeError,
     NodeProtocolError,
+    NodeRateLimitedError,
     NodeRequestError,
     NodeStoppingError,
     NodeTaskDeletedError,
     NodeTimeoutError,
     NodeUnreachableError,
+    NodeVersionError,
+    unreachable_advice,
 )
+from tests.nodes.broken_answers import broken_answer_server
+from tests.nodes.fake_answers import fake_answer
+from tests.nodes.node_http import direct_session
+from tests.nodes.registry_harness import check_now
 from tests.nodes.slow_answers import answering_late, dripping_server, headers_dripping_server
 
 
@@ -64,38 +71,13 @@ class TestTimeouts:
         assert not isinstance(raised.value, NodeTimeoutError)
 
 
-def _node_that_drops_the_connection(*, reset: bool) -> tuple[str, threading.Thread]:
-    """A listener that reads one request and then closes the connection without answering: plainly (the client sees
-    RemoteDisconnected) or with an RST (ConnectionResetError)."""
-    server = socket.create_server(("127.0.0.1", 0))
-
-    def serve() -> None:
-        conn, _ = server.accept()
-        with conn:
-            received = b""
-            while b"\r\n\r\n" not in received:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                received += chunk
-            if reset:
-                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-        server.close()
-
-    thread = threading.Thread(target=serve, daemon=True)
-    thread.start()
-    return f"http://127.0.0.1:{server.getsockname()[1]}", thread
-
-
 class TestAConnectionDroppedMidAnswer:
     """The request went out and the node may have acted on it, exactly as when its answer times out."""
 
-    @pytest.mark.parametrize("reset", [False, True], ids=["closed", "reset"])
-    def test_is_a_timeout(self, reset):
-        url, thread = _node_that_drops_the_connection(reset=reset)
-        with pytest.raises(NodeTimeoutError) as raised:
+    @pytest.mark.parametrize("then", ["close", "reset"], ids=["closed", "reset"])
+    def test_is_a_timeout(self, then):
+        with broken_answer_server(sends="nothing", then=then) as (url, _), pytest.raises(NodeTimeoutError) as raised:
             NodeClient(NodeAddress(url, "secret-key")).start_task({"op": "x"})
-        thread.join(timeout=5)
         assert "secret-key" not in str(raised.value)
 
     def test_a_connection_refused_is_still_not_a_timeout(self):
@@ -106,31 +88,9 @@ class TestAConnectionDroppedMidAnswer:
         assert not isinstance(raised.value, NodeTimeoutError)
 
 
-def _node_that_stops_partway(*, then: str) -> tuple[str, threading.Event]:
-    """A listener that answers one GET with a 10 MB tar's headers and its first 64 KB, then holds the connection open
-    sending nothing more (``then="stall"``) or resets it (``then="reset"``). Set the event to let it go."""
-    server = socket.create_server(("127.0.0.1", 0))
-    release = threading.Event()
-
-    def serve() -> None:
-        conn, _ = server.accept()
-        with conn:
-            received = b""
-            while b"\r\n\r\n" not in received:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                received += chunk
-            head = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10000000\r\n\r\n"
-            conn.sendall(head + b"\0" * 65536)
-            if then == "reset":
-                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            else:
-                release.wait(10)
-        server.close()
-
-    threading.Thread(target=serve, daemon=True).start()
-    return f"http://127.0.0.1:{server.getsockname()[1]}", release
+# How far past its deadline a give-up may be measured. A busy CI runner has delayed the watchdog thread by about 1 s,
+# and the drips here run for 10 s or more, so a wide margin still tells "gave up" from "waited it out".
+SLACK_S = 2.0
 
 
 class TestAnAnswerThatStartsLate:
@@ -142,16 +102,14 @@ class TestAnAnswerThatStartsLate:
         monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.2)
         monkeypatch.setattr(client_mod, "ARTIFACT_HEADERS_TIMEOUT_S", 3.0)
         with answering_late(wait_s=0.4, pieces=[b"tar bytes"]) as url:
-            assert bytes(_plain_client(url).fetch_artifact("t1")) == b"tar bytes"
+            assert bytes(_local(url).fetch_artifact("t1")) == b"tar bytes"
 
     def test_an_artifact_stalled_after_its_headers_is_still_given_up_on_at_the_between_bytes_wait(self, monkeypatch):
         monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.2)
         monkeypatch.setattr(client_mod, "ARTIFACT_HEADERS_TIMEOUT_S", 5.0)
-        with answering_late(wait_s=0.0, pieces=[b"a", b"b"], gap_s=1.0) as url:
-            started = time.monotonic()
-            with pytest.raises(NodeTimeoutError):
-                _plain_client(url).fetch_artifact("t1")
-            assert time.monotonic() - started < 0.9
+        # Had the wait stayed the headers' 5 s, the second byte would arrive and the artifact be read whole.
+        with answering_late(wait_s=0.0, pieces=[b"a", b"b"], gap_s=1.0) as url, pytest.raises(NodeTimeoutError):
+            _local(url).fetch_artifact("t1")
 
     def test_a_slow_start_leaves_the_body_its_whole_time(self, monkeypatch):
         """The body's deadline counted from the request, so an answer that took 0.45 s to start had 0.3 s left."""
@@ -159,7 +117,7 @@ class TestAnAnswerThatStartsLate:
         monkeypatch.setattr(client_mod, "INFO_TIMEOUT_S", 0.5)
         body = json.dumps(NODE_INFO).encode()
         with answering_late(wait_s=0.45, pieces=[b" ", b" ", body[:5], body[5:]], gap_s=0.15) as url:
-            assert _plain_client(url).info()["node"]["id"] == "uid-1"
+            assert _local(url).info()["node"]["id"] == "uid-1"
 
 
 class TestAFramesDownloadThatStopsPartway:
@@ -174,19 +132,15 @@ class TestAFramesDownloadThatStopsPartway:
     )  # fmt: skip
     def test_says_whether_it_waited_out_the_read_timeout(self, monkeypatch, then, reason, words):
         monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.5)  # only how long the wait is
-        url, release = _node_that_stops_partway(then=then)
-        try:
-            with pytest.raises(NodeTimeoutError) as raised:
-                _local(url).fetch_artifact("t1")
-        finally:
-            release.set()
+        with broken_answer_server(sends="part", then=then) as (url, _), pytest.raises(NodeTimeoutError) as raised:
+            _local(url).fetch_artifact("t1")
         assert (raised.value.reason, str(raised.value)) == (reason, f"{url} {words}")
 
     def test_waits_for_the_next_byte_no_longer_than_a_stalled_poll_is_given(self):
         """The node sends a tar it already wrote, so its bytes come at once: 300 s for the next one held the worker
         (and the node's slot) five minutes after its job was cancelled, against ~30 s for a stalled poll."""
         session = MagicMock(spec=requests.Session)
-        session.request.return_value = _Streamed(200, b"tar bytes")
+        session.request.return_value = fake_answer(200, b"tar bytes")
         NodeClient(NodeAddress("http://node:9494", "k"), session=session).fetch_artifact("t1")
 
         assert session.request.call_args.kwargs["timeout"] == (
@@ -208,17 +162,12 @@ NODE_INFO = {
 }
 
 
-def _plain_client(url: str) -> NodeClient:
-    session = requests.Session()
-    session.trust_env = False  # no proxy from the environment between the test and its listener
-    return NodeClient(NodeAddress(url, "k" * 24), session=session)
-
-
 class TestAnAnswerSentSlowlyIsGivenUpOn:
     """requests' read timeout is the longest wait for the next byte, so an answer sent a byte a second was never
     timed out: a check that never ended (the node stayed "ready" and kept getting files), a poll that never saw its
-    job's cancel, Add node's Connect or the Log tab holding a web server thread. Each answer must now arrive whole
-    within the connect and read timeouts together, counted from the request on."""
+    job's cancel, Add node's Connect or the Log tab holding a web server thread. Each answer's body must now
+    arrive whole within the connect and read timeouts together (the artifact's within ARTIFACT_DEADLINE_S), counted
+    from when its headers arrive."""
 
     CONNECT_S, READ_S, ARTIFACT_S = 0.2, 0.4, 0.8
 
@@ -235,24 +184,23 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
             (lambda c: c.info(), CONNECT_S + READ_S),
             (lambda c: c.poll_task("t1"), CONNECT_S + READ_S),
             (lambda c: c.log(200), CONNECT_S + READ_S),
-            (lambda c: c.health(), CONNECT_S + READ_S),
             (lambda c: c.fetch_artifact("t1"), ARTIFACT_S),
         ],
-        ids=["info", "task-poll", "log", "health-without-the-key", "artifact"],
+        ids=["info", "task-poll", "log", "artifact"],
     )
     def test_an_answer_dripped_a_byte_at_a_time_times_out_at_its_deadline(self, call, deadline_s):
         with dripping_server(json.dumps(NODE_INFO).encode(), drip_s=30, gap_s=0.05) as url:
             started = time.monotonic()
             with pytest.raises(NodeTimeoutError) as raised:
-                call(_plain_client(url))
+                call(_local(url))
             took = time.monotonic() - started
         assert raised.value.reason == client_mod.UNREACHABLE_TIMEOUT
         assert str(raised.value) == f"{url} didn't answer in time"
-        assert deadline_s <= took < deadline_s + 1.0
+        assert deadline_s <= took < deadline_s + SLACK_S
 
     def test_an_answer_sent_slowly_that_arrives_whole_in_time_is_read(self):
         with dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.2, gap_s=0.05) as url:
-            assert _plain_client(url).info()["node"]["id"] == "uid-1"
+            assert _local(url).info()["node"]["id"] == "uid-1"
 
     def test_a_ready_node_whose_answers_start_to_drip_reads_offline_as_stuck(self):
         record = {"id": "n1", "node_uid": None, "name": "nuc", "key": "k" * 24, "enabled": True,
@@ -261,7 +209,7 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
             registry = reg.NodeRegistry(
                 revision_provider=lambda: 1,
                 nodes_provider=lambda: [{**record, "url": url}],
-                client_factory=lambda rec: _plain_client(rec["url"]),
+                client_factory=lambda rec: _local(rec["url"]),
                 record_uid=lambda *_: None,
                 legacy_ping=lambda url, key: ("connected", "1.2.0"),
                 quick_access=lambda client, mappings: True,
@@ -271,22 +219,14 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
                 attempt_gap_s=0.1,
             )
             try:
-                assert registry.check_now("n1").state == reg.STATE_READY
+                assert check_now(registry, "n1").state == reg.STATE_READY
                 started = time.monotonic()
-                view = registry.check_now("n1")
+                view = check_now(registry, "n1")
                 took = time.monotonic() - started
             finally:
                 registry.stop()
         assert (view.state, view.cause) == (reg.STATE_OFFLINE, reg.OFFLINE_STUCK)
         assert took < reg.CHECK_ATTEMPTS * (self.CONNECT_S + self.READ_S + 1.0)
-
-
-def _response(status: int, body: bytes) -> requests.Response:
-    response = requests.Response()
-    response.status_code = status
-    response._content = body
-    response._content_consumed = True
-    return response
 
 
 def _self_signed_certificate(tmp_path: Path) -> tuple[str, str]:
@@ -308,9 +248,6 @@ class TestHeadersSentSlowlyAreGivenUpOn:
     The headers must now all arrive within the read timeout (the artifact's headers wait) from the request on."""
 
     CONNECT_S, READ_S, ARTIFACT_HEADERS_S = 0.4, 0.4, 0.6
-    # The headers drip for 10 s, so without the deadline the call takes 10 s. A busy CI runner has delayed the
-    # watchdog thread by about 1 s, so a wide margin still tells the two apart.
-    SLACK_S = 2.0
 
     @pytest.fixture(autouse=True)
     def short_timeouts(self, monkeypatch):
@@ -328,10 +265,9 @@ class TestHeadersSentSlowlyAreGivenUpOn:
         [
             (lambda c: c.info(), CONNECT_S + READ_S),
             (lambda c: c.poll_task("t1"), CONNECT_S + READ_S),
-            (lambda c: c.health(), CONNECT_S + READ_S),
             (lambda c: c.fetch_artifact("t1"), CONNECT_S + ARTIFACT_HEADERS_S),
         ],
-        ids=["info", "task-poll", "health-without-the-key", "artifact"],
+        ids=["info", "task-poll", "artifact"],
     )
     def test_headers_dripped_a_byte_at_a_time_time_out_by_the_deadline(self, call, deadline_s):
         with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=10, gap_s=0.05) as url:
@@ -341,7 +277,7 @@ class TestHeadersSentSlowlyAreGivenUpOn:
             took = time.monotonic() - started
         assert raised.value.reason == client_mod.UNREACHABLE_TIMEOUT
         assert str(raised.value) == f"{url} didn't answer in time"
-        assert took < deadline_s + self.SLACK_S
+        assert took < deadline_s + SLACK_S
 
     def test_headers_dripped_over_https_time_out_by_the_deadline(self, tmp_path, monkeypatch):
         cert, key = _self_signed_certificate(tmp_path)
@@ -353,10 +289,10 @@ class TestHeadersSentSlowlyAreGivenUpOn:
             with pytest.raises(NodeTimeoutError):
                 NodeClient(NodeAddress(url, "k" * 24)).info()
             took = time.monotonic() - started
-        assert took < self.CONNECT_S + self.READ_S + self.SLACK_S
+        assert took < self.CONNECT_S + self.READ_S + SLACK_S
 
     def test_headers_sent_slowly_that_arrive_in_time_are_read(self):
-        with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.1, gap_s=0.003) as url:
+        with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.1, gap_s=0.0015) as url:
             assert NodeClient(NodeAddress(url, "k" * 24)).info()["node"]["id"] == "uid-1"
 
     def test_a_request_after_one_given_up_on_is_answered(self):
@@ -426,6 +362,13 @@ class TestAProxyKeepsTheHeadersDeadline:
         assert type(pool) is SOCKSHTTPConnectionPool
 
 
+def test_the_dripping_stand_in_refuses_a_drip_shorter_than_its_headers():
+    # The status line and headers are 59 bytes at least: asked for fewer gaps, it would silently drip longer.
+    with pytest.raises(ValueError, match="drip_s / gap_s"):
+        with headers_dripping_server(b"{}", drip_s=0.1, gap_s=0.003):
+            pass
+
+
 class TestTheHeadersWatchdog:
     def test_no_thread_for_it_leaves_the_request_to_its_read_timeout(self, monkeypatch, serve):
         def no_thread(self) -> None:
@@ -454,7 +397,7 @@ class TestEveryFailureIsANodeError:
         # The 503's body is read to tell a stopping node from a gateway error; its RecursionError ended the file as a
         # crash instead of queueing it again (the executor catches NodeError only).
         session = MagicMock(spec=requests.Session)
-        session.request.return_value = _response(503, b"[" * 100_000 + b"]" * 100_000)
+        session.request.return_value = fake_answer(503, b"[" * 100_000 + b"]" * 100_000)
         client = NodeClient(NodeAddress("http://node:9494", "k"), session=session)
         with pytest.raises(NodeError):
             if call == "start":
@@ -481,7 +424,7 @@ class TestA404:
     def test_says_what_the_node_hasnt(self, error, raised, message):
         body = {"ok": False, **({"error": error} if error else {})}
         session = MagicMock(spec=requests.Session)
-        session.request.return_value = _response(404, json.dumps(body).encode())
+        session.request.return_value = fake_answer(404, json.dumps(body).encode())
         with pytest.raises(raised) as caught:
             NodeClient(NodeAddress("http://node:9494", "k"), session=session).fetch_artifact("t1")
         assert type(caught.value) is raised and str(caught.value) == message
@@ -490,12 +433,65 @@ class TestA404:
 class TestAStartAfterItsDelete:
     def test_is_its_own_error(self):
         session = MagicMock(spec=requests.Session)
-        session.request.return_value = _response(
+        session.request.return_value = fake_answer(
             409, b'{"ok": false, "error": {"kind": "task_deleted", "message": "deleted"}}'
         )
         client = NodeClient(NodeAddress("http://node:9494", "k"), session=session)
         with pytest.raises(NodeTaskDeletedError, match="deleted"):
             client.start_task({"op": "x"})
+
+
+class TestAnAddressHeldBack:
+    def test_a_429_says_why_so_its_advice_is_to_wait(self):
+        with pytest.raises(NodeRateLimitedError) as raised:
+            _answering(429, b"{}").info()
+        assert raised.value.reason == client_mod.UNREACHABLE_RATE_LIMITED
+        advice = unreachable_advice(raised.value.reason, "http://node:9494")
+        assert advice.startswith("The node is holding back requests from this address after too many wrong keys.")
+
+
+class TestAStartOnAWorkerSwappedSinceItsLastCheck:
+    """The health check holds a worker that runs another version or build, but one replaced between two checks took
+    files for up to 30 s, and what other code made of them was stored."""
+
+    BUILD = "0123456789abcdef0123456789abcdef01234567"
+
+    def _start(self, node: object) -> str:
+        return _answering(202, json.dumps({"ok": True, "id": "t1", "node": node}).encode()).start_task({"op": "x"})
+
+    @pytest.mark.parametrize("app_build", [BUILD, ""], ids=["same-build", "app-without-a-build"])
+    @pytest.mark.parametrize("node_build", [BUILD, BUILD[:7], ""], ids=["full", "short", "none"])
+    def test_this_apps_version_and_build_is_given_the_task(self, monkeypatch, app_build, node_build):
+        monkeypatch.setenv("GIT_SHA", app_build)
+        assert self._start({"version": __version__, "build": node_build, "roles": ["worker"]}) == "t1"
+
+    def test_both_roles_are_judged_by_the_workers_version(self, monkeypatch):
+        monkeypatch.setenv("GIT_SHA", "")
+        assert self._start({"version": __version__, "roles": ["worker", "plex_db"]}) == "t1"
+
+    @pytest.mark.parametrize(
+        ("node", "says"),
+        [
+            ({"version": "5.2.0", "roles": ["worker"]}, f"runs version 5.2.0 and this app runs {__version__}"),
+            ({"roles": ["worker"]}, f"runs version unknown and this app runs {__version__}"),
+            (None, f"runs version unknown and this app runs {__version__}"),
+            (
+                {"version": __version__, "build": "fedcba9876543210", "roles": ["worker"]},
+                f"runs another build of version {__version__} (fedcba9) than this app (0123456)",
+            ),
+        ],
+        ids=["another-version", "no-version", "no-node-block", "another-build"],
+    )
+    def test_any_other_is_refused_and_says_what_it_runs(self, monkeypatch, node, says):
+        monkeypatch.setenv("GIT_SHA", self.BUILD)
+        with pytest.raises(NodeVersionError) as raised:
+            self._start(node)
+        assert str(raised.value) == f"http://node:9494 {says}"
+
+    def test_what_it_calls_its_version_cant_add_a_line_to_the_log(self):
+        with pytest.raises(NodeVersionError) as raised:
+            self._start({"version": "1\n2026-12-25 | ERROR | forged", "roles": ["worker"]})
+        assert "\n" not in str(raised.value)
 
 
 class _Answer(BaseHTTPRequestHandler):
@@ -542,21 +538,14 @@ def serve():
 @pytest.fixture
 def self_signed_https(tmp_path):
     """A node behind https with a self-signed certificate: ``(url, certificate file)``."""
-    if shutil.which("openssl") is None:
-        pytest.skip("needs the openssl command")
-    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
-         "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
-        check=True, capture_output=True,
-    )  # fmt: skip
+    cert, key = _self_signed_certificate(tmp_path)
     handler = type("Handler", (_Answer,), {"status": 200, "body": b'{"ok": true}', "headers_out": {}, "seen": []})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(str(cert), str(key))
+    context.load_cert_chain(cert, key)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"https://127.0.0.1:{server.server_port}", str(cert)
+    yield f"https://127.0.0.1:{server.server_port}", cert
     server.shutdown()
     server.server_close()
 
@@ -569,44 +558,24 @@ def _gzipped_zeros(size: int) -> bytes:
 
 
 def _local(url: str) -> NodeClient:
-    session = requests.Session()
-    session.trust_env = False  # a proxy from the environment must not sit between the test and 127.0.0.1
-    return NodeClient(NodeAddress(url, "k"), session=session)
+    return NodeClient(NodeAddress(url, "k"), session=direct_session())
 
 
 def _json_of(size: int) -> bytes:
     """A node's JSON answer exactly ``size`` bytes long (padded with whitespace, which JSON allows)."""
-    body = json.dumps({"ok": True, "id": "t1", "status": "running", "lines": [], "results": []}).encode()
+    answer = {"ok": True, "node": {"version": __version__}, "id": "t1", "status": "running", "lines": [], "results": []}
+    body = json.dumps(answer).encode()
     return body + b" " * (size - len(body))
 
 
-class _Streamed:
-    """A streamed ``requests`` answer of ``body`` (no socket: a server that doesn't read a POST's body resets it)."""
-
-    def __init__(self, status: int, body: bytes) -> None:
-        self.status_code = status
-        self.headers = {"Content-Type": "application/json"}
-        self._body = body
-
-    def iter_content(self, chunk_size: int = 1):
-        for start in range(0, len(self._body), chunk_size):
-            yield self._body[start : start + chunk_size]
-
-    def __enter__(self) -> _Streamed:
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        return None
-
-
 def _answering(status: int, body: bytes) -> NodeClient:
+    """A client whose every request gets this answer (no server: one that doesn't read a POST's body resets it)."""
     session = MagicMock(spec=requests.Session)
-    session.request.side_effect = lambda *args, **kwargs: _Streamed(status, body)
+    session.request.side_effect = lambda *args, **kwargs: fake_answer(status, body)
     return NodeClient(NodeAddress("http://node:9494", "k"), session=session)
 
 
 _ROUTE_CAPS = [
-    pytest.param(lambda c: c.health(), 1, id="health"),
     pytest.param(lambda c: c.info(), 1, id="info"),
     pytest.param(lambda c: c.rescan_gpus(), 1, id="gpu-rescan"),
     pytest.param(lambda c: c.start_task({"op": "x"}), 1, id="start"),
@@ -686,31 +655,18 @@ class TestAnswersAreBounded:
 _PARSE_COST_CHILD = r"""
 import json, resource, sys
 from media_preview_generator.nodes.client import NodeAddress, NodeClient, NodeError
+from tests.nodes.fake_answers import fake_answer
 
 route, size = sys.argv[1], int(sys.argv[2])
 
 def peak_mb():
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
 
-class Answer:
-    status_code = 200
-    headers = {"Content-Type": "application/json"}
-    def __init__(self):
-        head = b'{"ok": true, "id": "t1", "status": "running", "filler": ['
-        tail = b"[]]}"
-        self.parts = [head, b"[]," * ((size - len(head) - len(tail)) // 3), tail]
-    def iter_content(self, chunk_size=1):
-        for part in self.parts:
-            for start in range(0, len(part), chunk_size):
-                yield part[start:start + chunk_size]
-    def __enter__(self):
-        return self
-    def __exit__(self, *exc):
-        return False
-
 class Session:
     def request(self, *args, **kwargs):
-        return Answer()
+        head = b'{"ok": true, "id": "t1", "status": "running", "filler": ['
+        tail = b"[]]}"
+        return fake_answer(200, head + b"[]," * ((size - len(head) - len(tail)) // 3) + tail)
 
 before = peak_mb()
 client = NodeClient(NodeAddress("http://node.lan:9494", "k" * 24), session=Session())
@@ -830,7 +786,7 @@ class TestWhyNothingAnswered:
         # It does answer over https (a proxy with a self-signed certificate): "use http://" would be wrong.
         url, _ = self_signed_https
         with pytest.raises(NodeUnreachableError) as raised:
-            _local(url).health()
+            _local(url).info()
         assert raised.value.reason == client_mod.UNREACHABLE_TLS_CERTIFICATE
         assert str(raised.value) == f"{url} answered over https, but its certificate isn't trusted by this app"
 
@@ -841,7 +797,7 @@ class TestWhyNothingAnswered:
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         monkeypatch.setenv("REQUESTS_CA_BUNDLE", cert)
-        assert NodeClient(NodeAddress(url, "k")).health() == {"ok": True}
+        assert NodeClient(NodeAddress(url, "k")).info() == {"ok": True}
 
     @pytest.mark.parametrize(
         "error", [requests.ReadTimeout("x"), requests.ConnectTimeout("x"), requests.ConnectionError("x")]
@@ -850,6 +806,12 @@ class TestWhyNothingAnswered:
         with pytest.raises(NodeUnreachableError) as raised:
             _client(error).info()
         assert type(error).__name__ not in str(raised.value)
+
+
+class TestUnreachableAdvice:
+    def test_a_stall_after_the_headers_over_https_does_not_say_use_http(self):
+        advice = unreachable_advice(UNREACHABLE_TIMEOUT, "https://nuc:9494", "It", connected=True, stalled=True)
+        assert "http://" not in advice and "partway" in advice
 
 
 class TestTheNodesOwnWords:

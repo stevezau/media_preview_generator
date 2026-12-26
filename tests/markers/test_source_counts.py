@@ -7,10 +7,9 @@ import threading
 
 import pytest
 
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.source_counts import (
     DecidedByTally,
     decided_groups,
@@ -18,7 +17,7 @@ from media_preview_generator.markers.source_counts import (
     stored_groups,
 )
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import (
@@ -118,29 +117,33 @@ class TestTally:
 
         assert snapshot == {"intro": {"skipdb": 1}}
 
-    def test_adds_from_many_threads_are_all_counted(self):
+    def test_a_second_add_waits_for_the_one_in_progress(self):
+        """Many threads adding at once never interleave by chance, so the first add is held open instead."""
         tally = DecidedByTally()
+        adding, finish = threading.Event(), threading.Event()
 
-        def add_many():
-            for _ in range(500):
-                tally.add({T.INTRO: "chapters", T.CREDITS: "credits_text"})
+        class _HeldOpen(dict):
+            def items(self):
+                adding.set()
+                finish.wait(5)
+                return super().items()
 
-        threads = [threading.Thread(target=add_many) for _ in range(8)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        first = threading.Thread(target=tally.add, args=(_HeldOpen({T.INTRO: "chapters"}),))
+        second = threading.Thread(target=tally.add, args=({T.INTRO: "chapters"},))
+        first.start()
+        assert adding.wait(5)
+        second.start()
+        second.join(0.2)
+        waited = second.is_alive()
+        finish.set()
+        first.join(5)
+        second.join(5)
 
-        assert tally.snapshot() == {"intro": {"chapters": 4000}, "credits": {"credits_text": 4000}}
+        assert waited
+        assert tally.snapshot() == {"intro": {"chapters": 2}}
 
 
 class TestStoredGroups:
-    @pytest.fixture
-    def store(self, tmp_path):
-        s = MarkerStore(str(tmp_path / "markers.db"))
-        yield s
-        s.close()
-
     def test_groups_of_what_the_store_decided(self, store):
         rec = store.upsert_file(FileIdentity("/m/a.mkv", 10, 1), duration_ms=1_320_000, season_key=None, is_movie=True)
         store.save_decisions(
@@ -209,10 +212,12 @@ class TestWhichFilesCount:
         assert ctx.decided_by.snapshot() == {}
 
     def test_a_file_every_server_skipped_still_counts_what_its_sources_decided(self, store, media):
-        # No publisher for Emby here: the server is skipped, but the detection it would have sent was made.
+        # Emby's plugin isn't installed: the server is skipped, but the detection it would have been sent was made.
         ctx = _ctx(store, _registry(media, ServerType.EMBY))
+        emby = ready_publisher("emby_bridge")
+        emby.capability.return_value = CapabilityReport(Capability.NEEDS_PLUGIN, "install the plugin")
 
-        out, _ = _run(ctx, media, {}, probe=_probe(CHAPTERS_BOTH))
+        out, _ = _run(ctx, media, {"emby-1": emby}, probe=_probe(CHAPTERS_BOTH))
 
         assert out.outcome_key == FileOutcome.SKIPPED.value
         assert ctx.decided_by.snapshot() == {"intro": {"chapters": 1}, "credits": {"chapters": 1}}
@@ -248,15 +253,6 @@ class TestWhichFilesCount:
 
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
         assert ctx.decided_by.snapshot() == {"intro": {"chapters": 1}, "credits": {"chapters": 1}}
-
-
-@pytest.fixture
-def media(tmp_path):
-    folder = tmp_path / "media" / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
-    folder.mkdir(parents=True)
-    f = folder / "Rick and Morty (2013) - S01E01 - Pilot.mkv"
-    f.write_bytes(b"x" * 100)
-    return str(f)
 
 
 class TestJobPayload:

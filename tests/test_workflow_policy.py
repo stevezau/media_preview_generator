@@ -6,7 +6,10 @@ parsed workflow, so the negative cases below break a copy of the real YAML and p
 
 import copy
 import json
+import os
 import re
+import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -336,3 +339,110 @@ def test_a_broken_owner_pushes_only_job_is_reported_with_the_file(filename, muta
     problems = owner_job_violations(filename, _mutated(filename, mutate))
     assert problems
     assert all(problem.startswith(filename) for problem in problems)
+
+
+def _workflow(name: str) -> dict:
+    return _load(ROOT / ".github" / "workflows" / name)
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=_rel)
+def test_every_job_limits_its_run_time(path):
+    # Without one a hung step holds the runner for GitHub's six-hour default. A called workflow limits its own jobs.
+    missing = [n for n, job in _load(path)["jobs"].items() if "uses" not in job and "timeout-minutes" not in job]
+    assert not missing, f"{path.name}: add timeout-minutes to {missing}"
+
+
+def test_only_dev_and_release_tags_build_a_published_image():
+    jobs = _workflow("ci.yml")["jobs"]
+    assert _normal(jobs["build"]["if"]) == "github.ref_type == 'tag' || github.ref == 'refs/heads/dev'"
+    assert "build" in jobs["merge"]["needs"]
+
+
+def test_the_pushed_image_is_checked_before_its_digest_reaches_merge():
+    steps = [step.get("name") for step in _workflow("ci.yml")["jobs"]["build"]["steps"]]
+    assert steps.index("Build and push by digest") < steps.index("Check the pushed image")
+    assert steps.index("Check the pushed image") < steps.index("Upload digest")
+
+
+def test_a_pr_image_is_built_only_by_adding_the_label():
+    # A push or reopen event can carry a label added for an earlier head, which nobody reviewed.
+    doc = _workflow("docker-pr.yml")
+    trigger = (doc.get(True) or doc["on"])["pull_request_target"]
+    assert trigger["types"] == ["labeled"]
+    assert "paths-ignore" not in trigger
+    job = doc["jobs"]["build"]
+    assert job["if"] == "github.event.label.name == 'build-docker'"
+    # A workflow-level group would let any other label cancel a running build.
+    assert "concurrency" not in doc
+    assert job["concurrency"]["cancel-in-progress"] is True
+
+
+def test_the_pr_image_is_checked_with_a_script_the_pr_cannot_change():
+    steps = _workflow("docker-pr.yml")["jobs"]["build"]["steps"]
+    (step,) = [s for s in steps if "check_image.py" in s.get("run", "")]
+    assert step["env"]["WORKFLOW_SHA"] == "${{ github.workflow_sha }}"
+    assert 'python3 -I "$RUNNER_TEMP/check_image.py"' in step["run"]
+    assert "scripts/check_image.py?ref=$WORKFLOW_SHA" in step["run"]
+
+
+@pytest.mark.parametrize(
+    ("printed", "error", "code", "exit_code", "deleted"),
+    [
+        ("11\n12", "", 0, 0, ["11", "12"]),
+        ("", "", 0, 0, []),
+        ('{"message":"Not Found"}', "gh: Not Found (HTTP 404)", 1, 0, []),
+        ('{"message":"Bad credentials"}', "gh: Bad credentials (HTTP 401)", 1, 1, []),
+        ("", "error connecting to api.github.com", 1, 1, []),
+    ],
+    ids=["found", "none", "no package", "refused", "no answer"],
+)
+def test_the_pr_image_cleanup_deletes_only_after_a_lookup_that_worked(
+    printed, error, code, exit_code, deleted, tmp_path
+):
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *DELETE*) echo "${4##*/}" >> "$DELETED" ;;\n'
+        '  *) printf "%s" "$PRINTED"; printf "%s" "$ERROR" >&2; exit "$CODE" ;;\n'
+        "esac\n"
+    )
+    gh.chmod(0o755)
+    log = tmp_path / "deleted"
+    log.touch()
+    (step,) = _workflow("docker-pr-cleanup.yml")["jobs"]["cleanup"]["steps"]
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "PR_NUMBER": "7", "OWNER": "o", "PACKAGE": "p"}
+    env |= {"PRINTED": printed, "ERROR": error, "CODE": str(code), "DELETED": str(log)}
+    result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert log.read_text().split() == deleted
+
+
+def test_ci_and_pre_commit_use_the_ruff_the_dev_extras_pin():
+    root = Path(__file__).resolve().parents[1]
+    dev = tomllib.loads((root / "pyproject.toml").read_text())["project"]["optional-dependencies"]["dev"]
+    [pin] = [requirement for requirement in dev if requirement.startswith("ruff")]
+    name, _, version = pin.partition("==")
+    assert (name, bool(re.fullmatch(r"\d+\.\d+\.\d+", version))) == ("ruff", True), pin
+    hooks = yaml.safe_load((root / ".pre-commit-config.yaml").read_text())["repos"]
+    [rev] = [repo["rev"] for repo in hooks if repo["repo"].endswith("ruff-pre-commit")]
+    assert rev == f"v{version}"
+    ci = (root / ".github" / "workflows" / "ci.yml").read_text()
+    assert "ruff==[0-9.]+" in ci
+    assert not re.search(r"ruff==\d", ci)
+
+
+def test_the_real_server_job_fails_a_test_whose_server_is_missing():
+    # The suite reads one variable (tests/integration/conftest.py): under another name every such test skips.
+    jobs = _load(ROOT / ".github" / "workflows" / "ci.yml")["jobs"]
+    steps = _steps(jobs["e2e-real-vendors"])
+    [run] = [step for step in steps if step.get("name") == "Run integration tests"]
+
+    assert run["env"]["REQUIRE_LIVE_SERVERS"] == "1"
+    # up.sh exits non-zero when a server stays unhealthy or can't be set up, and no step may carry on past that.
+    assert [step for step in steps if step.get("run", "").strip() == "bash up.sh"]
+    assert [step.get("name") for step in steps if step.get("continue-on-error")] == []
+
+
+def test_every_ci_test_job_keeps_pytests_temp_folders_in_ram():
+    assert _load(ROOT / ".github" / "workflows" / "ci.yml")["env"]["PYTEST_DEBUG_TEMPROOT"] == "/dev/shm"

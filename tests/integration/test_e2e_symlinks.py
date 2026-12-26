@@ -22,60 +22,31 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.processing.multi_server import (
-    MultiServerStatus,
-    PublisherStatus,
-    process_canonical_path,
-)
+from media_preview_generator.processing.multi_server import process_canonical_path
+from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.servers import ServerRegistry
-from tests.integration.conftest import BIF_MAGIC
+from tests.integration.conftest import BIF_MAGIC, emby_server, movie_path
 
 
 @pytest.fixture
 def symlinked_media(media_root: Path, tmp_path: Path):
-    """Create a library directory whose movie files are symlinks into media_root.
+    """A library directory whose movie is a symlink to a copy of the test film, which the tests may change.
 
     Returns ``(library_root, symlink_canonical_path)``.
     """
-    real_source = media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv"
-    library_root = tmp_path / "library" / "Movies" / "Test Movie H264 (2024)"
-    library_root.mkdir(parents=True)
-    link_path = library_root / "Test Movie H264 (2024).mkv"
-    link_path.symlink_to(real_source)
-    yield tmp_path / "library", link_path
-    if (tmp_path / "library").exists():
-        shutil.rmtree(tmp_path / "library", ignore_errors=True)
+    target = movie_path(tmp_path / "storage")
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(movie_path(media_root), target)
+    link_path = movie_path(tmp_path / "library")
+    link_path.parent.mkdir(parents=True)
+    link_path.symlink_to(target)
+    return tmp_path / "library", link_path
 
 
 @pytest.fixture
 def symlink_registry(emby_credentials, symlinked_media):
     library_root, _ = symlinked_media
-    raw_servers = [
-        {
-            "id": "emby-symlink",
-            "type": "emby",
-            "name": "Test Emby (symlink)",
-            "enabled": True,
-            "url": emby_credentials["EMBY_URL"],
-            "auth": {
-                "method": "password",
-                "access_token": emby_credentials["EMBY_ACCESS_TOKEN"],
-                "user_id": emby_credentials["EMBY_USER_ID"],
-            },
-            "server_identity": emby_credentials["EMBY_SERVER_ID"],
-            "libraries": [
-                {
-                    "id": "movies",
-                    "name": "Movies",
-                    "remote_paths": ["/em-media/Movies"],
-                    "enabled": True,
-                }
-            ],
-            "path_mappings": [{"remote_prefix": "/em-media", "local_prefix": str(library_root)}],
-            "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 5},
-        }
-    ]
-    return ServerRegistry.from_settings(raw_servers)
+    return ServerRegistry.from_settings([emby_server(emby_credentials, library_root)])
 
 
 @pytest.mark.integration
@@ -86,33 +57,24 @@ class TestSymlinkedSourcePath:
         target — the user's library directory layout is preserved).
         """
         _, link_path = symlinked_media
-        canonical = str(link_path)
-        sidecar = link_path.parent / "Test Movie H264 (2024)-320-5.bif"
+        sidecar = link_path.parent / f"{link_path.stem}-320-5.bif"
 
-        try:
-            result = process_canonical_path(
-                canonical_path=canonical,
-                registry=symlink_registry,
-                config=live_config,
-                gpu=None,
-                gpu_device_path=None,
-            )
-            assert result.status is MultiServerStatus.PUBLISHED, result.message
-            assert all(p.status is PublisherStatus.PUBLISHED for p in result.publishers)
+        result = process_canonical_path(
+            canonical_path=str(link_path),
+            registry=symlink_registry,
+            config=live_config,
+            gpu=None,
+            gpu_device_path=None,
+        )
+        assert result.status is MultiServerStatus.PUBLISHED, result.message
+        assert all(p.status is PublisherStatus.PUBLISHED for p in result.publishers)
 
-            # Sidecar landed next to the SYMLINK, not next to the real target.
-            assert sidecar.exists()
-            head = sidecar.read_bytes()[:8]
-            assert head == BIF_MAGIC
+        # Sidecar landed next to the SYMLINK, not next to the real target.
+        assert sidecar.read_bytes()[:8] == BIF_MAGIC
 
-            # Decode count to confirm a real BIF.
-            count = struct.unpack("<I", sidecar.read_bytes()[12:16])[0]
-            assert count >= 4
-        finally:
-            if sidecar.exists():
-                sidecar.unlink()
-            for f in link_path.parent.glob("*.bif.meta"):
-                f.unlink()
+        # Decode count to confirm a real BIF.
+        count = struct.unpack("<I", sidecar.read_bytes()[12:16])[0]
+        assert count >= 4
 
     def test_journal_uses_underlying_source_mtime(self, symlinked_media, symlink_registry, live_config):
         """The .meta journal records the real file's mtime+size, not the
@@ -122,42 +84,29 @@ class TestSymlinkedSourcePath:
 
         ``os.stat`` follows symlinks by default which is what we want.
         """
-        from media_preview_generator.output.journal import _meta_path_for, outputs_fresh_for_source
+        from media_preview_generator.output.journal import meta_path_for, outputs_fresh_for_source
 
         _, link_path = symlinked_media
         canonical = str(link_path)
-        sidecar = link_path.parent / "Test Movie H264 (2024)-320-5.bif"
+        sidecar = link_path.parent / f"{link_path.stem}-320-5.bif"
 
-        try:
-            # Initial publish stamps the journal.
-            result = process_canonical_path(
-                canonical_path=canonical,
-                registry=symlink_registry,
-                config=live_config,
-                gpu=None,
-                gpu_device_path=None,
-            )
-            assert result.status is MultiServerStatus.PUBLISHED
-            assert _meta_path_for(sidecar).exists()
+        # Initial publish stamps the journal.
+        result = process_canonical_path(
+            canonical_path=canonical,
+            registry=symlink_registry,
+            config=live_config,
+            gpu=None,
+            gpu_device_path=None,
+        )
+        assert result.status is MultiServerStatus.PUBLISHED
+        assert meta_path_for(sidecar).exists()
 
-            # Journal claims fresh.
-            assert outputs_fresh_for_source([sidecar], canonical) is True
+        # Journal claims fresh.
+        assert outputs_fresh_for_source([sidecar], canonical) is True
 
-            # Replace the underlying file (simulate Sonarr swap).
-            real_target = link_path.resolve()
-            original = real_target.read_bytes()
-            try:
-                with real_target.open("ab") as f:
-                    f.write(b"\x00" * 1024)  # change size + mtime
-                # Source no longer matches the journal.
-                assert outputs_fresh_for_source([sidecar], canonical) is False, (
-                    "Journal should detect the underlying source change even via symlink"
-                )
-            finally:
-                # Restore so the source fixture isn't corrupted for other tests.
-                real_target.write_bytes(original)
-        finally:
-            if sidecar.exists():
-                sidecar.unlink()
-            for f in link_path.parent.glob("*.bif.meta"):
-                f.unlink()
+        # Change the underlying file (simulate a Sonarr swap): the link itself stays as it was.
+        with link_path.resolve().open("ab") as f:
+            f.write(b"\x00" * 1024)
+        assert outputs_fresh_for_source([sidecar], canonical) is False, (
+            "Journal should detect the underlying source change even via symlink"
+        )

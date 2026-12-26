@@ -22,8 +22,13 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  - package-ecosystem: pip
+  # pyproject.toml and uv.lock, which the image, CI and the macOS worker install from. "all": the packages that come in
+  # through a direct dependency are locked too, so they need proposing as well. The uv==x pin in the dev extras is the
+  # uv all three run.
+  - package-ecosystem: uv
     directory: /
+    allow:
+      - dependency-type: "all"
     target-branch: dev
     schedule:
       interval: weekly
@@ -39,7 +44,9 @@ updates:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /nodes/plex-db
     target-branch: dev
     schedule:
       interval: weekly
@@ -53,8 +60,27 @@ updates:
       docker-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # The Plex database node stays on 3.12: its requirements lock is generated for it and the Windows and macOS
+      # nodes are built on it. The 3.12 tag's digest still moves.
+      - dependency-name: python
+        versions: [">=3.13"]
 
-  # The Claude Code CLI that the issue bot installs from tools/issue-bot/package-lock.json.
+  # The media servers the live-server tests run against. Plex's tags end in a commit hash; Dependabot orders those by
+  # the version before it.
+  - package-ecosystem: docker-compose
+    directory: /tests/integration
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "test(deps)"
+
+  # The Claude Code CLI that triage.yml and ai-review.yml install from tools/issue-bot/package-lock.json.
   # GitHub refuses Dependabot npm pull requests that change files under .github/, so it lives in tools/.
   - package-ecosystem: npm
     directory: /tools/issue-bot

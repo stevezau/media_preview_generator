@@ -1,9 +1,8 @@
 """Where each server keeps a file's preview, and what that preview holds.
 
 Plex keeps a BIF in its config folder under the file's bundle hash (one lookup of the item and one of its parts), Emby
-a BIF next to the video, Jellyfin tile sheets next to the video or in its own config folder. Every server is looked up
-on a thread of its own and all of them together are waited for at most ``LOOKUP_TIMEOUT_S``, so a server that doesn't
-answer only marks its own row, and isn't asked again for ``REST_S``.
+a BIF next to the video, Jellyfin tile sheets next to the video or in its own config folder. Only the rows that need a
+server's answer wait for it (``lookups.ask_each``).
 """
 
 from __future__ import annotations
@@ -11,39 +10,33 @@ from __future__ import annotations
 import os
 import re
 import struct
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import UTC, datetime
 from typing import Any
 
 from loguru import logger
+from PIL import Image
 
 from ..bif_reader import BIF_MAGIC, read_bif_metadata
 from ..config import resolve_frame_interval
+from ..output.factory import adapter_name, preview_file
+from ..path_mapping import apply_path_mappings
 from ..servers.base import ServerConfig, ServerType
-from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..servers.ownership import OwnershipMatch
+from ..utils import log_failure
+from .lookups import LOOKUP_TIMEOUT_S, Owner, ask_each, find_item_id
 
-# The longest a page waits for one server's preview lookup (Plex: the item, then its parts).
-LOOKUP_TIMEOUT_S = 8.0
-# Lookups in flight at once across every page. A server that doesn't answer holds a thread until its own request
-# timeout; the page has stopped waiting long before.
-_LOOKUPS = ThreadPoolExecutor(max_workers=8, thread_name_prefix="inspector-preview")
-# A server that didn't answer in time isn't asked again for this long (its rows say it couldn't be reached), so one
-# hung server can't fill _LOOKUPS and make healthy servers' lookups queue past their own deadline.
-REST_S = 30.0
-_resting_since: dict[str, float] = {}
-_rest_lock = threading.Lock()
+_KINDS = {ServerType.PLEX: "bif", ServerType.EMBY: "bif", ServerType.JELLYFIN: "trickplay"}
 # A header interval this far from the file's length divided by its frames is not the file's: the length wins.
 _INTERVAL_TOLERANCE = 0.25
 _SHEET_DIR_RE = re.compile(r"^\s*(\d+)\s*-\s*(\d+)x(\d+)\s*$")
+_SHEET_RE = re.compile(r"^(0|[1-9]\d*)\.jpg$")
 
 NOT_LISTED_NOTE = "{name} doesn't list this file yet"
 NOT_ANALYSED_NOTE = "Plex hasn't analysed this file yet, so there is no place for its preview"
 UNREACHABLE_NOTE = "Couldn't reach {name}"
 NO_CONFIG_FOLDER_NOTE = "This server's Plex config folder isn't set"
 NO_JELLYFIN_FOLDER_NOTE = "This server's Jellyfin config folder isn't set"
+UNREADABLE_SHEETS_NOTE = "This preview's tile sheets couldn't be read"
 
 
 def bif_frame_count(path: str) -> int | None:
@@ -82,7 +75,7 @@ def bif_facts(path: str) -> dict:
     try:
         meta = read_bif_metadata(path)
     except (OSError, ValueError, struct.error) as exc:
-        logger.debug("Inspector: couldn't read the BIF at {}: {}", path, type(exc).__name__)
+        log_failure("DEBUG", f"Inspector: couldn't read the BIF at {path}", exc)
         return {"error": "This preview file couldn't be read"}
     return {
         "frame_count": meta.frame_count,
@@ -92,11 +85,32 @@ def bif_facts(path: str) -> dict:
     }
 
 
+def _filled_tiles(sheet: Image.Image, tile_w: int, tile_h: int) -> int:
+    """How many of a sheet's tiles hold a picture: the all-black ones at its end are empty slots.
+
+    A sheet that can't be scanned (a truncated file) counts as full.
+    """
+    tiles = tile_w * tile_h
+    thumb_w, thumb_h = sheet.width // tile_w, sheet.height // tile_h
+    try:
+        for i in range(tiles - 1, -1, -1):
+            row, col = divmod(i, tile_w)
+            tile = sheet.crop((col * thumb_w, row * thumb_h, (col + 1) * thumb_w, (row + 1) * thumb_h))
+            if tile.getbbox() is not None:
+                return i + 1
+    except (OSError, SyntaxError, ValueError) as exc:
+        logger.debug("Inspector: couldn't scan the last trickplay sheet, so it counts as full: {}", exc)
+        return tiles
+    return 0
+
+
 def trickplay_sheet_info(sheet_dir: str) -> dict:
     """What a Jellyfin trickplay sheet folder holds, measured from its files (Jellyfin writes no manifest).
 
     Tile geometry comes from the folder's name (Jellyfin's ``"<width> - <tileW>x<tileH>"``), the frame count from
-    the sheets: every sheet but the last is full, and the last is scanned for its first empty (all-black) tile.
+    the sheets: every sheet but the last is full, and the last is scanned for its first empty (all-black) tile. A
+    sheet's number says which frames it holds, so a sheet missing in between leaves its frames missing, never the
+    ones after it.
 
     Args:
         sheet_dir: The sheet folder (already validated by the caller).
@@ -107,10 +121,8 @@ def trickplay_sheet_info(sheet_dir: str) -> dict:
         ``size_bytes``).
 
     Raises:
-        ValueError: The folder's name, tiles or sheets can't be read; the message says which.
+        ValueError: The folder, its name or its sheets can't be read; the message says which.
     """
-    from PIL import Image
-
     dir_name = os.path.basename(sheet_dir.rstrip("/"))
     match = _SHEET_DIR_RE.match(dir_name)
     if not match:
@@ -121,59 +133,36 @@ def trickplay_sheet_info(sheet_dir: str) -> dict:
         raise ValueError(f"Invalid tile geometry {tile_w}x{tile_h}")
     frames_per_sheet = tile_w * tile_h
 
-    sheet_files = sorted(
-        (f for f in os.listdir(sheet_dir) if f.endswith(".jpg") and f.split(".")[0].isdigit()),
-        key=lambda f: int(f.split(".")[0]),
-    )
-    sheet_count = len(sheet_files)
-    if sheet_count == 0:
+    try:
+        numbers = sorted(int(found.group(1)) for name in os.listdir(sheet_dir) if (found := _SHEET_RE.match(name)))
+    except OSError as exc:
+        raise ValueError(f"Couldn't list the sheet folder: {exc.strerror or type(exc).__name__}") from exc
+    if not numbers:
         raise ValueError("No tile sheets found in directory")
 
-    last_sheet_path = os.path.join(sheet_dir, sheet_files[-1])
-    try:
-        with Image.open(last_sheet_path) as img:
-            sheet_pixel_w, sheet_pixel_h = img.size
-    except Exception as exc:
-        raise ValueError(f"Could not measure last sheet: {exc}") from exc
-
-    thumb_w = sheet_pixel_w // tile_w
-    thumb_h = sheet_pixel_h // tile_h
-    # The last sheet's filled tiles: the first all-black tile from the end is an empty slot of our packing.
-    last_sheet_tiles = frames_per_sheet
-    try:
-        with Image.open(last_sheet_path) as img:
-            for i in range(frames_per_sheet - 1, -1, -1):
-                row, col = divmod(i, tile_w)
-                tile = img.crop((col * thumb_w, row * thumb_h, (col + 1) * thumb_w, (row + 1) * thumb_h))
-                if tile.getbbox() is not None:
-                    last_sheet_tiles = i + 1
-                    break
-            else:
-                last_sheet_tiles = 0
-    except Exception:
-        # A sheet that can't be scanned counts as full.
-        pass
-
     sheets = []
-    for n in range(sheet_count):
-        sheet_path = os.path.join(sheet_dir, f"{n}.jpg")
-        exists = os.path.isfile(sheet_path)
-        sheets.append(
-            {
-                "index": n,
-                "path": sheet_path,
-                "exists": exists,
-                "size_bytes": os.path.getsize(sheet_path) if exists else 0,
-            }
-        )
+    for number in numbers:
+        path = os.path.join(sheet_dir, f"{number}.jpg")
+        try:
+            size, exists = os.path.getsize(path), True
+        except OSError:
+            size, exists = 0, False  # vanished since the listing
+        sheets.append({"index": number, "path": path, "exists": exists, "size_bytes": size})
+
+    try:
+        with Image.open(os.path.join(sheet_dir, f"{numbers[-1]}.jpg")) as sheet:
+            thumb_w, thumb_h = sheet.width // tile_w, sheet.height // tile_h
+            last_sheet_tiles = _filled_tiles(sheet, tile_w, tile_h)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"Could not measure last sheet: {exc}") from exc
     return {
         "tile_width": tile_w,
         "tile_height": tile_h,
         "thumb_width": thumb_w,
         "thumb_height": thumb_h,
-        "thumbnail_count": (sheet_count - 1) * frames_per_sheet + last_sheet_tiles,
+        "thumbnail_count": numbers[-1] * frames_per_sheet + last_sheet_tiles,
         "frames_per_sheet": frames_per_sheet,
-        "sheet_count": sheet_count,
+        "sheet_count": len(sheets),
         "sheets_dir": sheet_dir,
         "sheets": sheets,
     }
@@ -182,9 +171,9 @@ def trickplay_sheet_info(sheet_dir: str) -> dict:
 def _trickplay_facts(sheet_dir: str, interval_s: int) -> dict:
     try:
         info = trickplay_sheet_info(sheet_dir)
-    except (OSError, ValueError) as exc:
-        logger.debug("Inspector: couldn't read the trickplay sheets at {}: {}", sheet_dir, type(exc).__name__)
-        return {"error": "This preview's tile sheets couldn't be read"}
+    except ValueError as exc:
+        logger.debug("Inspector: couldn't read the trickplay sheets at {}: {}", sheet_dir, exc)
+        return {"error": UNREADABLE_SHEETS_NOTE}
     sheets = info["sheets"]
     mtimes = []
     for sheet in sheets:
@@ -305,12 +294,12 @@ def _plex_preview(
     if not config_folder:
         row["note"] = NO_CONFIG_FOLDER_NOTE
         return row
-    item_id = server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches])
+    item_id = find_item_id(server, path, matches)
     if not item_id:
         row["note"] = NOT_LISTED_NOTE.format(name=cfg.name or "Plex")
         return row
-    row["item_id"] = str(item_id)
-    parts = [(h, remote) for h, remote in server.get_bundle_metadata(item_id) or [] if remote]
+    row["item_id"] = item_id
+    parts = [(h, remote) for h, remote in server.get_bundle_metadata(item_id, raise_errors=True) or [] if remote]
     mappings = list(cfg.path_mappings or [])
     # Every part of the item: the versions Plex keeps together under one item (one marker set for all of them).
     for _hash, remote in parts:
@@ -328,34 +317,33 @@ def _plex_preview(
 
 
 def _emby_preview(cfg: ServerConfig, path: str) -> dict:
-    from ..output.emby_sidecar import EmbyBifAdapter
-
-    output = cfg.output or {}
     row = _row(cfg, "bif")
-    width = int(output.get("width") or 320)
-    row["path"] = str(EmbyBifAdapter.sidecar_path(path, width=width, frame_interval=resolve_frame_interval(output)))
+    row["path"] = str(preview_file(cfg, path))
     return row
 
 
-def _jellyfin_preview(cfg: ServerConfig, server: Any, path: str, matches: list[OwnershipMatch]) -> dict:
-    from ..output.jellyfin_trickplay import JellyfinTrickplayAdapter
+def _saved_with_media(cfg: ServerConfig) -> bool:
+    """Whether a Jellyfin server's previews sit next to the video, where the video's path alone finds them."""
+    return bool((cfg.output or {}).get("save_with_media", True))
 
-    output = cfg.output or {}
+
+def _jellyfin_preview(cfg: ServerConfig, server: Any, path: str, matches: list[OwnershipMatch]) -> dict:
     row = _row(cfg, "trickplay")
-    width = int(output.get("width") or 320)
-    if bool(output.get("save_with_media", True)):
-        row["path"] = str(JellyfinTrickplayAdapter.sheet_dir(path, width=width))
+    if _saved_with_media(cfg):
+        row["path"] = str(preview_file(cfg, path).parent)
         return row
-    folder = str(output.get("jellyfin_config_folder") or "")
-    if not folder:
+    if not (cfg.output or {}).get("jellyfin_config_folder"):
         row["note"] = NO_JELLYFIN_FOLDER_NOTE
         return row
-    item_id = server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches])
+    item_id = find_item_id(server, path, matches)
     if not item_id:
         row["note"] = NOT_LISTED_NOTE.format(name=cfg.name or "Jellyfin")
         return row
-    adapter = JellyfinTrickplayAdapter(width=width, save_with_media=False, jellyfin_config_folder=folder)
-    row["path"] = str(adapter.offmedia_sheet_dir(str(item_id), width=width))
+    try:
+        row["path"] = str(preview_file(cfg, path, server=server, item_id=item_id).parent)
+    except ValueError as exc:
+        # An id that isn't a GUID, or a trickplay folder outside Jellyfin's config folder: the message says which.
+        row["note"] = str(exc)
     return row
 
 
@@ -390,9 +378,9 @@ def server_preview(
     """
     if cfg.type is ServerType.PLEX:
         row = _plex_preview(cfg, server, canonical_path, matches, plex_config_folder, exact_only=exact_only)
-    elif cfg.type is ServerType.EMBY:
+    elif adapter_name(cfg) == "emby_sidecar":
         row = _emby_preview(cfg, canonical_path)
-    elif cfg.type is ServerType.JELLYFIN:
+    elif adapter_name(cfg) == "jellyfin_trickplay":
         row = _jellyfin_preview(cfg, server, canonical_path, matches)
     else:
         return _row(cfg, "unknown")
@@ -403,21 +391,34 @@ def server_preview(
         if row["exists"]:
             row.update(bif_facts(row["path"]) if with_facts else {"frame_count": bif_frame_count(row["path"])})
     else:
-        row["exists"] = os.path.isdir(row["path"]) and any(n.endswith(".jpg") for n in os.listdir(row["path"]))
+        try:
+            row["exists"] = any(n.endswith(".jpg") for n in os.listdir(row["path"]))
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # no preview yet
+        except OSError as exc:
+            logger.debug("Inspector: couldn't list the trickplay sheets at {}: {}", row["path"], exc)
+            row["error"] = UNREADABLE_SHEETS_NOTE
         if row["exists"] and with_facts:
-            row.update(_trickplay_facts(row["path"], resolve_frame_interval(cfg.output or {})))
+            row.update(_trickplay_facts(row["path"], resolve_frame_interval()))
     return row
 
 
-def _unreachable(cfg: ServerConfig, kind: str) -> dict:
-    row = _row(cfg, kind)
+def _unreachable(cfg: ServerConfig) -> dict:
+    row = _row(cfg, _KINDS.get(cfg.type, "unknown"))
     row["error"] = UNREACHABLE_NOTE.format(name=cfg.name or cfg.type.value.capitalize())
     return row
 
 
+def _needs_server(cfg: ServerConfig) -> bool:
+    """Whether finding a file's preview takes a request; for the rest the video's path says where it is."""
+    if cfg.type is ServerType.PLEX:
+        return True
+    return adapter_name(cfg) == "jellyfin_trickplay" and not _saved_with_media(cfg)
+
+
 def file_previews(
     canonical_path: str,
-    owners: list[tuple[ServerConfig, Any, list[OwnershipMatch]]],
+    owners: list[Owner],
     *,
     plex_config_folder: str = "",
     with_facts: bool = True,
@@ -437,69 +438,26 @@ def file_previews(
     Returns:
         One row per owner; a server that raised or didn't answer in time gets a row with ``error`` set.
     """
-    kinds = {ServerType.PLEX: "bif", ServerType.EMBY: "bif", ServerType.JELLYFIN: "trickplay"}
-    futures: list[tuple[ServerConfig, Any]] = []
-    for cfg, server, matches in owners:
-        if is_resting(cfg.id):
-            # It just didn't answer: asking again would only hold another lookup thread for the same wait.
-            futures.append((cfg, None))
-            continue
-        futures.append(
-            (
-                cfg,
-                submit_lookup(
-                    server_preview,
-                    cfg,
-                    server,
-                    canonical_path,
-                    matches,
-                    plex_config_folder=plex_config_folder,
-                    with_facts=with_facts,
-                    exact_only=exact_only,
-                ),
-            )
+
+    def preview(cfg: ServerConfig, server: Any, matches: list[OwnershipMatch]) -> dict:
+        return server_preview(
+            cfg,
+            server,
+            canonical_path,
+            matches,
+            plex_config_folder=plex_config_folder,
+            with_facts=with_facts,
+            exact_only=exact_only,
         )
-    rows = []
-    # One deadline for all of them: each server runs on its own thread already, so N slow servers cost timeout_s, not
-    # N times it.
-    deadline = time.monotonic() + timeout_s
-    for cfg, future in futures:
-        if future is None:
-            rows.append(_unreachable(cfg, kinds.get(cfg.type, "unknown")))
-            continue
-        try:
-            rows.append(future.result(timeout=max(0.0, deadline - time.monotonic())))
-            mark_answered(cfg.id)
-        except FutureTimeoutError:
-            future.cancel()
-            mark_resting(cfg.id)
-            logger.debug("Inspector: {} didn't say in time where this file's preview is", cfg.name)
-            rows.append(_unreachable(cfg, kinds.get(cfg.type, "unknown")))
-        except Exception as exc:
-            logger.debug("Inspector: preview lookup on {} failed: {}", cfg.name, type(exc).__name__)
-            rows.append(_unreachable(cfg, kinds.get(cfg.type, "unknown")))
-    return rows
 
-
-def submit_lookup(fn: Any, *args: Any, **kwargs: Any) -> Any:
-    """Run ``fn`` on the Inspector's shared bounded lookup pool; returns the future."""
-    return _LOOKUPS.submit(fn, *args, **kwargs)
-
-
-def is_resting(server_id: str) -> bool:
-    with _rest_lock:
-        since = _resting_since.get(server_id)
-    return since is not None and time.monotonic() - since < REST_S
-
-
-def mark_resting(server_id: str) -> None:
-    with _rest_lock:
-        _resting_since[server_id] = time.monotonic()
-
-
-def mark_answered(server_id: str) -> None:
-    with _rest_lock:
-        _resting_since.pop(server_id, None)
+    return ask_each(
+        owners,
+        preview,
+        no_answer=lambda cfg, _why: _unreachable(cfg),
+        what="preview",
+        needs_server=_needs_server,
+        timeout_s=timeout_s,
+    )
 
 
 def chosen_preview(rows: list[dict]) -> dict | None:

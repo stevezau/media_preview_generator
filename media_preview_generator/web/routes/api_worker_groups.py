@@ -8,7 +8,21 @@ from typing import Any
 from flask import jsonify, request
 from loguru import logger
 
-from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
+from ...job_kinds import (
+    JOB_KIND_INTRO_CREDITS,
+    JOB_KIND_LABELS,
+    JOB_KIND_LOUDNESS,
+    JOB_KIND_PREVIEWS,
+    JOB_KIND_VOICE,
+)
+from ...jobs import group_settings
+from ...jobs.group_settings import (
+    ScaleRefused,
+    future_job_capacity,
+    live_member_rows,
+    scale_saved_group,
+    scale_saved_member,
+)
 from ...jobs.node_members import (
     MEMBER_STATE_NODE_UNAVAILABLE,
     NodeHardware,
@@ -21,49 +35,15 @@ from ...worker_groups import (
     application_timezone,
     configured_group_totals,
     configured_node_totals,
-    future_capacity,
     group_is_available,
     legacy_group_view,
     member_policies,
     next_group_opening,
+    validate_worker_groups,
 )
 from ..auth import setup_or_auth_required
 from ..settings_manager import WorkerGroupsConflict, get_settings_manager
 from . import api
-
-
-def future_job_capacity(settings, kind: str) -> int:
-    """Count configured compatible capacity with some time outside global quiet hours."""
-    return future_capacity(settings.worker_groups, settings.get("quiet_hours"), kind)
-
-
-def reconcile_group_settings(settings) -> str | None:
-    """Apply the saved policy and wake waiters; never manufacture a processing pool."""
-    from ...jobs.group_runtime import wake_group_runtime
-    from .api_jobs import _get_shared_worker_pool
-    from .job_runner import fit_pool_to_settings
-
-    error = None
-    try:
-        pool = _get_shared_worker_pool()
-        if pool is not None:
-            fit_pool_to_settings(pool, settings)
-        from .api_settings import _resize_text_detection_cpu_helpers
-
-        _resize_text_detection_cpu_helpers()
-    except Exception:
-        logger.exception("Worker groups saved, but live reconciliation failed")
-        error = "Worker groups were saved, but the live worker refresh failed. Check the application log."
-    finally:
-        wake_group_runtime()
-    return error
-
-
-def live_member_rows(pool) -> dict[tuple[str, str], dict]:
-    """Index the pool's per-member snapshots by ``(group_id, member_id)``; empty when no pool is running."""
-    if pool is None or not hasattr(pool, "member_snapshots"):
-        return {}
-    return {(row["group_id"], row["member_id"]): row for row in pool.member_snapshots()}
 
 
 def _member_state(enabled: bool, detected: bool, opened: bool, on_node: bool = False) -> str:
@@ -158,7 +138,7 @@ def node_rows() -> list[dict]:
 
     try:
         views = get_registry().views()
-    except Exception as exc:  # noqa: BLE001 - a registry failure must not break the Workers page
+    except Exception as exc:  # A registry failure must not break the Workers page
         logger.warning("Could not list nodes for the worker groups page ({})", exc)
         return []
     return [
@@ -203,8 +183,8 @@ def _others_working(rows: list[dict], group_id: str, member_id: str) -> bool:
 
 def worker_group_payload(settings=None) -> dict:
     """Read current policy and activity without exposing private configuration."""
-    from ._helpers import _ensure_gpu_cache
-    from .api_jobs import _get_shared_worker_pool
+    from ...gpu.cache import ensure_gpu_cache
+    from ...jobs import shared_pool
 
     settings = settings or get_settings_manager()
     with settings.locked():
@@ -212,12 +192,12 @@ def worker_group_payload(settings=None) -> dict:
         revision = settings.worker_groups_revision
     hardware = [
         {key: entry.get(key) for key in ("device", "name", "type", "status")}
-        for entry in _ensure_gpu_cache()
+        for entry in ensure_gpu_cache()
         if isinstance(entry, dict)
     ]
     devices = {entry["device"] for entry in hardware if entry.get("status") != "failed"}
     nodes = read_node_hardware(member_policies(groups))
-    live = live_member_rows(_get_shared_worker_pool())
+    live = live_member_rows(shared_pool.get_shared_worker_pool())
     paused = settings.processing_paused
     rows = []
     warnings = []
@@ -274,19 +254,16 @@ def worker_group_payload(settings=None) -> dict:
             enabled_kinds.add(JOB_KIND_VOICE)
         if (server.get("markers") or {}).get("enabled"):
             enabled_kinds.add(JOB_KIND_INTRO_CREDITS)
-    labels = {
-        JOB_KIND_PREVIEWS: "Video previews",
-        JOB_KIND_INTRO_CREDITS: "Intro & Credits",
-        JOB_KIND_LOUDNESS: "Plex loudness",
-        JOB_KIND_VOICE: "Plex voice activity",
-    }
     for kind in sorted(enabled_kinds):
         if not future_job_capacity(settings, kind):
             warnings.append(
                 {
                     "code": "no_eligible_workers",
                     "job_type": kind,
-                    "message": f"{labels[kind]} has no compatible worker hours outside the Pause schedule. Add or enable a group and check its hours.",
+                    "message": (
+                        f"No worker group can run {JOB_KIND_LABELS[kind]} outside the Pause schedule. "
+                        "Add or enable a group and check its hours."
+                    ),
                 }
             )
     gpu_peak, cpu_peak = configured_group_totals(groups)
@@ -368,7 +345,7 @@ def _member_on_non_worker_node(groups: object, saved: list[dict]) -> str | None:
                 continue
             try:
                 view = get_registry().view(node_id)
-            except Exception as exc:  # noqa: BLE001 - an unreadable registry proves nothing; the save itself decides
+            except Exception as exc:  # An unreadable registry proves nothing; the save itself decides
                 logger.debug("Could not read node {} for a worker group save ({})", node_id, exc)
                 continue
             if view is not None and view.roles and ROLE_WORKER not in view.roles:
@@ -384,6 +361,11 @@ def save_worker_groups():
     if not isinstance(data, dict) or type(data.get("revision")) is not int or "groups" not in data:
         return jsonify({"error": "Provide groups and the revision you loaded"}), 400
     settings = get_settings_manager()
+    try:
+        # The shape first: the node check below hashes what the members hold.
+        validate_worker_groups(data["groups"], strict_job_types=True)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     refusal = _member_on_non_worker_node(data["groups"], settings.worker_groups)
     if refusal:
         return jsonify({"error": refusal}), 400
@@ -396,86 +378,8 @@ def save_worker_groups():
     return jsonify(_scaled_response(settings))
 
 
-class ScaleRefused(Exception):
-    """A quick-scale request that cannot be applied; carries the HTTP status and any extra response fields."""
-
-    def __init__(self, message: str, status: int, **extra) -> None:
-        super().__init__(message)
-        self.status = status
-        self.extra = extra
-
-
-def _scale_saved_member(group_id: str, member_id: str, delta: int) -> None:
-    """Change one member's count by ``delta`` under the same lock and validation as a full edit.
-
-    Raises:
-        ScaleRefused: Unknown group or member (404), disabled group (409) or a count outside 1-64 (400).
-        ValueError: The aggregate policy was refused (for example the weekly peak).
-    """
-    settings = get_settings_manager()
-    with settings.locked():
-        groups = settings.worker_groups
-        group = next((entry for entry in groups if entry["id"] == group_id), None)
-        if group is None:
-            raise ScaleRefused("Worker group no longer exists", 404)
-        member = next((entry for entry in group["members"] if entry["id"] == member_id), None)
-        if member is None:
-            raise ScaleRefused("That device is no longer in this group", 404)
-        if not group["enabled"]:
-            raise ScaleRefused("Enable the group first", 409)
-        count = member["count"] + delta
-        limit = MAX_CPU_WORKERS if member["resource"] == "cpu" else MAX_GPU_WORKERS
-        if not 1 <= count <= limit:
-            raise ScaleRefused(
-                f"A device needs 1 to {limit} workers. To use zero, remove it in Settings, Workers.", 400
-            )
-        member["count"] = count
-        settings.update_worker_groups(groups)
-
-
-def scale_saved_group(
-    group_id: str, *, delta: int | None = None, enabled: bool | None = None, member_id: str | None = None
-) -> None:
-    """Change one saved group under the same lock and validation as a full edit.
-
-    A ``delta`` on a single-member group keeps the old meaning (at zero the group is disabled). On a
-    multi-member group it needs ``member_id`` and then follows the strict member rules.
-
-    Raises:
-        KeyError: The group does not exist.
-        ScaleRefused: A multi-member group without ``member_id`` (409) or a refused member change.
-        ValueError: The aggregate policy was refused.
-    """
-    settings = get_settings_manager()
-    with settings.locked():
-        groups = settings.worker_groups
-        group = next((entry for entry in groups if entry["id"] == group_id), None)
-        if group is None:
-            raise KeyError(group_id)
-        if enabled is not None:
-            group["enabled"] = enabled
-        elif delta is not None:
-            if len(group["members"]) > 1 or member_id is not None:
-                if member_id is None:
-                    raise ScaleRefused(
-                        "Choose a device to scale",
-                        409,
-                        members=[member["id"] for member in group["members"]],
-                    )
-                _scale_saved_member(group_id, member_id, delta)
-                return
-            member = group["members"][0]
-            target = (member["count"] if group["enabled"] else 0) + delta
-            if target <= 0:
-                group["enabled"] = False
-            else:
-                member["count"] = target
-                group["enabled"] = True
-        settings.update_worker_groups(groups)
-
-
 def _scaled_response(settings) -> dict:
-    error = reconcile_group_settings(settings)
+    error = group_settings.reconcile_group_settings(settings)
     result = worker_group_payload(settings)
     result["success"] = True
     if error:
@@ -518,7 +422,7 @@ def scale_worker_group_member(group_id: str, member_id: str):
     ):
         return jsonify({"error": "Provide delta +1 or -1"}), 400
     try:
-        _scale_saved_member(group_id, member_id, data["delta"])
+        scale_saved_member(group_id, member_id, data["delta"])
     except ScaleRefused as exc:
         return jsonify({"error": str(exc), **exc.extra}), exc.status
     except ValueError as exc:

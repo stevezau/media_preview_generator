@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.client
 import json
 import random
 import re
@@ -579,6 +580,7 @@ class TestTemplateIdentity:
 
         assert WORKING_TREE_TEMPLATE[0]["guid"] == plugin_guid == JellyfinServer.PLUGIN_GUID
 
+    @pytest.mark.docs
     def test_manifest_url_is_the_custom_domain_in_the_site_the_workflow_and_the_app(self) -> None:
         # The release notes' and job summary's links, and the URL the app registers on real Jellyfin servers.
         manifest = "https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json"
@@ -687,6 +689,28 @@ class TestHttpGet:
         assert len(network.requests) == builder.HTTP_ATTEMPTS == 3
         assert network.sleeps == [2, 4]
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(http.client.RemoteDisconnected("closed before the answer"), id="closed before the answer"),
+            pytest.param(TimeoutError("read timed out"), id="read timeout"),
+            pytest.param(http.client.IncompleteRead(b"half"), id="body cut short"),
+        ],
+    )
+    def test_a_connection_that_breaks_after_the_request_is_retried_then_raised(self, network, error) -> None:
+        class Broken(FakeResponse):
+            def read(self) -> bytes:
+                raise error
+
+        # IncompleteRead comes from read(); the others can also come from urlopen itself.
+        network.outcomes = [Broken(), FakeResponse(b"ok")]
+        assert builder.http_get(self.URL, {}) == (b"ok", None)
+
+        network.outcomes = [Broken() for _ in range(builder.HTTP_ATTEMPTS)]
+        with pytest.raises(type(error)):
+            builder.http_get(self.URL, {})
+        assert network.sleeps == [2, 2, 4]
+
     @pytest.mark.parametrize("url", ["http://github.com/x.zip", "file:///etc/passwd", "ftp://example.com/x"])
     def test_refuses_anything_but_https(self, network, url) -> None:
         with pytest.raises(ManifestError, match="non-HTTPS"):
@@ -726,6 +750,15 @@ class TestListReleases:
     def test_a_malformed_repo_name_raises(self) -> None:
         with pytest.raises(ManifestError, match="repo"):
             list_releases("stevezau/../../evil", lambda url: (b"[]", None))
+
+
+class TestTemplateUrl:
+    @pytest.mark.parametrize(
+        "path", ["../../other/repo", "a/../../etc/passwd", "/etc/passwd"], ids=["parent", "nested-parent", "absolute"]
+    )
+    def test_refuses_a_path_outside_the_repository(self, path) -> None:
+        with pytest.raises(ManifestError, match="inside the repository"):
+            builder.template_url("stevezau/media_preview_generator", path, "plugin-v10.11.0.4")
 
 
 class TestMain:
@@ -840,3 +873,13 @@ class TestMain:
 
         assert not out.exists()
         assert "::error::" in capsys.readouterr().err
+
+    def test_out_dash_prints_only_the_manifest(self, fake_http, tmp_path, monkeypatch, capsys) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        assert main(self._args("-")) == 0
+
+        captured = capsys.readouterr()
+        assert json.loads(captured.out)[0]["versions"]
+        assert "Jellyfin manifest:" in captured.err
+        assert list(tmp_path.iterdir()) == []

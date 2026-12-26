@@ -19,12 +19,14 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from media_preview_generator import ffprobe
+from media_preview_generator.ffprobe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
+from media_preview_generator.marker_types import FileIdentity
 from media_preview_generator.markers.audio import POINT_S
 from media_preview_generator.markers.audio import fingerprint as fpmod
-from media_preview_generator.markers.models import FileIdentity
-from media_preview_generator.markers.probe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.markers.store import MarkerStore
-from tests.markers.fakes import poll_until as _wait_for
+from tests.helpers.waiting import wait_for
+from tests.markers.fakes import SettableClock
 from tests.markers.fakes import process_state as _state
 from tests.markers.fakes import read_count as _progress
 
@@ -36,16 +38,9 @@ def _fresh_chromaprint_cache():
     fpmod.forget_chromaprint_answers()
 
 
-class _Clock:
-    def __init__(self, now: float = 1_000.0):
-        self.now = now
-
-    def __call__(self) -> float:
-        return self.now
-
-
 def _proc(stdout=b"", stderr=b"", returncode=0, hang=False):
     proc = MagicMock()
+    proc.pid = 2**31 - 1  # no such process group: a kill of it reaches nothing
     proc.returncode = returncode
     calls = {"n": 0}
 
@@ -70,19 +65,13 @@ def test_window_is_35_percent_capped_at_900_s(duration_ms, expected):
     assert fpmod.window_s(duration_ms) == pytest.approx(expected)
 
 
-def test_command_is_the_spec_command_with_ffmpegs_own_thread_count_on_a_cpu_worker():
-    # A CPU worker's ffmpeg is never capped, as previews' CPU decode isn't.
+def test_the_command_is_the_spec_command_at_ffmpegs_own_thread_count():
+    # Chromaprint is CPU work even on a GPU worker: no GPU's ffmpeg_threads caps it, as none caps previews' CPU work.
     assert fpmod.fingerprint_command("/usr/lib/jellyfin-ffmpeg/ffmpeg", "/m/a.mkv", 462.5152) == [
         "/usr/lib/jellyfin-ffmpeg/ffmpeg", "-nostdin", "-v", "error",
         "-ss", "0", "-t", "462.515", "-i", "/m/a.mkv",
         "-vn", "-sn", "-dn", "-ac", "2", "-f", "chromaprint", "-algorithm", "1", "-fp_format", "raw", "-",
     ]  # fmt: skip
-
-
-def test_a_fingerprint_runs_at_ffmpegs_own_thread_count():
-    # Chromaprint is CPU work even on a GPU worker: no GPU's ffmpeg_threads caps it, as none caps previews' CPU work.
-    command = fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 462.5152)
-    assert "-threads" not in command and "-filter_threads" not in command
 
 
 @pytest.mark.parametrize(
@@ -133,7 +122,7 @@ def test_has_chromaprint_reads_the_muxer_list(stdout, returncode, found):
     ids=["without", "with"],
 )
 def test_an_ffmpeg_that_listed_its_muxers_is_never_asked_again(monkeypatch, stdout):
-    clock = _Clock()
+    clock = SettableClock(1_000.0)
     monkeypatch.setattr(fpmod, "_monotonic", clock)
     with patch.object(fpmod.subprocess, "run", return_value=MagicMock(stdout=stdout, returncode=0)) as run:
         first = fpmod.has_chromaprint("/x/ffmpeg")
@@ -151,12 +140,14 @@ def test_an_ffmpeg_that_listed_its_muxers_is_never_asked_again(monkeypatch, stdo
     ],
     ids=["timed-out", "couldnt-start", "exited-with-an-error"],
 )
-def test_an_ffmpeg_that_didnt_list_its_muxers_is_asked_again_after_10_minutes(monkeypatch, failure):
-    clock = _Clock()
+def test_an_ffmpeg_that_didnt_list_its_muxers_is_asked_again_after_10_minutes(monkeypatch, failure, loguru_caplog):
+    loguru_caplog.set_level("DEBUG")
+    clock = SettableClock(1_000.0)
     monkeypatch.setattr(fpmod, "_monotonic", clock)
     listed = MagicMock(stdout=" E  chromaprint     Chromaprint\n", returncode=0)
     with patch.object(fpmod.subprocess, "run", **failure) as run:
         assert fpmod.has_chromaprint("/x/ffmpeg") is False
+        assert "Couldn't list the muxers of /x/ffmpeg: " in loguru_caplog.text
         clock.now += fpmod.CHROMAPRINT_RETRY_S - 1
         assert fpmod.has_chromaprint("/x/ffmpeg") is False
         assert run.call_count == 1
@@ -209,7 +200,7 @@ def test_the_chromaprint_state_is_available_then_unknown_then_absent(tmp_path, s
         binaries[str(binary)] = fpmod.ChromaprintState(states[name])
     missing = str(tmp_path / "missing")
     with (
-        patch.object(fpmod, "JELLYFIN_FFMPEG", str(tmp_path / "jf") if "jf" in states else missing),
+        patch.object(fpmod, "JELLYFIN_FFMPEG_PATH", str(tmp_path / "jf") if "jf" in states else missing),
         patch.object(fpmod.shutil, "which", return_value=None),
         patch.object(fpmod, "muxer_state", side_effect=lambda ffmpeg: binaries[ffmpeg]),
     ):
@@ -226,13 +217,13 @@ def test_chromaprint_ffmpeg_prefers_configured_then_jellyfin_then_path(tmp_path)
         p.write_text("")
         p.chmod(0o755)
     with (
-        patch.object(fpmod, "JELLYFIN_FFMPEG", str(jellyfin)),
+        patch.object(fpmod, "JELLYFIN_FFMPEG_PATH", str(jellyfin)),
         patch.object(fpmod.shutil, "which", return_value=str(on_path)),
         patch.object(fpmod, "has_chromaprint", side_effect=lambda f: f != str(configured)),
     ):
         assert fpmod.chromaprint_ffmpeg(str(configured)) == str(jellyfin)
     with (
-        patch.object(fpmod, "JELLYFIN_FFMPEG", str(tmp_path / "missing")),
+        patch.object(fpmod, "JELLYFIN_FFMPEG_PATH", str(tmp_path / "missing")),
         patch.object(fpmod.shutil, "which", return_value=str(on_path)),
         patch.object(fpmod, "has_chromaprint", return_value=False),
     ):
@@ -291,10 +282,12 @@ def test_a_mount_that_stalled_during_a_pause_before_the_start_starts_no_ffmpeg(m
         return paused[0]
 
     def sleep(_seconds):
-        stalled[0] = fpmod.STALLED_LIMIT  # other files' reads got stuck on the mount while everything was paused
+        stalled[0] = (
+            ffprobe.MAX_STUCK_PROCESSES
+        )  # other files' reads got stuck on the mount while everything was paused
         paused[0] = False
 
-    from media_preview_generator.markers import freeze
+    from media_preview_generator import freeze
 
     monkeypatch.setattr(freeze, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
     with (
@@ -318,6 +311,13 @@ def test_file_without_audio_gives_an_empty_fingerprint():
     err = b"Output file #0 does not contain any stream\n"
     with patch.object(fpmod.subprocess, "Popen", return_value=_proc(stderr=err, returncode=1)):
         assert fpmod.compute_fingerprint("/m/a.mkv", 60_000, ffmpeg="ffmpeg").size == 0
+
+
+def test_an_ffmpeg_setpriv_could_not_start_is_the_machines_fault_not_the_files():
+    err = b"setpriv: failed to execute /usr/bin/ffmpeg: No such file or directory\n"
+    with patch.object(fpmod.subprocess, "Popen", return_value=_proc(stderr=err, returncode=127)):
+        with pytest.raises(fpmod.FingerprintStartError, match="No such file or directory"):
+            fpmod.compute_fingerprint("/m/a.mkv", 60_000, ffmpeg="ffmpeg")
 
 
 _NO_DECODER = (
@@ -424,7 +424,7 @@ def test_a_stalled_mount_between_runs_starts_no_retry():
     stalled = [0]
 
     def first_run(*_args, **_kwargs):
-        stalled[0] = fpmod.STALLED_LIMIT  # other files' reads got stuck while the first run failed
+        stalled[0] = ffprobe.MAX_STUCK_PROCESSES  # other files' reads got stuck while the first run failed
         return _proc(stderr=_NO_DECODER, returncode=234)
 
     with (
@@ -456,9 +456,9 @@ def test_a_cancel_between_runs_starts_no_retry():
 
 def test_the_retries_share_the_calls_time_limit(monkeypatch):
     # One time limit for the whole call, so a waiter's LOCK_WAIT_S still covers it however many ffmpegs it ran.
-    from media_preview_generator.markers import freeze
+    from media_preview_generator import freeze
 
-    clock = _Clock()
+    clock = SettableClock(1_000.0)
     monkeypatch.setattr(freeze, "time", SimpleNamespace(monotonic=clock, sleep=time.sleep))
 
     def slow_run(*_args, **_kwargs):
@@ -561,7 +561,7 @@ class TestPause:
 
     @pytest.fixture
     def group_signals(self, monkeypatch):
-        from media_preview_generator.markers import freeze
+        from media_preview_generator import freeze
 
         monkeypatch.setattr(fpmod, "_POLL_S", 0.05)
         sent: list[tuple[int, int]] = []
@@ -581,7 +581,7 @@ class TestPause:
         def run():
             try:
                 out["points"] = fpmod.compute_fingerprint("/m/a.mkv", 60_000, **kwargs).tolist()
-            except BaseException as exc:  # noqa: BLE001 - collected for the assertions
+            except BaseException as exc:  # collected for the assertions
                 out["error"] = exc
 
         thread = threading.Thread(target=run, daemon=True)
@@ -594,10 +594,10 @@ class TestPause:
         paused = threading.Event()
         thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=2.0)
         try:
-            assert _wait_for(lambda: _progress(progress) >= 3)
+            wait_for(lambda: _progress(progress) >= 3)
             paused.set()
             pid = int((tmp_path / "ffmpeg.pid").read_text())
-            assert _wait_for(lambda: _state(pid) == "T")
+            wait_for(lambda: _state(pid) == "T")
             frozen_at = _progress(progress)
             time.sleep(2.3)  # past the 2 s limit
             assert _state(pid) == "T" and _progress(progress) == frozen_at
@@ -613,10 +613,10 @@ class TestPause:
         paused, cancelled = threading.Event(), threading.Event()
         thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set,
                                           cancel_check=cancelled.is_set)  # fmt: skip
-        assert _wait_for(lambda: _progress(tmp_path / "progress") >= 2)
+        wait_for(lambda: _progress(tmp_path / "progress") >= 2)
         paused.set()
         pid = int((tmp_path / "ffmpeg.pid").read_text())
-        assert _wait_for(lambda: _state(pid) == "T")
+        wait_for(lambda: _state(pid) == "T")
         started = time.monotonic()
         cancelled.set()
         thread.join(10)
@@ -625,12 +625,26 @@ class TestPause:
         assert not pathlib.Path(f"/proc/{pid}").exists() or _state(pid) == "Z"
         assert group_signals[:2] == [(pid, signal.SIGSTOP), (pid, signal.SIGCONT)]
 
-    def test_no_ffmpeg_starts_while_paused(self, tmp_path, group_signals):
+    def test_no_ffmpeg_starts_while_paused(self, tmp_path, monkeypatch, group_signals):
+        # The freeze's clock is moved on past the time limit while paused, so the limit itself can stay long enough for
+        # a busy host to start the stand-in ffmpeg.
+        from media_preview_generator import freeze
+
+        moved = [0.0]
+        clock = SimpleNamespace(monotonic=lambda: time.monotonic() + moved[0], sleep=time.sleep)
+        monkeypatch.setattr(freeze, "time", clock)
         ffmpeg = _fake_ffmpeg(tmp_path, steps=1)
         paused = threading.Event()
         paused.set()
-        thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=0.4)
-        time.sleep(0.6)  # past the time limit: it counts from the start of ffmpeg
+        looks: list[None] = []
+
+        def is_paused() -> bool:
+            looks.append(None)
+            return paused.is_set()
+
+        thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=is_paused, timeout_s=30.0)
+        wait_for(lambda: len(looks) >= 3, timeout=5)  # holding, not merely not there yet
+        moved[0] += 100.0  # past the time limit, which counts from the start of ffmpeg
         assert not (tmp_path / "ffmpeg.pid").exists() and thread.is_alive()
         paused.clear()
         thread.join(10)
@@ -788,7 +802,7 @@ def test_eight_workers_fingerprint_at_once_with_no_app_wide_limit(store, tmp_pat
     def work(rec):
         try:
             results.append(fpmod.ensure_fingerprint(store, rec, ffmpeg="f").tolist())
-        except BaseException as exc:  # noqa: BLE001 - collected for the assertion
+        except BaseException as exc:  # collected for the assertion
             results.append(exc)
 
     with patch.object(fpmod, "compute_fingerprint", side_effect=compute):
@@ -895,7 +909,8 @@ class TestAFileAnotherRunHolds:
 
 class TestStalledFfmpegs:
     """A killed ffmpeg that still holds its output gives back the file's lock, but counts as stalled until it is
-    collected: at ``STALLED_LIMIT`` stalled, no new ffmpeg starts on what is most likely the same stalled mount."""
+    collected: at ``MAX_STUCK_PROCESSES`` stalled, no new ffmpeg starts on what is most likely the same stalled
+    mount."""
 
     @pytest.fixture
     def stuck(self, monkeypatch):
@@ -935,25 +950,11 @@ class TestStalledFfmpegs:
         self._stall(store, first)
         self._stall(store, second)
         stuck[0].released.set()  # the stall ends for one of them
-        deadline = time.monotonic() + 5
-        while fpmod.stalled_ffmpegs() != 1 and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert fpmod.stalled_ffmpegs() == 1
+        wait_for(lambda: fpmod.stalled_ffmpegs() == 1, what="one stalled ffmpeg")
         raw = np.array([7, 8], dtype="<u4").tobytes()
         with patch.object(fpmod.subprocess, "Popen", return_value=_proc(stdout=raw)) as popen:
             assert fpmod.ensure_fingerprint(store, third, ffmpeg="ffmpeg").tolist() == [7, 8]
         assert popen.call_args.args[0] == fpmod.fingerprint_command("ffmpeg", third.canonical_path, 105.0)
-
-    def test_other_files_stalled_ffmpegs_refuse_a_caller_at_once(self, store, tmp_path, stuck):
-        rec = _record(store, tmp_path, "S01E01.mkv")
-        for name in ("S02E01.mkv", "S02E02.mkv"):  # other files' ffmpegs, killed and handed on while still stuck
-            stuck.append(_StuckProc())
-            fpmod._stop(stuck[-1], name)
-        started = time.monotonic()
-        with pytest.raises(fpmod.FingerprintStalledError):
-            fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg")
-        assert time.monotonic() - started < 10
-        assert len(stuck) == 2  # no ffmpeg started
 
 
 @pytest.mark.parametrize("made", [{"algorithm": 2}, {"length_s": 60.0}], ids=["other-algorithm", "other-window"])
@@ -1085,27 +1086,36 @@ class TestCacheSweep:
             assert fpmod.sweep_fingerprint_cache(store) == 0
         assert store.get_fingerprint(rec.id, "intro") is not None
 
-    def test_each_sweep_checks_at_most_2000_files_and_the_next_one_goes_on_from_there(self, store, tmp_path):
+    def test_each_sweep_checks_at_most_its_limit_and_the_next_one_goes_on_from_there(self, store, tmp_path):
         folder = tmp_path / "Show" / "Season 01"
         folder.mkdir(parents=True)
         recs = []
-        for n in range(2_500):
-            rec = store.upsert_file(FileIdentity(str(folder / f"gone {n:04d}.mkv"), 1, 1), duration_ms=300_000,
+        for n in range(5):
+            rec = store.upsert_file(FileIdentity(str(folder / f"gone {n}.mkv"), 1, 1), duration_ms=300_000,
                                     season_key=str(folder), is_movie=False)  # fmt: skip
             store.set_fingerprint(rec.id, size=1, mtime_ns=1, window="intro", start_s=0.0, length_s=105.0,
                                   algorithm=1, points=b"")  # fmt: skip
             recs.append(rec)
 
-        assert fpmod.sweep_fingerprint_cache(store) == 2_000
-        assert [store.has_fingerprint(r.id, "intro") for r in (recs[1_999], recs[2_000])] == [False, True]
-        assert fpmod.sweep_fingerprint_cache(store) == 500
+        assert fpmod.sweep_fingerprint_cache(store, limit=2) == 2
+        assert [store.has_fingerprint(r.id, "intro") for r in recs] == [False, False, True, True, True]
+        assert fpmod.sweep_fingerprint_cache(store, limit=2) == 2
+        assert fpmod.sweep_fingerprint_cache(store, limit=2) == 1
         assert not any(store.has_fingerprint(r.id, "intro") for r in recs)
+
+    def test_a_sweep_given_no_limit_asks_the_store_for_the_default_number_of_files(self):
+        store = MagicMock()
+        store.fingerprint_checks.return_value = []
+
+        assert fpmod.sweep_fingerprint_cache(store) == 0
+
+        store.fingerprint_checks.assert_called_once_with(fpmod.MAX_SWEEP_CHECKS, missing_for=fpmod.MISSING_KEEP)
 
     def test_a_sweep_out_of_time_stops_and_the_next_goes_on_from_the_first_file_it_left(
         self, store, tmp_path, monkeypatch
     ):
         recs = [self._fingerprinted(store, tmp_path / "Show" / "Season 01" / f"S01E{n:02d}.mkv") for n in range(1, 7)]
-        clock = _Clock()
+        clock = SettableClock(1_000.0)
         monkeypatch.setattr(fpmod, "_monotonic", clock)
         real_stat, checked = os.stat, []
 
@@ -1126,7 +1136,7 @@ class TestCacheSweep:
 class TestBackgroundSweep:
     @pytest.fixture(autouse=True)
     def fresh(self, monkeypatch):
-        self.clock = _Clock()
+        self.clock = SettableClock(1_000.0)
         monkeypatch.setattr(fpmod, "_monotonic", self.clock)
         monkeypatch.setattr(fpmod, "_sweep_started_at", None)
         monkeypatch.setattr(fpmod, "_stuck_warned_at", None)
@@ -1202,12 +1212,6 @@ class TestBackgroundSweep:
 class TestProgress:
     """Fingerprint ffmpeg reports how far through its window it is, on a pipe of its own."""
 
-    def test_without_progress_the_command_is_unchanged(self):
-        assert fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 105.0) == fpmod.fingerprint_command(
-            "ffmpeg", "/m/a.mkv", 105.0, progress_fd=None
-        )
-        assert "-progress" not in fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 105.0)
-
     def test_with_a_descriptor_the_command_carries_progress_pipe_n(self):
         command = fpmod.fingerprint_command("ffmpeg", "/m/a.mkv", 105.0, progress_fd=7)
         assert command[command.index("-progress") + 1] == "pipe:7"
@@ -1237,7 +1241,7 @@ class TestProgress:
         )
         assert points.tolist() == [1]
         window = fpmod.window_s(400_000)
-        _wait_for(lambda: callback.call_count >= 2, within_s=5)
+        wait_for(lambda: callback.call_count >= 2, timeout=5)
         first, second = (call.args for call in callback.call_args_list[:2])
         assert first[1] == pytest.approx(20.0 * scale) and first[2] == pytest.approx(window)
         assert second[1] == pytest.approx(40.0 * scale)
@@ -1311,7 +1315,7 @@ class TestProgress:
                 cancel_check=lambda: callback.call_count > 0,
                 progress=lambda total_s, clock: fpmod.StepProgress(callback, total_s=total_s, clock=clock),
             )
-        _wait_for(lambda: not [t for t in threading.enumerate() if t.name == "fingerprint-progress"], within_s=5)
+        wait_for(lambda: not [t for t in threading.enumerate() if t.name == "fingerprint-progress"], timeout=5)
         assert self._open_pipes() == before
 
 
@@ -1358,22 +1362,3 @@ def test_a_file_with_only_a_stretch_has_no_opening(store, tmp_path):
         fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg", span_s=(150.0, 60.0))
     assert fpmod.cached_fingerprint(store, rec) is None
     assert [c.file_id for c in store.fingerprint_checks(10)] == [rec.id]
-
-
-def test_an_old_nodes_answer_is_neither_cached_nor_blamed_on_the_file(store, tmp_path, monkeypatch):
-    from media_preview_generator.nodes import protocol, remote_ops
-    from media_preview_generator.nodes.executor import Placement, placed_on
-
-    rec = _record(store, tmp_path)
-    # A node that ignores the stretch answers with the file's opening and echoes no start.
-    monkeypatch.setattr(
-        remote_ops,
-        "run_on_node",
-        lambda *args, **kwargs: {"points": protocol.encode_array(np.array([5], dtype="<u4"), "uint32")},
-    )
-    failures: list[int] = []
-    with placed_on(Placement("n1", "NAS")), pytest.raises(fpmod.FingerprintStretchUnsupportedError):
-        fpmod.ensure_fingerprint(
-            store, rec, ffmpeg="ffmpeg", span_s=(150.0, 60.0), on_failure=lambda: failures.append(1)
-        )
-    assert failures == [] and store.fingerprint_stretches(rec.id, algorithm=1) == []

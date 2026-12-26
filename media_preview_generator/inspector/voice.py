@@ -7,25 +7,25 @@ would analyse and why, and whether this app wrote the blob. Plex only; other ser
 
 from __future__ import annotations
 
-import os
 import time
-import unicodedata
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any
 
-from loguru import logger
-
-from ..markers.publishers.base import PublishError
+from ..plex_db.errors import PublishError
 from ..servers.base import ServerConfig, ServerType
-from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from ..servers.ownership import OwnershipMatch
 from ..voice import written
-from ..voice.guard import create_voice_db, read_blob_part_ids, read_voice_parts
+from ..voice.guard import create_voice_db
 from ..voice.plex_db import VoicePart, mark_done
 from ..voice.settings import voice_matches
 from ..voice.tracks import choose_track
-from . import previews
+from .lookups import LOOKUP_TIMEOUT_S, NoAnswer, Owner, PlexFileError, ask_each, part_file_name, plex_file
 
 _DB_WAIT_S = 5.0
+_NO_ANSWER_NOTES = {
+    NoAnswer.RESTING: "Couldn't reach Plex to read voice activity.",
+    NoAnswer.TIMED_OUT: "Plex took too long to return voice activity.",
+    NoAnswer.FAILED: "Couldn't read voice activity from Plex.",
+}
 
 
 def _row(cfg: ServerConfig, state: str, note: str | None = None) -> dict:
@@ -39,10 +39,6 @@ def _row(cfg: ServerConfig, state: str, note: str | None = None) -> dict:
         "database_note": None,
         "parts": [],
     }
-
-
-def _path(path: str) -> str:
-    return unicodedata.normalize("NFC", os.path.normpath(path.replace("\\", "/")))
 
 
 def _flag(raw: str | None) -> bool | None:
@@ -74,43 +70,28 @@ def _database_facts(
 def _server_voice(
     cfg: ServerConfig, server: Any, path: str, matches: list[OwnershipMatch], item_id: str | None
 ) -> dict:
-    if not item_id:
-        item_id = server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches])
-    item_id = str(item_id or "").rstrip("/").rsplit("/", 1)[-1]
-    if not item_id.isascii() or not item_id.isdigit():
-        return _row(cfg, "unavailable", "Plex doesn't list this file yet.")
-    metadata = server._connect().query(f"/library/metadata/{item_id}")
-    items = [item for item in metadata.findall("Video") if item.get("ratingKey") == item_id]
-    if len(items) != 1:
-        return _row(cfg, "unavailable", "Plex returned no single item for this file.")
-    found = []
-    for media in items[0].findall("Media"):
-        for part in media.findall("Part"):
-            file = part.get("file")
-            if file and any(
-                _path(local) == _path(path) for local in apply_path_mappings(file, cfg.path_mappings or [])
-            ):
-                found.append((media, part))
-    if not found:
-        return _row(cfg, "unavailable", "Plex did not return an exact matching file part.")
+    try:
+        found = plex_file(cfg, server, path, matches, item_id)
+    except PlexFileError as exc:
+        return _row(cfg, "unavailable", str(exc))
     row = _row(cfg, "ok")
     database: dict[str, dict] = {}
     try:
         db = create_voice_db(cfg, server)
         deadline = time.monotonic() + _DB_WAIT_S
-        voice_parts, _ = read_voice_parts(db, [part.get("file") or "" for _media, part in found], deadline=deadline)
-        blobs = read_blob_part_ids(db, deadline=deadline)
+        voice_parts = db.read_parts([part.get("file") or "" for _media, part in found.parts], deadline=deadline)
+        blobs = db.blob_part_ids(deadline=deadline)
         records = written.read_records()
         database = {str(part.part_id): _database_facts(cfg.id, part, blobs, records) for part in voice_parts}
     except PublishError as exc:
         row["database_note"] = str(exc)
-    for media, part in found:
+    for media, part in found.parts:
         part_id = part.get("id")
         row["parts"].append(
             {
-                "item_id": item_id,
+                "item_id": found.item_id,
                 "part_id": part_id,
-                "part_file": (part.get("file") or "").replace("\\", "/").rsplit("/", 1)[-1],
+                "part_file": part_file_name(part),
                 "has_voice_activity": _flag(media.get("hasVoiceActivity")),
                 "subtitles": [
                     {
@@ -129,12 +110,12 @@ def _server_voice(
 
 def file_voice(
     canonical_path: str,
-    owners: list[tuple[ServerConfig, Any, list[OwnershipMatch]]],
+    owners: list[Owner],
     preview_rows: list[dict] | None = None,
     *,
-    timeout_s: float = previews.LOOKUP_TIMEOUT_S,
+    timeout_s: float = LOOKUP_TIMEOUT_S,
 ) -> list[dict]:
-    """One row per owning Plex server, read with one shared deadline on the Inspector's bounded lookup pool.
+    """Read each owning Plex server's voice activity of one file.
 
     Args:
         canonical_path: Validated local file path.
@@ -145,33 +126,15 @@ def file_voice(
     Returns:
         Plex servers' rows only (Emby and Jellyfin have no voice activity), each with its parts.
     """
-    by_server = {row["server_id"]: row for row in preview_rows or []}
-    pending: list[tuple[ServerConfig, Any, dict | None]] = []
-    for cfg, server, matches in owners:
-        if cfg.type is not ServerType.PLEX:
-            continue
-        if previews.is_resting(cfg.id):
-            pending.append((cfg, None, _row(cfg, "unavailable", "Could not reach Plex to read voice activity.")))
-            continue
-        future = previews.submit_lookup(
-            _server_voice, cfg, server, canonical_path, matches, by_server.get(cfg.id, {}).get("item_id")
-        )
-        pending.append((cfg, future, None))
-    deadline = time.monotonic() + timeout_s
-    rows: list[dict] = []
-    for cfg, future, ready in pending:
-        if future is None:
-            row = ready or _row(cfg, "unavailable")
-        else:
-            try:
-                row = future.result(timeout=max(0.0, deadline - time.monotonic()))
-            except FutureTimeoutError:
-                future.cancel()
-                previews.mark_resting(cfg.id)
-                row = _row(cfg, "unavailable", "Plex took too long to return voice activity.")
-            except Exception as exc:
-                logger.debug("Inspector voice activity lookup on {} failed: {}", cfg.name, type(exc).__name__)
-                row = _row(cfg, "unavailable", "Could not read voice activity from Plex.")
+    item_ids = {row["server_id"]: row.get("item_id") for row in preview_rows or []}
+    plex_owners = [owner for owner in owners if owner[0].type is ServerType.PLEX]
+    rows = ask_each(
+        plex_owners,
+        lambda cfg, server, matches: _server_voice(cfg, server, canonical_path, matches, item_ids.get(cfg.id)),
+        no_answer=lambda cfg, why: _row(cfg, "unavailable", _NO_ANSWER_NOTES[why]),
+        what="voice activity",
+        timeout_s=timeout_s,
+    )
+    for row, (cfg, _server, _matches) in zip(rows, plex_owners, strict=True):
         row["enabled"] = bool(voice_matches(canonical_path, [cfg]))
-        rows.append(row)
     return rows

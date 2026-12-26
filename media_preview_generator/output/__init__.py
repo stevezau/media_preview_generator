@@ -7,6 +7,7 @@ defined in :mod:`.base`.
 
 from .base import BifBundle, OutputAdapter
 from .emby_sidecar import EmbyBifAdapter
+from .factory import adapter_for_server, adapter_name, preview_file
 from .jellyfin_trickplay import JellyfinTrickplayAdapter
 from .plex_bundle import PlexBundleAdapter
 
@@ -16,4 +17,7 @@ __all__ = [
     "JellyfinTrickplayAdapter",
     "OutputAdapter",
     "PlexBundleAdapter",
+    "adapter_for_server",
+    "adapter_name",
+    "preview_file",
 ]

@@ -23,23 +23,28 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from loguru import logger
 
-from ...utils import dies_with_caller
-from ..freeze import Freeze
-from ..fs import gone_from_disk
-from ..locks import KeyedLocks
-from ..missing import sweep_missing_files
-from ..probe import (
+from ...config import JELLYFIN_FFMPEG_PATH
+from ...ffprobe import (
     NO_DECODER_HINTS,
     ProbeError,
     ProbeStalledError,
     ProbeTimeoutError,
+    StalledMountError,
     audio_streams,
     ffprobe_path_for,
-    kill_and_collect,
+    refuse_if_stalled,
     stuck_processes,
 )
+from ...filesystem import gone_from_disk
+from ...freeze import Freeze
+from ...supervise import watch
+from ...utils import setpriv_could_not_start
+from ..locks import KeyedLocks
+from ..missing import sweep_missing_files
 from ..progress import StepFactory, StepProgress, read_progress
-from ..store import SEASON_PAIR_WINDOW, FileRecord, FingerprintCheck, MarkerStore, StoredFingerprint
+from ..store import MarkerStore
+from ..store_audio import SEASON_PAIR_WINDOW
+from ..store_rows import FileRecord, FingerprintCheck, StoredFingerprint
 
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig
@@ -53,10 +58,11 @@ ALGORITHM = 1
 RETIME_BASE_RATE = 48_000
 # Retime factors outside this range are no PAL speed-up (a bug, not a file): ffmpeg is never started with one.
 MIN_RETIME, MAX_RETIME = 0.5, 2.0
+# The part of a file's start that is fingerprinted: the shorter of the two. The matcher's measured result (91 of 118
+# episodes right) is with this window; a longer title sequence than it covers is missed.
 MAX_WINDOW_S = 900.0
+# The part of the file where an intro counts without a second proof (``decide_model.LATEST_INTRO_START_PERCENT``).
 WINDOW_FRACTION = 0.35
-# Killed fingerprint ffmpegs still stuck reading their files (a stalled mount) at which no new one starts.
-STALLED_LIMIT = 2
 # Fingerprinted files one cache sweep looks for on disk (about 28 KiB of markers.db each once gone): a 100k-episode
 # library is gone through every 50 sweeps, at a few seconds of file stats each on a network mount.
 MAX_SWEEP_CHECKS = 2_000
@@ -73,7 +79,6 @@ MISSING_KEEP = timedelta(days=30)
 # How long an ffmpeg that didn't list its muxers (timed out, couldn't start, exited with an error) stays unknown before
 # it is asked again.
 CHROMAPRINT_RETRY_S = 600.0
-JELLYFIN_FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 # How long a killed ffmpeg may take to let go of its output before it is left to a reaper thread.
 KILL_WAIT_S = 5.0
 # The time limit of one fingerprint (a hung network mount must not hold a worker), shared by its ffmpeg runs when the
@@ -87,7 +92,6 @@ LOCK_WAIT_S = FINGERPRINT_TIMEOUT_S + KILL_WAIT_S + 10.0
 _POLL_S = 0.5
 # ffmpeg's wording when a file has no audio stream to fingerprint: a stored empty answer, not a retryable failure.
 _NO_AUDIO_HINTS = ("does not contain any stream", "matches no streams", "Output file is empty")
-_NO_DECODER_HINTS = NO_DECODER_HINTS
 # The ffprobe that lists a file's audio streams reads only its headers.
 PROBE_TIMEOUT_S = 60.0
 _FILE_LOCKS = KeyedLocks()
@@ -98,8 +102,8 @@ _MUXER_LOCKS = KeyedLocks()
 _SWEEP_LOCK = threading.Lock()
 _sweep_started_at: float | None = None
 _stuck_warned_at: float | None = None
-# Killed ffmpegs that still held their output are counted under this reaper name (probe.stuck_processes). They no
-# longer hold a worker, so without the count every freed worker would start another one on the same mount.
+# Killed ffmpegs that still held their output are counted under this reaper name (``bounded_process.stuck_processes``).
+# They no longer hold a worker, so without the count every freed worker would start another one on the same mount.
 REAPER = "fingerprint-reaper"
 
 
@@ -119,13 +123,19 @@ class FingerprintError(Exception):
     try it again sooner."""
 
 
-class _NoDecoderError(FingerprintError):
+class NoAudioDecoderError(FingerprintError):
     """ffmpeg has no decoder for the audio stream it read; another stream of the file may have one."""
 
 
-class FingerprintStalledError(FingerprintError):
-    """``STALLED_LIMIT`` earlier fingerprint ffmpegs are still stuck reading their files (a stalled mount), so no new
-    one is started. Not the file's fault: nothing is recorded against it, and nothing else should be."""
+class FingerprintStartError(FingerprintError):
+    """No ffmpeg could be started for the file on this machine (out of memory, processes or open files; its binary being
+    replaced). Not the file's fault: nothing is recorded against it, and nothing else should be."""
+
+
+class FingerprintStalledError(FingerprintStartError, StalledMountError):
+    """``MAX_STUCK_PROCESSES`` earlier fingerprint ffmpegs are still stuck reading their files (a stalled mount), so no
+    new
+    one is started."""
 
 
 class FingerprintBusyError(Exception):
@@ -135,11 +145,6 @@ class FingerprintBusyError(Exception):
 
 class FingerprintSkippedError(Exception):
     """The caller's ``skip`` said not to run ffmpeg on the file (season audio: it failed on it lately)."""
-
-
-class FingerprintStretchUnsupportedError(Exception):
-    """A worker node too old to fingerprint a stretch answered with the file's opening. Nothing about the file: nothing
-    is cached and nothing is recorded against it."""
 
 
 def window_s(duration_ms: int) -> float:
@@ -163,8 +168,11 @@ def muxer_state(ffmpeg: str) -> ChromaprintState:
             return cached
         try:
             proc = subprocess.run([ffmpeg, "-hide_banner", "-muxers"], capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.debug("Couldn't list the muxers of {}: {}", ffmpeg, exc)
             proc = None
+        if proc is not None and proc.returncode != 0:
+            logger.debug("Couldn't list the muxers of {}: it exited with code {}", ffmpeg, proc.returncode)
         if proc is None or proc.returncode != 0:
             _chromaprint_answers[ffmpeg] = (ChromaprintState.UNKNOWN, _monotonic() + CHROMAPRINT_RETRY_S)
             return ChromaprintState.UNKNOWN
@@ -194,7 +202,7 @@ def forget_chromaprint_answers() -> None:
 def _ffmpeg_candidates(configured: str | None) -> list[str]:
     return [
         candidate
-        for candidate in dict.fromkeys(c for c in (configured, JELLYFIN_FFMPEG, shutil.which("ffmpeg")) if c)
+        for candidate in dict.fromkeys(c for c in (configured, JELLYFIN_FFMPEG_PATH, shutil.which("ffmpeg")) if c)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK)
     ]
 
@@ -229,7 +237,10 @@ def chromaprint_status(configured: str | None) -> tuple[str | None, str]:
     if found:
         return found, ""
     if chromaprint_state(configured) is ChromaprintState.UNKNOWN:
-        return None, "ffmpeg didn't answer the check for the chromaprint muxer; it is checked again in 10 minutes"
+        minutes = round(CHROMAPRINT_RETRY_S / 60)
+        return None, (
+            f"ffmpeg didn't answer the check for the chromaprint muxer; it is checked again in {minutes} minutes"
+        )
     return None, "Needs an ffmpeg with the chromaprint muxer (jellyfin-ffmpeg in the amd64 image); none was found"
 
 
@@ -324,7 +335,9 @@ def compute_fingerprint(
 
     Raises:
         FingerprintError: ffmpeg failed, timed out or the job was cancelled.
-        FingerprintStalledError: A pause before the start outlasted a mount stall (``STALLED_LIMIT`` ffmpegs stuck), or
+        FingerprintStartError: This machine couldn't start ffmpeg.
+        FingerprintStalledError: A pause before the start outlasted a mount stall (``MAX_STUCK_PROCESSES`` ffmpegs
+        stuck), or
             a retry on another audio stream found the mount stalled (ffmpegs or ffprobes stuck).
     """
     name = os.path.basename(path)
@@ -356,7 +369,7 @@ def compute_fingerprint(
 
     try:
         return run(None)
-    except _NoDecoderError as exc:
+    except NoAudioDecoderError as exc:
         picked_error = exc
     # The audio stream ffmpeg picks itself can be one it has no decoder for (AV3A ahead of an EAC3 in some web
     # releases). Every audio stream is tried in ffmpeg's own order until one decodes; the one that just failed, listed
@@ -377,7 +390,7 @@ def compute_fingerprint(
         before_the_next_run()
         try:
             points = run(stream.index)
-        except _NoDecoderError:
+        except NoAudioDecoderError:
             continue
         logger.info(
             "{}: ffmpeg can't decode the audio track it picks itself; fingerprinted track {} ({}) instead",
@@ -407,8 +420,9 @@ def _run_fingerprint(
     call's ``deadline`` on ``freeze``'s clock (``timeout_s`` from its start).
 
     Raises:
-        _NoDecoderError: ffmpeg has no decoder for the audio stream it read.
+        NoAudioDecoderError: ffmpeg has no decoder for the audio stream it read.
         FingerprintError: ffmpeg failed otherwise, timed out or the job was cancelled.
+        FingerprintStartError: This machine couldn't start ffmpeg or open its progress pipe.
         FingerprintStalledError: A pause before the start outlasted a mount stall.
     """
     name = os.path.basename(path)
@@ -420,53 +434,65 @@ def _run_fingerprint(
             raise FingerprintError(f"Fingerprinting {name} cancelled")
         _raise_if_stalled(name)
     step = progress(length_s, freeze.clock) if progress is not None else None
-    progress_pipe = os.pipe() if step is not None else None
+    progress_pipe: tuple[int, int] | None = None
     reader: threading.Thread | None = None
+    running = False
+    output: list[bytes] = []
+
+    def read_the_progress(_proc: subprocess.Popen) -> list[threading.Thread]:
+        nonlocal reader, running
+        running = True
+        if progress_pipe is not None and step is not None:
+            os.close(progress_pipe[1])  # ffmpeg holds the only write end, so the reader sees EOF when it exits
+            reader = _start_progress_reader(progress_pipe[0], step, retime)
+        return []  # communicate() reads stdout and stderr
+
+    def wait(proc: subprocess.Popen, seconds: float) -> None:
+        output[:] = proc.communicate(timeout=seconds)
+
     try:
-        if progress_pipe is not None:
+        if step is not None:
+            try:
+                progress_pipe = os.pipe()
+            except OSError as exc:
+                raise FingerprintStartError(f"Couldn't start ffmpeg to fingerprint {name}: {exc}") from exc
             command = fingerprint_command(
                 ffmpeg, path, length_s, retime, progress_fd=progress_pipe[1], audio_stream=audio_stream, span_s=span_s
             )
-        run_args, preexec = dies_with_caller(command)
-        # Its own session, so a pause stops ffmpeg's whole group and never the app's.
-        proc = subprocess.Popen(
-            run_args,
+        proc = watch(
+            command,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
+            readers=read_the_progress,
+            wait=wait,
+            start_error=lambda exc: FingerprintStartError(f"Couldn't start ffmpeg to fingerprint {name}: {exc}"),
+            cancelled=lambda: FingerprintError(f"Fingerprinting {name} cancelled"),
+            timed_out=lambda: FingerprintError(f"Fingerprinting {name} timed out after {timeout_s:.0f} s"),
+            what=f"ffmpeg fingerprinting {name}",
+            reaper_name=REAPER,
+            name=name,
+            freeze=freeze,
+            deadline=deadline,
+            cancel_check=cancel_check,
+            poll_s=_POLL_S,
+            kill_wait_s=KILL_WAIT_S,
             pass_fds=() if progress_pipe is None else (progress_pipe[1],),
-            preexec_fn=preexec,
         )
-    except BaseException:
-        _close_fds(progress_pipe)
-        raise
-    if progress_pipe is not None and step is not None:
-        os.close(progress_pipe[1])  # ffmpeg holds the only write end, so the reader sees EOF when it exits
-        reader = _start_progress_reader(progress_pipe[0], step, retime)
-    try:
-        while True:
-            try:
-                out, err = proc.communicate(timeout=_POLL_S)
-                break
-            except subprocess.TimeoutExpired:
-                freeze.hold(proc, cancel_check=cancel_check, name=name)
-                cancelled = bool(cancel_check and cancel_check())
-                if cancelled or freeze.clock() > deadline:
-                    why = "cancelled" if cancelled else f"timed out after {timeout_s:.0f} s"
-                    raise FingerprintError(f"Fingerprinting {name} {why}") from None
-    except BaseException:
-        _stop(proc, name)  # whatever ended the wait, even a failing pause or cancel check: ffmpeg never runs on
-        raise
     finally:
+        if not running:
+            _close_fds(progress_pipe)
         if reader is not None:
             # Daemon and bounded: a process the kill never reached can hold the pipe open, which must not hold a worker.
             reader.join(timeout=_POLL_S)
+    out, err = output
     if proc.returncode != 0:
         text = (err or b"").decode("utf-8", errors="replace")
+        unstarted = setpriv_could_not_start(proc.returncode, text.splitlines())
+        if unstarted is not None:
+            raise FingerprintStartError(f"Couldn't start ffmpeg to fingerprint {name}: {unstarted}")
         if any(hint in text for hint in _NO_AUDIO_HINTS):
             return np.zeros(0, dtype="<u4")
-        if any(hint in text for hint in _NO_DECODER_HINTS):
-            raise _NoDecoderError(f"ffmpeg exited {proc.returncode} fingerprinting {name}: {text.strip()[-200:]}")
+        if any(hint in text for hint in NO_DECODER_HINTS):
+            raise NoAudioDecoderError(f"ffmpeg exited {proc.returncode} fingerprinting {name}: {text.strip()[-200:]}")
         raise FingerprintError(f"ffmpeg exited {proc.returncode} fingerprinting {name}: {text.strip()[-200:]}")
     usable = len(out) - len(out) % 4
     return np.frombuffer(out[:usable], dtype="<u4").copy()
@@ -507,27 +533,13 @@ def _start_progress_reader(read_fd: int, progress: StepProgress, retime: float |
     return reader
 
 
-def _stop(proc: subprocess.Popen, name: str) -> None:
-    """Kill ffmpeg and collect it, waiting at most ``KILL_WAIT_S``.
-
-    A read stuck on a stalled network mount leaves ffmpeg unkillable until the read returns, holding its pipes. Waiting
-    for that would keep the worker and the file's lock for as long as the mount stalls, so such a process goes to a
-    daemon reaper instead, and counts as stalled until the reaper collects it.
-    """
-    kill_and_collect(proc, what=f"ffmpeg fingerprinting {name}", reaper_name=REAPER, wait_s=KILL_WAIT_S)
-
-
 def stalled_ffmpegs() -> int:
     """How many killed fingerprint ffmpegs are still stuck holding their output."""
     return stuck_processes(REAPER)
 
 
 def _raise_if_stalled(name: str) -> None:
-    stalled = stalled_ffmpegs()
-    if stalled >= STALLED_LIMIT:
-        raise FingerprintStalledError(
-            f"Not fingerprinting {name}: {stalled} earlier fingerprint ffmpegs are still stuck reading their files"
-        )
+    refuse_if_stalled(stalled_ffmpegs(), f"Not fingerprinting {name}", "fingerprint ffmpegs", FingerprintStalledError)
 
 
 def points_of(stored: StoredFingerprint) -> np.ndarray:
@@ -603,7 +615,7 @@ def ensure_fingerprint(
         cancel_check: True once the job is cancelled.
         skip: Asked once the file's lock is held and nothing is cached: True means don't run ffmpeg. Callers that
             waited on the lock while another caller's ffmpeg failed see that failure here.
-        on_failure: Called when ffmpeg fails (not when the job was cancelled, nor when earlier ffmpegs are stalled),
+        on_failure: Called when ffmpeg fails (not when the job was cancelled, nor when no ffmpeg could be started),
             before the lock is released, so a ``skip`` of a caller waiting on the lock sees what it records.
         retime: The file's audio retimed to its season group's speed (:func:`fingerprint_command`), cached apart from
             its own; None for its own.
@@ -617,11 +629,11 @@ def ensure_fingerprint(
         The points, or None when the file's row changed identity while ffmpeg ran (nothing stored).
 
     Raises:
-        FingerprintStalledError: ``STALLED_LIMIT`` earlier ffmpegs are still stuck reading their files; none is started.
-        FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``.
-        FingerprintError: The file has no known duration, ffmpeg failed, or the job was cancelled.
-        FingerprintSkippedError: ``skip`` said not to run ffmpeg.
-        FingerprintStretchUnsupportedError: ``span_s`` was asked of a worker node too old to read one.
+        FingerprintStartError: This machine couldn't start ffmpeg.
+        FingerprintStalledError: ``MAX_STUCK_PROCESSES`` earlier ffmpegs are still stuck reading their files; none is
+        started. FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``. FingerprintError: The
+        file has no known duration, ffmpeg failed, or the job was cancelled. FingerprintSkippedError: ``skip`` said not
+        to run ffmpeg.
     """
     name = os.path.basename(rec.canonical_path)
     freeze = Freeze.of(pause_check)
@@ -663,7 +675,7 @@ def ensure_fingerprint(
                 progress=progress,
                 **stretch,
             )
-        except FingerprintStalledError:
+        except FingerprintStartError:
             raise
         except FingerprintError:
             if on_failure is not None and not (cancel_check and cancel_check()):
@@ -702,11 +714,11 @@ def sweep_fingerprint_cache(
 ) -> int:
     """Drop cached fingerprints of files gone from disk (a quality upgrade renames a file; a show is deleted).
 
-    Checks the next ``limit`` fingerprinted files, those checked longest ago first, until ``budget_s`` has passed (a slow
-    network mount); the next sweep goes on from the first file left unchecked. A file whose folder is missing is kept,
-    until it has been marked missing for ``MISSING_KEEP`` and nothing is at its path.
-    Its ``files`` row stays either way: the missing-file sweep that runs before this one on the same thread
-    (``missing.sweep_missing_files``) marks it missing once the file's disk roots show it gone.
+    Checks the next ``limit`` fingerprinted files, those checked longest ago first, until ``budget_s`` has passed (a
+    slow network mount); the next sweep goes on from the first file left unchecked. A file whose folder is missing is
+    kept, until it has been marked missing for ``MISSING_KEEP`` and nothing is at its path. Its ``files`` row stays
+    either way: the missing-file sweep that runs before this one on the same thread (``missing.sweep_missing_files``)
+    marks it missing once the file's disk roots show it gone.
 
     Args:
         store: The markers store.

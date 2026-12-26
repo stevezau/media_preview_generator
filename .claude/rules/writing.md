@@ -3,18 +3,24 @@ paths:
   - "README.md"
   - "CONTRIBUTING.md"
   - "DOCKERHUB_README.md"
+  - "SECURITY.md"
+  - "AI_POLICY.md"
+  - "ca_profile.xml"
+  - "docker-compose.example.yml"
+  - "nodes/*/docker-compose.yml"
   - "docs/**"
   - "unraid-templates/**"
-  - "nodes/**/README.md"
+  - "nodes/**/README*.md"
+  - "emby-plugin/**/README.md"
+  - "jellyfin-plugin/**/README.md"
   - "media_preview_generator/**"
 ---
 
 # Writing for users
 
-Applies to every word a user reads: README, CONTRIBUTING, `DOCKERHUB_README.md`, the Unraid templates, plugin and
-node READMEs, `docs/`, the app's templates and JS strings, and Python strings that reach a
-user (API errors, job logs, notifications, readiness cards, Library Health reasons, the container log). Release
-notes too. Code comments, docstrings, `.claude/` and commit messages are not covered.
+Applies to every word a user reads: `docs/`, the READMEs and the other Markdown and template files at the top of the repo,
+the compose files, the app's templates and JS strings, release notes, and Python strings that reach a user (API errors, job
+logs, notifications, readiness cards, Library Health reasons, the container log). Code comments, docstrings, `.claude/` and commit messages are not covered.
 
 The test for every sentence: does the reader need it to decide or do something? If not, cut it.
 
@@ -60,6 +66,8 @@ The test for every sentence: does the reader need it to decide or do something? 
 - **chapter thumbnails**: the Plex chapter images feature.
 - **Intro & Credits**: the feature. **markers**: what it writes. Not skip markers.
 - **loudness analysis**: the feature.
+- **analyse**, **analysed**, **analysing**: British spelling. Keep Plex's own names as Plex writes them (its
+  **Analyze** button, **Analyze audio tracks for loudness**).
 - **voice activity**: Plex's map of where people speak, which subtitle auto-sync uses. The feature and the job type.
 - **server**: a Plex, Emby or Jellyfin server; the page is **Servers**. Not vendor, sibling server, destination.
 - **this app**: the app talking about itself. Not we, our, ours. **Media Preview Generator** in titles.
@@ -74,7 +82,9 @@ The test for every sentence: does the reader need it to decide or do something? 
 - **Plex config folder**. Not Plex data folder.
 - **frame cache**: reusing extracted frames across servers.
 - **Pending**: a job waiting to start. Not queued, waiting.
-- **Check again**: every re-check button.
+- **Check again**: every re-check button. **Check now** is used before anything has been checked.
+- **Re-detect**: read a file's markers again.
+- **Retry**: run a failed job again.
 - Docs links in the app point to mediapreviewgenerator.dev.
 
 ## Release notes
@@ -85,5 +95,5 @@ when they must do something. No migration numbers, internal names, `@` mentions 
 
 ## Checking
 
-`python scripts/check_prose.py` flags dashes and padding words; CI runs it. It finds the mechanical tells only.
-Reread what you wrote as someone who has never seen this app.
+`python scripts/check_prose.py` finds the mechanical slips only, and CI runs it. Reread what you wrote as someone who has
+never seen this app.

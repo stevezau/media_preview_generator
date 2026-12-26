@@ -23,18 +23,30 @@ import socket
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from types import FrameType
 from typing import Any
 
 from loguru import logger
 
 from ...worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
-from .app import CONTAINER_SETTINGS, EXTENSION, FILE_ENV_PREFIX, SERVER_THREADS, _env_from_files, create_node_app
+from ..protocol import DEFAULT_PORT
+from .app import (
+    CONTAINER_SETTINGS,
+    EXTENSION,
+    FILE_ENV_PREFIX,
+    MAX_REQUEST_BODY_BYTES,
+    SERVER_THREADS,
+    create_node_app,
+    env_from_files,
+)
 from .identity import caller_key, caller_network
+
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
 
 # Every interface: the app on another machine is the whole point.
 DEFAULT_HOST = "0.0.0.0"  # nosec B104
-DEFAULT_PORT = 9494
 DEFAULT_THREADS = 16
 # A connection with no whole request for this long is closed: one sending a request slowly can't keep its slot.
 CHANNEL_TIMEOUT_S = 60
@@ -48,9 +60,9 @@ SELECT_CONNECTION_LIMIT = 500
 USE_POLL = hasattr(select, "poll") and sys.platform != "darwin"
 # Connections one address may hold at once. Each of the app's workers running a file here keeps one open (a keep-alive
 # per worker thread), and one app can give a node up to MAX_CPU_WORKERS + MAX_GPU_WORKERS of them, plus its checks,
-# clean-ups and pages (a few dozen at most). An address at the limit only loses an idle keep-alive, which it opens again,
-# so this needn't be more; it leaves room for six such machines (three on Windows) before the node is full (waitress has
-# no per-address limit of its own).
+# clean-ups and pages (a few dozen at most). An address at the limit only loses an idle keep-alive, which it opens
+# again, so this needn't be more; it leaves room for six such machines (three on Windows) before the node is full
+# (waitress has no per-address limit of its own).
 CONNECTIONS_PER_ADDRESS = MAX_CPU_WORKERS + MAX_GPU_WORKERS + 32
 # Connections one IPv6 /64 may hold at once (``identity.caller_network``): a machine there can take a new address for
 # every connection, and every other machine of its network shares the /64. Half of Windows' smaller limit.
@@ -61,9 +73,7 @@ REQUEST_READ_S = 30
 # A node refusing connections says so at most this often.
 REFUSED_WARNING_S = 60.0
 # waitress reads a request's whole body before the app (and its key check) sees it, so anyone who can reach the port
-# makes the node hold this much per connection. The app's largest requests are tens of KB (a Test access batch with
-# its mapping rows, a film's chapter rows), far under it; the routes' own 2 MB limit is never reached through here.
-MAX_REQUEST_BODY_BYTES = 512 * 1024
+# makes the node hold up to app.MAX_REQUEST_BODY_BYTES per connection.
 # Bodies up to this size stay in memory; waitress writes a larger one to a temp file while it arrives (its default is
 # 512 KB: 4 MB bodies from a thousand connections held 4 GB of the node's temp disk for REQUEST_READ_S). Twice the
 # body limit, as a chunked body is cut off up to one read past it: no body is ever written out.
@@ -91,17 +101,15 @@ REQUEST_BYTES_PER_CALLER = REQUEST_BYTES_BUDGET // 4
 # in the image s6 kills the node sooner, 3 s after the SIGTERM (see tasks.STOP_TELL_WAIT_S).
 SHUTDOWN_WAIT_S = 5.0
 STOP_POLL_S = 0.2
+# Windows only (None elsewhere). Without it another program there can bind the port this node listens on, with the
+# SO_REUSEADDR that waitress itself sets, and answer the app in the node's place.
+_SO_EXCLUSIVEADDRUSE = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
 
 
 def _setup_logging() -> None:
     level = os.environ.get("LOG_LEVEL", "INFO").strip().upper() or "INFO"
-    try:
-        from ...logging_config import setup_logging
-    except ImportError:
-        # The slim Plex database builds carry no Rich; plain stderr is all their docker logs need.
-        logger.remove()
-        logger.add(sys.stderr, level=level, diagnose=False)
-        return
+    from ...logging_config import setup_logging
+
     setup_logging(log_level=level)
 
 
@@ -154,7 +162,7 @@ def _limited_channels(listen_map: dict) -> Any:
     warned_at: dict[str, float] = {}
 
     def warn(what: str, message: str, *args: Any) -> None:
-        now = time.monotonic()
+        now = _monotonic()
         if now - warned_at.get(what, -REFUSED_WARNING_S - 1) > REFUSED_WARNING_S:
             warned_at[what] = now
             logger.warning(message, *args)
@@ -214,7 +222,7 @@ def _limited_channels(listen_map: dict) -> Any:
                 budget_used[0] += added
                 caller_used[self._sender()] = caller_used.get(self._sender(), 0) + added
             if self.request is None:
-                self.reading_since = time.monotonic()
+                self.reading_since = _monotonic()
             done = super().received(data)
             if self.request is None:
                 self.reading_since = None
@@ -224,7 +232,7 @@ def _limited_channels(listen_map: dict) -> Any:
             # waitress asks every connection this on each pass of its loop (at least once a second).
             if self.held_bytes and self.request is None and not self.requests:
                 self._release()
-            if self.reading_since is not None and time.monotonic() - self.reading_since > REQUEST_READ_S:
+            if self.reading_since is not None and _monotonic() - self.reading_since > REQUEST_READ_S:
                 self.will_close = True
             return super().readable()
 
@@ -285,7 +293,7 @@ class QueueDepthWarnings(logging.Filter):
         depth = record.args[0] if isinstance(record.args, tuple) and record.args else 0
         with self._lock:
             self._deepest = max(self._deepest, depth if isinstance(depth, int) else 0)
-            now = time.monotonic()
+            now = _monotonic()
             if now - self._warned_at <= REFUSED_WARNING_S:
                 self._held_back += 1
                 return False
@@ -294,6 +302,32 @@ class QueueDepthWarnings(logging.Filter):
                 record.args = (depth, self._held_back, self._deepest)
             self._warned_at, self._held_back, self._deepest = now, 0, 0
             return True
+
+
+def _exclusive_sockets(host: str, port: int, exclusive: int) -> list[socket.socket]:
+    """Sockets no other program can bind beside, one per address ``host`` names (as waitress would bind them itself).
+
+    The option can't be added to a server waitress has made: it binds in its constructor.
+
+    Raises:
+        OSError: An address can't be bound (most often: the port is taken).
+    """
+    sockets: list[socket.socket] = []
+    try:
+        for family, socktype, proto, _, address in socket.getaddrinfo(
+            host.strip("[]"), port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP, flags=socket.AI_PASSIVE
+        ):
+            listener = socket.socket(family, socktype, proto)
+            sockets.append(listener)
+            if family == socket.AF_INET6:
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            listener.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+            listener.bind(address)
+    except OSError:
+        for listener in sockets:
+            listener.close()
+        raise
+    return sockets
 
 
 def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: str = "mpg-node") -> Any:
@@ -324,11 +358,13 @@ def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: s
         # The Plex database role leaves some of them free for the requests that never wait on Plex (plex_db.py).
         config[SERVER_THREADS] = threads
     listen_map: dict = {}
+    listen: dict[str, Any] = {"host": host, "port": port}
+    if _SO_EXCLUSIVEADDRUSE is not None:
+        listen = {"sockets": _exclusive_sockets(host, port, _SO_EXCLUSIVEADDRUSE)}
     server = create_server(
         app,
         map=listen_map,
-        host=host,
-        port=port,
+        **listen,
         threads=threads,
         channel_timeout=CHANNEL_TIMEOUT_S,
         connection_limit=CONNECTION_LIMIT if USE_POLL else SELECT_CONNECTION_LIMIT,
@@ -347,12 +383,26 @@ def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: s
     return server
 
 
+def listen_address(environ: Mapping[str, str]) -> tuple[str, str]:
+    """Where the node listens, by its settings (``healthcheck`` asks there).
+
+    Args:
+        environ: The environment, its ``FILE__`` values already read.
+
+    Returns:
+        The host, and the port as it was written (:func:`_port` checks it). ``AGENT_PORT`` is the Plex marker agent's
+        name for the port, still read when ``NODE_PORT`` isn't set.
+    """
+    host = environ.get("NODE_HOST", "").strip() or DEFAULT_HOST
+    port = environ.get("NODE_PORT", "").strip() or environ.get("AGENT_PORT", "").strip() or str(DEFAULT_PORT)
+    return host, port
+
+
 def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Media Preview Generator node")
-    parser.add_argument("--host", default=os.environ.get("NODE_HOST", "").strip() or DEFAULT_HOST)
-    # AGENT_PORT: the Plex marker agent's name for it, still read when NODE_PORT isn't set. Checked in _serve, once
-    # logging is up: a bad NODE_PORT is one logged line, not argparse's usage or a traceback.
-    port = os.environ.get("NODE_PORT", "").strip() or os.environ.get("AGENT_PORT", "").strip() or str(DEFAULT_PORT)
+    host, port = listen_address(os.environ)
+    parser.add_argument("--host", default=host)
+    # Checked in _serve, once logging is up: a bad NODE_PORT is one logged line, not argparse's usage or a traceback.
     parser.add_argument("--port", default=port)
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS, help="requests served at once")
     return parser.parse_args(argv)
@@ -375,7 +425,7 @@ def _port(value: str) -> int | None:
     return port if 1 <= port <= 65535 else None
 
 
-def _host_port(host: str, port: int) -> str:
+def host_port(host: str, port: int | str) -> str:
     """``host:port`` as a URL writes it: an IPv6 address in brackets (``[::]:9494``, not ``:::9494``)."""
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
@@ -408,7 +458,7 @@ def _serve(argv: list[str] | None) -> int:
     # The FILE__ values before any setting is read here (the log level, port and host), so each works like the rest.
     logging_was = _logging_settings()
     try:
-        _env_from_files()
+        env_from_files()
     except SystemExit as exc:
         logger.error("The node didn't start: {}", exc)
         return 1
@@ -439,7 +489,7 @@ def _serve(argv: list[str] | None) -> int:
     try:
         server = create_node_server(app, host=args.host, port=args.port, threads=args.threads)
     except OSError as exc:
-        logger.error("The node couldn't listen on {}: {}", _host_port(args.host, args.port), exc)
+        logger.error("The node couldn't listen on {}: {}", host_port(args.host, args.port), exc)
         state.close()
         return 1
     # waitress's loop runs in a thread of its own and the main thread waits for SIGTERM/SIGINT, so the stop below can
@@ -453,12 +503,12 @@ def _serve(argv: list[str] | None) -> int:
     def serve() -> None:
         try:
             server.run()
-        except Exception:  # noqa: BLE001 - the node must still stop its tasks below
+        except Exception:  # the node must still stop its tasks below
             logger.opt(exception=True).error("The node's server stopped with an error")
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
-    logger.info("Listening on http://{} ({} threads)", _host_port(args.host, args.port), args.threads)
+    logger.info("Listening on http://{} ({} threads)", host_port(args.host, args.port), args.threads)
     serving = threading.Thread(target=serve, name="node-server", daemon=True)
     serving.start()
     while not stopping and serving.is_alive():

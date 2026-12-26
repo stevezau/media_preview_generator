@@ -2,15 +2,7 @@ import threading
 
 import pytest
 
-from media_preview_generator.markers.models import FileIdentity
-from media_preview_generator.markers.store import MarkerStore
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = MarkerStore(str(tmp_path / "markers.db"))
-    yield s
-    s.close()
+from media_preview_generator.marker_types import FileIdentity
 
 
 def _add_file(store, duration_ms=1000):

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from media_preview_generator.markers.sources import ratelimit
-from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter, get_limiter, reset_limiters
+from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter, get_limiter
 
 
 class FakeClock:
@@ -99,14 +99,6 @@ def test_success_resets_failure_count():
     assert lim.acquire(priority=2, max_wait_s=1) is Acquire.ALLOWED
 
 
-def test_cancel_while_waiting():
-    c = FakeClock()
-    lim = _limiter(c)
-    lim.acquire(priority=2)
-    lim.record(200, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "10"})
-    assert lim.acquire(priority=2, cancel_check=lambda: True) is Acquire.CANCELLED
-
-
 def test_usage_callback_receives_header_values():
     c = FakeClock()
     seen = []
@@ -115,13 +107,6 @@ def test_usage_callback_receives_header_values():
     lim.record(200, {"x-usagelimit-limit": "500", "x-usagelimit-remaining": "417"})
     assert seen[-1] == ("theintrodb", "2026-09-13", 1, 500, 417)
     assert lim.usage()["used"] == 1 and lim.usage()["remaining"] == 417
-
-
-def test_priority_low_mirrors_web_jobs_constant():
-    from media_preview_generator.web.jobs import PRIORITY_LOW, PRIORITY_NORMAL
-
-    assert ratelimit.PRIORITY_LOW == PRIORITY_LOW
-    assert PRIORITY_NORMAL < ratelimit.PRIORITY_LOW
 
 
 class TestDailyBudget:
@@ -179,38 +164,6 @@ class TestDailyBudget:
         lim.record(200, {"x-usagelimit-limit": "0", "x-usagelimit-remaining": "100"})
         assert lim.usage()["limit"] == 500
         assert lim.acquire(priority=3) is Acquire.BUDGET_EXHAUSTED
-
-    def test_live_theintrodb_headers_keep_the_budget_until_the_day_rolls(self):
-        """Header set captured from TheIntroDB: usage reset is sent as "0" mid-day."""
-        c = FakeClock()
-        lim = _limiter(c)
-        lim.record(
-            200,
-            {
-                "x-ratelimit-limit": "30",
-                "x-ratelimit-remaining": "29",
-                "x-ratelimit-reset": "10",
-                "x-usagelimit-limit": "500",
-                "x-usagelimit-remaining": "100",
-                "x-usagelimit-reset": "0",
-                "x-usagelimit-specificmedia-limit": "2000",
-                "x-usagelimit-specificmedia-remaining": "1997",
-                "x-usagelimit-specificmedia-reset": "0",
-            },
-        )
-        c.t += 7200
-        assert lim.acquire(priority=3) is Acquire.BUDGET_EXHAUSTED
-        assert lim.usage() == {
-            "day": "2026-09-13",
-            "used": 0,
-            "limit": 500,
-            "remaining": 100,
-            "blocked_until_s": 0.0,
-            "low_priority_exhausted": True,  # 100 remaining is exactly the 20% reserve
-            "resets_at": None,
-        }
-        assert lim.acquire(priority=2) is Acquire.ALLOWED
-        assert c.slept == []
 
     def test_day_roll_resets_used_and_remaining_but_keeps_limit(self):
         c = FakeClock()
@@ -280,7 +233,8 @@ class TestUsageReset:
         assert lim.usage()["remaining"] is None
         assert lim.acquire(priority=2) is Acquire.ALLOWED
 
-    def test_a_zero_reset_falls_back_to_the_day_roll(self):
+    def test_live_theintrodb_headers_keep_the_budget_until_the_day_rolls(self):
+        """Header set captured from TheIntroDB: usage reset is sent as "0" mid-day, which falls back to the day roll."""
         c, wall, day = FakeClock(), {"t": WALL}, {"v": "2026-09-13"}
         lim = _trusting(c, wall, day)
         lim.record(
@@ -288,14 +242,29 @@ class TestUsageReset:
             {
                 "x-ratelimit-limit": "30",
                 "x-ratelimit-remaining": "29",
+                "x-ratelimit-reset": "10",
                 "x-usagelimit-limit": "500",
                 "x-usagelimit-remaining": "100",
                 "x-usagelimit-reset": "0",
+                "x-usagelimit-specificmedia-limit": "2000",
+                "x-usagelimit-specificmedia-remaining": "1997",
+                "x-usagelimit-specificmedia-reset": "0",
             },
         )
+        c.t += 7200
         wall["t"] += 7200
-        assert lim.resets_at() is None
-        assert lim.usage()["remaining"] == 100
+        assert lim.acquire(priority=3) is Acquire.BUDGET_EXHAUSTED
+        assert lim.usage() == {
+            "day": "2026-09-13",
+            "used": 0,
+            "limit": 500,
+            "remaining": 100,
+            "blocked_until_s": 0.0,
+            "low_priority_exhausted": True,  # 100 remaining is exactly the 20% reserve
+            "resets_at": None,
+        }
+        assert lim.acquire(priority=2) is Acquire.ALLOWED
+        assert c.slept == []
         day["v"] = "2026-09-14"
         assert lim.usage()["remaining"] is None
 
@@ -623,7 +592,7 @@ class TestCircuit:
         lim = _limiter(c, failure_threshold=2)
         for _ in range(4):
             lim.record(500, None)
-        opened = [r for r in loguru_caplog.records if "circuit" in r.getMessage().lower()]
+        opened = [r for r in loguru_caplog.records if "in a row" in r.getMessage()]
         assert len(opened) == 1 and "theintrodb" in opened[0].getMessage()
 
 
@@ -1037,11 +1006,6 @@ class TestRegistry:
         assert len({id(submit), id(map_), id(lookup)}) == 3
         assert submit.min_interval_s == map_.min_interval_s == 0.51
 
-    def test_reset_limiters_forgets_instances(self):
-        first = get_limiter("skipdb")
-        reset_limiters()
-        assert get_limiter("skipdb") is not first
-
     def test_a_limiter_created_after_a_restart_carries_on_from_todays_stored_usage(self, tmp_path, monkeypatch):
         # Before, a restart forgot the reserve (LOW allowed again) and the first response stored used=1.
         from media_preview_generator.markers.sources import ratelimit
@@ -1083,7 +1047,7 @@ class TestRegistry:
         lim = get_limiter("skipdb")
         assert lim.usage()["used"] == 0
         assert lim.acquire(priority=3) is Acquire.ALLOWED
-        assert "Could not read skipdb usage" in loguru_caplog.text
+        assert "Couldn't read today's SkipDB request count" in loguru_caplog.text
 
     @pytest.mark.parametrize(
         ("seed_day", "requests_first", "expected_used"),

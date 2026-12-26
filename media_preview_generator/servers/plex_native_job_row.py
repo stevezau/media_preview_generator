@@ -1,4 +1,4 @@
-"""The Setup Health row that recommends turning off one of Plex's own jobs this app also runs (loudness, voice activity)."""
+"""Setup Health rows shared by the Plex jobs this app also runs (loudness, voice activity)."""
 
 from __future__ import annotations
 
@@ -6,10 +6,9 @@ import html
 from dataclasses import dataclass
 from typing import Any
 
+from ..worker_groups import WORKERS_URL
 from .base import NATIVE_MODES, Library, MediaServer
 from .plex_scheduled_jobs import plex_library_state
-
-_WORKERS_URL = "/settings#section-workers"
 
 
 @dataclass(frozen=True)
@@ -20,7 +19,6 @@ class PlexNativeJob:
     """
 
     check_id: str
-    docs_anchor: str
     pref: str
     library_pref: str
     music_counts: bool
@@ -38,6 +36,89 @@ class PlexNativeJob:
     stored_noun: str
     libraries_noun: str
     workers_noun: str
+
+
+def app_check(
+    check_id: str,
+    label: str,
+    tooltip: str,
+    explanation: str,
+    ok: bool,
+    severity: str,
+    reason: str | None,
+) -> dict[str, Any]:
+    """Build a row with no one-click fix. ``severity`` and ``reason`` apply only while it fails."""
+    return {
+        "id": check_id,
+        "label": label,
+        "tooltip": tooltip,
+        "explanation": explanation,
+        "ok": ok,
+        "severity": severity if not ok else "recommended",
+        "reason": None if ok else reason,
+        "actions": {},
+        "meta": {},
+    }
+
+
+def configured_workers(job_type: str) -> int:
+    """How many workers take ``job_type`` in hours outside the Pause schedule."""
+    from ..web.settings_manager import peek_settings_manager
+    from ..worker_groups import effective_worker_groups, future_capacity
+
+    settings = peek_settings_manager()
+    saved = settings.get_all() if settings is not None else {}
+    return future_capacity(effective_worker_groups(saved), saved.get("quiet_hours"), job_type)
+
+
+def library_and_worker_rows(
+    check_prefix: str,
+    *,
+    libraries: list[Library],
+    workers: int,
+    noun: str,
+    job_name: str,
+    column: str,
+    libraries_tooltip: str,
+) -> list[dict[str, Any]]:
+    """The two rows for what a CPU job needs from this app: a chosen library and a worker.
+
+    Args:
+        check_prefix: Start of the row ids (``loudness``).
+        libraries: The libraries this app uses for the job.
+        workers: Workers that take the job (:func:`configured_workers`).
+        noun: The job inside a sentence (``loudness analysis``).
+        job_name: The job's name on the Settings → Workers page (``Plex loudness``).
+        column: Its column on the server's Libraries tab (``Loudness``).
+        libraries_tooltip: Tooltip of the libraries row.
+
+    Returns:
+        The libraries row then the workers row, both badged as fixed in this app.
+    """
+    library_row = app_check(
+        f"{check_prefix}_libraries",
+        "Libraries are chosen" if libraries else "No libraries are chosen",
+        libraries_tooltip,
+        f"<p>Choose at least one movie or TV library in the {column} column of the server's Libraries tab.</p>",
+        bool(libraries),
+        "recommended",
+        f"Choose at least one movie or TV library for {noun}.",
+    )
+    worker_row = app_check(
+        f"{check_prefix}_workers",
+        "CPU workers are available" if workers else f"No CPU workers for {noun}",
+        f"{noun.capitalize()} runs on CPU workers, outside the Pause schedule.",
+        f"<p>{noun.capitalize()} runs only on CPU workers. Add a CPU worker group that takes {noun} jobs, "
+        "with hours outside the Pause schedule.</p>",
+        bool(workers),
+        "recommended",
+        f"Turn on {job_name} for a CPU device in a worker group with hours outside the Pause schedule.",
+    )
+    worker_row["help_url"] = None if workers else WORKERS_URL
+    worker_row["help_label"] = None if workers else "Configure CPU workers"
+    for row in (library_row, worker_row):
+        row["fix_where"] = "app"
+    return [library_row, worker_row]
 
 
 def _never_action(job: PlexNativeJob) -> dict[str, Any]:
@@ -111,7 +192,6 @@ def plex_native_job_row(
     return {
         "id": job.check_id,
         "label": label,
-        "docs_anchor": job.docs_anchor,
         "tooltip": job.tooltip,
         "explanation": job.explanation,
         "ok": row_ok,
@@ -119,8 +199,6 @@ def plex_native_job_row(
         "current": current,
         "recommended": f"Off in {', '.join(lib.name for lib in selected)}" if has_other and selected else "Never",
         "reason": reason,
-        "help_url": _WORKERS_URL if not workers_ready else None,
-        "help_label": "Configure CPU workers" if not workers_ready else None,
         "actions": actions,
         "fix_action": "disable",
         "fix_label": fix_label,

@@ -1,6 +1,6 @@
 """Register complete external chapter images using Plex's existing chapter rows.
 
-The local writer and Plex-side agent use the same guarded transaction. No chapters
+The local writer and the Plex database node use the same guarded transaction. No chapters
 are created: chapterless and unindexed items stay distinct. Plex keeps one chapter list
 per title, so with several versions one owner version supplies its thumbnails; a version
 split into several files is unsupported.
@@ -24,41 +24,56 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
 from PIL import Image
 
-from ..settings import load_server
-from .base import Capability, CapabilityReport, PublishError
-from .plex_db import (
+from ...filesystem import PROC_MOUNTINFO
+from ...plex_db.database import LocalPlexDb
+from ...plex_db.errors import (
     MIN_PMS_LABEL,
     NEWER_PLEX_HINT,
-    LocalPlexDb,
+    Capability,
+    CapabilityReport,
+    ChapterCode,
+    ChapterError,
+    DatabaseBusyError,
+    PublishError,
     beside_another_plex,
     is_supported_pms_version,
-    node_needed_for_pms,
     node_wording,
-    plex_db_path,
-    plex_machine_identifier,
     pms_version_refusal,
     publish_error_from_sqlite,
+    raise_unless_ready,
+    report_of_failure,
 )
-from .plex_remote import (
+from ...plex_db.locks import WORKER_BUSY_TIMEOUT_S, plex_db_path, plex_machine_identifier
+from ...plex_db.remote import (
+    ANSWER_GRACE_S,
     CHAPTERS_WAIT_FOR_THE_NODE,
+    PING_TIMEOUT_S,
     AgentClient,
-    agent_older_than,
+    AgentError,
+    agent_too_old,
+    node_connection,
     node_refusal,
     report_from_json,
-    report_wrong_node,
-    saved_node_address,
-    saved_node_uid,
-    saved_server_node_id,
 )
+from ...plex_versions import not_optimized_copy_sql
+from ..settings import load_server, saved_server_node_id
 
 CHAPTER_CAPABILITY = "chapters_v1"
+# Chapters are read and registered by a job's worker, which previews need, and a failed attempt is retried: every
+# database wait here is a worker's.
+_DB_WAIT_S = WORKER_BUSY_TIMEOUT_S
 MAX_CHAPTERS = 1000
 MAX_JPEG_BYTES = 16 * 1024 * 1024
 _HASH = re.compile(r"[0-9a-f]{40}\Z")
+# A bundle hash as a folder name: Plex puts a small file's size (under 65536) before the 40 hex digits.
+_BUNDLE_FOLDER_HASH = re.compile(r"[0-9]{0,5}[0-9a-f]{40}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _THUMB_MEDIA_ID = re.compile(r"/library/media/(\d+)/chapterImages/")
+_OUR_URL_MARK = "?mpgChapter="
+_SERVER_CHANGED = "Connected Plex server changed during chapter generation"
 
 # A library check asks the same two questions of every file: "which Plex is this?" and "is its database usable?".
 # Read-only checks may reuse a recent answer; anything that writes asks again.
@@ -74,14 +89,6 @@ def _valid_bundle_hash(bundle_hash: str, source_size: int) -> bool:
         prefix = str(source_size)
         return bundle_hash.startswith(prefix) and bool(_HASH.fullmatch(bundle_hash[len(prefix) :]))
     return bool(_HASH.fullmatch(bundle_hash))
-
-
-class ChapterError(PublishError):
-    """A chapter refusal with a stable retry classification."""
-
-    def __init__(self, message: str, *, code: str = "registration", state: Capability | None = None) -> None:
-        super().__init__(message, state=state)
-        self.code = code
 
 
 @dataclass(frozen=True)
@@ -121,7 +128,8 @@ def _target_changes(before: ChapterTarget, after: ChapterTarget) -> tuple[str, .
     changed = [
         field.name
         for field in fields(ChapterTarget)
-        if field.name not in {"chapters", "analysed"} and getattr(before, field.name) != getattr(after, field.name)
+        if field.name not in {"chapters", "analysed"}  # prose-ok: a field name and wire key
+        and getattr(before, field.name) != getattr(after, field.name)
     ]
     if len(before.chapters) != len(after.chapters):
         changed.append("chapters.count")
@@ -138,7 +146,7 @@ def _target_changes(before: ChapterTarget, after: ChapterTarget) -> tuple[str, .
 
 
 def target_to_json(target: ChapterTarget) -> dict:
-    """Serialize a snapshot for the fixed agent protocol."""
+    """Serialize a snapshot for the fixed node protocol."""
     return asdict(target)
 
 
@@ -181,7 +189,7 @@ def target_from_json(raw: Any) -> ChapterTarget:
         None if raw["source_updated_at"] is None else _integer(raw["source_updated_at"]),
         chapters,
         _text(raw["machine_identifier"]),
-        raw.get("analysed") is True,
+        raw.get("analysed") is True,  # prose-ok: a field name and wire key
     )
     if (
         not _valid_bundle_hash(target.bundle_hash, target.source_size)
@@ -210,7 +218,41 @@ def target_from_json(raw: Any) -> ChapterTarget:
 
 def chapter_url(media_id: int, index: int, revision: str) -> str:
     """Native image route with a content revision for Plex's image cache."""
-    return f"/library/media/{media_id}/chapterImages/{index}?mpgChapter={revision}"
+    return f"/library/media/{media_id}/chapterImages/{index}{_OUR_URL_MARK}{revision}"
+
+
+def is_our_chapter_url(url: str, media_id: int) -> bool:
+    """Whether a chapter's thumbnail URL is one this app registered for this version (``chapter_url``)."""
+    return url.startswith(f"/library/media/{media_id}/chapterImages/") and _OUR_URL_MARK in url
+
+
+def chapter_images_folder(plex_config_folder: str | Path, bundle_hash: str) -> Path:
+    """Where Plex reads the chapter images of one bundle.
+
+    Args:
+        plex_config_folder: Plex's config folder.
+        bundle_hash: The media part's hash, which becomes folder names.
+
+    Returns:
+        The bundle's ``Chapters`` folder.
+
+    Raises:
+        ValueError: ``bundle_hash`` isn't a Plex bundle hash.
+    """
+    if not _BUNDLE_FOLDER_HASH.fullmatch(bundle_hash):
+        raise ValueError("Not a Plex bundle hash")
+    bundle = Path(plex_config_folder) / "Media" / "localhost" / bundle_hash[0] / f"{bundle_hash[1:]}.bundle"
+    return bundle / "Contents" / "Chapters"
+
+
+def chapter_image_path(folder: Path, index: int | str) -> Path:
+    """One chapter's image in a bundle's ``Chapters`` folder (:func:`chapter_images_folder`)."""
+    return folder / f"chapter{index}.jpg"
+
+
+def chapter_manifest_path(folder: Path) -> Path:
+    """This app's record of what it made and gave up on, beside the images (``processing/chapters.py`` writes it)."""
+    return folder / "chapter-thumbnails.mpg.json"
 
 
 def own_chapter_starts(extra_data: Any) -> list[int] | None:
@@ -265,23 +307,28 @@ class LocalChapters:
             (``node_wording``), as markers and loudness say it, rather than about this app.
     """
 
-    def __init__(self, config_dir: str, *, mountinfo_path: str = "/proc/self/mountinfo", on_node: bool = False) -> None:
+    def __init__(self, config_dir: str, *, mountinfo_path: str = PROC_MOUNTINFO, on_node: bool = False) -> None:
         self.folder = Path(config_dir)
         self.database = LocalPlexDb(lambda: plex_db_path(config_dir), mountinfo_path=mountinfo_path)
         self._on_node = on_node
+
+    @property
+    def _who(self) -> str:
+        """Who reads Plex's folder here, as refusals name it."""
+        return "the Plex database node" if self._on_node else "this app"
 
     def _identity(self, expected: str, version: str) -> None:
         actual = plex_machine_identifier(str(self.folder))
         if not expected or not actual or expected != actual:
             raise ChapterError(
                 "Cannot prove this database belongs to the connected Plex server",
-                code="unsupported",
+                code=ChapterCode.UNSUPPORTED,
                 state=Capability.MISCONFIGURED,
             )
         if not is_supported_pms_version(version):
             raise ChapterError(
                 pms_version_refusal("Chapter thumbnails", version),
-                code="unsupported",
+                code=ChapterCode.UNSUPPORTED,
                 state=Capability.UNSUPPORTED_SCHEMA,
             )
 
@@ -295,22 +342,24 @@ class LocalChapters:
             "media_parts": {"id", "media_item_id", "file", "hash", "size", "updated_at", "deleted_at", "extra_data"},
         }
         for table, columns in required.items():
-            present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 -- fixed names
+            present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}  # fixed names
             if columns - present:
                 raise ChapterError(
                     "Plex chapter database schema differs from the tested schema. " + NEWER_PLEX_HINT,
-                    code="unsupported",
+                    code=ChapterCode.UNSUPPORTED,
                     state=Capability.UNSUPPORTED_SCHEMA,
                 )
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name='taggings'").fetchone():
             raise ChapterError(
                 "Plex chapter table has unsupported triggers. " + NEWER_PLEX_HINT,
-                code="unsupported",
+                code=ChapterCode.UNSUPPORTED,
                 state=Capability.UNSUPPORTED_SCHEMA,
             )
         if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise ChapterError(
-                "Plex chapter writes require its live WAL database", code="unsupported", state=Capability.NEEDS_LOCAL_DB
+                "Plex chapter writes require its live WAL database",
+                code=ChapterCode.UNSUPPORTED,
+                state=Capability.NEEDS_LOCAL_DB,
             )
 
     def _guard(self, machine_identifier: str, version: str, deadline: float) -> None:
@@ -326,17 +375,20 @@ class LocalChapters:
 
     def _file_checks(self, deadline: float) -> None:
         report = self.database.file_checks(deadline=deadline)
-        if not report.ready:
+        try:
             # The refusal travels as its message alone, so a node words it before it is sent.
-            report = node_wording(report) if self._on_node else report
-            raise ChapterError(report.message, code="registration", state=report.state)
+            raise_unless_ready(node_wording(report) if self._on_node else report)
+        except DatabaseBusyError:
+            raise
+        except PublishError as exc:
+            raise ChapterError(str(exc), state=exc.state) from exc
 
     def _media_root(self) -> Path:
         """Trust Plex's configured Media relocation, then confine images to that root."""
         media = self.folder / "Media"
         if media.is_symlink() and not media.is_dir():
             raise ChapterError(
-                "Plex's Media link target is missing or inaccessible. Mount its target on the machine that writes chapters (the Plex database node).",
+                f"Plex's Media link target is missing or inaccessible. Mount its target where {self._who} can read it.",
                 state=Capability.MISCONFIGURED,
             )
         return media.resolve()
@@ -345,13 +397,12 @@ class LocalChapters:
         """Check readiness without requiring a chapter or marker tag to exist."""
         try:
             self._guard(machine_identifier, version, deadline)
-            with self.database._database(read_only=True, deadline=deadline) as conn:
+            with self.database.database(read_only=True, deadline=deadline) as conn:
                 self._schema(conn)
         except PublishError as exc:
-            return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
+            return report_of_failure(exc, Capability.UNREACHABLE)
         except sqlite3.Error as exc:
-            error = publish_error_from_sqlite(exc)
-            return CapabilityReport(error.state or Capability.UNREACHABLE, str(error))
+            return report_of_failure(publish_error_from_sqlite(exc), Capability.UNREACHABLE)
         return CapabilityReport(
             Capability.READY,
             "Plex chapter registration is ready",
@@ -368,26 +419,27 @@ class LocalChapters:
             "AND ms.stream_type_id IN (1, 2)) "
             "FROM media_parts mp JOIN media_items mi ON mi.id=mp.media_item_id "
             "WHERE mp.file=? AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
-            "AND (mi.proxy_type IS NULL OR mi.proxy_type=0)",
+            "AND " + not_optimized_copy_sql(),
             (source_path,),
         ).fetchall()
         if item_id_hint is not None:
             rows = [row for row in rows if row[0] == item_id_hint]
         if not rows:
-            raise ChapterError("Plex has not indexed this source yet", code="pending_index")
+            raise ChapterError("Plex has not indexed this source yet", code=ChapterCode.PENDING_INDEX)
         if len(rows) != 1:
             # One file in two libraries, or a double episode: the caller names each item in turn.
-            raise ChapterError("Plex lists this file as more than one item", code="several_items")
+            raise ChapterError("Plex lists this file as more than one item", code=ChapterCode.SEVERAL_ITEMS)
         row = rows[0]
         live_parts = conn.execute(
             "SELECT mi.id, mp.id FROM media_parts mp JOIN media_items mi ON mi.id=mp.media_item_id "
             "WHERE mi.metadata_item_id=? AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL "
-            "AND (mi.proxy_type IS NULL OR mi.proxy_type=0)",
+            "AND " + not_optimized_copy_sql(),
             (row[0],),
         ).fetchall()
         if sum(1 for media_id, _ in live_parts if media_id == row[1]) != 1:
             raise ChapterError(
-                "Chapter thumbnails do not support a version split into multiple files", code="unsupported_source"
+                "Chapter thumbnails do not support a version split into multiple files",
+                code=ChapterCode.UNSUPPORTED_SOURCE,
             )
         chapters = conn.execute(
             "SELECT t.\"index\", t.time_offset, t.end_time_offset, COALESCE(t.thumb_url, ''), t.id, t.tag_id "
@@ -398,13 +450,13 @@ class LocalChapters:
         other_versions = {media_id for media_id, _ in live_parts if media_id != row[1]}
         if other_versions:
             if not chapters:
-                raise ChapterError("No chapters", code="no_chapters")
+                raise ChapterError("No chapters", code=ChapterCode.NO_CHAPTERS)
             shown_from = {int(m.group(1)) for c in chapters if (m := _THUMB_MEDIA_ID.search(c[3]))}
             refusal = other_version_refusal(
                 row[1], other_versions, shown_from, own_chapter_starts(row[7]), [c[1] for c in chapters]
             )
             if refusal:
-                raise ChapterError(refusal, code="other_version")
+                raise ChapterError(refusal, code=ChapterCode.OTHER_VERSION)
         try:
             target = ChapterTarget(
                 row[0],
@@ -421,11 +473,11 @@ class LocalChapters:
             return target_from_json(target_to_json(target))
         except ValueError as exc:
             raise ChapterError(
-                f"Plex source or chapter metadata is incomplete or unsupported: {exc}", code="unsupported"
+                f"Plex source or chapter metadata is incomplete or unsupported: {exc}", code=ChapterCode.UNSUPPORTED
             ) from exc
         except (KeyError, TypeError) as exc:
             raise ChapterError(
-                "Plex source or chapter metadata is incomplete or unsupported", code="unsupported"
+                "Plex source or chapter metadata is incomplete or unsupported", code=ChapterCode.UNSUPPORTED
             ) from exc
 
     def read(
@@ -450,7 +502,7 @@ class LocalChapters:
         if not checked:
             self._guard(machine_identifier, version, deadline)
         try:
-            with self.database._database(read_only=True, deadline=deadline) as conn:
+            with self.database.database(read_only=True, deadline=deadline) as conn:
                 if not checked:
                     self._schema(conn)
                     _remember_database_checked(key)
@@ -461,25 +513,17 @@ class LocalChapters:
     @staticmethod
     def _within_deadline(deadline: float) -> None:
         if time.monotonic() >= deadline:
-            raise ChapterError("Timed out validating chapter registration; no references changed", code="registration")
+            raise ChapterError("Timed out validating chapter registration; no references changed")
 
     def _image_path(self, target: ChapterTarget, index: int) -> Path:
-        bundle = target.bundle_hash
-        return (
-            self.folder
-            / "Media"
-            / "localhost"
-            / bundle[0]
-            / f"{bundle[1:]}.bundle"
-            / "Contents"
-            / "Chapters"
-            / f"chapter{index}.jpg"
-        )
+        return chapter_image_path(chapter_images_folder(self.folder, target.bundle_hash), index)
 
     def _images(
         self, target: ChapterTarget, revisions: dict[int, str], *, deadline: float
     ) -> dict[int, tuple[int, int]]:
-        """Read, hash and decode each revised chapter image, outside Plex's write lock (decoding up to 1000 JPEGs is slow).
+        """Read, hash and decode each revised chapter image, outside Plex's write lock.
+
+        Decoding up to 1000 JPEGs is slow.
 
         Chapters that start after the video ends have no image, so ``revisions`` may be a non-empty subset.
 
@@ -487,26 +531,25 @@ class LocalChapters:
             Each image's (size, mtime_ns) as it was read, for :meth:`_images_unchanged` inside the transaction.
         """
         if not revisions or not set(revisions) <= {chapter.index for chapter in target.chapters}:
-            raise ChapterError("Registration requires images for existing chapters only", code="registration")
+            raise ChapterError("Registration requires images for existing chapters only")
         root = self._media_root()
         seen: dict[int, tuple[int, int]] = {}
         for index, revision in revisions.items():
             self._within_deadline(deadline)
             if type(index) is not int or not isinstance(revision, str) or not _SHA256.fullmatch(revision):
-                raise ChapterError("Invalid chapter image revision", code="registration")
+                raise ChapterError("Invalid chapter image revision")
             path = self._image_path(target, index)
             try:
                 if not path.resolve().is_relative_to(root) or path.is_symlink():
                     raise ChapterError(
                         f"Chapter {index} image at {path} is a link or leads outside Plex's Media folder",
-                        code="registration",
                     )
                 with path.open("rb") as stream:
                     data = stream.read(MAX_JPEG_BYTES + 1)
                 if len(data) > MAX_JPEG_BYTES:
-                    raise ChapterError(f"Chapter {index} image at {path} is over the size limit", code="registration")
+                    raise ChapterError(f"Chapter {index} image at {path} is over the size limit")
                 if hashlib.sha256(data).hexdigest() != revision:
-                    raise ChapterError(_image_differs(index, path), code="registration")
+                    raise ChapterError(_image_differs(index, path))
                 with Image.open(io.BytesIO(data)) as image:
                     if (
                         image.format != "JPEG"
@@ -519,22 +562,19 @@ class LocalChapters:
                 stat = path.stat()
                 seen[index] = (stat.st_size, stat.st_mtime_ns)
             except FileNotFoundError as exc:
-                raise ChapterError(_image_not_found(index, path), code="registration") from exc
+                raise ChapterError(_image_not_found(index, path)) from exc
             except PermissionError as exc:
+                runs, writes = ("The node", "the app") if self._on_node else ("This app", "it")
                 raise ChapterError(
-                    f"The Plex database node can't read chapter {index} image at {path}: permission denied. "
-                    "The node must run as a user that can read the files the app writes into Plex's folder.",
-                    code="registration",
+                    f"{self._who[0].upper()}{self._who[1:]} can't read chapter {index} image at {path}: permission "
+                    f"denied. {runs} must run as a user that can read the files {writes} writes into Plex's folder."
                 ) from exc
             except OSError as exc:
                 raise ChapterError(
-                    f"The Plex database node couldn't read chapter {index} image at {path}: {exc}",
-                    code="registration",
+                    f"{self._who[0].upper()}{self._who[1:]} couldn't read chapter {index} image at {path}: {exc}"
                 ) from exc
             except (ValueError, Image.DecompressionBombError) as exc:
-                raise ChapterError(
-                    f"Chapter {index} image at {path} isn't a JPEG the node can read", code="registration"
-                ) from exc
+                raise ChapterError(f"Chapter {index} image at {path} isn't a JPEG {self._who} can read") from exc
         return seen
 
     def _images_unchanged(self, target: ChapterTarget, seen: dict[int, tuple[int, int]]) -> None:
@@ -543,11 +583,9 @@ class LocalChapters:
             try:
                 stat = self._image_path(target, index).stat()
             except OSError as exc:
-                raise ChapterError(
-                    f"Chapter {index} image is missing, invalid, or changed", code="registration"
-                ) from exc
+                raise ChapterError(f"Chapter {index} image is missing, invalid, or changed") from exc
             if (stat.st_size, stat.st_mtime_ns) != signature:
-                raise ChapterError(f"Chapter {index} image is missing, invalid, or changed", code="registration")
+                raise ChapterError(f"Chapter {index} image is missing, invalid, or changed")
 
     def register(self, target: ChapterTarget, revisions: dict[int, str], version: str, *, deadline: float) -> None:
         """Compare the whole snapshot and update only the revised chapters' thumb_url, all or nothing."""
@@ -555,8 +593,8 @@ class LocalChapters:
         self._guard(target.machine_identifier, version, deadline)
         seen = self._images(target, revisions, deadline=deadline)
         try:
-            with self.database._database(read_only=False, deadline=deadline) as conn:
-                self.database._begin_write(conn, deadline)
+            with self.database.database(read_only=False, deadline=deadline) as conn:
+                self.database.begin_write(conn, deadline)
                 try:
                     self._identity(target.machine_identifier, version)
                     self._schema(conn)
@@ -565,14 +603,13 @@ class LocalChapters:
                         raise ChapterError(
                             "Plex source or chapters changed while images were generated "
                             f"(changed fields: {', '.join(_target_changes(target, current))})",
-                            code="source_changed",
+                            code=ChapterCode.SOURCE_CHANGED,
                         )
                     self._images_unchanged(target, seen)
-                    own_prefix = f"/library/media/{target.media_id}/chapterImages/"
                     for chapter in target.chapters:
                         if chapter.index not in revisions:
                             # Drop only our own earlier registration; Plex-native thumbs stay.
-                            if chapter.thumb_url.startswith(own_prefix) and "?mpgChapter=" in chapter.thumb_url:
+                            if is_our_chapter_url(chapter.thumb_url, target.media_id):
                                 conn.execute("UPDATE taggings SET thumb_url='' WHERE id=?", (chapter.row_id,))
                             continue
                         self._within_deadline(deadline)
@@ -659,17 +696,18 @@ def _server_identity(server: Any, plex: Any, *, reuse_recent: bool) -> tuple[str
 
 def _context(server: Any, server_config: Any = None, *, reuse_recent: bool = False) -> tuple[Any, str, str, Any]:
     try:
-        plex = server._connect()
+        plex = server.connect()
         machine, version = _server_identity(server, plex, reuse_recent=reuse_recent)
     except Exception as exc:
         with _recent_lock, contextlib.suppress(TypeError):
             _recent_identity.pop(server, None)  # a server that just failed is not one to trust from memory
+        reason = type(exc).__name__  # the type only: an HTTP error's text can carry the server's URL or token
+        logger.debug("Couldn't check which Plex server this is for chapter registration: {}", reason)
         raise ChapterError(
-            "Cannot verify Plex server identity for chapter registration",
-            code="registration",
+            f"Couldn't check which Plex server this is for chapter registration ({reason})",
             state=Capability.UNREACHABLE,
         ) from exc
-    config = server_config if server_config is not None else server._server_config
+    config = server_config if server_config is not None else server.server_config
     settings = load_server(getattr(config, "markers", None), "plex")
     backend: AgentClient | LocalChapters
     if settings.agent_enabled:
@@ -680,16 +718,8 @@ def _context(server: Any, server_config: Any = None, *, reuse_recent: bool = Fal
             raise ChapterError(refusal.message, state=refusal.state)
         wrong_folder = _another_plexs_folder(config, machine)
         if wrong_folder:
-            raise ChapterError(wrong_folder, code="unsupported", state=Capability.MISCONFIGURED)
-        backend = AgentClient(
-            settings.agent_url,
-            settings.agent_token,
-            name=getattr(settings, "agent_node_name", ""),
-            refusal=lambda: node_refusal(settings, live),
-            node_uid=lambda: saved_node_uid(settings),
-            wrong_node=lambda: report_wrong_node(settings),
-            address=lambda: saved_node_address(settings),
-        )
+            raise ChapterError(wrong_folder, code=ChapterCode.UNSUPPORTED, state=Capability.MISCONFIGURED)
+        backend = AgentClient(settings.agent_url, settings.agent_token, **node_connection(settings, live))
     else:
         folder = str((getattr(config, "output", None) or {}).get("plex_config_folder") or "")
         if not folder:
@@ -702,14 +732,12 @@ def _context(server: Any, server_config: Any = None, *, reuse_recent: bool = Fal
 
 
 def _server_name(server: Any, server_config: Any = None) -> str:
-    config = server_config if server_config is not None else server._server_config
+    config = server_config if server_config is not None else server.server_config
     return str(getattr(config, "name", "") or "")
 
 
-def _running(client: AgentClient) -> str:
-    return f"The Plex database node {client.describe()} is version {client.version or 'unknown'}"
-
-
+# Not ``RemotePlexDb._feature_call``: the which-Plex check sits before the post, refusals are ``ChapterError``s, and the
+# chapters backend is an ``AgentClient``, not a ``RemotePlexDb``.
 def _remote(
     client: AgentClient, operation: str, machine: str, version: str, *, server_name: str = "", **body: Any
 ) -> dict:
@@ -723,19 +751,12 @@ def _remote(
         server_name: The server's name, for the refusal of a node beside a different Plex.
         **body: The operation's own fields.
     """
-    identity = client.ping(timeout=5)
-    if CHAPTER_CAPABILITY not in client.capabilities:
-        raise ChapterError(
-            f"{_running(client)}; chapter thumbnails need version 1.1.0 or newer. Update the node.",
-            state=Capability.PLUGIN_OUTDATED,
-        )
-    release, node_version = node_needed_for_pms(version)
-    if node_version and agent_older_than(client.version, node_version):
-        raise ChapterError(
-            f"{_running(client)}; chapter thumbnails for Plex {release} need version {node_version} or newer. "
-            "Update the node.",
-            state=Capability.PLUGIN_OUTDATED,
-        )
+    try:
+        identity = client.ping(timeout=PING_TIMEOUT_S)
+    except AgentError as exc:
+        if agent_too_old(client.version):  # until someone updates it, so the file isn't tried again
+            raise ChapterError(str(exc), state=Capability.PLUGIN_OUTDATED) from exc
+        raise
     if not machine:
         raise ChapterError(
             f"Plex didn't say which server it is, so this app can't tell whether the Plex database node "
@@ -756,10 +777,10 @@ def _remote(
         {
             "machine_identifier": machine,
             "pms_version": version,
-            "deadline_s": 10,
+            "deadline_s": _DB_WAIT_S,
             **body,
         },
-        timeout=13,
+        timeout=_DB_WAIT_S + ANSWER_GRACE_S,
         unreachable=CHAPTERS_WAIT_FOR_THE_NODE,
     )
     if result.get("capability") != CHAPTER_CAPABILITY:
@@ -772,20 +793,21 @@ def _remote(
 
 def chapter_capability(server: Any, server_config: Any = None) -> CapabilityReport:
     """Readiness independently of marker settings, consent, or Plex Pass."""
-    backend: AgentClient | LocalChapters | None = None
     try:
         backend, machine, version, _ = _context(server, server_config)
-        if isinstance(backend, AgentClient):
+        if not isinstance(backend, AgentClient):
+            return backend.capability(machine, version, deadline=time.monotonic() + _DB_WAIT_S)
+        try:
             checked = _remote(backend, "check", machine, version, server_name=_server_name(server, server_config))
             return report_from_json(checked["report"])
-        return backend.capability(machine, version, deadline=time.monotonic() + 10)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.warning("Couldn't read the Plex database node's chapter answer: {}", type(exc).__name__)
+            return CapabilityReport(
+                Capability.AGENT_UNAVAILABLE,
+                f"The Plex database node {backend.describe()} sent a chapter answer this app can't read",
+            )
     except PublishError as exc:
         return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
-    except (KeyError, TypeError, ValueError):
-        node = f" {backend.describe()}" if isinstance(backend, AgentClient) else ""
-        return CapabilityReport(
-            Capability.AGENT_UNAVAILABLE, f"The Plex database node{node} sent a chapter answer this app can't read"
-        )
 
 
 def resolve_chapter_target(
@@ -826,7 +848,7 @@ def resolve_chapter_target(
         machine,
         version,
         item_id_hint=item_id_hint,
-        deadline=time.monotonic() + 10,
+        deadline=time.monotonic() + _DB_WAIT_S,
         reuse_recent_checks=reuse_recent_checks,
     )
 
@@ -846,7 +868,7 @@ def register_chapters(
     """
     backend, machine, version, _ = _context(server)
     if machine != target.machine_identifier:
-        raise ChapterError("Connected Plex server changed during chapter generation", code="source_changed")
+        raise ChapterError(_SERVER_CHANGED, code=ChapterCode.SOURCE_CHANGED)
 
     def register(snapshot: ChapterTarget) -> None:
         if isinstance(backend, AgentClient):
@@ -860,14 +882,14 @@ def register_chapters(
                 revisions=[{"index": index, "sha256": sha} for index, sha in revisions.items()],
             )
         else:
-            backend.register(snapshot, revisions, version, deadline=time.monotonic() + 10)
+            backend.register(snapshot, revisions, version, deadline=time.monotonic() + _DB_WAIT_S)
 
     if verify_source is not None:
         verify_source()
     try:
         register(target)
     except ChapterError as exc:
-        if exc.code != "source_changed" or verify_source is None:
+        if exc.code is not ChapterCode.SOURCE_CHANGED or verify_source is None:
             raise
         fresh = resolve_chapter_target(server, target.source_path, item_id_hint=target.rating_key)
         verify_source()
@@ -876,7 +898,7 @@ def register_chapters(
             raise ChapterError(
                 "Plex source or chapters changed while images were generated "
                 f"(changed fields: {', '.join(changed) or 'unconfirmed concurrent change'})",
-                code="source_changed",
+                code=ChapterCode.SOURCE_CHANGED,
             ) from exc
         # The second write still compares its complete snapshot inside the
         # transaction. A further change fails normally; there is no retry loop.
@@ -890,15 +912,24 @@ def register_chapters(
 
 
 def verify_chapters(server: Any, target: ChapterTarget, revisions: dict[int, str]) -> None:
-    """Verify references even when an earlier commit succeeded but API read-back failed."""
+    """Verify references even when an earlier commit succeeded but API read-back failed.
+
+    Raises:
+        ChapterError: Another Plex server answers now, Plex doesn't show the registered chapters (yet), or they
+            couldn't be read back.
+    """
     try:
-        plex = server._connect()
+        plex = server.connect()
         if plex.query("/identity").get("machineIdentifier") != target.machine_identifier:
-            raise ValueError("Connected Plex server changed")
+            raise ChapterError(_SERVER_CHANGED, code=ChapterCode.SOURCE_CHANGED)
         result = plex.query(f"/library/metadata/{target.rating_key}?includeChapters=1")
         observed = {int(c.get("index")): c.get("thumb") for c in result.findall(".//Chapter")}
         expected = {index: chapter_url(target.media_id, index, revision) for index, revision in revisions.items()}
         if {index: observed.get(index) for index in expected} != expected:
-            raise ValueError("Plex has not exposed the registered chapters")
+            raise ChapterError("Chapter images await verification through Plex's API")
+    except ChapterError:
+        raise
     except Exception as exc:
-        raise ChapterError("Chapter images await verification through Plex's API", code="registration") from exc
+        reason = type(exc).__name__  # the type only: an HTTP error's text can carry the server's URL or token
+        logger.debug("Couldn't read the chapters back from Plex: {}", reason)
+        raise ChapterError(f"Couldn't read the chapters back from Plex ({reason})") from exc

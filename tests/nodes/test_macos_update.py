@@ -1,24 +1,24 @@
-"""install-worker.sh keeps the running node safe while it updates: rollback leftovers, the GitHub lookup, the firewall."""
+"""install-worker.sh keeps the running node safe while it updates: rollback leftovers, the GitHub lookup, the
+firewall."""
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import stat
 import sys
 from pathlib import Path
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, function_source, run_bash
+from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 TEXT = INSTALLER.read_text(encoding="utf-8")
 # The assignments finish reads, as the installer makes them before its recovery block.
 INSTALLER_EARLY_INIT = TEXT[TEXT.index('src_dir=""\n') : TEXT.index("# Set before the recovery")]
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
+pytestmark = needs_bash
 
 
 def _settle(tmp_path: Path, *, marker: bool, previous_env: bool, previous_site: bool, copying: bool = False):
@@ -172,8 +172,9 @@ def test_a_token_with_a_quote_is_ignored(github):
     assert not (github / "stdin").exists()
 
 
-def _finish(tmp_path: Path, **state: str) -> tuple[object, list[str]]:
-    """Run finish() with launchctl stubbed; returns the result and the launchctl calls."""
+def _finish(tmp_path: Path, *, listed: str = "", **state: str) -> tuple[object, list[str]]:
+    """Run finish() with launchctl and the firewall (which would call sudo) stubbed; returns the result and the calls.
+    ``listed`` is the one program the firewall lists."""
     install = tmp_path / "install"
     install.mkdir(exist_ok=True)
     values = {
@@ -203,6 +204,9 @@ def _finish(tmp_path: Path, **state: str) -> tuple[object, list[str]]:
 {assignments}
 launchctl() {{ echo "launchctl $*" >>"{tmp_path}/calls"; }}
 bootout_agent() {{ echo "bootout $1" >>"{tmp_path}/calls"; }}
+firewall_lists() {{ [[ "$1" == "{listed}" ]]; }}
+firewall_remove() {{ echo "firewall_remove $1" >>"{tmp_path}/calls"; }}
+allow_through_firewall() {{ echo "allow_through_firewall $1" >>"{tmp_path}/calls"; }}
 {function_source(INSTALLER, "finish")}
 finish
 """
@@ -279,6 +283,58 @@ def test_finish_puts_the_previous_login_item_back_when_stopped(tmp_path):
     _, calls = _finish(tmp_path, stopped="true")
     assert (install / "agent.plist").read_text() == "old plist"
     assert calls[-1].startswith("launchctl bootstrap")
+
+
+def _replaced_app(tmp_path: Path, *, previous: bool) -> tuple[Path, Path]:
+    """An install stopped mid-update with the new app in site-packages, with or without the last one's copy."""
+    install = tmp_path / "install"
+    site = install / "env" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "app.txt").write_text("new")
+    if previous:
+        (site.parent / "site-packages.previous").mkdir()
+        (site.parent / "site-packages.previous" / "app.txt").write_text("previous")
+    (install / "update-in-progress").write_text("")
+    (install / "agent.previous").write_text("old plist")
+    return install, site
+
+
+def test_finish_puts_the_previous_release_back_after_a_failure(tmp_path):
+    install, site = _replaced_app(tmp_path, previous=True)
+    _finish(tmp_path, stopped="true", app_replaced="true", site_packages=str(site))
+    assert (site / "app.txt").read_text() == "previous"
+    assert not (site.parent / "site-packages.previous").exists()
+    assert not (install / "update-in-progress").exists()
+    assert not (install / "agent.previous").exists()
+
+
+def test_finish_keeps_the_marker_when_the_previous_release_cant_go_back(tmp_path):
+    install, site = _replaced_app(tmp_path, previous=False)
+    result, _ = _finish(tmp_path, stopped="true", app_replaced="true", site_packages=str(site))
+    assert "couldn't put the previous release back" in result.stderr
+    assert (install / "update-in-progress").exists()
+    assert (install / "agent.previous").read_text() == "old plist"
+
+
+def test_finish_swaps_a_rebuilt_environment_for_the_old_one(tmp_path):
+    install = tmp_path / "install"
+    for name, text in (("env", "new"), ("env.previous", "old")):
+        (install / name).mkdir(parents=True)
+        (install / name / f"{text}.txt").write_text(text)
+    _finish(tmp_path, stopped="true", env_created="true", env_moved="true")
+    assert [path.name for path in (install / "env").iterdir()] == ["old.txt"]
+    assert not (install / "env.previous").exists()
+
+
+def test_finish_removes_the_firewall_entry_this_run_added(tmp_path):
+    _, calls = _finish(tmp_path, firewall_added="true", new_real_python="/new/python")
+    assert calls == ["firewall_remove /new/python"]
+
+
+@pytest.mark.parametrize(("listed", "allows"), [("", True), ("/old/python", False)], ids=["gone", "still-listed"])
+def test_finish_lets_the_old_python_through_the_firewall_again(tmp_path, listed, allows):
+    _, calls = _finish(tmp_path, listed=listed, stopped="true", listed_before="true", old_real_python="/old/python")
+    assert ("allow_through_firewall /old/python" in calls) is allows
 
 
 def _recovery(tmp_path: Path, *, previous_agent: str | None) -> Path:

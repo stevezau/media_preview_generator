@@ -16,7 +16,7 @@ from PIL import Image
 
 from scripts.generate_llms_full import excluded_folders
 
-pytestmark = pytest.mark.tooling
+pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = REPO_ROOT / "docs"

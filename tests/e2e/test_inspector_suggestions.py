@@ -6,22 +6,15 @@ is sent until Save.
 
 from __future__ import annotations
 
-from urllib.parse import quote
-
 import pytest
 from playwright.sync_api import Page, Request, expect
 
 from . import _inspector_fixtures as fx
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
+from ._helpers import settle
 
 
 def _open_adjust(page: Page, app_url: str, api: fx.InspectorApi) -> None:
-    page.goto(f"{app_url}/inspector?path={quote(fx.EPISODE)}")
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
+    fx.open_file(page, app_url, fx.EPISODE)
     page.locator("#inspAdjust").click()
     expect(page.locator("#inspAdjustPanel")).to_be_visible()
 
@@ -29,7 +22,7 @@ def _open_adjust(page: Page, app_url: str, api: fx.InspectorApi) -> None:
 def _episode_api() -> fx.InspectorApi:
     api = fx.InspectorApi()
     file, item = fx.checked_episode()
-    item["evidence"].append(fx._evidence("introdb", "intro", 160_000, 175_000))
+    item["evidence"].append(fx.evidence_row("introdb", "intro", 160_000, 175_000))
     api.add(file, item, fx.default_kinds(fx.EPISODE))
     return api
 
@@ -73,7 +66,7 @@ class TestSuggestions:
         expect(section.locator(".insp-sec-head input").first).to_have_value("25:02")
         expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("25:02 → end of file")
         expect(authed_page.locator("[data-adjust='intro'] .insp-adjust-range")).to_have_text("2:45 → 2:59")
-        authed_page.wait_for_timeout(300)
+        settle(authed_page)
         assert writes == []
         assert api.saves == []
 
@@ -97,6 +90,48 @@ class TestSuggestions:
         expect(authed_page.locator("[data-edge='intro-end'] input")).to_have_value("2:55")
         expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("24:59 → end of file")
         assert api.saves == []
+
+    def test_a_candidate_with_its_own_end_stops_running_to_the_end(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        item["evidence"] += [
+            fx.evidence_row("theintrodb", "credits", 1_500_000, 1_600_000),
+            fx.evidence_row("skipdb", "credits", 1_620_000, None),
+        ]
+        api = fx.api_with((file, item))
+        fx.install(authed_page, api)
+        _open_adjust(authed_page, app_url, api)
+        to_end = authed_page.locator("#inspToEnd-credits")
+        expect(to_end).to_be_checked()
+        section = authed_page.locator("[data-section='1'] .insp-sec-head input")
+
+        authed_page.locator("[data-suggest='credits-0'] .insp-sugg-btn").click()
+        authed_page.locator(".insp-sugg-row", has_text="TheIntroDB").click()
+        expect(to_end).not_to_be_checked()
+        expect(section.nth(0)).to_have_value("25:00")
+        expect(section.nth(1)).to_have_value("26:40")
+
+        # A candidate with no end runs to the end of the file again.
+        authed_page.locator("[data-suggest='credits-0'] .insp-sugg-btn").click()
+        authed_page.locator(".insp-sugg-row", has_text="SkipDB").click()
+        expect(section.first).to_have_value("27:00")
+        expect(to_end).to_be_checked()
+        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text("27:00 → end of file")
+
+    def test_a_candidate_running_to_the_end_replaces_a_fixed_end(self, authed_page: Page, app_url: str) -> None:
+        api = fx.InspectorApi()
+        file, item = fx.checked_episode()
+        item["decisions"]["credits"]["markers"][0]["end_ms"] = 1_560_000
+        item["evidence"].append(fx.evidence_row("introdb", "credits", 1_502_000, None))
+        api.add(file, item, fx.default_kinds(fx.EPISODE))
+        fx.install(authed_page, api)
+        _open_adjust(authed_page, app_url, api)
+        shown = authed_page.locator("[data-adjust='credits'] .insp-adjust-range")
+        expect(shown).to_have_text("24:59 → 26:00")
+        authed_page.locator("[data-suggest='credits-0'] .insp-sugg-btn").click()
+
+        authed_page.locator(".insp-sugg-row").filter(has_text="IntroDB").click()
+
+        expect(shown).to_have_text("25:02 → end of file")
 
     def test_a_click_outside_closes_the_popover(self, authed_page: Page, app_url: str) -> None:
         api = _episode_api()

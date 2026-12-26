@@ -1,4 +1,5 @@
-"""E2E: the Inspector's Reset menu (use this app's markers, remove a server's markers, clear the answer, delete preview).
+"""E2E: the Inspector's Reset menu (use this app's markers, remove a server's markers, clear the answer, delete
+preview).
 
 Each entry asks first (``appConfirm``), then sends one request whose body is asserted, and the page reads the file
 again. Which entries show depends on the file: checked or not, which Plex servers show markers of their own, and
@@ -7,28 +8,17 @@ whether a preview exists.
 
 from __future__ import annotations
 
-from urllib.parse import quote
-
 import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
+from ._helpers import expect_modal_shown, watch_modal_shown
 from .conftest import accept_app_confirm
 
 USE_OURS = "/api/markers/item/use-ours"
 FORGET = "/api/markers/item/forget"
 REMOVE = "/api/markers/item/remove-server-markers"
 DELETE = "/api/inspector/delete-preview"
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-def _open(page: Page, app_url: str, path: str) -> None:
-    page.goto(f"{app_url}/inspector?path={quote(path)}")
-    expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
 
 
 def _open_menu(page: Page) -> None:
@@ -51,7 +41,7 @@ class TestWhatTheMenuOffers:
         self, authed_page: Page, app_url: str
     ) -> None:
         fx.install(authed_page, _plex_own_episode())
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
 
         expect(authed_page.locator("#inspResetUseOurs")).to_have_text("Use this app's markers for this file")
@@ -62,7 +52,7 @@ class TestWhatTheMenuOffers:
 
     def test_markers_this_app_sent_have_no_remove_entry(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
 
         expect(authed_page.locator("[id^=inspResetRemove-]")).to_have_count(0)
@@ -70,7 +60,7 @@ class TestWhatTheMenuOffers:
 
     def test_an_unchecked_file_only_offers_what_applies(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.FILM)
+        fx.open_file(authed_page, app_url, fx.FILM)
         _open_menu(authed_page)
 
         expect(authed_page.locator("#inspResetUseOurs")).to_have_count(0)
@@ -85,7 +75,7 @@ class TestWhatTheMenuOffers:
         item["servers"][0]["current"] = []
         api.add(file, item)
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.FILM)
+        fx.open_file(authed_page, app_url, fx.FILM)
 
         expect(authed_page.locator("#inspRedetect")).to_be_visible()
         expect(authed_page.locator("#inspReset")).to_have_count(0)
@@ -96,14 +86,14 @@ class TestWhatTheMenuOffers:
         item["use_ours"] = True
         api.add(file, item)
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
 
         expect(authed_page.locator("#inspResetUseOurs")).to_have_text("Keep the server's markers for this file")
 
     def test_the_season_view_has_no_menu(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspScopeSeason").click()
         expect(authed_page.locator("#inspSeason")).to_be_visible()
 
@@ -114,11 +104,13 @@ class TestWhatTheMenuOffers:
 class TestAskingFirst:
     def test_cancelling_sends_nothing(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _plex_own_episode())
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
+        watch_modal_shown(authed_page, "appConfirmModal")
         authed_page.locator("#inspResetForget").click()
 
         expect(authed_page.locator("#appConfirmModalOkBtn")).to_have_text("Clear")
+        expect_modal_shown(authed_page, "appConfirmModal")
         authed_page.locator("#appConfirmModalCancelBtn").click()
         expect(authed_page.locator("#appConfirmModal")).to_be_hidden()
 
@@ -139,7 +131,7 @@ class TestAskingFirst:
         self, authed_page: Page, app_url: str, entry: str, button: str, words: str
     ) -> None:
         fx.install(authed_page, _plex_own_episode())
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator(entry).click()
 
@@ -152,13 +144,14 @@ class TestAskingFirst:
         item["use_ours"] = True
         api.add(file, item)
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator("#inspResetUseOurs").click()
 
         expect(authed_page.locator("#appConfirmModalOkBtn")).to_have_text("Keep the server's markers")
         expect(authed_page.locator("#appConfirmModalBody")).to_have_text(
-            "Go back to each server's setting for this file? Markers already sent stay until the next job."
+            "Go back to each server's setting for this file? Markers this app already wrote stay until the server "
+            "detects its own again, or a job replaces them."
         )
 
 
@@ -166,7 +159,7 @@ class TestAskingFirst:
 class TestRunning:
     def test_use_ours_sends_the_path_and_on_then_reads_the_file_again(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _plex_own_episode())
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator("#inspResetUseOurs").click()
         accept_app_confirm(authed_page)
@@ -184,7 +177,7 @@ class TestRunning:
         api.add(file, item)
         api.answers["use_ours"] = (200, {"use_ours": False})
         fx.install(authed_page, api)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator("#inspResetUseOurs").click()
         accept_app_confirm(authed_page)
@@ -194,7 +187,7 @@ class TestRunning:
 
     def test_remove_names_the_server_and_toasts_its_row(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _plex_own_episode())
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator("#inspResetRemove-plex-1").click()
         accept_app_confirm(authed_page)
@@ -205,7 +198,7 @@ class TestRunning:
 
     def test_forget_sends_the_path(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _plex_own_episode())
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator("#inspResetForget").click()
         accept_app_confirm(authed_page)
@@ -215,7 +208,7 @@ class TestRunning:
 
     def test_delete_preview_toasts_every_row(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator("#inspResetDelete").click()
         accept_app_confirm(authed_page)
@@ -226,10 +219,41 @@ class TestRunning:
         )
         assert api.resets == [(DELETE, {"path": fx.EPISODE})]
 
+    @pytest.mark.parametrize(
+        ("entry", "key", "answer", "level"),
+        [
+            (
+                "#inspResetRemove-plex-1",
+                "remove_markers",
+                (202, {"results": [{"server_name": "Plex", "removed": [], "message": "Nothing to remove."}]}),
+                "warning",
+            ),
+            (
+                "#inspResetDelete",
+                "delete_preview",
+                (200, {"results": [{"server_name": "Plex", "status": "failed", "message": "Couldn't delete it."}]}),
+                "danger",
+            ),
+        ],
+        ids=["nothing-removed", "delete-failed"],
+    )
+    def test_a_reset_that_did_nothing_is_not_reported_as_success(
+        self, authed_page: Page, app_url: str, entry: str, key: str, answer: tuple[int, dict], level: str
+    ) -> None:
+        api = fx.install(authed_page, _plex_own_episode())
+        api.answers[key] = answer
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        _open_menu(authed_page)
+        authed_page.locator(entry).click()
+        accept_app_confirm(authed_page)
+
+        expect(authed_page.locator("#toastBody")).to_have_text(answer[1]["results"][0]["message"])
+        expect(authed_page.locator("#toastNotification")).to_have_attribute("data-type", level)
+
     def test_a_refusal_is_a_failure_toast_and_the_menu_works_again(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _plex_own_episode())
         api.answers["forget"] = (409, {"error": "A job is working on this file. Try again when it finishes."})
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator("#inspResetForget").click()
         accept_app_confirm(authed_page)
@@ -240,10 +264,30 @@ class TestRunning:
         )
         expect(authed_page.locator("#inspReset")).to_be_enabled()
 
+    def test_another_file_opened_during_a_reset_has_its_buttons(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        api.hold_writes = {"forget"}
+        fx.open_file(authed_page, app_url, fx.EPISODE)
+        _open_menu(authed_page)
+        authed_page.locator("#inspResetForget").click()
+        accept_app_confirm(authed_page)
+        expect(authed_page.locator("#inspRedetect")).to_be_disabled()
+
+        authed_page.locator("#inspShowResults").click()
+        authed_page.locator("#inspQuery").fill(fx.FILM)
+        authed_page.locator("#inspQuery").press("Enter")
+
+        expect(authed_page.locator("#inspPath")).to_have_text(fx.FILM)
+        expect(authed_page.locator("#inspRedetect")).to_be_enabled()
+        expect(authed_page.locator("#inspReset")).to_be_enabled()
+        with authed_page.expect_response(lambda r: r.url.endswith(FORGET)):
+            api.release_writes()
+        expect(authed_page.locator("#inspRedetect")).to_be_enabled()
+
     def test_the_menu_is_disabled_while_a_request_is_in_flight(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _plex_own_episode())
         api.hold_writes.add("forget")
-        _open(authed_page, app_url, fx.EPISODE)
+        fx.open_file(authed_page, app_url, fx.EPISODE)
         _open_menu(authed_page)
         authed_page.locator("#inspResetForget").click()
         accept_app_confirm(authed_page)

@@ -6,19 +6,18 @@ import json
 import os
 import tarfile
 import threading
-import time
 
 import numpy as np
 import pytest
 
 from media_preview_generator.loudness import analyze
 from media_preview_generator.markers.audio import end_picture, fingerprint, title_text
-from media_preview_generator.markers.credits import detector, frames, textdet_helper
+from media_preview_generator.markers.credits import detector, detector_reads, frames, textdet_helper
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import ops
-from media_preview_generator.processing import generator
-from media_preview_generator.processing.generator import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
+from media_preview_generator.processing import failures, ffmpeg_exits, generator
+from media_preview_generator.processing.ffmpeg_exits import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
 from media_preview_generator.voice import analyze as voice_analyze
 
 from .executor_fakes import FakeTaskContext
@@ -34,7 +33,7 @@ def ctx(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _node_ffmpeg(monkeypatch):
-    monkeypatch.setattr(ops, "_node_ffmpeg", lambda: "/node/ffmpeg")
+    monkeypatch.setattr(ops, "ffmpeg_binary", lambda: "/node/ffmpeg")
     # credits_find points the process pool's CPU helper count at the node's own tasks; undone after each test.
     monkeypatch.setattr(textdet_helper, "_cpu_limit_source", None)
     monkeypatch.setattr(ops, "_cpu_credits_running", 0)
@@ -65,7 +64,7 @@ class TestPreviewFrames:
                 with open(os.path.join(out, name), "wb") as fh:
                     fh.write(name.encode())
             progress(50.0, 6.0, 12.0, "2.0x", 3.0, 30, 10.0, 2.0, 100, "00:00:06.00", 1.0, media_file=video)
-            generator.record_failure(video, 1, "first try failed", "GPU")
+            failures.record_failure(video, 1, "first try failed", "GPU")
             return (True, 2, True, 1.5, "2.0x", "")
 
         monkeypatch.setattr(generator, "generate_images", fake)
@@ -75,7 +74,7 @@ class TestPreviewFrames:
         assert seen["ffmpeg_threads_override"] == 2
         assert seen["cancel_check"] == ctx.cancel_check and seen["pause_check"] == ctx.pause_check
         config = seen["config"]
-        assert (config.plex_bif_frame_interval, config.tonemap_algorithm, config.thumbnail_quality) == (5, "hable", 4)
+        assert (config.thumbnail_interval, config.tonemap_algorithm, config.thumbnail_quality) == (5, "hable", 4)
         assert (config.ffmpeg_threads, config.log_level, config.ffmpeg_path) == (3, "DEBUG", "/node/ffmpeg")
         assert config.server_display_name is None
         assert result["generate_images"] == [True, 2, True, 1.5, "2.0x", ""]
@@ -91,7 +90,14 @@ class TestPreviewFrames:
 
     @pytest.mark.parametrize(
         ("kind", "expected"),
-        [(FALLBACK_CODEC, protocol.KIND_CODEC_NOT_SUPPORTED), (FALLBACK_HWACCEL, protocol.KIND_GPU_FAILED)],
+        [
+            (FALLBACK_CODEC, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (FALLBACK_HWACCEL, protocol.KIND_GPU_FAILED),
+            (ffmpeg_exits.FALLBACK_SIGNAL, protocol.KIND_GPU_FAILED),
+            (ffmpeg_exits.FALLBACK_STALL, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (ffmpeg_exits.FALLBACK_IO_ERROR, protocol.KIND_CODEC_NOT_SUPPORTED),
+            (ffmpeg_exits.FALLBACK_STOPPED_PART_WAY, protocol.KIND_CODEC_NOT_SUPPORTED),
+        ],
     )
     def test_a_gpu_hand_off_keeps_its_kind(self, ctx, monkeypatch, kind, expected):
         def fake(*args, **kwargs):
@@ -102,9 +108,18 @@ class TestPreviewFrames:
             ops.preview_frames(ctx, NODE_PATH, self.PARAMS)
         assert raised.value.kind == expected and raised.value.extra == {"fallback_kind": kind}
 
+    def test_a_task_without_a_gpu_never_blames_one(self, tmp_path, monkeypatch):
+        def fake(*args, **kwargs):
+            raise CodecNotSupportedError("GPU processing failed", kind=FALLBACK_HWACCEL)
+
+        monkeypatch.setattr(generator, "generate_images", fake)
+        with pytest.raises(OpError) as raised:
+            ops.preview_frames(FakeTaskContext(str(tmp_path)), NODE_PATH, self.PARAMS)
+        assert raised.value.kind == protocol.KIND_CODEC_NOT_SUPPORTED
+
     def test_cancellation_is_a_cancelled_task(self, ctx, monkeypatch):
         def fake(*args, **kwargs):
-            raise generator.CancellationError("Cancelled")
+            raise ffmpeg_exits.CancellationError("Cancelled")
 
         monkeypatch.setattr(generator, "generate_images", fake)
         with pytest.raises(OpError) as raised:
@@ -167,6 +182,25 @@ class TestLoudness:
             ]
         }
 
+    @pytest.mark.parametrize("batch", [False, True])
+    def test_a_file_fault_travels_under_the_name_an_older_app_knows(self, ctx, monkeypatch, batch):
+        error = analyze.LoudnessUnmeasurable("ffmpeg exited 1")
+
+        def fake_run(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr(analyze, "run", fake_run)
+        monkeypatch.setattr(analyze, "run_many", lambda *a, **k: {1: error})
+        monkeypatch.setattr(analyze, "resolve_ffmpeg", lambda fallback: fallback)
+        params = {"tracks": [[1, "aac", 1000]], "batch": batch}
+        if batch:
+            (row,) = ops.loudness_analyze(ctx, NODE_PATH, params)["results"]
+        else:
+            with pytest.raises(OpError) as raised:
+                ops.loudness_analyze(ctx, NODE_PATH, params)
+            row = raised.value.extra
+        assert (row["error_type"], row["file_fault"]) == ("LoudnessError", True)
+
     @pytest.mark.parametrize(("cancelled", "kind"), [(False, protocol.KIND_FAILED), (True, protocol.KIND_CANCELLED)])
     def test_a_raised_loudness_error_keeps_its_class_name(self, ctx, monkeypatch, cancelled, kind):
         ctx.cancelled = cancelled
@@ -183,6 +217,15 @@ class TestLoudness:
 
 class TestVoice:
     PARAMS = {"stream_index": 2, "n_seconds": 4, "nice_level": 15, "timeout_s": 900.0}
+
+    def test_a_file_fault_travels_under_the_name_an_older_app_knows(self, ctx, monkeypatch):
+        def fake_run(*args, **kwargs):
+            raise voice_analyze.VoiceUnanalysable("ffmpeg exited 1")
+
+        monkeypatch.setattr(voice_analyze, "run", fake_run)
+        with pytest.raises(OpError) as raised:
+            ops.voice_analyze(ctx, NODE_PATH, self.PARAMS)
+        assert raised.value.extra == {"error_type": "VoiceError", "file_fault": True}
 
     def test_the_speech_map_goes_back_as_zeros_and_ones_with_progress(self, ctx, monkeypatch):
         seen = {}
@@ -366,12 +409,12 @@ class TestTitleText:
             seen.update(path=path, end_s=end_s, **kwargs)
             kwargs["progress_callback"](50.0, 2.0, 4.0, "1.0x", 2.0)
             kwargs["fallback_callback"]("read on the CPU")
-            return [[], ["Top Gear"]]
+            return title_text.FramesRead([[], ["Top Gear"]], [4.0, 4.5])
 
         monkeypatch.setattr(title_text, "read_opening", fake)
         answer = ops.intro_title_text(ctx, NODE_PATH, self.PARAMS)
 
-        assert json.loads(json.dumps(answer)) == {"words": [[], ["Top Gear"]]}
+        assert json.loads(json.dumps(answer)) == {"words": [[], ["Top Gear"]], "times": [4.0, 4.5]}
         assert (seen["path"], seen["start_s"], seen["end_s"], seen["ffmpeg"], seen["ffmpeg_threads"]) == (
             NODE_PATH, 3.5, 14.5, "/node/ffmpeg", 2
         )  # fmt: skip
@@ -394,6 +437,63 @@ class TestTitleText:
         with pytest.raises(OpError) as raised:
             ops.intro_title_text(ctx, NODE_PATH, self.PARAMS)
         assert raised.value.extra["error_type"] == type(error).__name__
+
+
+@pytest.mark.parametrize(
+    ("op", "params", "module", "function", "error"),
+    [
+        (
+            ops.intro_fingerprint,
+            {"duration_ms": 1000},
+            fingerprint,
+            "compute_fingerprint",
+            fingerprint.FingerprintError("cancelled"),
+        ),
+        (
+            ops.intro_end_picture,
+            TestEndPicture.PARAMS,
+            end_picture,
+            "decode_frames",
+            frames.DecodeCancelledError("cancelled"),
+        ),
+        (
+            ops.intro_title_text,
+            TestTitleText.PARAMS,
+            title_text,
+            "read_opening",
+            textdet_helper.TextDetCancelledError("cancelled"),
+        ),
+        (
+            ops.credits_find,
+            {
+                "duration_ms": 2_400_000,
+                "is_episode": True,
+                "tail_s": None,
+                "earliest_start_s": 2100.0,
+                "ffmpeg_threads": 4,
+                "gpu_worker": True,
+                "read_text": True,
+                "progress": True,
+            },
+            detector,
+            "find_credits",
+            frames.DecodeCancelledError("cancelled"),
+        ),
+    ],
+    ids=["fingerprint", "end-picture", "title-text", "credits"],
+)
+def test_an_op_stopped_by_a_cancel_is_a_cancelled_task(ctx, monkeypatch, op, params, module, function, error):
+    def fake(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(fingerprint, "chromaprint_ffmpeg", lambda configured: "chroma")
+    monkeypatch.setattr(module, function, fake)
+    ctx.cancelled = True
+
+    with pytest.raises(OpError) as raised:
+        op(ctx, NODE_PATH, params)
+
+    assert raised.value.kind == protocol.KIND_CANCELLED
 
 
 class _Pool:
@@ -425,7 +525,7 @@ class TestCredits:
     def test_find_credits_runs_with_the_nodes_own_pool_and_the_result_is_json(self, ctx, monkeypatch):
         pool = _Pool()
         seen = {}
-        result = detector.CreditsTextResult(
+        result = detector_reads.CreditsTextResult(
             start_s=2200.5,
             end_s=None,
             key_rows=((2190.0, 0, 3.5, ()), (2200.0, 4, 30.25, ((1, 2, 3, 4),))),
@@ -433,9 +533,12 @@ class TestCredits:
             end_rows=(),
             overlays=((9, 9, 9, 9),),
             scale=2,
-            run_rows=((2200.0, 4, 30.25),),
+            run_rows=((2200.0, 4, 30.25, ((1, 2, 3, 4),)),),
             prose_start_s=None,
-            sections=(detector.Section(2100.0, 2150.0, ("directed by",)), detector.Section(2200.5, None, ())),
+            sections=(
+                detector_reads.Section(2100.0, 2150.0, ("directed by",)),
+                detector_reads.Section(2200.5, None, ()),
+            ),
         )
 
         def fake(path, **kwargs):
@@ -459,57 +562,41 @@ class TestCredits:
         assert ctx.progress_calls[-1]["phase"] == "Reading credits…"
         assert ctx.progress_calls[-1]["fallbacks"] == ["text detection ran on the CPU"]
 
-    @pytest.mark.parametrize(
-        ("sent", "expected"), [({"online_starts_s": [2250.5, 2346.6]}, [2250.5, 2346.6]), ({}, [])]
-    )
-    def test_the_online_credits_start_is_handed_on(self, ctx, monkeypatch, sent, expected):
-        seen = {}
+    @pytest.fixture
+    def find_credits_kwargs(self, monkeypatch):
+        """What ``find_credits`` was called with, filled by the call."""
+        seen: dict = {}
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
         monkeypatch.setattr(
             detector,
             "find_credits",
-            lambda path, **kwargs: seen.update(kwargs) or detector.CreditsTextResult(None, None, (), (), ()),
+            lambda path, **kwargs: seen.update(kwargs) or detector_reads.CreditsTextResult(None, None, (), (), ()),
         )
-        ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, **sent})
-        assert seen["online_starts_s"] == expected
+        return seen
 
     @pytest.mark.parametrize(
-        ("sent", "expected"),
-        [({"server_sections_s": [[2100.0, 2160.0], [2300.0, None]]}, [(2100.0, 2160.0), (2300.0, None)]), ({}, [])],
+        ("sent", "name", "expected"),
+        [
+            ({"online_starts_s": [2250.5, 2346.6]}, "online_starts_s", [2250.5, 2346.6]),
+            ({}, "online_starts_s", []),
+            (
+                {"server_sections_s": [[2100.0, 2160.0], [2300.0, None]]},
+                "server_sections_s",
+                [(2100.0, 2160.0), (2300.0, None)],
+            ),
+            ({}, "server_sections_s", []),
+            ({"original_title": "PREZIDENTKA"}, "original_title", "PREZIDENTKA"),
+            ({}, "original_title", None),
+        ],
+        ids=["online", "no-online", "sections", "no-sections", "title", "no-title"],
     )
-    def test_the_servers_credits_sections_are_handed_on(self, ctx, monkeypatch, sent, expected):
-        seen = {}
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
-        monkeypatch.setattr(
-            detector,
-            "find_credits",
-            lambda path, **kwargs: seen.update(kwargs) or detector.CreditsTextResult(None, None, (), (), ()),
-        )
+    def test_a_parameter_is_handed_on(self, ctx, find_credits_kwargs, sent, name, expected):
         ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, **sent})
-        assert seen["server_sections_s"] == expected
+        assert find_credits_kwargs[name] == expected
 
-    @pytest.mark.parametrize(("sent", "expected"), [({"original_title": "PREZIDENTKA"}, "PREZIDENTKA"), ({}, None)])
-    def test_the_films_original_title_is_handed_on(self, ctx, monkeypatch, sent, expected):
-        seen = {}
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
-        monkeypatch.setattr(
-            detector,
-            "find_credits",
-            lambda path, **kwargs: seen.update(kwargs) or detector.CreditsTextResult(None, None, (), (), ()),
-        )
-        ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, **sent})
-        assert seen["original_title"] == expected
-
-    def test_no_card_reading_asked_passes_no_reader(self, ctx, monkeypatch):
-        seen = {}
-        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
-        monkeypatch.setattr(
-            detector,
-            "find_credits",
-            lambda path, **kw: seen.update(kw) or detector.CreditsTextResult(None, None, (), (), ()),
-        )
+    def test_no_card_reading_asked_passes_no_reader(self, ctx, find_credits_kwargs):
         ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, "read_text": False})
-        assert seen["read_text"] is None
+        assert find_credits_kwargs["read_text"] is None
 
     @pytest.mark.parametrize(
         ("error", "kind", "extra"),
@@ -539,11 +626,11 @@ class TestCredits:
         ("fallback_kind", "kind"),
         [
             (FALLBACK_HWACCEL, protocol.KIND_GPU_FAILED),
-            (generator.FALLBACK_SIGNAL, protocol.KIND_GPU_FAILED),
+            (ffmpeg_exits.FALLBACK_SIGNAL, protocol.KIND_GPU_FAILED),
             # A codec the GPU can't decode (AV1 on a Pascal card), an I/O error or an unnamed failure is no reason to
             # test the GPU again: the file only needs the CPU, as preview.frames says for the same file.
             (FALLBACK_CODEC, protocol.KIND_FAILED),
-            (generator.FALLBACK_IO_ERROR, protocol.KIND_FAILED),
+            (ffmpeg_exits.FALLBACK_IO_ERROR, protocol.KIND_FAILED),
             (None, protocol.KIND_FAILED),
         ],
     )
@@ -561,26 +648,21 @@ class TestCredits:
         assert raised.value.extra.get("fallback_kind") == fallback_kind
 
     def test_two_cpu_tasks_on_a_node_detect_text_side_by_side(self, tmp_path, monkeypatch):
-        # A node process: no saved settings, a fresh process pool whose helpers are faked to take a second each.
+        # A node process: no saved settings, a fresh process pool whose helpers are faked.
         from media_preview_generator.web import settings_manager
 
         monkeypatch.setattr(settings_manager, "peek_settings_manager", lambda: None)
         monkeypatch.setattr(textdet_helper, "_pool", None)
-        lock = threading.Lock()
-        inside = {"now": 0, "most": 0}
+        # Each helper waits for the other: run one at a time, the barrier breaks and both tasks report it.
+        both_inside = threading.Barrier(2, timeout=5)
 
         def on_helper(self, key, planes, spec, accept=None, read=False):
-            with lock:
-                inside["now"] += 1
-                inside["most"] = max(inside["most"], inside["now"])
-            time.sleep(1.0)
-            with lock:
-                inside["now"] -= 1
+            both_inside.wait()
             return [() for _ in range(len(planes))]
 
         def find_credits(path, *, detect_boxes, **_kwargs):
             detect_boxes(np.zeros((1, 8, 8), dtype=np.uint8))
-            return detector.CreditsTextResult(None, None, (), (), ())
+            return detector_reads.CreditsTextResult(None, None, (), (), ())
 
         monkeypatch.setattr(textdet_helper.TextDetectorPool, "_on_helper", on_helper)
         monkeypatch.setattr(detector, "find_credits", find_credits)
@@ -590,7 +672,7 @@ class TestCredits:
         def run() -> None:
             try:
                 ops.credits_find(FakeTaskContext(str(tmp_path), None), NODE_PATH, params)
-            except BaseException as exc:  # noqa: BLE001 - reported by the assert below
+            except BaseException as exc:  # reported by the assert below
                 errors.append(exc)
 
         threads = [threading.Thread(target=run) for _ in range(2)]
@@ -604,7 +686,6 @@ class TestCredits:
                 textdet_helper._pool.close_all()
 
         assert errors == []
-        assert inside["most"] == 2, f"text detection ran {inside['most']} at a time for two CPU tasks"
         assert ops._cpu_credits_running == 0 and ops._cpu_credits_cap() == 2
 
     def test_a_gpu_workers_task_isnt_counted_against_the_cpu_cap(self, ctx, monkeypatch):
@@ -614,7 +695,7 @@ class TestCredits:
             detector,
             "find_credits",
             lambda path, **kw: (
-                seen.append(ops._cpu_credits_cap()) or detector.CreditsTextResult(None, None, (), (), ())
+                seen.append(ops._cpu_credits_cap()) or detector_reads.CreditsTextResult(None, None, (), (), ())
             ),
         )
 
@@ -652,7 +733,9 @@ class TestANodeWithoutASystemTempFolder:
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-system-temp"))  # what gettempdir() answers
         return node_temp
 
-    def test_ffmpegs_log_is_written_to_the_nodes_temp_folder(self, read_only_node, monkeypatch):
+    @pytest.fixture
+    def run_ffmpeg(self, read_only_node, monkeypatch):
+        """Run the preview FFmpeg runner with FFmpeg faked; returns the log files it opened."""
         from types import SimpleNamespace
         from unittest.mock import MagicMock
 
@@ -670,8 +753,6 @@ class TestANodeWithoutASystemTempFolder:
             cancel_check=None,
             path_kind="sdr",
             libplacebo_vf="",
-            use_libplacebo=False,
-            dv5_software_fallback=False,
             base_scale="scale=w=320:h=240",
             fps_filter="fps=fps=0.1:round=up:start_time=0",
             hdr10_zscale_chain="",
@@ -688,7 +769,21 @@ class TestANodeWithoutASystemTempFolder:
         monkeypatch.setattr(ffmpeg_runner.time, "sleep", lambda _s: None)
         monkeypatch.setattr(ffmpeg_runner, "dies_with_caller", lambda args: (args, None))  # no setpriv lookup
 
-        runner(use_skip=False)
+        def run() -> list[str]:
+            runner(use_skip=False)
+            return logs
+
+        return run
+
+    def test_ffmpegs_log_is_written_to_the_nodes_temp_folder(self, read_only_node, run_ffmpeg):
+        logs = run_ffmpeg()
+
+        assert len(logs) == 1 and os.path.dirname(logs[0]) == str(read_only_node)
+
+    def test_a_node_temp_folder_removed_under_it_does_not_fail_the_file(self, read_only_node, run_ffmpeg):
+        read_only_node.rmdir()
+
+        logs = run_ffmpeg()
 
         assert len(logs) == 1 and os.path.dirname(logs[0]) == str(read_only_node)
 

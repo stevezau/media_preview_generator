@@ -2,8 +2,8 @@
 pictures stay the same in every episode.
 
 An episode nothing else gives an intro is compared with the intros its season's other episodes have
-(``season.pictured_titles``), and with the openings of the ones that have none either. Every frame is kept as 64 bits
-(which of each two neighbouring blocks of an 8x8 grid is brighter), so a stretch is decoded once per file and then
+(``season_known.pictured_titles``), and with the openings of the ones that have none either. Every frame is kept as 64
+bits (which of each two neighbouring blocks of an 8x8 grid is brighter), so a stretch is decoded once per file and then
 compared from markers.db. Of 1,610 comparisons with another show's titles none shared as much as 35 % of their frames
 within ``MAX_BIT_DIFF``; titles a season shares had 50 to 100 %.
 """
@@ -21,7 +21,8 @@ VERSION = 1
 FPS = 4
 MAX_BIT_DIFF = 8
 # Frames whose grey levels vary by less than this (fades, black) show no picture: they are stored as 0, which no picture
-# hashes to, and match nothing.
+# hashes to, and match nothing. This limit and the shares and lengths below have no recorded measurement: they are
+# conventions for the least that can be told from pictures.
 MIN_STD = 8.0
 # How much of an intro's pictures, and how many seconds of them, an episode must show to have those titles.
 MIN_SHARE = 0.5
@@ -117,8 +118,8 @@ def titles_shown(own: np.ndarray, titles: np.ndarray) -> Shown | None:
 
 
 def shared_stretch(own: np.ndarray, other: np.ndarray) -> tuple[float, float] | None:
-    """The longest stretch of pictures two episodes share, in seconds from the first one's first picture; None when there
-    is none of ``MIN_STRETCH_S``."""
+    """The longest stretch of pictures two episodes share, in seconds from the first one's first picture; None when
+    there is none of ``MIN_STRETCH_S``."""
     own_at, other_at = _alike(own, other)
     if not len(own_at):
         return None

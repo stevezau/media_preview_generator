@@ -1,20 +1,18 @@
 """The node's task table: each task is one op run on one file, in its own thread, polled by the app.
 
-A task lives only in this process's memory (the node is served by one process for that reason). The app polls it about once a
-second; one nobody has polled for ``unpolled_expiry_s`` is cancelled and its temp dir removed, so an app that
-restarted mid-task never leaves FFmpeg running here. A finished task is kept ``finished_keep_s`` after its last poll
-so the app can still fetch the artifact, unless the app deletes it first.
+A task lives only in this process's memory (the node is served by one process for that reason). The app polls it
+about once a second; one nobody has polled for ``unpolled_expiry_s`` is cancelled and its temp dir removed, so an app
+that restarted mid-task never leaves FFmpeg running here. A finished task is kept ``finished_keep_s`` after its last
+poll so the app can still fetch the artifact, unless the app deletes it first.
 """
 
 from __future__ import annotations
 
-import errno
 import json
 import math
 import os
 import re
 import shutil
-import sys
 import tempfile
 import threading
 import time
@@ -26,7 +24,7 @@ from typing import Any
 
 from loguru import logger
 
-from ...utils import FFMPEG_LOG_PREFIX, cause_chain, node_temp_root
+from ...utils import FFMPEG_LOG_PREFIX, cause_chain, is_inside
 from ..protocol import (
     CLIENT_TASK_ID_FIELD,
     CLIENT_TASK_ID_PATTERN,
@@ -46,10 +44,13 @@ from ..protocol import (
     OpFn,
     PathMapping,
 )
+from ..temp_problem import TASK_DIR_PREFIX, TEMP_FULL, TempProblem, blames_temp_folder, temp_folder_problem
 from . import access, nodelog
 
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
+
 TASK_LOG_LINES = 2000
-TASK_DIR_PREFIX = "mpg-task-"
 REAP_INTERVAL_S = 5.0
 # A DELETE for a task id the node doesn't know yet can overtake its start (the app gave up waiting for the
 # start's answer): the id is refused for a start this long after, and this many such ids are remembered.
@@ -62,16 +63,6 @@ DELETED_IDS_MAX = 1024
 STOP_TELL_WAIT_S = 3.0
 _STOP_TELL_POLL_S = 0.05
 _LEVELS = frozenset({"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"})
-
-# The app's own "cancelled" exceptions, by module: an op that stops because cancel_check() fired raises one of these
-# from deep inside the app's code. Looked up in sys.modules rather than imported, so the table never loads FFmpeg,
-# numpy or ONNX code itself (an op that raised one has already loaded its module).
-_CANCELLATION_CLASSES = (
-    ("media_preview_generator.processing.generator", "CancellationError"),
-    ("media_preview_generator.loudness.analyze", "LoudnessCancelled"),
-    ("media_preview_generator.markers.credits.frames", "DecodeCancelledError"),
-    ("media_preview_generator.markers.credits.textdet_helper", "TextDetCancelledError"),
-)
 
 
 class TaskSpecError(ValueError):
@@ -93,37 +84,9 @@ class NodeStoppingError(Exception):
     stop cancelled is answered the same way: the file did nothing wrong."""
 
 
-# What a write into the temp folder fails with when the folder itself is the problem. Ops write only there (the media
-# is opened read-only), so one of these from an op is the temp folder's.
-_TEMP_FULL_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT})
-_TEMP_WRITE_ERRNOS = _TEMP_FULL_ERRNOS | {errno.EROFS}
-# The node's user may not write there (PUID/PGID). Reading a video it may not read fails the same way, so one of these
-# is the temp folder's only when it names a file in it and the folder refuses a new folder too.
-_TEMP_PERMISSION_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
 # After a task filled the temp folder, free space that comes back by less than this isn't room made: a new folder's
 # block, or other files on a shared disk, come and go by that much.
 TEMP_ROOM_MADE_BYTES = 1 << 20
-
-
-def default_temp_root() -> str:
-    """``NODE_TEMP_DIR``, or ``<system temp>/mpg-node``: where FFmpeg's logs go too (``utils.scratch_dir``)."""
-    return node_temp_root()
-
-
-def temp_folder_problem(temp_root: str, exc: OSError) -> str:
-    """Why the node can't use its temp folder, from the error a write there raised.
-
-    Args:
-        temp_root: The node's temp folder.
-        exc: The error.
-
-    Returns:
-        A sentence naming the folder and the cause.
-    """
-    why = exc.strerror or str(exc) or type(exc).__name__
-    if exc.errno in _TEMP_FULL_ERRNOS:
-        return f"The node's temp folder {temp_root} is full ({why})"
-    return f"The node can't write to its temp folder {temp_root} ({why})"
 
 
 def _free_bytes(path: str) -> int | None:
@@ -131,64 +94,6 @@ def _free_bytes(path: str) -> int | None:
         return shutil.disk_usage(path).free
     except OSError:
         return None
-
-
-def probe_temp_folder(temp_root: str) -> str | None:
-    """Make and remove a folder in the temp root, as each task's start does.
-
-    Args:
-        temp_root: The node's temp folder (made first when it is missing, as a start does).
-
-    Returns:
-        None when that works, else why it doesn't (:func:`temp_folder_problem`).
-    """
-    try:
-        os.makedirs(temp_root, exist_ok=True)
-        probe = tempfile.mkdtemp(prefix=f"{TASK_DIR_PREFIX}probe-", dir=temp_root)
-    except OSError as exc:
-        return temp_folder_problem(temp_root, exc)
-    try:
-        os.rmdir(probe)
-    except OSError:
-        pass  # It has the task prefix, so the next start's leftover sweep removes it.
-    return None
-
-
-def _inside(path: str, folder: str) -> bool:
-    real, root = os.path.realpath(path), os.path.realpath(folder)
-    return os.path.commonpath([real, root]) == root
-
-
-def blames_temp_folder(temp_root: str, code: int | None, written: str | None) -> bool:
-    """Whether a failed write is the temp folder's problem, so the node hands the file back instead of failing it.
-
-    Shared with the FFmpeg runner, which words its log line by it (``processing/ffmpeg_runner.py``).
-
-    Args:
-        temp_root: The node's temp folder.
-        code: The write's errno.
-        written: The path the write named, when it named one.
-
-    Returns:
-        True when the folder filled up, went read-only, or can't be written by the node's user.
-    """
-    if code not in _TEMP_WRITE_ERRNOS | _TEMP_PERMISSION_ERRNOS:
-        return False
-    blamed = code in _TEMP_WRITE_ERRNOS if written is None else _inside(written, temp_root)
-    # The node's user made the task's folder, so a refusal there is a security policy on one file or FFmpeg's
-    # catch-all error (-1) read as EPERM, unless the folder refuses a new folder now too.
-    if blamed and code in _TEMP_PERMISSION_ERRNOS:
-        blamed = probe_temp_folder(temp_root) is not None
-    return blamed
-
-
-def _is_cancellation(exc: BaseException) -> bool:
-    for module_name, class_name in _CANCELLATION_CLASSES:
-        module = sys.modules.get(module_name)
-        cls = getattr(module, class_name, None) if module is not None else None
-        if isinstance(cls, type) and isinstance(exc, cls):
-            return True
-    return False
 
 
 def _json_value(value: object) -> object:
@@ -270,7 +175,7 @@ class NodeTask:
         self.status = STATUS_RUNNING
         self.result: dict | None = None
         self.error: dict | None = None
-        self.started = time.monotonic()
+        self.started = _monotonic()
         self.finished: float | None = None
         self.last_contact = self.started
         self.discarded = False
@@ -312,7 +217,7 @@ class NodeTask:
 
     def set_artifact(self, path: str) -> None:
         real = os.path.realpath(path)
-        if os.path.commonpath([real, os.path.realpath(self.temp_dir)]) != os.path.realpath(self.temp_dir):
+        if not is_inside(os.path.realpath(real), os.path.realpath(self.temp_dir)):
             raise ValueError("an artifact must be inside the task's temp dir")
         with self._lock:
             self._artifact = real
@@ -357,13 +262,13 @@ class NodeTask:
     def finish(self, status: str, *, result: dict | None = None, error: dict | None = None) -> None:
         with self._lock:
             self.status, self.result, self.error = status, result, error
-            self.finished = time.monotonic()
+            self.finished = _monotonic()
 
     def to_json(self, log_from: int = 0) -> dict[str, Any]:
         """The protocol's TASK_STATE, with log lines whose ``seq`` is ``log_from`` or later."""
         with self._lock:
             lines = [dict(line) for line in self._log if line["seq"] >= log_from]
-            end = self.finished if self.finished is not None else time.monotonic()
+            end = self.finished if self.finished is not None else _monotonic()
             return {
                 "id": self.id,
                 "op": self.op,
@@ -420,10 +325,6 @@ class TaskTable:
         )
         self._reaper.start()
 
-    @property
-    def ops(self) -> list[str]:
-        return sorted(self._ops)
-
     def _remove_leftovers(self) -> None:
         # Tasks live in memory only, so a task dir found at start belongs to a process that died mid-task, and so does
         # an FFmpeg log: a preview's FFmpeg writes it here (utils.scratch_dir), outside the task's own dir.
@@ -449,12 +350,12 @@ class TaskTable:
     def start(self, spec: object) -> str:
         """Validate a TASK_SPEC and start its op in a thread.
 
-        Args:
-            spec: The request body.
-
         A spec carrying ``client_task_id`` gets that as its id; a repeated start with the same id answers the task
         already there (running or finished) and starts nothing, and a start whose id was deleted before it arrived
         starts nothing either.
+
+        Args:
+            spec: The request body.
 
         Returns:
             The task id (the op is still running).
@@ -522,28 +423,28 @@ class TaskTable:
             free = _free_bytes(self.temp_root)
             return tempfile.mkdtemp(prefix=f"{TASK_DIR_PREFIX}{task_id[:8]}-", dir=self.temp_root), free
         except OSError as exc:
-            message = temp_folder_problem(self.temp_root, exc)
+            message = temp_folder_problem(self.temp_root, exc).message
             logger.warning("Task {} not started: {}", task_id[:8], message)
             raise TaskStartError(message) from exc
 
-    def _temp_folder_failure(self, exc: BaseException) -> tuple[str, bool] | None:
-        """Why an op stopped, when the temp folder filled up, went read-only or can't be written by the node's user, and
-        whether it filled up; else None."""
+    def _temp_folder_failure(self, exc: BaseException) -> TempProblem | None:
+        """Why an op stopped, when the temp folder filled up, went read-only or can't be written by the node's user;
+        else None."""
         if self.temp_root is None:
             return None
         for seen in cause_chain(exc):
             if isinstance(seen, OSError):
                 written = seen.filename if isinstance(seen.filename, str) else None
                 if blames_temp_folder(self.temp_root, seen.errno, written):
-                    message = temp_folder_problem(self.temp_root, seen)
-                    filled = seen.errno in _TEMP_FULL_ERRNOS
-                    if filled:
+                    problem = temp_folder_problem(self.temp_root, seen)
+                    if problem.kind == TEMP_FULL:
                         # The preview op holds its JPEGs and their tar there at once.
-                        message += "; a preview needs about twice its frames' size there"
-                    return message, filled
+                        message = f"{problem.message}; a preview needs about twice its frames' size there"
+                        problem = problem._replace(message=message)
+                    return problem
         return None
 
-    def filled_problem(self) -> str | None:
+    def filled_problem(self) -> TempProblem | None:
         """The temp folder's problem after a task filled it up, while it lasts; None when no task did.
 
         Once the task's folder is removed the folder has room again, and a fresh check of it finds nothing wrong, so
@@ -554,7 +455,7 @@ class TaskTable:
         finishes clears it too.
 
         Returns:
-            A sentence naming the folder and the free space that turned out too little, or None.
+            The problem, naming the folder and the free space that turned out too little, or None.
         """
         with self._lock:
             filled = self._filled
@@ -574,7 +475,9 @@ class TaskTable:
                     self._filled = None
             return None
         room = f" ({free_then / (1 << 20):,.0f} MB free)" if free_then is not None else ""
-        return f"The node's temp folder {self.temp_root} filled up while working on a file{room}"
+        return TempProblem(
+            f"The node's temp folder {self.temp_root} filled up while working on a file{room}", TEMP_FULL
+        )
 
     def _run(self, task: NodeTask) -> None:
         try:
@@ -593,7 +496,7 @@ class TaskTable:
             if task.error and task.error.get("kind") == KIND_GPU_FAILED and self._on_gpu_failed is not None:
                 try:
                     self._on_gpu_failed()
-                except Exception:  # noqa: BLE001 - a re-check failing must not take the task thread's report with it
+                except Exception:  # a re-check failing must not take the task thread's report with it
                     logger.opt(exception=True).warning("Couldn't schedule a GPU re-check after task {}", task.id[:8])
 
     def _run_op(self, task: NodeTask) -> None:
@@ -617,21 +520,20 @@ class TaskTable:
                 quiet.info("Task {} ({}) ended: {}: {}", task.id[:8], task.op, exc.kind, exc.message)
                 task.finish(STATUS_FAILED, error=exc.to_json())
             return
-        except Exception as exc:  # noqa: BLE001 - every failure must end as a task status the app can read
-            if task.cancel_check() or _is_cancellation(exc):
+        except Exception as exc:
+            if task.cancel_check():
                 task.finish(STATUS_CANCELLED, error={"kind": KIND_CANCELLED, "message": "Cancelled"})
                 return
-            temp_failure = self._temp_folder_failure(exc)
-            if temp_failure is not None:
-                temp_problem, filled = temp_failure
-                if filled:
+            temp_problem = self._temp_folder_failure(exc)
+            if temp_problem is not None:
+                if temp_problem.kind == TEMP_FULL:
                     with self._lock:
                         # A finished task's files (waiting for the app's DELETE) were there when this one started.
                         shared = any(other is not task and not other.is_finished for other in self._tasks.values())
-                        self._filled = (time.monotonic(), task.temp_free_at_start, shared)
+                        self._filled = (_monotonic(), task.temp_free_at_start, shared)
                 # The node's condition, not a bug: no traceback.
-                quiet.warning("Task {} ({}) failed: {}", task.id[:8], task.op, temp_problem)
-                task.finish(STATUS_FAILED, error={"kind": KIND_TEMP_FOLDER, "message": temp_problem})
+                quiet.warning("Task {} ({}) failed: {}", task.id[:8], task.op, temp_problem.message)
+                task.finish(STATUS_FAILED, error={"kind": KIND_TEMP_FOLDER, "message": temp_problem.message})
                 return
             quiet.opt(exception=exc).error("Task {} ({}) failed", task.id[:8], task.op)
             task.finish(STATUS_FAILED, error={"kind": KIND_FAILED, "message": f"{type(exc).__name__}: {exc}"})
@@ -658,7 +560,7 @@ class TaskTable:
         with self._lock:
             task = self._tasks.get(task_id)
             if task is not None:
-                task.last_contact = time.monotonic()
+                task.last_contact = _monotonic()
             return task
 
     def _answerable(self, task_id: str) -> NodeTask | None:
@@ -718,7 +620,7 @@ class TaskTable:
 
     def _refuse_deleted(self, task_id: str) -> None:
         # Under the lock. Ids past their time go first; the dict is in deletion order.
-        now = time.monotonic()
+        now = _monotonic()
         while self._deleted_unknown:
             oldest, deleted_at = next(iter(self._deleted_unknown.items()))
             if now - deleted_at < DELETED_ID_KEEP_S:
@@ -734,7 +636,7 @@ class TaskTable:
             task = self._tasks.pop(task_id, None)
             if task is None:
                 self._deleted_unknown.pop(task_id, None)
-                self._deleted_unknown[task_id] = time.monotonic()
+                self._deleted_unknown[task_id] = _monotonic()
                 while len(self._deleted_unknown) > DELETED_IDS_MAX:
                     self._deleted_unknown.popitem(last=False)
         if task is None:
@@ -763,7 +665,7 @@ class TaskTable:
 
     def reap(self) -> None:
         """One pass: drop running tasks nobody polls and finished tasks past their keep time."""
-        now = time.monotonic()
+        now = _monotonic()
         expired: list[tuple[NodeTask, str]] = []
         with self._lock:
             for task_id, task in list(self._tasks.items()):
@@ -780,7 +682,7 @@ class TaskTable:
         while not self._stop.wait(interval_s):
             try:
                 self.reap()
-            except Exception:  # noqa: BLE001 - the reaper must outlive one bad pass
+            except Exception:  # the reaper must outlive one bad pass
                 logger.opt(exception=True).warning("The node's task reaper failed one pass")
 
     def close(self, wait_s: float = 0.0) -> None:
@@ -800,9 +702,9 @@ class TaskTable:
                 task.stopped_by_node = True
         for task in tasks:
             self._discard(task)
-        deadline = time.monotonic() + wait_s
+        deadline = _monotonic() + wait_s
         for task in tasks:
-            remaining = deadline - time.monotonic()
+            remaining = deadline - _monotonic()
             if remaining <= 0:
                 break
             if task.thread is not None and task.thread is not threading.current_thread():
@@ -825,8 +727,8 @@ class TaskTable:
         Args:
             timeout_s: The most this waits.
         """
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
+        deadline = _monotonic() + timeout_s
+        while _monotonic() < deadline:
             with self._lock:
                 if not any(task.stopped_by_node and not task.told_stopping for task in self._tasks.values()):
                     return

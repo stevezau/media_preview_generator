@@ -10,16 +10,16 @@ import zlib
 import numpy as np
 import pytest
 
-from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.audio import season
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
-from media_preview_generator.markers.probe import MediaProbe
+from media_preview_generator.ffprobe import MediaProbe
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
+from media_preview_generator.markers import intro_passes
+from media_preview_generator.markers.audio import season_members, season_openings
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
-from media_preview_generator.servers.base import ServerType
-from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise, season_spec
+from tests.markers.audio.helpers import DUR, N_POINTS, Audio, Plant, noise
+from tests.markers.audio.season_helpers import episode_files, season_context
 from tests.markers.fakes import ready_publisher
-from tests.markers.pipeline_helpers import _clients, _ctx, _registry, _run
+from tests.markers.pipeline_helpers import _clients, _run
 
 TITLES = 21
 SOURCES = {
@@ -43,20 +43,7 @@ def _points(titles_at: dict[int, float | None], length_s: float = 18.0):
 
 @pytest.fixture
 def episodes(tmp_path):
-    def make(*names: str) -> list[str]:
-        folder = tmp_path / "media" / "tv" / "Show (2003) {tvdb-1}" / "Season 01"
-        folder.mkdir(parents=True, exist_ok=True)
-        paths = [folder / f"Show (2003) - {name}.mkv" for name in names]
-        for size, path in enumerate(paths, 100):
-            if not path.exists():
-                path.write_bytes(b"x" * size)
-        return [str(path) for path in paths]
-
-    return make
-
-
-def _context(store, path, **kwargs):
-    return _ctx(store, _registry(path, ServerType.PLEX), detectors=(season_spec(),), settings_raw=SOURCES, **kwargs)
+    return lambda *names: episode_files(tmp_path, "Show (2003)", *names)
 
 
 def _intro(
@@ -66,7 +53,13 @@ def _intro(
     having found none in it."""
     with Audio(fail=fail, points=points, rates=rates or {}, retimed=lambda path, _factor: points(path)):
         probe = MediaProbe(DUR, (), frame_rate=(rates or {}).get(paths[0]))
-        _run(_context(store, paths[0]), paths[0], {"plex-1": ready_publisher()}, probe=probe, stage="process")
+        _run(
+            season_context(store, paths[0], SOURCES),
+            paths[0],
+            {"plex-1": ready_publisher()},
+            probe=probe,
+            stage="process",
+        )
     rec = store.get_file(paths[0])
     for name, times in ((source, online), (Source.SKIPDB, skipdb)):
         store.replace_evidence(rec.id, name, [Candidate(MarkerType.INTRO, *times, name)])
@@ -74,12 +67,13 @@ def _intro(
     return _again(store, paths[0])
 
 
-def _decide(store, path):
-    return pipeline._decide(_context(store, path), store.get_file(path), frozenset({MarkerType.INTRO}))
+def _decide(store, path, **job):
+    ctx = season_context(store, path, SOURCES, **job)
+    return intro_passes.decide_from_stored(ctx, store.get_file(path), frozenset({MarkerType.INTRO}))
 
 
-def _again(store, path):
-    return [(m.start_ms / 1000, m.end_ms / 1000) for m in _decide(store, path)[MarkerType.INTRO].markers]
+def _again(store, path, **job):
+    return [(m.start_ms / 1000, m.end_ms / 1000) for m in _decide(store, path, **job)[MarkerType.INTRO].markers]
 
 
 FIVE = tuple(f"S01E{e:02d}" for e in range(1, 6))
@@ -145,14 +139,24 @@ def test_an_episode_replaced_since_isnt_compared(store, episodes):
 def test_a_database_turned_off_copies_nothing(store, episodes):
     paths = episodes(*FIVE)
     assert _intro(store, paths, _points(SCENE_FIRST)) == []
-    rec, context = store.get_file(paths[0]), _context(store, paths[0])
-    unheard = [season.copied_opening_unheard(context, rec, store.get_evidence(rec.id), on) for on in ({"introdb", "skipdb"}, {"introdb"})]  # fmt: skip
+    rec, context = store.get_file(paths[0]), season_context(store, paths[0], SOURCES)
+    unheard = [season_openings.copied_opening_unheard(context, rec, store.get_evidence(rec.id), on) for on in ({"introdb", "skipdb"}, {"introdb"})]  # fmt: skip
     assert unheard == [True, False]
 
 
 def test_an_episode_ffmpeg_cant_fingerprint_isnt_judged(store, episodes):
     paths = episodes(*FIVE)
     assert _intro(store, paths, _points(SCENE_FIRST), fail={paths[0]}) != []
+
+
+def test_a_forced_run_doesnt_keep_what_it_cant_hear_now(store, episodes):
+    paths = episodes(*FIVE)
+    assert _intro(store, paths, _points(SCENE_FIRST)) == []
+    rec = store.get_file(paths[0])
+    store.save_decisions(rec.id, _decide(store, paths[0]), settings_fingerprint="f")
+    for path in paths[2:]:
+        os.remove(path)
+    assert _again(store, paths[0], force=True) != []
 
 
 @pytest.mark.parametrize("known", [True, False], ids=["decided-before", "never-decided"])
@@ -167,8 +171,8 @@ def test_what_the_season_told_stands_while_it_cant_be_heard(store, episodes, mon
         for path in paths[2:]:
             os.remove(path)
     else:
-        view = season._SeasonView._read_videos
-        monkeypatch.setattr(season._SeasonView, "_read_videos", lambda self: (view(self)[0], {"/disk2/tv/Show"}))
+        view = season_members.SeasonView._read_videos
+        monkeypatch.setattr(season_members.SeasonView, "_read_videos", lambda self: (view(self)[0], {"/disk2/tv/Show"}))
     assert (_again(store, paths[0]) == []) is known
 
 
@@ -184,7 +188,7 @@ def test_an_episode_on_a_disk_that_is_back_decides_again(store, episodes):
         return points(paths[0]) if path == sixth else points(path)
 
     with Audio(points=with_the_scene):
-        _run(_context(store, sixth), sixth, {"plex-1": ready_publisher()}, stage="process")
+        _run(season_context(store, sixth, SOURCES), sixth, {"plex-1": ready_publisher()}, stage="process")
     assert _again(store, paths[0]) == [(0.0, 18.0)]
 
 
@@ -195,7 +199,7 @@ def test_an_intro_a_copied_listing_gave_goes_once_the_season_can_be_heard(store,
     found = {n: LookupResult("ok", (Candidate(MarkerType.INTRO, 0, 18_000, Source(n)),)) for n in ("introdb", "skipdb")}
 
     def job(path: str, to, clients) -> list[tuple[int, int]]:
-        ctx = _context(store, path, clients=clients)
+        ctx = season_context(store, path, SOURCES, clients=clients)
         _run(ctx, path, {"plex-1": to}, stage="process", hints={"plex-1": os.path.basename(path)})
         markers = store.get_markers(store.get_file(path).id).get(MarkerType.INTRO, ())
         return [(m.start_ms, m.end_ms) for m in markers]

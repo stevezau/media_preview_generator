@@ -1,43 +1,25 @@
 // =========================================================================
-// Schedule create/edit modal + lifecycle actions
-//
-// All the UI for the modal that opens from the Schedules page when a user
-// clicks "Add Schedule" or the edit icon next to a schedule row, plus the
-// per-schedule lifecycle endpoints (toggle enabled/disabled, run-now,
-// delete). Previously lived inline in app.js (lines 2631-2980).
-//
-// Functions exported on window:
-//   - onScheduleTypeChange / onScheduleFilesChange — radio-group change handlers
-//   - showNewScheduleModal / showEditScheduleModal — modal open
-//   - saveSchedule — form submit (POST /api/schedules or PUT /<id>)
-//   - toggleSchedule, runScheduleNow, deleteSchedule — row actions
-//   plus three private helpers: _getSelectedScheduleType, _resetScheduleForm
-//
-// External dependencies (defined in app.js, available as window globals):
-//   showToast, escapeHtml, updateScheduleList, plus bootstrap.Modal and the
-//   prefix-keyed dialog helpers shared with Start new job (_jobKinds,
-//   _renderJobLibraryList, _libraryCheckboxes, _showJobKindControls, ...). Loaded AFTER app.js in base.html so those refs
-//   resolve.
+// The schedule create/edit dialog of the Schedules page, and a schedule row's actions (enable or disable, run now,
+// delete). Loaded after app.js (base.html), whose dialog helpers it shares with Start new job.
 // =========================================================================
 
-const _SCHEDULE_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-// "Mon to Fri", "Sat, Sun", "every day": consecutive days collapse into a range, in Monday-first order.
-function _scheduleDaysLabel(days) {
-    const order = [1, 2, 3, 4, 5, 6, 0].filter(day => days.includes(day));
-    if (order.length === 7) return 'every day';
-    const runs = [];
-    for (const day of order) {
-        const last = runs[runs.length - 1];
-        if (last && (last[last.length - 1] + 1) % 7 === day && day !== 1) last.push(day);
-        else runs.push([day]);
-    }
-    return runs.map(run => run.length > 2
-        ? `${_SCHEDULE_DAY_NAMES[run[0]]} to ${_SCHEDULE_DAY_NAMES[run[run.length - 1]]}`
-        : run.map(day => _SCHEDULE_DAY_NAMES[day]).join(', ')).join(', ');
+// The cron expression for the ticked days at ``time`` ("HH:MM"). The checkboxes count Sunday as 0 like Unix cron;
+// the app's scheduler counts Monday as 0.
+function _timeOfDayCron(time, checkboxDays) {
+    const [hours, minutes] = time.split(':');
+    const days = checkboxDays.map(day => (parseInt(day, 10) + 6) % 7);
+    return `${parseInt(minutes, 10)} ${parseInt(hours, 10)} * * ${days.join(',')}`;
 }
 
-// One plain-language line for the trigger, so the user can read back what they set. Client-side text only.
+function _checkedScheduleDays() {
+    return Array.from(document.querySelectorAll('.schedule-day:checked')).map(cb => cb.value);
+}
+
+function _intervalMinutes(amount) {
+    return document.getElementById('scheduleIntervalUnit').value === 'hours' ? amount * 60 : amount;
+}
+
+// One line reading back the trigger the user set, worded as the schedule list words it (scheduleInWords).
 function _updateScheduleSummary() {
     const box = document.getElementById('scheduleWhenSummary');
     const type = document.querySelector('input[name="scheduleType"]:checked')?.value;
@@ -45,22 +27,22 @@ function _updateScheduleSummary() {
     let text = '';
     if (type === 'specific-time') {
         const time = document.getElementById('scheduleTime').value;
-        const days = Array.from(document.querySelectorAll('.schedule-day:checked')).map(cb => parseInt(cb.value, 10));
-        text = time && days.length ? `${_scheduleDaysLabel(days)} at ${time}, app time` : '';
+        const days = _checkedScheduleDays();
+        text = time && days.length ? `${scheduleInWords('cron', _timeOfDayCron(time, days))}, app time` : '';
     } else if (type === 'interval') {
         const amount = parseInt(document.getElementById('scheduleIntervalValue').value, 10);
-        const unit = document.getElementById('scheduleIntervalUnit').value;
-        text = amount >= 1 ? `Every ${amount === 1 ? unit.replace(/s$/, '') : `${amount} ${unit}`}` : '';
+        text = amount >= 1 ? scheduleInWords('interval', String(_intervalMinutes(amount))) : '';
     } else {
         const cron = document.getElementById('scheduleCronInput').value.trim();
-        text = cron ? `Cron ${cron}, app time` : '';
+        const words = cron ? scheduleInWords('cron', cron) : '';
+        text = words ? `${words === cron ? `Cron ${cron}` : words}, app time` : '';
     }
     box.hidden = !text;
     const label = box.querySelector('span');
     if (label) label.textContent = text;
 }
 
-// Inline copy of a failed check beside its field; the toast stays for the flows that read it.
+// A failed check is written beside its field.
 const _SCHEDULE_ERROR_IDS = ['scheduleNameError', 'scheduleLibrariesError', 'scheduleTimeError', 'scheduleDaysError', 'scheduleIntervalError', 'scheduleCronError'];
 
 function _setScheduleFieldError(id, message) {
@@ -105,14 +87,15 @@ function refreshScheduleFilesUi() {
     if (!hint) return;
     const kinds = _jobKinds('schedule');
     const previews = kinds.includes('previews');
+    const often = ' Quick enough to run every few minutes.';
     if (!recentlyAdded) {
         hint.textContent = 'Checks every file in the chosen libraries. Files already done are skipped. The filters below apply to every ticked job.';
     } else if (!previews) {
-        hint.textContent = 'Checks what each server added within the look back time and runs the ticked jobs on just those files. No previews are made.';
+        hint.textContent = 'Checks what each server added within the look back time and runs the ticked jobs on just those files. No previews are made.' + often;
     } else if (kinds.length > 1) {
-        hint.textContent = 'Checks what each server added within the look back time, makes previews for it, then runs the other ticked jobs on the same files.';
+        hint.textContent = 'Checks what each server added within the look back time, makes previews for it, then runs the other ticked jobs on the same files.' + often;
     } else {
-        hint.textContent = 'Checks what each server added within the look back time and makes previews for it.';
+        hint.textContent = 'Checks what each server added within the look back time and makes previews for it.' + often;
     }
 }
 
@@ -147,24 +130,66 @@ function _setScheduleKinds(kinds) {
     }
 }
 
-// Fetches the libraries fresh on every open so the list matches the servers as they are now.
+// Only the latest load draws the list: an answer from an earlier opening would untick what this one ticked.
+let _scheduleLibrariesLoadSequence = 0;
+// Settles once the list shows the schedule's saved picks. Until then it reads as All libraries, so Save waits for it.
+let _scheduleLibrariesReady = Promise.resolve();
+
+// Fetches the libraries fresh on every open so the list matches the servers as they are now. False: a later opening
+// took over.
 async function _loadScheduleLibraries() {
+    const sequence = ++_scheduleLibrariesLoadSequence;
     MediaScanFilters.setLoading('schedule', true);
     const listEl = document.getElementById('scheduleLibraryList');
     if (listEl) listEl.innerHTML = '<div class="text-muted small">Loading libraries…</div>';
     try {
         const data = await apiGet('/api/libraries');
-        libraries = data.libraries || [];
-        librariesLoadError = null;
+        if (sequence !== _scheduleLibrariesLoadSequence) return false;
+        _storeLibraries(data);
         _renderJobLibraryList(libraries, 'schedule');
     } catch (e) {
+        if (sequence !== _scheduleLibrariesLoadSequence) return false;
         console.warn('Failed to load libraries for the schedule dialog:', e);
         if (listEl) listEl.innerHTML = "<div class=\"text-warning small\">Couldn't load libraries.</div>";
         showFailure('load libraries', e);
-    } finally {
-        MediaScanFilters.setLoading('schedule', false);
     }
+    MediaScanFilters.setLoading('schedule', false);
     _updateJobScopeBadge('schedule');
+    return true;
+}
+
+// A saved library the list has no row for (its server is off or didn't answer, or the library is turned off) still
+// gets a ticked row, so saving keeps it until the user unticks it.
+async function _keepUnlistedScheduleLibraries(entries) {
+    let servers = [];
+    try {
+        servers = (await apiGet('/api/servers')).servers || [];
+    } catch (e) {
+        console.warn('Failed to load server names for the schedule dialog:', e);
+    }
+    const rows = entries.map((entry, index) => {
+        const server = servers.find(s => s.id === entry.server_id);
+        const library = server?.libraries?.find(l => String(l.id) === entry.library_id);
+        const name = library?.name || `Library ${entry.library_id}`;
+        const why = server?.enabled === false ? 'Server disabled'
+            : library?.enabled === false ? 'Turned off' : 'Not available now';
+        const id = `scheduleLibKept${index}`;
+        return `
+            <div class="form-check ov-lib">
+                <input class="form-check-input schedule-library-checkbox" type="checkbox" checked
+                       value="${escapeHtml(entry.library_id)}" id="${id}"
+                       data-server-id="${escapeHtml(entry.server_id)}"
+                       data-server-name="${escapeHtml(server?.name || '')}"
+                       data-library-kind="${escapeHtml(library?.kind || '')}"
+                       data-library-name="${escapeHtml(name)}">
+                <label class="form-check-label" for="${id}">
+                    ${escapeHtml(server?.name ? `${name} on ${server.name}` : name)} <span class="ov-lib-tag">${why}</span>
+                </label>
+            </div>
+        `;
+    }).join('');
+    return `<div class="ov-lg" data-kept-libraries><div class="ov-lg-h"><strong>Saved in this schedule</strong>`
+        + `<span class="ov-lg-count">${entries.length}</span></div>${rows}</div>`;
 }
 
 function _schedulePriorityValue() {
@@ -184,7 +209,6 @@ function _resetScheduleForm() {
     MediaScanFilters.setLoading('schedule', false);
     document.getElementById('scheduleLibraryAll').checked = true;
     document.getElementById('scheduleName').value = '';
-    document.getElementById('scheduleCron').value = '';
     document.getElementById('scheduleEditId').value = '';
     document.getElementById('scheduleEnabled').checked = true;
     // '' = Default (inherit). Seeding '2' here was why no schedule ever
@@ -193,7 +217,9 @@ function _resetScheduleForm() {
 
     _setScheduleKinds(['previews']);
     document.getElementById('scheduleFilesAll').checked = true;
-    document.getElementById('scheduleLookback').value = '1';
+    const lookbackEl = document.getElementById('scheduleLookback');
+    lookbackEl.querySelector('option[data-stored]')?.remove();
+    lookbackEl.value = '1';
     const sortByEl = document.getElementById('scheduleSortBy');
     if (sortByEl) {
         sortByEl.querySelector('option[value="inherit"]')?.remove();
@@ -225,6 +251,10 @@ function _resetScheduleForm() {
     if (stopInput) stopInput.value = '';
 }
 
+function _showScheduleDialog() {
+    openModal(document.getElementById('newScheduleModal'));
+}
+
 function showNewScheduleModal() {
     _resetScheduleForm();
     document.getElementById('scheduleModalTitle').textContent = 'Add schedule';
@@ -233,9 +263,8 @@ function showNewScheduleModal() {
     document.getElementById('scheduleSubmitBtn').innerHTML =
         '<i class="bi bi-check me-1"></i>Create schedule';
 
-    _loadScheduleLibraries();
-    const modal = new bootstrap.Modal(document.getElementById('newScheduleModal'));
-    modal.show();
+    _scheduleLibrariesReady = _loadScheduleLibraries();
+    _showScheduleDialog();
 }
 
 function showEditScheduleModal(scheduleId) {
@@ -262,33 +291,41 @@ function showEditScheduleModal(scheduleId) {
     // Pre-select the library checkboxes from schedule.library_ids (single-element fallback for legacy entries).
     // Library ids repeat across servers, so a pinned schedule only matches the libraries of its own server.
     const savedPairs = schedule.config && Array.isArray(schedule.config.libraries) ? schedule.config.libraries : [];
-    const wantIds = savedPairs.length
-        ? savedPairs.map(p => String(p.library_id))
-        : Array.isArray(schedule.library_ids) && schedule.library_ids.length
-            ? schedule.library_ids.map(String)
-            : (schedule.library_id ? [String(schedule.library_id)] : []);
+    const savedIds = Array.isArray(schedule.library_ids) && schedule.library_ids.length
+        ? schedule.library_ids
+        : (schedule.library_id ? [schedule.library_id] : []);
+    const saved = (savedPairs.length
+        ? savedPairs
+        : savedIds.map(id => ({ server_id: schedule.server_id, library_id: id }))
+    ).map(entry => ({ server_id: String(entry.server_id || ''), library_id: String(entry.library_id) }));
+    const isRowOf = (cb, entry) => cb.value === entry.library_id
+        && (!entry.server_id || cb.dataset.serverId === entry.server_id);
 
-    function _applyLibraryPreselect() {
-        if (document.getElementById('scheduleEditId').value !== scheduleId) return;
+    async function _applyLibraryPreselect() {
+        const sequence = _scheduleLibrariesLoadSequence;
+        const unlisted = saved.filter(entry => !_libraryCheckboxes('schedule').some(cb => isRowOf(cb, entry)));
+        const keptRows = unlisted.length ? await _keepUnlistedScheduleLibraries(unlisted) : '';
+        if (sequence !== _scheduleLibrariesLoadSequence) return;
         const allCb = document.getElementById('scheduleLibraryAll');
-        if (allCb) allCb.checked = !wantIds.length;
+        if (allCb) allCb.checked = !saved.length;
         toggleAllLibraries(allCb, 'schedule');
-        if (wantIds.length) {
-            const wantPairs = (schedule.config && Array.isArray(schedule.config.libraries))
-                ? schedule.config.libraries.map(p => `${p.server_id}\u0000${p.library_id}`)
-                : null;
+        if (saved.length) {
             _libraryCheckboxes('schedule').forEach(cb => {
                 cb.disabled = false;
-                cb.checked = wantPairs
-                    ? wantPairs.includes(`${cb.dataset.serverId}\u0000${cb.value}`)
-                    : wantIds.includes(String(cb.value))
-                        && (!schedule.server_id || cb.dataset.serverId === schedule.server_id);
+                cb.checked = saved.some(entry => isRowOf(cb, entry));
+            });
+        }
+        if (keptRows) {
+            const listEl = document.getElementById('scheduleLibraryList');
+            listEl.insertAdjacentHTML('beforeend', keptRows);
+            listEl.querySelectorAll('[data-kept-libraries] input').forEach(cb => {
+                cb.addEventListener('change', () => _updateJobScopeBadge('schedule'));
             });
         }
         MediaScanFilters.reset('schedule', schedule.config || {});
         _updateJobScopeBadge('schedule');
     }
-    _loadScheduleLibraries().then(_applyLibraryPreselect);
+    _scheduleLibrariesReady = _loadScheduleLibraries().then(latest => latest ? _applyLibraryPreselect() : null);
 
     // Pre-fill job types, files and look-back from the schedule's (normalised) config
     const cfg = schedule.config || {};
@@ -297,9 +334,14 @@ function showEditScheduleModal(scheduleId) {
         document.getElementById('scheduleFilesRecent').checked = true;
         const lookbackSelect = document.getElementById('scheduleLookback');
         const lookbackVal = String(cfg.lookback_hours || 1);
-        if (Array.from(lookbackSelect.options).some(o => o.value === lookbackVal)) {
-            lookbackSelect.value = lookbackVal;
+        // The API takes any look back from 15 minutes to 30 days, so list a stored one the picker doesn't offer.
+        if (!Array.from(lookbackSelect.options).some(o => o.value === lookbackVal)) {
+            const label = _lookbackLabel(Number(lookbackVal));
+            const option = new Option(label.charAt(0).toUpperCase() + label.slice(1), lookbackVal);
+            option.dataset.stored = '1';
+            lookbackSelect.add(option);
         }
+        lookbackSelect.value = lookbackVal;
     } else {
         document.getElementById('scheduleFilesAll').checked = true;
     }
@@ -362,12 +404,29 @@ function showEditScheduleModal(scheduleId) {
     document.getElementById('scheduleSubmitBtn').innerHTML =
         '<i class="bi bi-check me-1"></i>Save changes';
 
-    const modal = new bootstrap.Modal(document.getElementById('newScheduleModal'));
-    modal.show();
+    _showScheduleDialog();
 }
 
+let _scheduleSaving = false;
+
+// One save at a time, and none from a dialog that is closing: each extra click would create another schedule.
 async function saveSchedule() {
     const opening = modalOpening(document.getElementById('newScheduleModal'));
+    if (_scheduleSaving || !opening) return;
+    const button = document.getElementById('scheduleSubmitBtn');
+    _scheduleSaving = true;
+    button.disabled = true;
+    try {
+        await _scheduleLibrariesReady;
+        if (modalOpening(document.getElementById('newScheduleModal'))?.count !== opening.count) return;
+        await _saveScheduleForm(opening);
+    } finally {
+        _scheduleSaving = false;
+        button.disabled = false;
+    }
+}
+
+async function _saveScheduleForm(opening) {
     const editId = document.getElementById('scheduleEditId').value;
     const name = document.getElementById('scheduleName').value.trim();
     _clearScheduleFieldErrors();
@@ -377,23 +436,23 @@ async function saveSchedule() {
     }
 
     const scheduleType = _getSelectedScheduleType();
-    // Empty list → "All Libraries" master is checked → backend treats as None.
+    // Empty list → "All libraries" master is checked → backend treats as None.
     const allLibsCb = document.getElementById('scheduleLibraryAll');
     const ticked = allLibsCb && !allLibsCb.checked ? _libraryCheckboxes('schedule', true) : [];
     if (allLibsCb && !allLibsCb.checked && ticked.length === 0) {
-        _setScheduleFieldError('scheduleLibrariesError', 'Select at least one library or check All Libraries.');
+        _setScheduleFieldError('scheduleLibrariesError', `Select at least one library or check ${ALL_LIBRARIES_LABEL}.`);
         return;
     }
     const selectedLibraryIds = ticked.map(cb => cb.value);
     // Always sent: the one server when every ticked library is on it, else "" (clears a pin on edit). Ids repeat across servers.
-    const tickedServerIds = new Set(ticked.map(cb => cb.dataset.serverId || '').filter(Boolean));
+    const tickedServerIds = new Set(ticked.map(cb => cb.dataset.serverId || ''));
     const serverId = tickedServerIds.size === 1 ? Array.from(tickedServerIds)[0] : '';
     // Display name: a single library uses its name; multi shows count.
-    let libraryDisplay = 'All Libraries';
+    let libraryDisplay = ALL_LIBRARIES_LABEL;
     if (selectedLibraryIds.length === 1) {
         const lib = libraries.find(l => String(l.id) === String(selectedLibraryIds[0])
             && (l.server_id || '') === (ticked[0].dataset.serverId || ''));
-        libraryDisplay = lib ? lib.name : 'Selected Library';
+        libraryDisplay = lib?.name || ticked[0].dataset.libraryName || 'Selected library';
     } else if (selectedLibraryIds.length > 1) {
         libraryDisplay = `${selectedLibraryIds.length} libraries`;
     }
@@ -402,7 +461,7 @@ async function saveSchedule() {
 
     // Build the config blob: which job types, which files, and the options that go with those files.
     const scheduleConfig = { job_kinds: jobKinds, job_type: files };
-    // Exact {server_id, library_id} picks, as Start new job sends them; absent for All Libraries.
+    // Exact {server_id, library_id} picks, as Start new job sends them; absent for All libraries.
     if (ticked.length && ticked.every(cb => cb.dataset.serverId)) {
         scheduleConfig.libraries = ticked.map(cb => ({ server_id: cb.dataset.serverId, library_id: cb.value }));
     }
@@ -446,23 +505,19 @@ async function saveSchedule() {
             _setScheduleFieldError('scheduleTimeError', 'Time is required.');
             return;
         }
-        const selectedDays = Array.from(document.querySelectorAll('.schedule-day:checked')).map(cb => cb.value);
+        const selectedDays = _checkedScheduleDays();
         if (selectedDays.length === 0) {
             _setScheduleFieldError('scheduleDaysError', 'Select at least one day.');
             return;
         }
-        const [hours, minutes] = timeValue.split(':');
-        // Convert Unix cron day (0=Sun) to APScheduler day (0=Mon)
-        const apsDays = selectedDays.map(d => (parseInt(d) + 6) % 7);
-        payload.cron_expression = `${parseInt(minutes)} ${parseInt(hours)} * * ${apsDays.join(',')}`;
+        payload.cron_expression = _timeOfDayCron(timeValue, selectedDays);
     } else if (scheduleType === 'interval') {
         const intervalValue = parseInt(document.getElementById('scheduleIntervalValue').value, 10);
         if (!intervalValue || intervalValue < 1) {
             _setScheduleFieldError('scheduleIntervalError', 'Interval must be at least 1.');
             return;
         }
-        const unit = document.getElementById('scheduleIntervalUnit').value;
-        payload.interval_minutes = unit === 'hours' ? intervalValue * 60 : intervalValue;
+        payload.interval_minutes = _intervalMinutes(intervalValue);
     } else if (scheduleType === 'cron') {
         const cronInput = document.getElementById('scheduleCronInput').value.trim();
         if (!cronInput) {
@@ -477,20 +532,14 @@ async function saveSchedule() {
         payload.cron_expression = cronInput;
     }
 
-    // Warn the user when this schedule's fire time falls inside
-    // the active Quiet Hours window. The processing_paused gate in
-    // execute_scheduled_job will silently skip every fire from this
-    // schedule until quiet hours ends — better to flag it now than
-    // have the user think the schedule is broken.
-    if (typeof window._scheduleQuietHoursOverlap === 'function') {
-        const synthetic = {
-            trigger_type: payload.cron_expression ? 'cron' : 'interval',
-            trigger_value: payload.cron_expression || String(payload.interval_minutes || ''),
-        };
-        const overlap = window._scheduleQuietHoursOverlap(synthetic);
-        if (overlap && !await window.appConfirm(overlap + ' Save anyway?', { title: 'Schedule overlaps the pause schedule', confirmText: 'Save anyway', variant: 'warning' })) {
-            return;
-        }
+    // A schedule that fires inside a pause schedule window is skipped without a job, so it would look broken.
+    const synthetic = {
+        trigger_type: payload.cron_expression ? 'cron' : 'interval',
+        trigger_value: payload.cron_expression || String(payload.interval_minutes || ''),
+    };
+    const overlap = _scheduleQuietHoursOverlap(synthetic);
+    if (overlap && !await window.appConfirm(overlap + ' Save anyway?', { title: 'Schedule overlaps the pause schedule', confirmText: 'Save anyway', variant: 'warning' })) {
+        return;
     }
 
     try {

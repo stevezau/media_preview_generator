@@ -1,10 +1,9 @@
 #!/bin/bash
 # Generate synthetic test media for the multi-media-server integration stack.
 #
-# Uses ffmpeg's lavfi testsrc filter to produce deterministic 30-second
-# clips in several codecs, exercising the same code paths the GPU pipeline
-# hits for real media. Output is byte-identical run-to-run so frame-cache
-# assertions in tests stay stable.
+# Uses ffmpeg's lavfi testsrc2 filter to produce 30-second clips in several
+# codecs, exercising the same code paths the GPU pipeline hits for real media.
+# A clip that already exists is kept.
 #
 # Files are placed into ``tests/integration/media/`` matching Plex's
 # expected library layout (Movies/<title>/<title>.mkv,
@@ -14,80 +13,51 @@ set -euo pipefail
 
 readonly HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly MEDIA_DIR="${HERE}/media"
+readonly DURATION=30
 
 if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "error: ffmpeg not found on PATH" >&2
     exit 1
 fi
 
-mkdir -p \
-    "${MEDIA_DIR}/Movies/Test Movie H264 (2024)" \
-    "${MEDIA_DIR}/Movies/Test Movie HEVC (2024)" \
-    "${MEDIA_DIR}/Movies/Test Movie VP9 (2024)" \
-    "${MEDIA_DIR}/Movies/Test Movie AV1 (2024)" \
-    "${MEDIA_DIR}/TV Shows/Test Show/Season 01"
+partial=""
+trap '[[ -z "${partial}" ]] || rm -f "${partial}"' EXIT
 
+# generate <path under media/> <WxH> <audio codec> <video codec> [video encoder options...]
 generate() {
-    local out="$1"
-    local codec="$2"
-    local size="$3"
-    local duration="$4"
+    local out="${MEDIA_DIR}/$1" size="$2" audio="$3" video="$4"
+    shift 4
 
     if [[ -f "${out}" ]]; then
         echo "skipping (already exists): ${out}"
         return
     fi
 
-    echo "generating ${out} (${codec}, ${size}, ${duration}s)..."
+    echo "generating ${out} (${video}, ${size}, ${DURATION}s)..."
+    mkdir -p "$(dirname "${out}")"
+    # Renamed into place only when it is complete, so an interrupted run never leaves a broken clip the next run
+    # would keep. The servers may be scanning this folder: .partial is no video extension to them, which is also why
+    # the format is named here.
+    partial="${out}.partial"
     ffmpeg -loglevel error -y \
-        -f lavfi -i "testsrc2=size=${size}:rate=30:duration=${duration}" \
-        -f lavfi -i "sine=frequency=440:duration=${duration}" \
-        -c:v "${codec}" -pix_fmt yuv420p \
-        -c:a aac -b:a 128k \
-        -movflags +faststart \
-        "${out}"
+        -f lavfi -i "testsrc2=size=${size}:rate=30:duration=${DURATION}" \
+        -f lavfi -i "sine=frequency=440:duration=${DURATION}" \
+        -c:v "${video}" "$@" -pix_fmt yuv420p \
+        -c:a "${audio}" -b:a 128k \
+        -f matroska "${partial}"
+    mv "${partial}" "${out}"
+    partial=""
 }
 
-generate \
-    "${MEDIA_DIR}/Movies/Test Movie H264 (2024)/Test Movie H264 (2024).mkv" \
-    libx264 1280x720 30
-
-generate \
-    "${MEDIA_DIR}/Movies/Test Movie HEVC (2024)/Test Movie HEVC (2024).mkv" \
-    libx265 1920x1080 30
-
-generate \
-    "${MEDIA_DIR}/TV Shows/Test Show/Season 01/Test Show - S01E01 - Pilot.mkv" \
-    libx264 1280x720 30
-
-generate \
-    "${MEDIA_DIR}/TV Shows/Test Show/Season 01/Test Show - S01E02 - Two.mkv" \
-    libx264 1280x720 30
-
-# VP9 (libvpx-vp9) — exercises the WebM container + VP9 codec path.
-# Encoded faster than typical (-deadline good) since we only need a
-# valid stream, not visual quality.
-if [[ ! -f "${MEDIA_DIR}/Movies/Test Movie VP9 (2024)/Test Movie VP9 (2024).mkv" ]]; then
-    echo "generating Test Movie VP9 (2024).mkv (libvpx-vp9, 1280x720, 30s)..."
-    ffmpeg -loglevel error -y \
-        -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=30" \
-        -f lavfi -i "sine=frequency=440:duration=30" \
-        -c:v libvpx-vp9 -deadline good -cpu-used 4 -row-mt 1 -pix_fmt yuv420p \
-        -c:a libopus -b:a 128k \
-        "${MEDIA_DIR}/Movies/Test Movie VP9 (2024)/Test Movie VP9 (2024).mkv"
-fi
-
-# AV1 (libsvtav1) — fast SVT-AV1 encoder, exercises the AV1 decode path.
-# preset 8 is one of the fastest; quality irrelevant for fixture.
-if [[ ! -f "${MEDIA_DIR}/Movies/Test Movie AV1 (2024)/Test Movie AV1 (2024).mkv" ]]; then
-    echo "generating Test Movie AV1 (2024).mkv (libsvtav1, 1280x720, 30s)..."
-    ffmpeg -loglevel error -y \
-        -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=30" \
-        -f lavfi -i "sine=frequency=440:duration=30" \
-        -c:v libsvtav1 -preset 8 -crf 50 -pix_fmt yuv420p \
-        -c:a aac -b:a 128k \
-        "${MEDIA_DIR}/Movies/Test Movie AV1 (2024)/Test Movie AV1 (2024).mkv"
-fi
+generate "Movies/Test Movie H264 (2024)/Test Movie H264 (2024).mkv" 1280x720 aac libx264
+generate "Movies/Test Movie HEVC (2024)/Test Movie HEVC (2024).mkv" 1920x1080 aac libx265
+generate "TV Shows/Test Show/Season 01/Test Show - S01E01 - Pilot.mkv" 1280x720 aac libx264
+generate "TV Shows/Test Show/Season 01/Test Show - S01E02 - Two.mkv" 1280x720 aac libx264
+# The encoder options below trade quality for speed: the tests need a valid stream, not a good picture.
+generate "Movies/Test Movie VP9 (2024)/Test Movie VP9 (2024).mkv" 1280x720 libopus \
+    libvpx-vp9 -deadline good -cpu-used 4 -row-mt 1
+generate "Movies/Test Movie AV1 (2024)/Test Movie AV1 (2024).mkv" 1280x720 aac \
+    libsvtav1 -preset 8 -crf 50
 
 echo
 echo "Done. Generated files under ${MEDIA_DIR}:"

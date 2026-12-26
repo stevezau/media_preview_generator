@@ -2,7 +2,7 @@
 
 After the popup-vs-inline fix, picking Emby or Jellyfin reveals the
 shared connection form INSIDE step 1's card (no Bootstrap modal).
-After save, `mediaServerAdded` event jumps the wizard to step 4.
+After save, `mediaServerAdded` event jumps the wizard to step 3.
 """
 
 from __future__ import annotations
@@ -10,7 +10,9 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import expect_wizard_step
 from ._mocks import (
+    _fulfill_json,
     capture_servers_save,
     capture_settings_save,
     mock_emby_password_auth,
@@ -20,6 +22,7 @@ from ._mocks import (
     mock_setup_status,
     mock_setup_token_info,
     mock_system_status,
+    mock_wizard,
 )
 
 
@@ -61,13 +64,96 @@ class TestEmbyInline:
         # config-folder block is hidden via #step3PlexConfigSection for E/J.
         expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
         expect(wizard_page.locator("#step3PlexConfigSection")).to_be_hidden()
-        assert captured, "POST /api/servers never fired"
-        # Pin the full payload shape, not just the vendor type. A regression
-        # that mangled the URL or name fields would otherwise pass call-count
-        # but break the user's actual save.
-        assert captured[0]["type"] == "emby"
-        assert captured[0]["url"] == "http://emby.local:8096"
-        assert captured[0]["name"] == "Test Emby"
+        assert captured == [
+            {
+                "type": "emby",
+                "name": "Test Emby",
+                "url": "http://emby.local:8096",
+                "auth": {"method": "password", "access_token": "emby-tok", "user_id": "emby-user-1"},
+                "verify_ssl": True,
+            }
+        ]
+
+    def test_saving_the_same_address_again_after_back_updates_the_server(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        capture_settings_save(wizard_page)
+        mock_setup_status(wizard_page, complete=False)
+        mock_settings_get(wizard_page)
+        mock_system_status(wizard_page)
+        mock_setup_token_info(wizard_page, env_controlled=False)
+        mock_emby_password_auth(wizard_page, ok=True)
+        mock_servers_test_connection(wizard_page, ok=True, server_name="Test Emby")
+        created = capture_servers_save(wizard_page, vendor="emby")
+        updated: list[dict] = []
+
+        def list_saved(route) -> None:
+            if route.request.method != "GET":
+                route.fallback()
+                return
+            route.fulfill(json={"servers": [{"id": "srv-test-1", **body} for body in created]})
+
+        def record_put(route) -> None:
+            if route.request.method == "PUT":
+                updated.append(route.request.post_data_json)
+            route.fallback()
+
+        wizard_page.route("**/api/servers", list_saved)
+        wizard_page.route("**/api/servers/srv-test-1", record_put)
+        wizard_page.goto(f"{app_url_wizard}/setup")
+        wizard_page.wait_for_load_state("domcontentloaded")
+
+        def add(url: str, name: str) -> None:
+            wizard_page.locator('.wizard-vendor-btn[data-vendor="emby"]').click()
+            wizard_page.locator("#serverUrl").fill(url)
+            wizard_page.locator("#serverName").fill(name)
+            wizard_page.locator("#authUsername").fill("admin")
+            wizard_page.locator("#authPassword").fill("hunter2")
+            wizard_page.locator("#step-connect-test").click()
+            expect(wizard_page.locator("#connectResult")).to_contain_text("Connected")
+            wizard_page.locator("#step-result-save").click()
+            expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
+
+        add("http://emby.local:8096", "Test Emby")
+        wizard_page.locator("#step3Back").click()
+        add("http://EMBY.local:8096/", "Renamed Emby")
+
+        assert [body["name"] for body in created] == ["Test Emby"]
+        assert [body["name"] for body in updated] == ["Renamed Emby"]
+
+
+@pytest.mark.e2e
+def test_back_from_step_3_keeps_the_added_server_and_next_returns(wizard_page: Page, app_url_wizard: str) -> None:
+    mock_wizard(wizard_page)
+    wizard_page.route(
+        "**/api/servers/*",
+        lambda route: _fulfill_json(route, {"id": "x", "type": "emby", "path_mappings": [], "exclude_paths": []}),
+    )
+    mock_emby_password_auth(wizard_page, ok=True)
+    mock_servers_test_connection(wizard_page, ok=True, server_name="Test Emby")
+    captured = capture_servers_save(wizard_page, vendor="emby")
+    wizard_page.goto(f"{app_url_wizard}/setup")
+    wizard_page.locator('.wizard-vendor-btn[data-vendor="emby"]').click()
+    wizard_page.locator("#serverUrl").fill("http://emby.local:8096")
+    wizard_page.locator("#serverName").fill("Test Emby")
+    wizard_page.locator("#authUsername").fill("admin")
+    wizard_page.locator("#authPassword").fill("hunter2")
+    wizard_page.locator("#step-connect-test").click()
+    expect(wizard_page.locator("#connectResult")).to_contain_text("Connected")
+    wizard_page.locator("#step-result-save").click()
+    expect_wizard_step(wizard_page, 3)
+
+    wizard_page.locator("#step3Back").click()
+    expect(wizard_page.locator("#addedServerNote")).to_contain_text("is added")
+    expect(wizard_page.locator("#vendorPicker")).to_be_visible()
+    wizard_page.locator("#step1Next").click()
+
+    expect_wizard_step(wizard_page, 3)
+    assert len(captured) == 1
+    # Picking a different server type starts that type's step 1 over.
+    wizard_page.locator("#step3Back").click()
+    wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()
+    expect(wizard_page.locator("#step1Next")).to_be_disabled()
 
 
 @pytest.mark.e2e
@@ -78,7 +164,7 @@ class TestJellyfinInline:
         mock_settings_get(wizard_page)
         mock_system_status(wizard_page)
         mock_setup_token_info(wizard_page, env_controlled=False)
-        mock_jellyfin_quick_connect(wizard_page, code="ABC123", poll_attempts_until_authenticated=1)
+        polls = mock_jellyfin_quick_connect(wizard_page, code="ABC123", poll_attempts_until_authenticated=2)
         mock_servers_test_connection(wizard_page, ok=True, server_name="Test Jellyfin")
         captured = capture_servers_save(wizard_page, vendor="jellyfin")
 
@@ -91,11 +177,14 @@ class TestJellyfinInline:
         wizard_page.locator("#serverName").fill("Test Jellyfin")
         # Switch to Quick Connect auth method.
         wizard_page.locator("#auth-quick").check()
+        card = wizard_page.locator("#quickConnectCode")
         wizard_page.locator("#quickConnectStart").click()
         # The displayed code matches the mock.
-        expect(wizard_page.locator("#quickConnectCode")).to_contain_text("ABC123")
-        # Poll fires every 2s; wait for "Approved" status.
-        expect(wizard_page.locator("#quickConnectCode")).to_contain_text("Approved", timeout=5000)
+        expect(card).to_contain_text("ABC123")
+        expect(card).to_contain_text("Waiting for approval")
+        # The page polls every 2 s and keeps waiting through the first answer; the second says approved.
+        expect(card).to_contain_text("Approved", timeout=8000)
+        assert polls == [False, True]
         wizard_page.locator("#step-connect-test").click()
         expect(wizard_page.locator("#connectResult")).to_contain_text("Connected")
         wizard_page.locator("#step-result-save").click()
@@ -104,8 +193,12 @@ class TestJellyfinInline:
         # for vendor-neutral path mappings before continuing to step 4.
         expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active")
         expect(wizard_page.locator("#step3PlexConfigSection")).to_be_hidden()
-        assert captured, "POST /api/servers never fired"
-        # Pin the full payload shape (same rationale as the Emby test above).
-        assert captured[0]["type"] == "jellyfin"
-        assert captured[0]["url"] == "http://jellyfin.local:8096"
-        assert captured[0]["name"] == "Test Jellyfin"
+        assert captured == [
+            {
+                "type": "jellyfin",
+                "name": "Test Jellyfin",
+                "url": "http://jellyfin.local:8096",
+                "auth": {"method": "quick_connect", "access_token": "jf-qc-tok", "user_id": "jf-qc-user"},
+                "verify_ssl": True,
+            }
+        ]

@@ -2,17 +2,17 @@
 
 Pins the contracts that the v3 preview-adoption plan depends on:
 
-* Jellyfin adapter publishes atomically without needing ``item_id``.
+* The tiles Jellyfin adopts are complete before their folder appears.
 * Dispatcher skips the slow Pass-2 reverse-lookup for Jellyfin when the
   Media Preview Bridge plugin isn't installed (and for Emby always).
 * Plugin presence toggles the recommendation for
   ``ExtractTrickplayImagesDuringLibraryScan``.
 * ``previews_readiness()`` probe aggregates version, plugin, library
   settings, and server-wide ``TrickplayOptions`` into one payload.
-* ``trickplay_fix_all()`` sequences steps correctly.
+* ``apply_recommended_settings()`` asks for the plugin before it writes library settings.
 * ``sync_trickplay_options()`` preserves admin-customised fields.
 
-Every mock of ``resolve_remote_path_to_item_id`` / ``trigger_refresh``
+Every mock of ``find_item_id`` / ``trigger_refresh``
 asserts kwargs (not just call count) — per ``.claude/rules/testing.md``
 Rule "Assert the kwargs the SUT controls".
 """
@@ -24,12 +24,9 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PIL import Image
 
-from media_preview_generator.output import BifBundle, JellyfinTrickplayAdapter
+from media_preview_generator.output import JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import (
-    _PUBLISHED_LIKE_STATUSES,
-    MultiServerStatus,
     process_canonical_path,
 )
 from media_preview_generator.servers import ServerType
@@ -37,75 +34,13 @@ from media_preview_generator.servers._embyish import EmbyApiClient
 from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.jellyfin import JellyfinServer
 from media_preview_generator.servers.registry import ServerRegistry
+from tests.helpers.generate_images import generate_images_result
+from tests.helpers.multi_server import make_bif_bundle, populate_frames, seed_canonical_file, server_config
 
 pytestmark = pytest.mark.journey
 
 
 # ----- Test helpers -----
-
-
-def _make_frame_dir(frame_dir: Path, count: int) -> None:
-    frame_dir.mkdir(parents=True, exist_ok=True)
-    img = Image.new("RGB", (320, 180), (10, 20, 30))
-    for i in range(count):
-        img.save(frame_dir / f"{i:05d}.jpg", "JPEG", quality=70)
-
-
-def _seed_canonical(media_dir: Path, name: str = "Test (2024).mkv") -> Path:
-    media_dir.mkdir(parents=True, exist_ok=True)
-    f = media_dir / name
-    f.write_bytes(b"placeholder")
-    return f
-
-
-def _make_bundle(canonical: str, frame_dir: Path, count: int) -> BifBundle:
-    return BifBundle(
-        canonical_path=canonical,
-        frame_dir=frame_dir,
-        bif_path=None,
-        frame_interval=10,
-        width=320,
-        height=180,
-        frame_count=count,
-    )
-
-
-def _server_config(
-    *,
-    server_id: str,
-    server_type: ServerType,
-    libraries: list[Library],
-    output: dict | None = None,
-) -> dict:
-    return {
-        "id": server_id,
-        "type": server_type.value,
-        "name": server_id,
-        "enabled": True,
-        "url": "http://x",
-        "auth": {"token": "t", "method": "api_key", "api_key": "k"},
-        "libraries": [
-            {
-                "id": lib.id,
-                "name": lib.name,
-                "remote_paths": list(lib.remote_paths),
-                "enabled": lib.enabled,
-            }
-            for lib in libraries
-        ],
-        "exclude_paths": [],
-        "output": output
-        or {
-            "adapter": {
-                ServerType.PLEX: "plex_bundle",
-                ServerType.EMBY: "emby_sidecar",
-                ServerType.JELLYFIN: "jellyfin_trickplay",
-            }[server_type],
-            "plex_config_folder": "/cfg",
-            "width": 320,
-            "frame_interval": 10,
-        },
-    }
 
 
 @pytest.fixture
@@ -116,31 +51,9 @@ def jellyfin_server_stub():
     cfg.name = "JellyTest"
     cfg.id = "jelly-test"
     cfg.auth = {"method": "api_key", "api_key": "k"}
-    cfg.output = {"width": 320, "frame_interval": 10}
+    cfg.output = {"frame_interval": 10}
     cfg.libraries = []
     return JellyfinServer(cfg)
-
-
-# ============================================================
-# Section A — Adapter contract (Jellyfin publishes without item_id)
-# ============================================================
-
-
-class TestJellyfinPublishWithoutItemId:
-    """The load-bearing adapter-contract flip: item_id is NOT required."""
-
-    def test_publish_writes_tiles_without_item_id(self, tmp_path):
-        frame_dir = tmp_path / "frames"
-        _make_frame_dir(frame_dir, count=5)
-        media_file = _seed_canonical(tmp_path / "M")
-
-        adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, 5)
-        sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
-
-        adapter.publish(bundle, [sheet0], item_id=None)
-
-        assert (tmp_path / "M" / "Test (2024).trickplay" / "320 - 10x10" / "0.jpg").is_file()
 
 
 # ============================================================
@@ -159,8 +72,8 @@ class TestAtomicPublishSemantics:
 
     def test_final_dir_never_visible_partially(self, tmp_path):
         frame_dir = tmp_path / "frames"
-        _make_frame_dir(frame_dir, count=15)
-        media_file = _seed_canonical(tmp_path / "X")
+        populate_frames(frame_dir, 15)
+        media_file = seed_canonical_file(tmp_path / "X")
 
         final_dir = tmp_path / "X" / "Test (2024).trickplay"
         original_rename = os.rename
@@ -177,10 +90,10 @@ class TestAtomicPublishSemantics:
             "media_preview_generator.output.jellyfin_trickplay.os.rename",
             side_effect=spying_rename,
         ):
-            adapter = JellyfinTrickplayAdapter(width=320)
-            bundle = _make_bundle(str(media_file), frame_dir, 15)
+            adapter = JellyfinTrickplayAdapter()
+            bundle = make_bif_bundle(str(media_file), frame_dir)
             sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
-            adapter.publish(bundle, [sheet0], item_id=None)
+            adapter.publish(bundle, [sheet0])
 
         assert swaps, "publish never renamed a staging dir into place"
         for visible, staged_tiles in swaps:
@@ -189,26 +102,6 @@ class TestAtomicPublishSemantics:
                 "Staging dir was empty when renamed into place — Jellyfin adoption would have "
                 "persisted ThumbnailCount=0 to its DB."
             )
-
-    def test_fallback_on_rename_failure_still_writes(self, tmp_path):
-        """Exotic filesystems where os.rename fails (FUSE, SMB, overlay)
-        must still produce a usable tile set via the in-place fallback."""
-        frame_dir = tmp_path / "frames"
-        _make_frame_dir(frame_dir, count=3)
-        media_file = _seed_canonical(tmp_path / "F")
-
-        adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, 3)
-        sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
-
-        with patch(
-            "media_preview_generator.output.jellyfin_trickplay.os.rename",
-            side_effect=OSError("simulated FUSE"),
-        ):
-            adapter.publish(bundle, [sheet0], item_id=None)
-
-        # Fallback wrote in-place — tiles exist.
-        assert (tmp_path / "F" / "Test (2024).trickplay" / "320 - 10x10" / "0.jpg").is_file()
 
 
 # ============================================================
@@ -219,7 +112,7 @@ class TestAtomicPublishSemantics:
 class TestDispatcherLookupPolicy:
     """Per-vendor lookup behaviour verified end-to-end via process_canonical_path.
 
-    Plex       → always look up when no hint (needed for bundle hash).
+    Plex       → never look up (the bundle hash comes from the local file).
     Emby       → never look up when no hint (adapter doesn't need it).
     Jellyfin + plugin   → look up (plugin endpoint is cheap, unlocks Mode A).
     Jellyfin no plugin  → never look up (Pass-2 costs ~30s for nothing).
@@ -228,7 +121,7 @@ class TestDispatcherLookupPolicy:
     def _run(
         self,
         tmp_path,
-        mock_config_for_processing,
+        mock_config,
         server_type: ServerType,
         *,
         item_id_by_server: dict[str, str] | None = None,
@@ -239,12 +132,12 @@ class TestDispatcherLookupPolicy:
         """Dispatch a single file. ``lookup_mock`` / ``refresh_mock`` let the
         caller supply the outer patch so assertions run on a mock the
         test controls (instead of a shadowed inner patch)."""
-        media_file = _seed_canonical(tmp_path / "data" / "movies")
+        media_file = seed_canonical_file(tmp_path / "data" / "movies")
         media_root = str(tmp_path / "data" / "movies")
 
         registry = ServerRegistry.from_settings(
             [
-                _server_config(
+                server_config(
                     server_id="s1",
                     server_type=server_type,
                     libraries=[Library(id="1", name="M", remote_paths=(media_root,), enabled=True)],
@@ -258,13 +151,13 @@ class TestDispatcherLookupPolicy:
                 live._media_preview_bridge_installed = plugin_installed
 
         def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            _make_frame_dir(Path(output_folder), count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
+            populate_frames(Path(output_folder), 3)
+            return generate_images_result(3)
 
         # Only apply the default fallbacks the caller didn't override.
         patches: list = []
         if lookup_mock is None:
-            patches.append(patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None))
+            patches.append(patch.object(EmbyApiClient, "find_item_id", return_value=None))
         if refresh_mock is None:
             from media_preview_generator.servers.emby import EmbyServer
 
@@ -279,7 +172,7 @@ class TestDispatcherLookupPolicy:
             patches.append(patch.object(EmbyServer, "trigger_refresh", return_value=None))
         patches.append(
             patch(
-                "media_preview_generator.processing.multi_server.generate_images",
+                "media_preview_generator.processing.preview_frames.generate_images",
                 side_effect=fake_generate_images,
             )
         )
@@ -292,22 +185,19 @@ class TestDispatcherLookupPolicy:
             result = process_canonical_path(
                 canonical_path=str(media_file),
                 registry=registry,
-                config=mock_config_for_processing,
+                config=mock_config,
                 item_id_by_server=item_id_by_server,
-                schedule_retry_on_not_indexed=False,
             )
 
         return result
 
     def test_emby_skips_lookup_when_no_hint(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
-        with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
+        with patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock:
             self._run(tmp_path, mock_config, ServerType.EMBY, lookup_mock=lookup_mock)
         lookup_mock.assert_not_called()
 
     def test_jellyfin_skips_lookup_when_no_plugin(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
-        with patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock:
+        with patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock:
             self._run(
                 tmp_path,
                 mock_config,
@@ -321,11 +211,8 @@ class TestDispatcherLookupPolicy:
         """With the plugin installed, the item-id lookup is cheap (~200ms)
         and unlocks Mode A instant activation, so the dispatcher pays for
         it even when no hint is provided."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
 
-        with patch.object(
-            EmbyApiClient, "resolve_remote_path_to_item_id", return_value="jellyfin-item-42"
-        ) as lookup_mock:
+        with patch.object(EmbyApiClient, "find_item_id", return_value="jellyfin-item-42") as lookup_mock:
             self._run(
                 tmp_path,
                 mock_config,
@@ -340,24 +227,15 @@ class TestDispatcherLookupPolicy:
         # regression that swaps args to the wrong order slips through.
         call = lookup_mock.call_args
         received_path = call.args[0] if call.args else call.kwargs.get("remote_path", "")
-        assert str(received_path).endswith("Test (2024).mkv"), (
-            f"lookup received {received_path!r}, expected canonical path ending in 'Test (2024).mkv'"
-        )
+        assert received_path == str(tmp_path / "data" / "movies" / "Test (2024).mkv")
 
-    # Plex's "must look up when no hint" cell is covered by
-    # ``TestNotInLibraryRoutesToSkip::
-    # test_plex_returns_skipped_not_in_library_when_item_id_unresolvable``
-    # — that test uses a real PlexServer mock and pins the
-    # SKIPPED_NOT_IN_LIBRARY routing end-to-end. Adding a Plex-only row
-    # here would duplicate that assertion against a less-rigorous mock
-    # (PlexServer's resolver lives on PlexServer, not EmbyApiClient).
+    # Plex's cell is ``TestPlexLocalPublishing`` in tests/processing/test_multi_server.py.
 
     def test_emby_honours_hint(self, tmp_path, mock_config):
         """Matrix completion: hint-first semantics apply to Emby too
         (not just Jellyfin). A regression that ignored hints for Emby
         would make every webhook that DID supply one eat a path-based
         refresh when the item-specific refresh was available."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
         refresh_args: list[dict] = []
 
         def capture_refresh(self, *, item_id, remote_path, deleted_paths=None):
@@ -366,7 +244,7 @@ class TestDispatcherLookupPolicy:
         from media_preview_generator.servers.emby import EmbyServer
 
         with (
-            patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock,
+            patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock,
             patch.object(EmbyServer, "trigger_refresh", autospec=True, side_effect=capture_refresh) as refresh_mock,
         ):
             self._run(
@@ -382,11 +260,11 @@ class TestDispatcherLookupPolicy:
         lookup_mock.assert_not_called()
         assert refresh_args, "trigger_refresh was never invoked"
         assert refresh_args[0]["item_id"] == "emby-hint-abc"
+        assert refresh_args[0]["remote_path"] == str(tmp_path / "data" / "movies" / "Test (2024).mkv")
 
     def test_hint_is_honoured_regardless_of_vendor(self, tmp_path, mock_config):
         """A webhook hint bypasses the lookup for every vendor — no HTTP
         round-trip needed when the caller already knows the id."""
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
 
         refresh_args: list[dict] = []
 
@@ -394,7 +272,7 @@ class TestDispatcherLookupPolicy:
             refresh_args.append({"item_id": item_id, "remote_path": remote_path, "deleted_paths": deleted_paths})
 
         with (
-            patch.object(EmbyApiClient, "resolve_remote_path_to_item_id", return_value=None) as lookup_mock,
+            patch.object(EmbyApiClient, "find_item_id", return_value=None) as lookup_mock,
             patch.object(JellyfinServer, "trigger_refresh", autospec=True, side_effect=capture_refresh) as refresh_mock,
         ):
             self._run(
@@ -410,7 +288,7 @@ class TestDispatcherLookupPolicy:
         lookup_mock.assert_not_called()
         assert refresh_args, "trigger_refresh was never invoked"
         assert refresh_args[0]["item_id"] == "hint-xyz"
-        assert refresh_args[0]["remote_path"].endswith("Test (2024).mkv")
+        assert refresh_args[0]["remote_path"] == str(tmp_path / "data" / "movies" / "Test (2024).mkv")
 
 
 # ============================================================
@@ -521,106 +399,58 @@ class TestTrickplayReadiness:
         assert self._section(readiness, "version")["ok"] is False
         assert readiness["overall_ok"] is False
 
-    def test_recommends_scan_extraction_on_when_no_plugin(self, jellyfin_server_stub):
-        """Without the plugin, ExtractTrickplayImagesDuringLibraryScan must be ON for adoption."""
-        options_flag_off = {
-            "EnableTrickplayImageExtraction": True,
+
+# ============================================================
+# Section E — applying the recommended settings and tile geometry
+# ============================================================
+
+
+class TestApplyTrickplaySettings:
+    """What Setup Health's fixes write to Jellyfin; neither installs the plugin."""
+
+    def test_without_the_plugin_jellyfin_is_told_to_adopt_tiles_during_scans(self, jellyfin_server_stub):
+        """Plugin absent: the library settings a Jellyfin without it needs, and no install."""
+        sent: list[tuple[str, str, object]] = []
+        library_options = {
+            "EnableTrickplayImageExtraction": False,
             "SaveTrickplayWithMedia": True,
             "ExtractTrickplayImagesDuringLibraryScan": False,
             "EnableRealtimeMonitor": True,
         }
-        with self._stub_probes(jellyfin_server_stub, plugin_installed=False, library_options=options_flag_off):
-            readiness = jellyfin_server_stub.previews_readiness()
-
-        section = self._section(readiness, "library_settings")
-        assert section["ok"] is False
-        assert any("ExtractTrickplayImagesDuringLibraryScan" in str(c) for c in section["checks"]), section
-
-
-# ============================================================
-# Section E — trickplay_fix_all step sequencing
-# ============================================================
-
-
-class TestTrickplayFixAll:
-    """The auto-fix endpoint sequences install → apply_settings → sync_geometry."""
-
-    def test_sequences_steps_in_order(self, jellyfin_server_stub):
-        """When install_plugin=True AND plugin is absent, all three steps
-        run in order with the expected payloads."""
-        call_sequence: list[tuple[str, str, tuple]] = []
 
         def fake_request(method, url, **kwargs):
-            call_sequence.append((method, url, tuple(kwargs.keys())))
+            sent.append((method, url, kwargs.get("json_body")))
             resp = MagicMock(status_code=200, raise_for_status=MagicMock())
-            if "/MediaPreviewBridge/Ping" in url:
-                # Plugin NOT installed → 404 so install_plugin step triggers.
+            if url == "/MediaPreviewBridge/Ping":
                 resp.status_code = 404
-                resp.json = MagicMock(return_value={})
-            elif "/Repositories" in url and method == "GET":
-                resp.json = MagicMock(return_value=[])
-            elif "/Repositories" in url and method == "POST":
-                pass
-            elif "/Packages/Installed" in url:
-                pass
-            elif "/System/Restart" in url:
-                pass
-            elif "/Library/VirtualFolders/LibraryOptions" in url and method == "POST":
-                pass
-            elif "/Library/VirtualFolders" in url:
+            elif url == "/Library/VirtualFolders":
                 resp.json = MagicMock(
-                    return_value=[
-                        {
-                            "Name": "M",
-                            "ItemId": "1",
-                            "LibraryOptions": {
-                                "EnableTrickplayImageExtraction": False,  # needs fix
-                                "SaveTrickplayWithMedia": True,
-                                "ExtractTrickplayImagesDuringLibraryScan": False,
-                                "EnableRealtimeMonitor": True,
-                            },
-                        }
-                    ]
+                    return_value=[{"Name": "M", "ItemId": "1", "LibraryOptions": dict(library_options)}]
                 )
-            elif url.rstrip("/").endswith("/System/Configuration") and method == "GET":
-                resp.json = MagicMock(
-                    return_value={
-                        "TrickplayOptions": {
-                            "TileWidth": 8,
-                            "TileHeight": 8,
-                            "WidthResolutions": [320],
-                            "Interval": 10000,
-                        }
-                    }
-                )
-            elif url.rstrip("/").endswith("/System/Configuration") and method == "POST":
-                pass
             return resp
 
         with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            result = jellyfin_server_stub.trickplay_fix_all(install_plugin=True)
+            results = jellyfin_server_stub.apply_recommended_settings()
 
-        # All three steps appear in the result.
-        step_names = [s["step"] for s in result["steps"]]
-        assert "install_plugin" in step_names
-        assert "apply_recommended_settings" in step_names
-        assert "sync_trickplay_options" in step_names
-        # Order: install first, then settings, then geometry.
-        assert step_names.index("install_plugin") < step_names.index("apply_recommended_settings")
-        assert step_names.index("apply_recommended_settings") < step_names.index("sync_trickplay_options")
+        assert results and all(outcome == "ok" for outcome in results.values()), results
+        assert [(method, url) for method, url, _body in sent] == [
+            ("GET", "/MediaPreviewBridge/Ping"),
+            ("GET", "/Library/VirtualFolders"),
+            ("POST", "/Library/VirtualFolders/LibraryOptions"),
+        ]
+        bodies = {url: body for method, url, body in sent if method == "POST"}
+        # No plugin yet, so Jellyfin has to adopt the tiles itself during a library scan.
+        assert bodies["/Library/VirtualFolders/LibraryOptions"] == {
+            "Id": "1",
+            "LibraryOptions": {
+                **library_options,
+                "EnableTrickplayImageExtraction": True,
+                "ExtractTrickplayImagesDuringLibraryScan": True,
+            },
+        }
 
-    def test_fix_all_warms_plugin_cache_before_applying_settings(self, jellyfin_server_stub):
-        """Regression: fix-all was calling apply_recommended_settings with
-        a cold plugin cache, which made _recommended_settings() default to
-        Mode B (scan-extraction True) and flip ExtractTrickplayImagesDuringLibraryScan
-        to True on every library — breaking the user's Mode A setup.
-
-        Live-observed bug: fix-all on a plugin-installed server with
-        install_plugin=False corrupted all libraries' scan-extraction flag.
-
-        Fix: always probe plugin Ping at the start of fix_all so the
-        cache is warm before apply_recommended_settings reads it.
-        """
+    def test_a_cold_plugin_cache_is_filled_before_settings_are_chosen(self, jellyfin_server_stub):
+        """Choosing with a cold cache would turn scan extraction on for a server that has the plugin."""
         posted_library_options: list[dict] = []
 
         def fake_request(method, url, **kwargs):
@@ -632,7 +462,7 @@ class TestTrickplayFixAll:
                 posted_library_options.append(kwargs.get("json_body") or {})
             elif "/Library/VirtualFolders" in url:
                 # SaveTrickplayWithMedia wrong — must be fixed. Scan-extraction
-                # is correctly OFF (Mode A). Fix-all must NOT flip it ON.
+                # is correctly OFF (Mode A). Applying must NOT turn it on.
                 resp.json = MagicMock(
                     return_value=[
                         {
@@ -647,27 +477,15 @@ class TestTrickplayFixAll:
                         }
                     ]
                 )
-            elif url.rstrip("/").endswith("/System/Configuration"):
-                if method == "GET":
-                    resp.json = MagicMock(
-                        return_value={
-                            "TrickplayOptions": {
-                                "TileWidth": 10,
-                                "TileHeight": 10,
-                                "WidthResolutions": [320],
-                                "Interval": 10000,
-                            }
-                        }
-                    )
             return resp
 
         # Pre-condition: plugin cache cold (fresh JellyfinServer instance).
         jellyfin_server_stub._media_preview_bridge_installed = None
 
         with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            result = jellyfin_server_stub.trickplay_fix_all(install_plugin=False)
+            results = jellyfin_server_stub.apply_recommended_settings()
 
-        assert result["ok"] is True
+        assert results and all(outcome == "ok" for outcome in results.values()), results
         # Cache MUST be warm now — proves the probe ran.
         assert jellyfin_server_stub._media_preview_bridge_installed is True
 
@@ -678,8 +496,7 @@ class TestTrickplayFixAll:
         sent_opts = posted_library_options[0]["LibraryOptions"]
         assert sent_opts["SaveTrickplayWithMedia"] is True, "SaveTrickplayWithMedia should be fixed"
         assert sent_opts["ExtractTrickplayImagesDuringLibraryScan"] is False, (
-            f"ExtractTrickplayImagesDuringLibraryScan must stay False when plugin is installed "
-            f"(Mode A). Got True — fix-all regressed and corrupted user's Mode A setup. "
+            f"ExtractTrickplayImagesDuringLibraryScan must stay False when plugin is installed (Mode A). "
             f"full options={sent_opts}"
         )
 
@@ -742,177 +559,54 @@ class TestTrickplayFixAll:
 
 
 class TestColdPluginCacheProbe:
-    """_jellyfin_plugin_cached_installed probes the plugin on cache miss.
+    """``looks_up_item_id`` probes the plugin on cache miss.
 
-    Without this, every first dispatch after container restart would
-    miss Mode A even when the plugin IS installed, because the registry
-    builds a fresh JellyfinServer per dispatch and the cache is cold.
+    Without this, a job's first file would miss Mode A even when the
+    plugin IS installed, because each job builds its own JellyfinServer
+    and the cache is cold.
     """
 
-    def test_cold_cache_probes_and_caches_installed(self, tmp_path, mock_config):
-        """Cache=None + plugin Ping returns installed → probe fires +
-        cache gets populated + True returned."""
-        from media_preview_generator.processing.multi_server import (
-            _jellyfin_plugin_cached_installed,
-        )
+    def test_cold_cache_probes_and_caches_installed(self, jellyfin_server_stub):
+        server = jellyfin_server_stub
+        assert server._media_preview_bridge_installed is None
+        ping_resp = MagicMock(status_code=200, json=MagicMock(return_value={"ok": True, "version": "1.0.2"}))
 
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
-        # Build a real JellyfinServer with NO cached plugin state.
-        cfg = MagicMock()
-        cfg.url = "http://x"
-        cfg.name = "JellyProbe"
-        cfg.id = "jp-1"
-        cfg.auth = {"method": "api_key", "api_key": "k"}
-        cfg.output = {"width": 320, "frame_interval": 10}
-        cfg.libraries = []
-        server = JellyfinServer(cfg)
-        # Pre-condition: cache is cold.
-        assert getattr(server, "_media_preview_bridge_installed", "SENTINEL") is None
-
-        ping_resp = MagicMock(
-            status_code=200,
-            json=MagicMock(return_value={"ok": True, "version": "1.0.2"}),
-            raise_for_status=MagicMock(),
-        )
         with patch.object(JellyfinServer, "_request", return_value=ping_resp):
-            result = _jellyfin_plugin_cached_installed(server)
+            assert server.looks_up_item_id() is True
 
-        assert result is True
-        # Cache is now warm — the side-effect of check_plugin_installed.
         assert server._media_preview_bridge_installed is True
 
-    def test_cold_cache_probe_failure_returns_false(self):
-        """If the probe itself raises (transport error, 500), return
-        False and leave the cache cold. The dispatch runs without
-        Mode A; next dispatch re-probes."""
-        from media_preview_generator.processing.multi_server import (
-            _jellyfin_plugin_cached_installed,
-        )
+    @pytest.mark.parametrize(
+        "ping",
+        [{"side_effect": RuntimeError("boom")}, {"return_value": MagicMock(status_code=503)}],
+        ids=["transport-error", "503"],
+    )
+    def test_an_unanswered_probe_still_counts_as_installed_and_is_not_kept(self, jellyfin_server_stub, ping):
+        """No answer must not fail the dispatch, nor call the file published: it is still looked up and, without an
+        id, waits to be registered. It must not be remembered as "no plugin"."""
+        with patch.object(JellyfinServer, "_request", **ping):
+            assert jellyfin_server_stub.looks_up_item_id() is True
 
-        cfg = MagicMock()
-        cfg.url = "http://x"
-        cfg.name = "JellyProbe"
-        cfg.id = "jp-1"
-        cfg.auth = {"method": "api_key", "api_key": "k"}
-        cfg.output = {"width": 320, "frame_interval": 10}
-        cfg.libraries = []
-        server = JellyfinServer(cfg)
+        assert jellyfin_server_stub._media_preview_bridge_installed is None
 
-        with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("boom")):
-            result = _jellyfin_plugin_cached_installed(server)
+    def test_cold_cache_plugin_ping_returns_404(self, jellyfin_server_stub):
+        """A 404 means no plugin: that answer is kept, so later dispatches don't ask again."""
+        with patch.object(JellyfinServer, "_request", return_value=MagicMock(status_code=404)):
+            assert jellyfin_server_stub.looks_up_item_id() is False
 
-        assert result is False
+        assert jellyfin_server_stub._media_preview_bridge_installed is False
 
-    def test_cold_cache_plugin_ping_returns_404(self):
-        """Distinct from the exception path: Ping endpoint returns 404
-        (plugin not installed, or plugin version mismatch). Cache gets
-        populated with False so subsequent dispatches short-circuit."""
-        from media_preview_generator.processing.multi_server import (
-            _jellyfin_plugin_cached_installed,
-        )
+    def test_warm_cache_skips_probe(self, jellyfin_server_stub):
+        jellyfin_server_stub._media_preview_bridge_installed = True
 
-        cfg = MagicMock()
-        cfg.url = "http://x"
-        cfg.name = "JellyProbe"
-        cfg.id = "jp-1"
-        cfg.auth = {"method": "api_key", "api_key": "k"}
-        cfg.output = {"width": 320, "frame_interval": 10}
-        cfg.libraries = []
-        server = JellyfinServer(cfg)
+        with patch.object(JellyfinServer, "_request") as request:
+            assert jellyfin_server_stub.looks_up_item_id() is True
 
-        ping_resp = MagicMock(
-            status_code=404,
-            json=MagicMock(return_value={}),
-            raise_for_status=MagicMock(),
-        )
-        with patch.object(JellyfinServer, "_request", return_value=ping_resp):
-            result = _jellyfin_plugin_cached_installed(server)
-
-        assert result is False
-        # The check_plugin_installed side effect wrote False to the cache
-        # so a subsequent dispatch skips the probe entirely.
-        assert server._media_preview_bridge_installed is False
-
-    def test_warm_cache_skips_probe(self):
-        """When the cache is already populated, don't pay the HTTP
-        round-trip again — this is the common case (multi-dispatch
-        run within one registry lifetime)."""
-        from media_preview_generator.processing.multi_server import (
-            _jellyfin_plugin_cached_installed,
-        )
-
-        cfg = MagicMock()
-        cfg.url = "http://x"
-        cfg.name = "JellyProbe"
-        cfg.id = "jp-1"
-        cfg.auth = {"method": "api_key", "api_key": "k"}
-        cfg.output = {"width": 320, "frame_interval": 10}
-        cfg.libraries = []
-        server = JellyfinServer(cfg)
-        server._media_preview_bridge_installed = True
-
-        with patch.object(JellyfinServer, "_request") as req:
-            result = _jellyfin_plugin_cached_installed(server)
-
-        assert result is True
-        req.assert_not_called()
-
-
-class TestAtomicPublishRestoreOnMidSwapFailure:
-    """If os.rename succeeds once (final→old) then fails (staging→final),
-    the publish must restore the prior complete tile set so we don't
-    lose a valid publish to a mid-swap error."""
-
-    def test_restore_prior_when_step2_rename_fails(self, tmp_path):
-        frame_dir = tmp_path / "frames"
-        _make_frame_dir(frame_dir, count=5)
-
-        media_dir = tmp_path / "R"
-        media_file = _seed_canonical(media_dir)
-
-        # Seed a prior complete tile set that must survive the failed swap.
-        prior_sheets = media_dir / "Test (2024).trickplay" / "320 - 10x10"
-        prior_sheets.mkdir(parents=True)
-        (prior_sheets / "0.jpg").write_bytes(b"\xff\xd8\xff PRIOR")
-        (prior_sheets / "1.jpg").write_bytes(b"\xff\xd8\xff PRIOR")
-
-        adapter = JellyfinTrickplayAdapter(width=320)
-        bundle = _make_bundle(str(media_file), frame_dir, 5)
-        sheet0 = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
-
-        # Intercept os.rename: succeed on the FIRST call (final → old),
-        # fail on the SECOND (staging → final). Fallback then restores
-        # old → final and runs the in-place fallback write.
-        import media_preview_generator.output.jellyfin_trickplay as mod
-
-        original_rename = mod.os.rename
-        call_count = {"n": 0}
-
-        def flaky_rename(src, dst):
-            call_count["n"] += 1
-            if call_count["n"] == 2:
-                raise OSError("simulated step-2 failure")
-            return original_rename(src, dst)
-
-        with patch.object(mod.os, "rename", side_effect=flaky_rename):
-            adapter.publish(bundle, [sheet0], item_id=None)
-
-        # Final dir exists (either restored old OR fallback-in-place).
-        final_sheets = media_dir / "Test (2024).trickplay" / "320 - 10x10"
-        assert final_sheets.is_dir(), (
-            "Final trickplay dir missing after mid-swap failure — prior valid tile "
-            "set was lost. Restore path didn't fire."
-        )
-        assert (final_sheets / "0.jpg").is_file()
-        # No orphan .old / .staging sidecars.
-        siblings = {p.name for p in media_dir.iterdir()}
-        assert not any(s.startswith(".Test (2024).trickplay") for s in siblings), (
-            f"Orphan sidecars survived failed swap: {siblings}"
-        )
+        request.assert_not_called()
 
 
 class TestPluginResolvePath404FallsThroughToBase:
-    """When the plugin's ResolvePath endpoint returns 404 or 500, the
+    """When the plugin's ResolvePath endpoint returns 404, the
     Jellyfin subclass must fall through to the base-class resolver
     (Pass 0/1/2). This was observed live during end-to-end testing —
     the installed plugin had Ping but not ResolvePath on 10.11.0.0.
@@ -922,7 +616,7 @@ class TestPluginResolvePath404FallsThroughToBase:
     on the server at all.
     """
 
-    def test_plugin_404_falls_through_to_base_resolver(self):
+    def test_plugin_404_falls_through_to_base_resolver(self, jellyfin_server_stub):
         """Plugin returns 404 on ResolvePath → base class's
         ``_uncached_resolve_remote_path_to_item_id`` takes over.
 
@@ -932,16 +626,6 @@ class TestPluginResolvePath404FallsThroughToBase:
         substring assertions would have let both regressions through
         (same shape as the ?type= bug).
         """
-        cfg = MagicMock()
-        cfg.url = "http://x"
-        cfg.name = "JellyPartialPlugin"
-        cfg.id = "jp-1"
-        cfg.auth = {"method": "api_key", "api_key": "k"}
-        cfg.output = {"width": 320, "frame_interval": 10}
-        cfg.libraries = []
-        cfg.path_mappings = []
-        server = JellyfinServer(cfg)
-
         captured_calls: list[dict] = []
 
         def fake_request(method, url, **kwargs):
@@ -956,7 +640,7 @@ class TestPluginResolvePath404FallsThroughToBase:
             return resp
 
         with patch.object(JellyfinServer, "_request", side_effect=fake_request):
-            result = server._uncached_resolve_remote_path_to_item_id("/m/Foo.mkv")
+            result = jellyfin_server_stub._uncached_resolve_remote_path_to_item_id("/m/Foo.mkv")
 
         # Plugin was tried first with the RIGHT query param (path=).
         plugin_call = next(
@@ -982,62 +666,3 @@ class TestPluginResolvePath404FallsThroughToBase:
         # None because the base path also couldn't find the file —
         # expected behaviour when the file isn't indexed yet.
         assert result is None
-
-
-# ============================================================
-# Section G — Perf proof (Pass-2 cost no longer multiplied)
-# ============================================================
-
-
-class TestNoPassTwoCost:
-    """Mock a 30-second reverse-lookup; assert the whole Jellyfin-only
-    dispatch completes in under 2 seconds (no plugin path = no lookup)."""
-
-    def test_jellyfin_dispatch_skips_item_lookup_without_plugin(self, tmp_path, mock_config):
-        mock_config.working_tmp_folder = str(tmp_path / "tmp")
-        media_file = _seed_canonical(tmp_path / "data" / "movies")
-        media_root = str(tmp_path / "data" / "movies")
-
-        registry = ServerRegistry.from_settings(
-            [
-                _server_config(
-                    server_id="jelly-only",
-                    server_type=ServerType.JELLYFIN,
-                    libraries=[Library(id="1", name="M", remote_paths=(media_root,), enabled=True)],
-                )
-            ],
-        )
-        # Plugin NOT installed → dispatcher must skip the expensive lookup.
-        live = registry.get("jelly-only")
-        assert live is not None
-        live._media_preview_bridge_installed = False
-
-        def forbidden_lookup(self, *a, **kw):
-            raise AssertionError("Pass-2 reverse lookup must not run when the plugin is not installed")
-
-        def fake_generate_images(video_file, output_folder, *args, **kwargs):
-            _make_frame_dir(Path(output_folder), count=3)
-            return (True, 3, "h264", 1.0, 30.0, None)
-
-        with (
-            patch.object(JellyfinServer, "resolve_remote_path_to_item_id", autospec=True, side_effect=forbidden_lookup),
-            patch.object(JellyfinServer, "trigger_refresh", return_value=None),
-            patch(
-                "media_preview_generator.processing.multi_server.generate_images",
-                side_effect=fake_generate_images,
-            ),
-        ):
-            result = process_canonical_path(
-                canonical_path=str(media_file),
-                registry=registry,
-                config=mock_config,
-                schedule_retry_on_not_indexed=False,
-            )
-
-        assert result.status is MultiServerStatus.PUBLISHED
-        # Without an item id (no plugin → no resolve), the publisher
-        # returns PUBLISHED_PENDING_REGISTRATION (tiles on disk, retry
-        # will pick up the registration once Jellyfin indexes the file).
-        # The aggregate MultiServerStatus is still PUBLISHED because the
-        # PENDING flavour counts as a published-shaped outcome.
-        assert result.publishers[0].status in _PUBLISHED_LIKE_STATUSES

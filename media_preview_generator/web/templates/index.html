@@ -13,13 +13,6 @@
 {% block content %}
 <div class="dashboard-layout">
 <h1 class="visually-hidden">Dashboard</h1>
-<!-- Setup Required Banner (hidden by default) -->
-<div id="setupRequiredBanner" class="alert alert-info d-none mb-4">
-    <i class="bi bi-gear me-2"></i>
-    <strong>Setup not complete.</strong>
-    <a href="/setup" class="alert-link ms-2">Complete the setup wizard</a>
-</div>
-
 <!-- No-servers empty state (shown when /api/system/media-servers returns []). -->
 <div id="noServersEmptyState" class="card d-none mb-4 border-primary border-opacity-25">
     <div class="card-body d-flex align-items-start">
@@ -153,8 +146,11 @@
     </section>
 </div>
 
-
-
+<template id="infoWorkerGroupsTpl">
+    <p>A worker group is a set of devices, each with its own worker count. Change it with + and − on a device row. A worker count is how many files run at once.</p>
+    <p>Lowering a worker count, or a worker group's hours ending, lets files in progress finish. A pause schedule and Pause all stop files in progress until the pause ends.</p>
+    <p>A GPU worker still uses the CPU for some steps, and for a file the GPU can't process. Chapter thumbnails are part of previews jobs.</p>
+</template>
 
 <!-- Workers: occupancy meter, global Pause/Resume, the only Manage groups entry, then one column per group. -->
 <div id="dashboard-workers" class="dash-block">
@@ -164,7 +160,7 @@
                 <button type="button" class="info-icon ms-2" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                         title="How worker groups behave" aria-label="How worker groups behave"
                         data-explain-title="How worker groups behave"
-                        data-explain-html="&lt;p&gt;A worker group is a set of devices, each with its own worker count. Change it with + and − on a device row. A worker count is how many files run at once. A pause schedule or fewer workers lets files in progress finish. Pause all freezes them. A GPU worker still uses the CPU for some steps, and for a file the GPU can't process. Chapter thumbnails are part of previews jobs.&lt;/p&gt;">
+                        data-explain-template="infoWorkerGroupsTpl">
                     <i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
             <span class="flex-fill"></span>
             <span class="dash-occupancy" title="Workers busy right now">
@@ -271,9 +267,8 @@
                     <select id="jobKindFilter" class="form-select" onchange="changeJobKind(this.value)"><option value="">All job types</option><option value="previews">Previews</option><option value="intro_credits">Intro &amp; Credits</option><option value="loudness">Plex loudness</option><option value="voice">Plex voice activity</option></select>
                 </div>
                 </div>
-                <!-- The status tabs above drive this select; it stays for keyboard and assistive tech and is the
-                     only way to reach the "Job paused" filter. -->
-                <div class="visually-hidden"><label for="jobStatusFilter">Status</label><select id="jobStatusFilter" onchange="changeJobStatus(this.value)"><option value="active" selected>Unfinished</option><option value="chapter_warnings">Chapter warnings</option><option value="">All jobs and history</option><option value="running">Running</option><option value="pending">Pending</option><option value="paused">Job paused</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select></div>
+                <!-- The status tabs above are the filter; this select only mirrors the chosen one. -->
+                <div class="visually-hidden" aria-hidden="true"><label for="jobStatusFilter">Status</label><select id="jobStatusFilter" tabindex="-1" onchange="changeJobStatus(this.value)"><option value="active" selected>Unfinished</option><option value="chapter_warnings">Chapter warnings</option><option value="">All jobs and history</option><option value="running">Running</option><option value="pending">Pending</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option></select></div>
                 <button type="button" class="btn dash-btn-sm queue-clear-filters" id="clearJobFilters" aria-label="Clear filters" onclick="clearJobFilters()" hidden><i class="bi bi-x-lg" aria-hidden="true"></i>Clear</button>
                 <span class="queue-filter-count" id="jobFilterCount" role="status" aria-live="polite" hidden></span>
                 </div>
@@ -321,7 +316,7 @@
                 <span id="jobPaginationInfo"></span>
             </div>
             <span class="flex-fill"></span>
-            <nav aria-label="Job queue pagination">
+            <nav aria-label="Jobs pagination">
                 <ul class="pagination pagination-sm mb-0" id="jobPaginationControls"></ul>
             </nav>
         </div>
@@ -341,77 +336,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/newmanual_jobs.js') }}"></script>
-<script>
-    // Initialize dashboard on load
-    document.addEventListener('DOMContentLoaded', function() {
-        checkSetupStatus();
-        // GPU/system status is loaded by initDashboard() -> refreshStatus()
-        // and then polled on an interval — no need to call loadSystemStatus()
-        // separately (it triggers a duplicate /api/system/status request that
-        // runs expensive GPU detection subprocesses).
-        initDashboard();
-        loadDashboardVersionInfo();
-        // The tile text is cut with an ellipsis in a narrow card; the full name stays one hover or long-press away.
-        const quickTitle = document.getElementById('quickRunNextTitle');
-        const quickTile = document.getElementById('quickRunNextSchedule');
-        if (quickTitle && quickTile) {
-            const syncQuickTitle = () => quickTile.setAttribute('title', quickTitle.textContent.trim());
-            syncQuickTitle();
-            new MutationObserver(syncQuickTitle).observe(quickTitle, {childList: true, characterData: true, subtree: true});
-        }
-        setTimeout(checkWhatsNew, 2000);
-
-        // Tooltip init is handled centrally by app.js (_initBootstrapTooltips
-        // on DOMContentLoaded). Re-init only for tooltips added by initDashboard().
-        if (window._initBootstrapTooltips) window._initBootstrapTooltips(document);
-    });
-
-    async function checkSetupStatus() {
-        try {
-            const response = await fetch('/api/setup/status');
-            const data = await response.json();
-
-            if (!data.configured && !data.setup_complete) {
-                document.getElementById('setupRequiredBanner').classList.remove('d-none');
-            }
-        } catch (error) {
-            console.warn('Failed to check setup status:', error);
-        }
-    }
-
-    async function loadDashboardVersionInfo() {
-        const badge = document.getElementById('dashboardUpdateBadge');
-        try {
-            const response = await fetch('/api/system/version');
-            const data = await response.json();
-            const versionEl = document.getElementById('dashboardVersion');
-            versionEl.textContent = data.current_version || 'unknown';
-            versionEl.title = versionEl.textContent;
-
-            if (data.install_type === 'local_docker' || data.install_type === 'pr_build') {
-                // A local or PR build has no release to be "up to date" against; just name the latest release.
-                if (data.latest_version) {
-                    badge.textContent = `Latest ${data.latest_version}`;
-                    badge.className = 'pill text-decoration-none';
-                    badge.removeAttribute('title');
-                }
-            } else if (data.update_available) {
-                badge.textContent = data.latest_version ? `Update ${data.latest_version}` : 'Update available';
-                badge.className = 'pill warn text-decoration-none';
-            } else if (data.latest_version) {
-                badge.innerHTML = '<i class="bi bi-check2" aria-hidden="true"></i>Up to date';
-                badge.className = 'pill ok text-decoration-none';
-                badge.removeAttribute('href');
-                badge.removeAttribute('target');
-                badge.removeAttribute('title');
-            }
-        } catch (error) {
-            document.getElementById('dashboardVersion').textContent = 'unknown';
-        }
-    }
-
-    // Library loading is handled by app.js loadLibraries()
-    // which calls /api/libraries (uses settings.json)
-</script>
+<script src="{{ url_for('static', filename='js/manual_jobs.js') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard_page.js') }}"></script>
 {% endblock %}

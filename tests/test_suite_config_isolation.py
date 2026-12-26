@@ -26,7 +26,8 @@ def test_config_dir_is_a_temporary_folder_for_the_whole_run(config_dir):
 
 def test_default_locations_resolve_inside_it(config_dir, monkeypatch):
     from media_preview_generator.markers import store
-    from media_preview_generator.web import auth, jobs, webhooks
+    from media_preview_generator.utils import get_config_dir
+    from media_preview_generator.web import auth, webhook_history
 
     monkeypatch.setattr(store, "MarkerStore", lambda path: path)
     store._store = None
@@ -36,5 +37,5 @@ def test_default_locations_resolve_inside_it(config_dir, monkeypatch):
         store._store = None
 
     # auth.py reads CONFIG_DIR when it is first imported, so this also shows the variable was set before that.
-    for path in (webhooks._history_file_path(), jobs._resolve_default_config_dir(), auth.CONFIG_DIR, markers_db):
+    for path in (webhook_history._history_file_path(), get_config_dir(), auth.AUTH_FILE, markers_db):
         assert _inside(str(path), config_dir), path

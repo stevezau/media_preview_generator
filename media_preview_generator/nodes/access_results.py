@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
 from collections.abc import Callable, Collection
 from typing import Any
 
 from loguru import logger
+
+from ..utils import atomic_json_save
 
 FILE_NAME = "node_access_results.json"
 
@@ -62,22 +63,6 @@ class AccessResultStore:
             logger.warning("Couldn't read the saved Test access results ({}); nodes will ask for a new test", exc)
             return {}
         return data if isinstance(data, dict) else {}
-
-    def _write(self, data: dict[str, Any]) -> None:
-        path = self._path()
-        folder = os.path.dirname(path)
-        os.makedirs(folder, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".node_access_results-", suffix=".tmp", dir=folder)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, sort_keys=True)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
 
     def load(self, node_id: str, url: str, mappings: object) -> tuple[dict, float | None] | None:
         """The node's saved result and when it ran, when it was tested at ``url`` with exactly ``mappings``; else
@@ -128,7 +113,7 @@ class AccessResultStore:
                 "result": result,
             }
             try:
-                self._write(data)
+                atomic_json_save(self._path(), data)
             except OSError as exc:
                 logger.warning("Couldn't save the Test access result of node {}: {}", node_id, exc)
 
@@ -155,6 +140,6 @@ class AccessResultStore:
                 return
             del data[node_id]
             try:
-                self._write(data)
+                atomic_json_save(self._path(), data)
             except OSError as exc:
                 logger.warning("Couldn't drop the saved Test access result of node {}: {}", node_id, exc)

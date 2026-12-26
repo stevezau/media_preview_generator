@@ -1,6 +1,7 @@
 """Tests for library_health.failures: files a feature can never finish."""
 
 import os
+import unicodedata
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -29,21 +30,82 @@ def video(tmp_path) -> Path:
     return path
 
 
-def test_a_recorded_failure_counts_only_while_the_file_is_unchanged(store, video):
+def _same_size_new_mtime(video: Path) -> None:
+    before = video.stat()
+    os.utime(video, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+
+
+def _new_size_same_mtime(video: Path) -> None:
+    before = video.stat()
+    video.write_bytes(b"y" * 20)
+    os.utime(video, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+@pytest.mark.parametrize("change", [_same_size_new_mtime, _new_size_same_mtime])
+def test_a_recorded_failure_counts_only_while_the_file_is_unchanged(store, video, change):
     failures.record_failure((Feature.PREVIEWS,), str(video), "no decoder")
 
     assert failures.unreadable_paths(store) == {Feature.PREVIEWS: frozenset({str(video)})}
 
-    video.write_bytes(b"y" * 20)
+    change(video)
 
     assert failures.unreadable_paths(store) == {}
+    assert store.failures() == {}
 
 
-def test_a_record_for_a_missing_file_is_ignored(store, video):
+def test_a_name_stored_with_decomposed_accents_comes_back_composed(store, tmp_path):
+    video = tmp_path / unicodedata.normalize("NFD", "Engaño.mkv")
+    video.write_bytes(b"x")
+    failures.record_failure((Feature.PREVIEWS,), str(video), "no decoder")
+
+    assert failures.unreadable_paths(store) == {Feature.PREVIEWS: frozenset({unicodedata.normalize("NFC", str(video))})}
+
+
+def test_a_record_for_a_file_that_is_gone_is_deleted(store, tmp_path):
+    folder = tmp_path / "Film"
+    folder.mkdir()
+    (folder / "poster.jpg").write_bytes(b"x")
+    video = folder / "a.mkv"
+    video.write_bytes(b"x")
     failures.record_failure((Feature.PREVIEWS,), str(video), "no decoder")
     video.unlink()
 
     assert failures.unreadable_paths(store) == {}
+    assert store.failures() == {}
+
+
+@pytest.mark.parametrize("unmounted", ["empty mount point", "no folder"])
+def test_a_record_is_kept_while_its_share_is_not_mounted(store, tmp_path, unmounted):
+    share = tmp_path / "media"
+    share.mkdir()
+    video = share / "a.mkv"
+    video.write_bytes(b"x")
+    failures.record_failure((Feature.PREVIEWS,), str(video), "no decoder")
+    video.unlink()
+    if unmounted == "no folder":
+        share.rmdir()
+
+    assert failures.unreadable_paths(store) == {}
+    assert list(store.failures()) == [(Feature.PREVIEWS, str(video))]
+
+
+def test_a_record_is_kept_while_its_file_cant_be_looked_at(store, video, monkeypatch):
+    failures.record_failure((Feature.PREVIEWS,), str(video), "no decoder")
+    monkeypatch.setattr(failures.os, "stat", MagicMock(side_effect=PermissionError(13, "Permission denied")))
+
+    assert failures.unreadable_paths(store) == {}
+    assert list(store.failures()) == [(Feature.PREVIEWS, str(video))]
+
+
+def test_a_failure_recorded_again_while_checking_survives_the_cleanup(store, video):
+    failures.record_failure((Feature.PREVIEWS,), str(video), "no decoder")
+    info = video.stat()
+
+    store.remove_stale_failures([(Feature.PREVIEWS, str(video), info.st_size, info.st_mtime_ns - 1)])
+
+    assert failures.unreadable_paths(store) == {Feature.PREVIEWS: frozenset({str(video)})}
+    failures.clear_failure((Feature.PREVIEWS,), str(video))
+    assert store.failures() == {}
 
 
 def test_clearing_forgets_the_record(store, video):
@@ -113,7 +175,6 @@ def test_a_different_failure_is_not_recorded(store, video):
     _run_item(video, ItemOutcome("failed", "something else"), "worker")
 
     assert store.failures() == {}
-    assert os.path.exists(video)
 
 
 def test_a_store_reopened_on_the_database_still_clears_an_earlier_record(tmp_path, video):

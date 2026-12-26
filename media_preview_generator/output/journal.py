@@ -2,12 +2,11 @@
 
 Background — what problem this solves:
 
-The frame cache (process-wide, 10-min TTL) coalesces *concurrent* webhooks
-for the same file. But when webhooks for the same file arrive *minutes
-apart* (Sonarr fires immediately on import; Plex's own webhook fires
-after its periodic library scan, often 30+ minutes later), the second
-webhook arrives after the cache has expired. Today we re-extract frames
-even though all publishers' outputs already exist on disk — wasted work.
+The process-wide frame cache coalesces *concurrent* webhooks for the same
+file. Webhooks for one file can also arrive far apart (Sonarr fires on import;
+Plex's own webhook fires after its periodic library scan). A webhook that
+arrives after the frame cache expired skips FFmpeg because the outputs exist
+and their notes match the file.
 
 Worse, if a user *replaces* the source file (Sonarr "upgrade" pulls a
 higher-quality copy), the existing outputs are now stale. Plain
@@ -50,7 +49,11 @@ JOURNAL_SCHEMA_VERSION = 1
 PLEX_MTIME_SKEW_S = 300
 
 
-def _meta_path_for(output: Path) -> Path:
+#: Ends the name a note is written under before it is renamed into place. A kill in between leaves it there.
+META_TEMP_SUFFIX = ".meta.tmp"
+
+
+def meta_path_for(output: Path) -> Path:
     """Return the ``.meta`` sidecar path for an output file.
 
     We append (not replace) the suffix so multiple outputs in the same
@@ -100,7 +103,7 @@ def _read_meta(meta_path: Path) -> dict | None:
 
 def _write_meta_document(meta_path: Path, payload: dict) -> None:
     """Replace a journal atomically."""
-    tmp_path = meta_path.with_suffix(meta_path.suffix + ".tmp")
+    tmp_path = meta_path.with_suffix(META_TEMP_SUFFIX)
     try:
         with open(tmp_path, "w") as fh:
             fh.write(json.dumps(payload, separators=(",", ":")))
@@ -126,7 +129,7 @@ def write_meta(
 ) -> None:
     """Stamp every output with the source file's freshness fingerprint.
 
-    Called by ``_publish_one`` immediately after a successful publish.
+    Called by ``publish_one`` immediately after a successful publish.
     Writes one ``.meta`` per output so any single output that survives
     (e.g. user manually deleted the others) still carries the
     fingerprint and the dispatcher can make a correct freshness call.
@@ -164,7 +167,7 @@ def write_meta(
     }
     for output in output_paths:
         try:
-            _write_meta_document(_meta_path_for(output), payload)
+            _write_meta_document(meta_path_for(output), payload)
         except OSError as exc:
             # Don't let a write failure here mask a successful publish.
             logger.debug("Could not write journal meta for {}: {}", output, exc)
@@ -197,7 +200,7 @@ def outputs_older(
         except OSError:
             return False
     for output in output_paths:
-        meta = _read_meta(_meta_path_for(output))
+        meta = _read_meta(meta_path_for(output))
         version = meta.get("results_version", 1) if meta else 1
         if not isinstance(version, int) or isinstance(version, bool):
             version = 1
@@ -248,7 +251,7 @@ def outputs_fresh_for_source(
     saw_match = False
     saw_mismatch = False
     for output in output_paths:
-        data = _read_meta(_meta_path_for(output))
+        data = _read_meta(meta_path_for(output))
         if data is None:
             continue
         if "source_fingerprint" in data:
@@ -264,9 +267,10 @@ def outputs_fresh_for_source(
         return True
     if saw_mismatch:
         return False
-    # No usable meta on any output — legacy outputs from before the
-    # journal feature; preserve the pre-journal skip-if-exists semantic
-    # so upgrades don't force a regeneration storm.
+    # No usable note on any output: a preview the server or another tool made, or one from before the notes. It is
+    # kept, so an upgrade doesn't remake every library, and no note is ever written for it: a note would say this app
+    # checked it against the video, and nobody did. So it stays "unknown", and nothing a user reads may call it
+    # checked. It is never used as frames for another server (``require_source_fingerprint``).
     return not require_source_fingerprint
 
 
@@ -286,7 +290,7 @@ def describe_source_change(output_paths: Sequence[Path], canonical_path: str) ->
     except OSError:
         return None
     for output in output_paths:
-        data = _read_meta(_meta_path_for(output))
+        data = _read_meta(meta_path_for(output))
         if data is None:
             continue
         recorded = data.get("source_fingerprint")
@@ -330,13 +334,13 @@ def _legacy_stamp(data: dict) -> tuple[int, int] | None:
 def clear_meta(output_paths: Sequence[Path]) -> None:
     """Remove ``.meta`` sidecars for the given outputs.
 
-    Used by force-regenerate flows so a stale fingerprint can't shortcut
-    a freshly-requested run, and to drop the leftover note beside a Plex
-    bundle written by an older version. Best-effort.
+    For the leftover note beside a Plex bundle written by an older version, and for a preview being deleted. Not for a
+    regenerate: an output without a note counts as current, so its note stays until a new publish replaces it.
+    Best-effort.
     """
     for output in output_paths:
         try:
-            _meta_path_for(output).unlink()
+            meta_path_for(output).unlink()
         except FileNotFoundError:
             pass
         except OSError as exc:

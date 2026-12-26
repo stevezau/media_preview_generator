@@ -3,9 +3,10 @@
     'use strict';
     const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    // The day-picker shortcuts of every weekly-hours editor, as indexes into DAYS.
+    const DAY_PRESETS = { all: [0, 1, 2, 3, 4, 5, 6], weekdays: [0, 1, 2, 3, 4], weekends: [5, 6] };
     const DAY_MINUTES = 1440;
     const WEEK_MINUTES = DAY_MINUTES * 7;
-    const LANE_COLORS = ['var(--run)', 'var(--accent)', 'var(--t-intro)', 'var(--t-loud)', 'var(--ok)'];
     // GPUs take these in detected-hardware order so a device keeps its colour in every group, strip and legend; this
     // app's CPU is green and each node's CPU another shade of it.
     const GPU_COLORS = [
@@ -18,7 +19,6 @@
         'color-mix(in srgb, var(--ok) 45%, var(--bs-body-bg))',
     ];
     const LANE_HEIGHT = 6;
-    const escape = value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const clock = minutes => String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
 
     function toMinutes(value) {
@@ -113,9 +113,9 @@
         const barHeight = height || Math.max(lanes.length, 1) * (laneHeight + 1) - 1;
         const rows = DAYS.map((name, day) => {
             const lane = lanes.map((item, index) => item.segments.filter(segment => segment.day === day).map(segment =>
-                `<i class="wkg-seg" style="--c:${item.color};left:${percent(segment.from)};width:${percent(segment.to - segment.from)};top:${height ? 0 : index * (laneHeight + 1)}px;height:${height || laneHeight}px" title="${escape(`${item.label} · ${name} ${clock(segment.from)} to ${clock(segment.to)}`)}"></i>`).join('')).join('');
+                `<i class="wkg-seg" style="--c:${item.color};left:${percent(segment.from)};width:${percent(segment.to - segment.from)};top:${height ? 0 : index * (laneHeight + 1)}px;height:${height || laneHeight}px" title="${escapeHtml(`${item.label} · ${name} ${clock(segment.from)} to ${clock(segment.to)}`)}"></i>`).join('')).join('');
             const paused = pause.filter(segment => segment.day === day).map(segment =>
-                `<i class="wkg-seg wkg-pause" style="left:${percent(segment.from)};width:${percent(segment.to - segment.from)}" title="${escape(`Paused ${name} ${clock(segment.from)} to ${clock(segment.to)}`)}"></i>`).join('');
+                `<i class="wkg-seg wkg-pause" style="left:${percent(segment.from)};width:${percent(segment.to - segment.from)}" title="${escapeHtml(`Paused ${name} ${clock(segment.from)} to ${clock(segment.to)}`)}"></i>`).join('');
             const marker = day === current.day ? `<i class="wkg-now" style="left:${percent(current.minute)}"></i>` : '';
             return `<div class="wkg-row${day === current.day ? ' is-today' : ''}"><span class="wkg-day">${name}</span><div class="wkg-bar" style="height:${barHeight}px">${lane}${paused}${marker}</div></div>`;
         }).join('');
@@ -123,5 +123,5 @@
         return `<div class="wkg" aria-hidden="true">${rows}<div class="wkg-axis"><i></i><div>${axis}</div></div></div>`;
     }
 
-    window.WeekGraph = { DAYS, DAY_KEYS, LANE_COLORS, deviceColor, render, groupSegments, pauseSegments, nextStart, pausedNow, now, clock };
+    window.WeekGraph = { DAYS, DAY_KEYS, DAY_PRESETS, deviceColor, render, groupSegments, pauseSegments, nextStart, pausedNow, now, clock };
 })();

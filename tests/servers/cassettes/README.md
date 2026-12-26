@@ -1,0 +1,126 @@
+# Vendor-API Contract Cassettes
+
+Recorded HTTP request and response pairs for Plex, Emby and Jellyfin, made with [pytest-recording] and [vcrpy] against
+a live server and replayed in CI. They fail a change that strays from the server's real API.
+
+## Layout
+
+One directory per test module, one file per test, named `Class.test_name.yaml`
+(parametrized tests add `[param]`):
+
+```
+tests/servers/cassettes/
+├── test_plex_vcr/
+├── test_emby_vcr/
+├── test_jellyfin_vcr/
+├── test_markers_vcr/          # Plex marker read, Jellyfin bridge markers
+└── test_emby_markers_vcr/     # Emby bridge markers, versions, Premiere
+```
+
+## Replaying
+
+No server needed:
+
+```bash
+pytest --no-cov -n 0 tests/servers/test_plex_vcr.py
+```
+
+## Recording against the test stack
+
+`test_plex_vcr`, `test_emby_vcr` and most of `test_jellyfin_vcr` are recorded against the
+[Docker test stack](../../integration/README.md). Only missing cassettes are recorded, so delete one to record it again:
+
+```bash
+./tests/integration/up.sh
+./tests/integration/record-cassettes.sh
+```
+
+While `--record-mode=once` is given, the `vcr` tests can reach any host, with Plex read from `VCR_PLEX_URL` and
+`VCR_PLEX_TOKEN`.
+
+Afterwards:
+
+1. Compare the new cassette with the old one. New headers or a changed response shape are API drift.
+2. Check that no credential or server address got into a cassette. The repository is public, so a token in a committed
+   cassette is a leaked token:
+
+   ```bash
+   pytest --no-cov -n 0 -m tooling tests/test_cassettes_are_clean.py
+   ```
+
+3. Commit the new cassette and the test changes together.
+
+## Scrubbing
+
+The `vcr_config` fixture in `tests/conftest.py` and `tests/helpers/vcr_scrub.py` replace sensitive data with `FAKE_*`
+values while recording:
+
+- the headers `X-Plex-Token`, `X-Emby-Token`, `Authorization`, `Cookie`, `Set-Cookie`, `Private-Network-Access-Id` and
+  `Private-Network-Access-Name` (Emby sends its server id and host name in those two);
+- the query parameters `X-Plex-Token` and `api_key`;
+- the host and port of every request;
+- the user id: the value of every environment variable whose name ends in `_USER_ID`, recorded as `FAKE_USER_ID`;
+- server ids, names and addresses, the Plex account's email, country and library UUIDs in the answers, and every item
+  that isn't one of the synthetic files;
+- the name or title of an answer that has no path to judge it by, such as an error.
+
+If you add a new vendor or auth mechanism, extend the `filter_headers` and `filter_query_parameters` lists in
+`tests/conftest.py` before you record.
+
+**If a cassette is recorded with an empty or placeholder body**, the scrubber didn't take the item for a synthetic
+file. It keeps a listed item only when every path in it is a folder in `_STACK_FOLDERS` (`tests/helpers/vcr_scrub.py`)
+or a `Test ...` or `Synth ...` file inside one, so add a new folder there. The recording run still passes; only the
+replay fails.
+
+The scrubber also runs when a cassette is loaded, so after changing it, run all the `tests/servers/test_*_vcr.py`
+modules.
+
+## Recording against servers of your own
+
+`test_markers_vcr`, `test_emby_markers_vcr` and two `test_jellyfin_vcr` classes
+(`TestJellyfinItemMissingContract`, `TestJellyfinTrickplayRegistrationContract`) are recorded against throwaway
+servers you set up yourself.
+
+Make the media with `tests/servers/cassettes/generate_synth_media.sh <output folder>`, and mount it read-only in every server:
+`synth-chapters` at `/media/synth-chapters` and `synth-movies` at `/media/synth-movies`. Another FFmpeg writes files of
+another size, so set `SYNTH_E02_SIZE` in `tests/servers/test_emby_markers_vcr.py` to the size of your S01E02.
+
+What each class needs on top of that:
+
+| Tests | Variables | Server |
+| --- | --- | --- |
+| `TestPlexMarkerReadContract` | `VCR_PLEX_URL`, `VCR_PLEX_TOKEN` | Plex, with S01E01's intro (0:10 to 0:40) and credits (1:40 to 2:00) already written by this app |
+| `TestJellyfinBridgeMarkersContract`, `TestJellyfinTrickplayRegistrationContract` | `JELLYFIN_URL`, `JELLYFIN_TOKEN` | Jellyfin with the Media Preview Bridge plugin |
+| `TestJellyfinItemMissingContract` | `JELLYFIN_URL`, `JELLYFIN_TOKEN` | the same; Jellyfin 12.0 for `test_an_alternate_version_is_not_missing` |
+| `TestEmbyBridgeMarkersContract`, `TestEmbyItemMissingContract`, `TestEmbyVersionsContract`, `TestEmbyPremiereRegistrationContract` | `EMBY_URL`, `EMBY_TOKEN`, `EMBY_USER_ID` | Emby 4.10 with the Media Preview Bridge plugin, no Emby Premiere key, and nothing stored on the episodes |
+| `TestEmbyWithoutTheBridgeContract` | `EMBY49_URL`, `EMBY49_TOKEN`, `EMBY49_USER_ID` | Emby 4.9 whose plugin wrote S01E02's intro (0:17 to 0:47) and credits (from 1:40), then had its DLL moved away |
+
+Jellyfin 12.0 leaves owned alternate versions out of an API-key `/Items?Ids=` answer while `/MediaSegments/<id>` still
+answers for them, which is what `test_an_alternate_version_is_not_missing` pins.
+
+The tests remove the markers they post. Export the variables and record, for example:
+
+```bash
+JELLYFIN_URL=http://<your-jellyfin>:8096 JELLYFIN_TOKEN=<token> \
+  pytest --no-cov -n 0 tests/servers/test_jellyfin_vcr.py -k 'ItemMissing' --record-mode=once
+```
+
+Then follow the three steps [above](#recording-against-the-test-stack), and also search the cassettes for each token
+and user id you used, in case a server answered with one:
+
+```bash
+grep -rlF -e "<token>" tests/servers/cassettes/ && echo "LEAK" || echo "clean"
+```
+
+## Contracts worth knowing
+
+- `TestEmbyItemMissingContract` pins how Emby answers an item id it doesn't have (per user: 404; API key: an empty
+  `Items` list), which Check servers uses to tell a deleted item from a failed read.
+- An empty `/Items?Ids=<id>` answer is asked again by id (`/MediaSegments/<id>`), so
+  `TestJellyfinItemMissingContract.test_an_id_jellyfin_doesnt_have_is_missing.yaml` holds that 404 twice. Its third
+  entry is a hand copy of the first; a re-record replaces it with a real answer.
+- Jellyfin answers `/Items?Ids=<id>` without `Path` or `MediaSources`, so for exactly that request the scrubber keeps
+  each item's `Id` and `Type` only instead of emptying the list.
+
+[pytest-recording]: https://pytest-recording.readthedocs.io/
+[vcrpy]: https://vcrpy.readthedocs.io/

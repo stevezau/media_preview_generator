@@ -3,7 +3,7 @@
 import pytest
 
 from media_preview_generator.markers import ownership
-from media_preview_generator.servers.base import Library, ServerType
+from media_preview_generator.servers.base import PHOTO_LIBRARY_KIND, Library, ServerType
 from media_preview_generator.servers.ownership import OwnershipMatch
 from tests.markers.fakes import FakeRegistry, server_config
 
@@ -24,6 +24,8 @@ class TestMarkerLibraries:
             libraries=[
                 Library("tv", "TV Shows", ("/media/tv",), enabled=False),
                 Library("sports", "Sports", ("/media/sports",)),
+                Library("matches", "Match Day", ("/media/matches",), kind="sports"),
+                Library("family", "Family", ("/media/family",), kind=PHOTO_LIBRARY_KIND),
                 Library("movies", "Movies", ("/media/movies",)),
             ],
         )
@@ -33,8 +35,12 @@ class TestMarkerLibraries:
         cfg = server_config(
             "jf-1",
             ServerType.JELLYFIN,
-            markers={"enabled": True, "library_ids": ["sports"]},
-            libraries=[TV, Library("sports", "Sports", ("/media/sports",))],
+            markers={"enabled": True, "library_ids": ["sports", "family"]},
+            libraries=[
+                TV,
+                Library("sports", "Sports", ("/media/sports",)),
+                Library("family", "Family", ("/media/family",), kind=PHOTO_LIBRARY_KIND),
+            ],
         )
         assert [lib.id for lib in ownership.marker_libraries(cfg)] == ["sports"]
 
@@ -53,10 +59,6 @@ class TestMarkerMatches:
         assert _ids(matches) == {"s-1": ["tv"]}
         match = matches["s-1"][0]
         assert (match.server_id, match.library_name) == ("s-1", "TV Shows")
-
-    def test_library_with_previews_off_still_matches(self):
-        cfg = server_config("jf-1", ServerType.JELLYFIN, libraries=[Library("tv", "TV Shows", ("/media/tv",), False)])
-        assert _ids(ownership.marker_matches(PATH, [cfg])) == {"jf-1": ["tv"]}
 
     @pytest.mark.parametrize(
         "cfg",
@@ -92,24 +94,6 @@ class TestMarkerMatches:
     def test_server_that_wont_take_markers_for_the_file_has_no_match(self, cfg):
         assert ownership.marker_matches(PATH, [cfg]) == {}
 
-    def test_sports_library_chosen_explicitly_matches(self):
-        cfg = server_config(
-            "jf-1",
-            ServerType.JELLYFIN,
-            markers={"enabled": True, "library_ids": ["sp"]},
-            libraries=[Library("sp", "Sports", ("/media/tv",))],
-        )
-        assert _ids(ownership.marker_matches(PATH, [cfg])) == {"jf-1": ["sp"]}
-
-    def test_overlapping_libraries_keep_only_the_selected_ones(self):
-        cfg = server_config(
-            "jf-1",
-            ServerType.JELLYFIN,
-            markers={"enabled": True, "library_ids": ["4k"]},
-            libraries=[Library("hd", "TV", ("/media/tv",)), Library("4k", "TV 4K", ("/media/tv/Show",))],
-        )
-        assert _ids(ownership.marker_matches(PATH, [cfg])) == {"jf-1": ["4k"]}
-
     def test_every_covering_library_is_listed(self):
         cfg = server_config(
             "jf-1",
@@ -128,6 +112,7 @@ class TestMarkerMatches:
             ([Library("1", "Media", ("/media",)), Library("2", "TV", ("/media/tv",))], ["3"], []),
             ([Library("1", "Sports", ("/media",)), Library("2", "TV", ("/media/tv",))], None, ["2"]),
             ([Library("1", "Sports", ("/media",)), Library("2", "Sports Extra", ("/media/tv",))], None, []),
+            ([Library("1", "Sports", ("/media/tv",))], ["1"], ["1"]),
         ],
         ids=[
             "previews-off-ticked",
@@ -137,6 +122,7 @@ class TestMarkerMatches:
             "overlapping-none-ticked",
             "sports-overlapping-normal",
             "sports-only",
+            "sports-chosen",
         ],
     )
     def test_every_matching_library_counts_then_the_markers_selection_decides(self, libraries, library_ids, expected):
@@ -160,6 +146,42 @@ class TestMarkerMatches:
             server_config("plex-1", ServerType.PLEX, libraries=[TV]),
         ]
         assert list(ownership.marker_matches(PATH, configs)) == ["jf-1", "plex-1"]
+
+
+def test_many_files_at_once_get_the_same_answer_as_one_at_a_time():
+    """The two work out a library's folders apart, so they are held to each other here."""
+    jellyfin = server_config(
+        "jf-1",
+        ServerType.JELLYFIN,
+        libraries=[Library("tv", "TV", ("/jf/tv", " ")), Library("sp", "Sports", ("/jf/sports",))],
+        exclude_paths=[{"type": "path", "value": "/media/tv/Hidden"}, {"type": "regex", "value": r"sample"}],
+    )
+    jellyfin.path_mappings = [{"remote_prefix": "/jf", "local_prefix": "/media"}]
+    configs = [
+        jellyfin,
+        server_config("plex-1", ServerType.PLEX, libraries=[Library("h", "Kept", ("/media/tv/Hidden/Kept",))]),
+        server_config("emby-1", ServerType.EMBY, libraries=[Library("a", "All", ("/media",))], enabled=False),
+        server_config(
+            "emby-2", ServerType.EMBY, libraries=[Library("a", "All", ("/media",))], markers={"enabled": False}
+        ),
+    ]
+    held = {
+        "/media/tv/Show/a.mkv",
+        "/media/tv/Show/b.mkv",
+        "/media/tv/a.mkv",
+        "/media/tv/Hidden/Kept/a.mkv",
+    }
+    left_out = {
+        "/media/tv/Show/sample.mkv",
+        "/media/tv/Hidden/a.mkv",
+        "/media/tv-old/a.mkv",
+        "/media/sports/a.mkv",
+        "/media/movies/a.mkv",
+        "/jf/tv/a.mkv",
+    }
+
+    assert ownership.paths_with_markers(held | left_out, configs) == held
+    assert {path for path in held | left_out if ownership.marker_matches(path, configs)} == held
 
 
 class TestOwningServers:
@@ -210,19 +232,13 @@ class TestOwningServers:
 
 
 class TestAllowedMatches:
-    @pytest.mark.parametrize(
-        ("markers", "library", "expected"),
-        [
-            ({"enabled": True, "library_ids": None}, TV, ["tv"]),
-            ({"enabled": False, "library_ids": None}, TV, []),
-            ({"enabled": True, "library_ids": ["other"]}, TV, []),
-            ({"enabled": True, "library_ids": None}, Library("tv", "Sports", ("/media/tv",)), []),
-            ({"enabled": True, "library_ids": ["tv"]}, Library("tv", "Sports", ("/media/tv",)), ["tv"]),
-        ],
-        ids=["on", "off", "not-selected", "sports", "sports-chosen"],
-    )
-    def test_the_same_rule_as_marker_matches(self, markers, library, expected):
-        cfg = server_config("jf-1", ServerType.JELLYFIN, markers=markers, libraries=[library])
-        match = OwnershipMatch("jf-1", library.id, library.name, "/media/tv")
-        assert [m.library_id for m in ownership.allowed_matches(cfg, [match])] == expected
-        assert _ids(ownership.marker_matches(PATH, [cfg])) == ({"jf-1": expected} if expected else {})
+    def test_filters_a_given_list_in_order_and_reads_each_kind_by_library_id(self):
+        libraries = [
+            Library("b", "TV B", ("/media/tv",)),
+            Library("sp", "Match Day", ("/media/tv",), kind="sports"),
+            Library("ph", "Family", ("/media/tv",), kind=PHOTO_LIBRARY_KIND),
+            Library("a", "TV A", ("/media/tv",)),
+        ]
+        cfg = server_config("jf-1", ServerType.JELLYFIN, libraries=libraries)
+        matches = [OwnershipMatch("jf-1", lib.id, lib.name, "/media/tv") for lib in libraries]
+        assert [m.library_id for m in ownership.allowed_matches(cfg, matches)] == ["b", "a"]

@@ -1,38 +1,20 @@
-"""Backend-real E2E: boot the app against an older settings.json schema.
+"""Backend-real E2E: the app boots on an older settings.json and migrates it, the path an image upgrade takes.
 
-Audit gap #9: ``upgrade.py`` has unit tests, but no e2e test boots the
-real Flask subprocess with a known-old settings file and asserts:
-
-* Boot succeeds (no crash, schema migration runs cleanly)
-* Migrated keys are present with the expected shape
-* Old/legacy keys that v7 promotes are reflected in the new structure
-
-Bug class caught: migration silently dropping fields, infinite migration
-loop, "settings corrupted" lockout when an existing user upgrades the
-container image. This is the upgrade path users actually walk.
-
-We seed a v7-era settings.json (the schema before frame_reuse was added)
-with the legacy plex_* flat keys that v7 promotes into media_servers, and
-assert v8/v9/v10/v11 all run without dropping data.
+Settings are seeded before the app starts, in the v6 or v7 shape with flat ``plex_*`` keys, or in the current one.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import subprocess
-import urllib.request
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
 
-from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
-from tests.e2e.conftest import (
-    _build_fake_ffmpeg_path,
-    _capture_session_cookie,
-    _start_app,
-    get_free_port,
-)
+from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
+from tests.e2e._backend import api
+from tests.e2e.conftest import _build_fake_ffmpeg_path, e2e_app
 
 
 def _write_legacy_settings(config_dir: Path, schema_version: int) -> None:
@@ -74,25 +56,17 @@ def _write_legacy_settings(config_dir: Path, schema_version: int) -> None:
     (config_dir / "settings.json").write_text(json.dumps(legacy))
 
 
-def _start_app_for_migration(config_dir: Path, port: int) -> subprocess.Popen:
-    """Boot the real app against a pre-seeded legacy settings.json."""
+def _app_for_migration(config_dir: Path) -> AbstractContextManager[str]:
+    """The real app, booted against a pre-seeded legacy settings.json."""
     fake_bin = _build_fake_ffmpeg_path(str(config_dir))
-    return _start_app(
-        str(config_dir),
-        port,
-        extra_env={"PATH": fake_bin + os.pathsep + os.environ.get("PATH", ""), "CORS_ORIGINS": "*"},
-    )
+    return e2e_app(config_dir, {"PATH": fake_bin + os.pathsep + os.environ.get("PATH", ""), "CORS_ORIGINS": "*"})
 
 
-def _get_servers(port: int) -> dict:
-    """GET /api/servers with a real signed-in session; proves the booted app serves requests."""
-    cookie = _capture_session_cookie(f"http://localhost:{port}")
-    req = urllib.request.Request(
-        f"http://localhost:{port}/api/servers",
-        headers={"Cookie": f"{cookie['name']}={cookie['value']}", "X-Auth-Token": "e2e-test-token"},
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        return json.loads(resp.read().decode())
+def _get_servers(app_url: str) -> dict:
+    """GET /api/servers, which proves the booted app serves requests."""
+    response = api("GET", app_url, "/api/servers")
+    assert response.ok, response.text
+    return response.json()
 
 
 @pytest.mark.e2e
@@ -105,24 +79,21 @@ class TestSchemaMigrationBoot:
 
         Without this test, the upgrade path is exercised only in unit
         tests against an in-process SettingsManager — which can mask
-        bugs in the boot ordering (e.g. SettingsManager's ``_load`` migrating
-        legacy plex_* keys before run_migrations gets to v7's chain).
+        bugs in the boot ordering.
         """
         config_dir = tmp_path_factory.mktemp("legacy_settings")
         _write_legacy_settings(config_dir, schema_version=7)
 
-        port = get_free_port()
-        proc = _start_app_for_migration(config_dir, port)
-        try:
+        with _app_for_migration(config_dir) as url:
             # The boot itself succeeded (port is open). Now verify the
             # migration ran by reading the on-disk settings.json.
             with open(config_dir / "settings.json") as f:
                 migrated = json.load(f)
 
             # The schema version must have advanced to current.
-            assert migrated.get("_schema_version") == _CURRENT_SCHEMA_VERSION, (
+            assert migrated.get("_schema_version") == CURRENT_SCHEMA_VERSION, (
                 f"Schema version did not advance: got {migrated.get('_schema_version')!r}, "
-                f"expected {_CURRENT_SCHEMA_VERSION}. The migration chain didn't complete."
+                f"expected {CURRENT_SCHEMA_VERSION}. The migration chain didn't complete."
             )
 
             # v11 must have seeded the frame_reuse block.
@@ -136,14 +107,7 @@ class TestSchemaMigrationBoot:
             assert frame_reuse.get("max_cache_disk_mb") == 2048
 
             # And the migrated app must serve authenticated API requests.
-            assert "servers" in _get_servers(port)
-
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            assert "servers" in _get_servers(url)
 
     def test_boot_with_v6_settings_promotes_legacy_plex_keys_into_media_servers(
         self,
@@ -159,9 +123,7 @@ class TestSchemaMigrationBoot:
         config_dir = tmp_path_factory.mktemp("legacy_v6_settings")
         _write_legacy_settings(config_dir, schema_version=6)
 
-        port = get_free_port()
-        proc = _start_app_for_migration(config_dir, port)
-        try:
+        with _app_for_migration(config_dir) as url:
             with open(config_dir / "settings.json") as f:
                 migrated = json.load(f)
 
@@ -183,19 +145,12 @@ class TestSchemaMigrationBoot:
             )
 
             # The boot also serves /api/servers via the real registry.
-            body = _get_servers(port)
+            body = _get_servers(url)
             assert any(s.get("type") == "plex" for s in body.get("servers", [])), (
                 f"GET /api/servers returned no Plex server after v6→current migration: "
                 f"{body}. The migration ran on disk but the API doesn't see it — likely "
                 "a load-order bug."
             )
-
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
 
     def test_boot_with_already_current_schema_is_a_noop(
         self,
@@ -205,11 +160,11 @@ class TestSchemaMigrationBoot:
 
         Bug class: an off-by-one in the version comparison would re-run
         v11 every boot, which would clobber any user-tuned frame_reuse
-        settings every restart. The check is `current == _CURRENT_SCHEMA_VERSION
+        settings every restart. The check is `current == CURRENT_SCHEMA_VERSION
         → return` in upgrade.py.
         """
         config_dir = tmp_path_factory.mktemp("current_schema_settings")
-        _write_legacy_settings(config_dir, schema_version=_CURRENT_SCHEMA_VERSION)
+        _write_legacy_settings(config_dir, schema_version=CURRENT_SCHEMA_VERSION)
         # Seed a user-tuned frame_reuse value — if the migration re-fires
         # this will get overwritten back to defaults (the bug we're catching).
         existing = json.loads((config_dir / "settings.json").read_text())
@@ -217,11 +172,9 @@ class TestSchemaMigrationBoot:
         existing["media_servers"] = []
         (config_dir / "settings.json").write_text(json.dumps(existing))
 
-        port = get_free_port()
-        proc = _start_app_for_migration(config_dir, port)
-        try:
+        with _app_for_migration(config_dir) as url:
             # A served request proves boot (and any rogue re-migration) finished.
-            _get_servers(port)
+            _get_servers(url)
             with open(config_dir / "settings.json") as f:
                 after = json.load(f)
             assert after.get("frame_reuse", {}).get("ttl_minutes") == 999, (
@@ -229,9 +182,3 @@ class TestSchemaMigrationBoot:
                 f"frame_reuse.ttl_minutes (now {after.get('frame_reuse')}). "
                 "The migration is re-running every boot."
             )
-        finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()

@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from apscheduler.events import (
     EVENT_JOB_ERROR,
@@ -27,33 +27,37 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from loguru import logger
 
-from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs, parse_time
+from .. import utils
+from ..job_kinds import (
+    JOB_KIND_INTRO_CREDITS,
+    JOB_KIND_LOUDNESS,
+    JOB_KIND_PREVIEWS,
+    JOB_KIND_VOICE,
+    JOB_KINDS,
+    PRIORITY_LOW,
+)
+from ..sqlite_maintenance import set_aside_if_corrupt
+from ..time_of_day import pad_hhmm, parse_hhmm
+from ..utils import get_config_dir
+from . import jobs as web_jobs
+from . import settings_manager
+from .builtin_jobs import CHECK_SERVERS_ID, LIBRARY_HEALTH_ID, load_builtin_jobs
+from .job_models import (
+    PAUSED_BY_SCHEDULE,
+    JobStatus,
+    holdable_schedule_jobs,
+    is_live_retry_chain,
+    job_pause_reasons,
+    parse_priority,
+)
+from .state_files import newest_readable_backup
+
+if TYPE_CHECKING:
+    from ..audio_jobs.kind import AudioJobKind
 
 
-def _parse_hhmm(value: str | None) -> tuple[int, int] | None:
-    """Parse an "HH:MM" string into ``(hour, minute)``.
-
-    Returns ``None`` when ``value`` is empty / None (caller treats this
-    as "no stop time configured"). Raises ``ValueError`` on a non-empty
-    but malformed input so the API layer can surface a 400 rather than
-    silently dropping a misconfiguration.
-    """
-    if not value:
-        return None
-    raw = str(value).strip()
-    if not raw:
-        return None
-    parts = raw.split(":")
-    if len(parts) != 2:
-        raise ValueError(f"stop_time must be HH:MM, got {value!r}")
-    try:
-        hour = int(parts[0])
-        minute = int(parts[1])
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"stop_time must be HH:MM, got {value!r}") from exc
-    if not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError(f"stop_time out of range, got {value!r}")
-    return hour, minute
+class ScheduleSaveError(RuntimeError):
+    """``schedules.json`` couldn't be written, or must not be because it wasn't read. The message says what to do."""
 
 
 # Quiet-hours job ids. The per-minute recheck is the only live job; the other
@@ -63,22 +67,25 @@ _QUIET_HOURS_RESUME_JOB_ID = "__quiet_hours_resume"
 _QUIET_HOURS_PAUSE_PREFIX = "__qh_pause_"
 _QUIET_HOURS_RESUME_PREFIX = "__qh_resume_"
 _QUIET_HOURS_RECHECK = "__qh_recheck"
-_LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
-_MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
+LIBRARY_HEALTH_NIGHTLY = "__library_health_nightly"
+MARKERS_CHECK_SERVERS_DAILY = "__markers_check_servers_daily"
 _PLEX_HELD_REREADS = "__plex_held_rereads"
-
-# APScheduler day_of_week names (Mon-first). Order matters for cron
-# strings — keep these literal so a typo in the JS payload can't slip
-# through to a silent no-op.
-_QUIET_HOURS_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 def _saved_stop_hm(schedule: dict) -> tuple[int, int] | None:
     """A saved schedule's daily stop time as ``(hour, minute)``; None when it has none or it doesn't parse."""
-    try:
-        return _parse_hhmm(str(schedule.get("stop_time") or ""))
-    except ValueError:
-        return None  # Tolerate bad on-disk data.
+    saved = pad_hhmm(schedule.get("stop_time"))
+    return parse_hhmm(saved) if saved else None
+
+
+def _stop_time_to_save(stop_time: str) -> str:
+    """``stop_time`` as it is saved: ``HH:MM``, or empty for no stop time. Raises ``ValueError`` for anything else."""
+    if not stop_time:
+        return ""
+    padded = pad_hhmm(stop_time)
+    if padded is None:
+        raise ValueError(f"stop_time must be a time from 00:00 to 23:59, got {stop_time!r}")
+    return padded
 
 
 def normalise_quiet_hours(raw: dict | None) -> dict:
@@ -105,32 +112,25 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
     per-minute call never rewrites settings.json or rotates its backups.
     """
     try:
-        from .jobs import get_job_manager
-        from .settings_manager import get_settings_manager
-
-        sm = get_settings_manager()
+        sm = settings_manager.get_settings_manager()
         target = is_now_in_any_quiet_window(sm.get("quiet_hours"))
         if not sm.set_processing_pause_reason("quiet_hours", target):
             return
         effective = sm.processing_paused
         try:
-            get_job_manager().emit_processing_paused_changed(effective)
+            web_jobs.get_job_manager().emit_processing_paused_changed(effective)
         except Exception:
-            logger.debug(
+            logger.opt(exception=True).debug(
                 "Could not emit processing_paused_changed on quiet-hours flip",
-                exc_info=True,
             )
-        if effective:
-            logger.info("Pause schedule: processing paused, jobs wait until it ends")
-        elif drain:
+        if not effective and drain:
             # Start the PENDING backlog the same way the manual/auto resume
             # paths do — otherwise jobs revived PENDING-while-paused at boot
             # (pause now survives restarts) sit forever when a quiet window
             # ends, since flipping the flag alone dispatches nothing.
-            from .routes.job_runner import resume_running_and_drain_pending
+            from ..jobs.start import start_pending_jobs
 
-            resume_running_and_drain_pending()
-            logger.info("Pause schedule ended: processing resumed")
+            start_pending_jobs()
     except Exception:
         logger.exception("Quiet-hours recompute hit an unexpected error")
 
@@ -142,6 +142,20 @@ def _quiet_hours_pause() -> None:
 
 def _quiet_hours_resume() -> None:
     _quiet_hours_recompute_and_apply()
+
+
+def asks_to_regenerate(config: dict | None) -> bool:
+    """Whether a previews job config rebuilds existing previews (``regenerate_thumbnails`` is the other name)."""
+    cfg = config or {}
+    return bool(cfg.get("force_generate") or cfg.get("regenerate_thumbnails"))
+
+
+def fold_regenerate_alias(config: dict) -> None:
+    """Turn ``regenerate_thumbnails`` in a config just read from a request into ``force_generate``, in place."""
+    if "regenerate_thumbnails" in config:
+        regenerate = asks_to_regenerate(config)
+        del config["regenerate_thumbnails"]
+        config["force_generate"] = regenerate
 
 
 def normalize_schedule_config(config: dict | None) -> dict:
@@ -160,10 +174,10 @@ def normalize_schedule_config(config: dict | None) -> dict:
     Raises:
         ValueError: ``job_kinds`` is empty, not a list, or names an unknown kind.
     """
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS, JOB_KINDS
 
     result = dict(config or {})
     result.pop("reconcile", None)
+    fold_regenerate_alias(result)
     job_type = str(result.get("job_type") or "full_library")
     if "job_kinds" in result:
         requested = result["job_kinds"]
@@ -225,25 +239,19 @@ def execute_schedule_stop(schedule_id: str) -> None:
     values. The normal job pause mechanism freezes active processing;
     unlike worker-group reductions, this is not a drain operation.
     """
-    from .jobs import JobStatus, get_job_manager
 
     manager = get_schedule_manager()
     schedule = manager.get_schedule(schedule_id) if manager else None
     name = (schedule or {}).get("name", schedule_id)
     stop_time = (schedule or {}).get("stop_time", "")
 
-    job_manager = get_job_manager()
+    job_manager = web_jobs.get_job_manager()
     paused_count = 0
-    for job in job_manager.get_all_jobs():
-        if job.parent_schedule_id != schedule_id:
-            continue
-        if job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
-            continue
+    for owner, job in holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id):
         if job_manager.request_pause(job.id, by_schedule=True):
-            job_manager.add_log(
-                job.id,
-                f"INFO - Paused by schedule {name!r} stop time ({stop_time})",
-            )
+            # The row on the dashboard is the owner's, so a held retry is said there too.
+            for logged in {job.id, owner.id}:
+                job_manager.add_log(logged, f"INFO - Paused by schedule {name!r} stop time ({stop_time})")
             paused_count += 1
 
     if paused_count:
@@ -261,8 +269,9 @@ def execute_schedule_stop(schedule_id: str) -> None:
         )
 
 
-# Serialises a Find markers tick's "unfinished job?" check with its job's creation (Run now beside a start tick).
-_FIND_MARKERS_TICK_LOCK = threading.Lock()
+# Serialises an Intro & Credits, loudness or voice activity tick's "unfinished job?" check with its job's creation (Run
+# now beside a start tick).
+_KIND_JOB_TICK_LOCK = threading.Lock()
 _FULL_LIBRARY_TICK_LOCK = threading.Lock()
 
 
@@ -271,7 +280,6 @@ def _resumed_kinds(config: dict | None) -> set[str]:
 
     Recently Added always includes ``previews``: the scan job is a preview job whatever is ticked.
     """
-    from ..job_kinds import JOB_KIND_PREVIEWS
 
     try:
         normalised = normalize_schedule_config(config)
@@ -283,70 +291,63 @@ def _resumed_kinds(config: dict | None) -> set[str]:
     return kinds
 
 
-def _warn_stop_paused_jobs_left_behind(schedule_id: str, name: str, config: dict | None) -> None:
-    """Log a WARNING for each job this schedule's stop time paused that its start ticks no longer resume.
+def _start_tick_resumes(config: dict | None, job: Any) -> bool:
+    """Whether a start tick of a schedule with ``config`` resumes ``job``: it runs this kind of job and scan."""
+    from ..jobs.preview_config import RECENTLY_ADDED_JOB_SOURCE
 
-    A schedule switched to other job kinds or between whole library and Recently Added leaves the old paused job paused,
-    like a deleted schedule's; this names it instead of leaving it silently.
+    recently_added = ((job.config or {}).get("source")) == RECENTLY_ADDED_JOB_SOURCE
+    return job.kind in _resumed_kinds(config) and recently_added == ((config or {}).get("job_type") == "recently_added")
+
+
+def schedule_will_resume(job: Any) -> bool:
+    """Whether the schedule that started ``job`` will still resume it after its stop time paused it.
+
+    It will while the schedule exists, is turned on and its start ticks still cover the job.
+
+    Args:
+        job: The job that carries the schedule's id.
+
+    Returns:
+        False only when that is known not to be so; True for a job no schedule started.
+    """
+    manager = schedule_manager
+    if not job.parent_schedule_id or manager is None:
+        return True
+    schedule = manager.get_schedule(job.parent_schedule_id)
+    return schedule is not None and schedule.get("enabled", True) and _start_tick_resumes(schedule.get("config"), job)
+
+
+def _settle_stop_paused_jobs(
+    schedule_id: str, name: str, config: dict | None, warning: str, *, warn_any_pause: bool = False
+) -> None:
+    """Deal with the paused jobs of a schedule whose start ticks no longer resume them.
+
+    A job on the dashboard is left paused and named in a WARNING, so the user can resume or cancel it. A held retry
+    has no row to resume it from, so the schedule's hold on it is lifted.
 
     Args:
         schedule_id: The schedule's id.
         name: Its name.
-        config: Its config after the change.
+        config: Its config after the change; None when nothing of it runs any more (deleted or turned off).
+        warning: The WARNING, with places for the schedule's name and id and the job's id and name.
+        warn_any_pause: Also warn about a job paused by hand.
     """
-    from .jobs import PAUSED_BY_SCHEDULE, JobStatus, get_job_manager
-    from .routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
 
-    kinds = _resumed_kinds(config)
     try:
-        jobs = get_job_manager().get_all_jobs()
+        job_manager = web_jobs.get_job_manager()
+        pairs = holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id)
     except Exception:
         logger.exception("Schedule {} changed, but its paused jobs couldn't be listed", schedule_id)
         return
-    for job in jobs:
-        same_mode = ((job.config or {}).get("source") == RECENTLY_ADDED_JOB_SOURCE) == (
-            (config or {}).get("job_type") == "recently_added"
-        )
-        if job.parent_schedule_id != schedule_id or (job.kind in kinds and same_mode):
+    for owner, job in pairs:
+        if config is not None and _start_tick_resumes(config, owner):
             continue
-        if not (job.paused and job.status is JobStatus.RUNNING and (job.config or {}).get(PAUSED_BY_SCHEDULE)):
-            continue
-        logger.warning(
-            "Schedule {!r} ({}) no longer runs the kind of job its stop time paused: job {} ({}) stays paused, and no "
-            "later start tick of this schedule will resume it. Resume or cancel it on the dashboard.",
-            name,
-            schedule_id,
-            job.id[:8],
-            job.library_name,
-        )
-
-
-def _warn_paused_jobs_of_deleted_schedule(schedule_id: str, name: str) -> None:
-    """Log a WARNING for each paused job of a deleted schedule: no start tick of it will resume the job any more.
-
-    The jobs are left paused.
-
-    Args:
-        schedule_id: The deleted schedule's id.
-        name: Its name.
-    """
-    from .jobs import JobStatus, get_job_manager
-
-    try:
-        jobs = get_job_manager().get_all_jobs()
-    except Exception:
-        logger.exception("Schedule {} was deleted, but its paused jobs couldn't be listed", schedule_id)
-        return
-    for job in jobs:
-        if job.parent_schedule_id == schedule_id and job.paused and job.status is JobStatus.RUNNING:
-            logger.warning(
-                "Schedule {!r} ({}) was deleted while its job {} ({}) is paused; no later start tick of this schedule "
-                "will resume it. Resume or cancel it on the dashboard.",
-                name,
-                schedule_id,
-                job.id[:8],
-                job.library_name,
-            )
+        by_schedule = "schedule" in job_pause_reasons(job)
+        if job is not owner:
+            if by_schedule and job_manager.request_resume(job.id, only_paused_by_schedule=True):
+                job_manager.add_log(owner.id, "INFO - Retry resumed: its schedule no longer resumes it")
+        elif by_schedule or (warn_any_pause and job.paused):
+            logger.warning(warning, name, schedule_id, job.id[:8], job.library_name)
 
 
 def _has_scan_filters(cfg: dict) -> bool:
@@ -364,9 +365,10 @@ def _has_scan_filters(cfg: dict) -> bool:
 def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
     """The libraries a whole-library scan job covers, or None when the job is not one.
 
-    Filtered scans (added-in-last-N-days and the like), webhook, retry, Recently Added and Check servers jobs, and
-    Intro & Credits jobs for explicit files, cover only part of a library and so return None. A job spanning several
-    servers' libraries also returns None: a schedule tick scans one server's libraries, or the same picks as one unpinned job.
+    Filtered scans (added-in-last-N-days and the like), webhook, retry, Recently Added and Check servers jobs, jobs
+    for explicit files and jobs that only redo older results cover only part of a library and so return None. A job
+    spanning several servers' libraries also returns None: a schedule tick scans one server's libraries, or the same
+    picks as one unpinned job.
 
     Args:
         job: A job from the job manager.
@@ -375,7 +377,6 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
         ``(server_id, library_ids)``: the server the job is pinned to (None = every server) and the library ids it
         scans (None = every library), or None when it does not scan whole libraries.
     """
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
 
     cfg = job.config or {}
     if cfg.get("is_retry") or cfg.get("is_retry_chain") or cfg.get("webhook_paths"):
@@ -392,8 +393,9 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
         if job.library_id:
             library_ids.add(str(job.library_id))
         return (job.server_id or cfg.get("server_id") or None, frozenset(library_ids) if library_ids else None)
-    if job.kind == JOB_KIND_INTRO_CREDITS:
-        if cfg.get("file_paths") or cfg.get("reconcile") or cfg.get("verify") or cfg.get("follows_job_id"):
+    if job.kind in (JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE):
+        part_only = ("file_paths", "file_paths_ref", "reconcile", "verify", "follows_job_id", "redo_older")
+        if any(cfg.get(key) for key in part_only):
             return None
         if _has_scan_filters(cfg):
             return None
@@ -430,15 +432,14 @@ def _find_covering_scan(
     Returns:
         The covering job, or None when the tick has to run. Every library must be covered; there is no partial skip.
     """
-    from .jobs import JobStatus, get_job_manager, job_pause_reasons
 
-    for job in get_job_manager().get_all_jobs():
+    for job in web_jobs.get_job_manager().get_all_jobs():
         if job.kind != kind or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
             continue
         if job.parent_schedule_id == schedule_id or "schedule" in job_pause_reasons(job):
             continue
         cfg = job.config or {}
-        if force and not (cfg.get("force") or cfg.get("force_generate")):
+        if force and not asks_to_regenerate(cfg):
             continue
         scope = _scan_scope(job)
         if scope is None:
@@ -454,7 +455,7 @@ def _find_covering_scan(
 
 
 def _skip_if_already_scanned(
-    manager: "ScheduleManager",
+    manager: "ScheduleManager | None",
     schedule_id: str,
     kind: str,
     server_id: str | None,
@@ -468,7 +469,7 @@ def _skip_if_already_scanned(
     Logs one line and stamps the schedule's last run as a normal tick does.
 
     Args:
-        manager: The schedule manager.
+        manager: The schedule manager; None = the running one.
         schedule_id: Schedule that fired.
         kind: Job kind the schedule starts.
         server_id: Server the schedule scans.
@@ -482,6 +483,7 @@ def _skip_if_already_scanned(
     covering = _find_covering_scan(kind, server_id, library_ids, schedule_id=schedule_id, force=force)
     if covering is None:
         return False
+    manager = manager or get_schedule_manager()
     schedule = manager.get_schedule(schedule_id) or {}
     plural = len(library_ids) > 1 or not library_ids
     logger.info(
@@ -491,7 +493,7 @@ def _skip_if_already_scanned(
         library_name or "all libraries",
         "is" if not plural else "are",
         covering.id[:8],
-        covering.library_name or "All Libraries",
+        covering.library_name or "All libraries",
     )
     manager._update_last_run(schedule_id)
     return True
@@ -503,12 +505,11 @@ def _unfinished_schedule_job(schedule_id: str, kind: str) -> Any:
     A job whose own run is done and only its retry chain is left doesn't hold the schedule back, and neither does a
     Check servers job.
     """
-    from .jobs import JobStatus, get_job_manager, is_live_retry_chain
 
     return next(
         (
             job
-            for job in get_job_manager().get_all_jobs()
+            for job in web_jobs.get_job_manager().get_all_jobs()
             if job.parent_schedule_id == schedule_id
             and job.kind == kind
             and not (job.config or {}).get("reconcile")
@@ -531,9 +532,9 @@ def _pin_server_for_libraries(
     """
     if server_id or not library_ids:
         return server_id
-    from .routes.api_jobs import _infer_server_from_library_ids
+    from .job_scope import infer_server_from_library_ids
 
-    inferred = _infer_server_from_library_ids(library_ids)[0]
+    inferred = infer_server_from_library_ids(library_ids)[0]
     if not inferred:
         logger.warning(
             "Schedule {}: libraries {} don't belong to exactly one enabled media server, so its {} job wasn't started. "
@@ -566,14 +567,11 @@ def _start_scheduled_intro_credits_job(
     Returns:
         True when a job was created.
     """
-    with _FIND_MARKERS_TICK_LOCK:
+    with _KIND_JOB_TICK_LOCK:
         try:
-            from ..job_kinds import JOB_KIND_INTRO_CREDITS
             from ..markers.ownership import marker_libraries
             from ..markers.triggers import create_intro_credits_job
-            from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
-            from .jobs import PRIORITY_LOW, parse_priority
-            from .settings_manager import get_settings_manager
+            from ..servers.registry import saved_server_configs
 
             unfinished = _unfinished_schedule_job(schedule_id, JOB_KIND_INTRO_CREDITS)
             if unfinished is not None:
@@ -597,18 +595,8 @@ def _start_scheduled_intro_credits_job(
             if library_ids and not server_id:
                 return False
             if server_id:
-                entry = next(
-                    (
-                        e
-                        for e in get_settings_manager().get("media_servers") or []
-                        if isinstance(e, dict) and e.get("id") == server_id
-                    ),
-                    None,
-                )
-                try:
-                    cfg = server_config_from_dict(entry) if entry is not None else None
-                except UnsupportedServerTypeError:
-                    cfg = None
+                saved = saved_server_configs(settings_manager.get_settings_manager().get("media_servers"))
+                cfg = next((c for c in saved if c.id == server_id), None)
                 allowed = [lib.id for lib in marker_libraries(cfg)] if cfg is not None and cfg.enabled else []
                 if library_ids:
                     names = {lib.id: lib.name for lib in cfg.libraries} if cfg is not None else {}
@@ -657,50 +645,40 @@ def _start_scheduled_intro_credits_job(
 
 
 def _start_scheduled_audio_job(
-    load: Callable[[], tuple[Any, Callable[..., Any]]],
-    pin_key: str,
-    noun: str,
+    spec: "AudioJobKind",
     schedule_id: str,
     library_ids: list[str],
     library_name: str,
     priority: int | str | None,
     server_id: str | None,
-    scan_filters: dict | None,
-    pairs: list[dict] | None,
-    sort_by: str | None,
+    scan_filters: dict | None = None,
+    pairs: list[dict] | None = None,
+    sort_by: str | None = None,
 ) -> bool:
     """Create the audio job (loudness or voice activity) for a schedule tick (LOW unless the schedule sets a priority).
 
-    Nothing is created while a job of this kind and schedule is still pending or running. Libraries the feature isn't
+    Nothing is created while a job of this kind and schedule is still pending or running, and a tick whose libraries a
+    running whole-library scan of this kind already covers is skipped. Libraries the feature isn't
     on for are left out by the job itself when it lists its files. ``pairs`` (exact picks on several servers) go to the
     job as they are, as in Start new job.
-
-    Args:
-        load: Imports the kind's ``AudioJobKind`` and its job creator when the tick runs, so a test's replaced creator
-            applies.
-        pin_key: The name ``_pin_server_for_libraries`` logs for this kind.
-        noun: The feature's name in log lines ("voice activity"); passed in so a failing ``load`` still logs it.
 
     Returns:
         True when a job was created.
     """
-    with _FIND_MARKERS_TICK_LOCK:
+    with _KIND_JOB_TICK_LOCK:
         try:
-            from .jobs import PRIORITY_LOW, parse_priority
-
-            spec, create = load()
             unfinished = _unfinished_schedule_job(schedule_id, spec.kind)
             if unfinished is not None:
                 logger.info(
                     "Schedule {}: {} job {} from an earlier run hasn't finished; not starting another",
                     schedule_id,
-                    noun,
+                    spec.noun,
                     unfinished.id[:8],
                 )
                 return False
             title = f"{spec.label}: {library_name or 'all libraries'}"
             if pairs:
-                create(
+                spec.create(
                     library_name=title,
                     priority=parse_priority(priority) if priority is not None else PRIORITY_LOW,
                     source="schedule",
@@ -711,11 +689,13 @@ def _start_scheduled_audio_job(
                     sort_by=sort_by,
                 )
                 return True
-            server_id = _pin_server_for_libraries(schedule_id, pin_key, library_ids, server_id)
+            server_id = _pin_server_for_libraries(schedule_id, spec.noun, library_ids, server_id)
             if library_ids and not server_id:
                 return False
+            if _skip_if_already_scanned(None, schedule_id, spec.kind, server_id, library_ids, library_name):
+                return False
             libraries = [{"server_id": server_id, "library_id": str(lid)} for lid in library_ids] if server_id else []
-            create(
+            spec.create(
                 library_name=title,
                 priority=parse_priority(priority) if priority is not None else PRIORITY_LOW,
                 source="schedule",
@@ -729,97 +709,31 @@ def _start_scheduled_audio_job(
         except Exception:
             logger.exception(
                 "Scheduled {} job {} could not start. It will try again on its next scheduled tick.",
-                noun,
+                spec.noun,
                 schedule_id,
             )
             return False
 
 
-def _start_scheduled_loudness_job(
-    schedule_id: str,
-    library_ids: list[str],
-    library_name: str,
-    priority: int | str | None,
-    server_id: str | None,
-    scan_filters: dict | None = None,
-    pairs: list[dict] | None = None,
-    sort_by: str | None = None,
-) -> bool:
-    """Create the loudness job for a schedule tick (``_start_scheduled_audio_job``)."""
-
-    def load():
-        from ..loudness.job import LOUDNESS_KIND, create_loudness_job
-
-        return LOUDNESS_KIND, create_loudness_job
-
-    return _start_scheduled_audio_job(
-        load,
-        "loudness",
-        "loudness",
-        schedule_id,
-        library_ids,
-        library_name,
-        priority,
-        server_id,
-        scan_filters,
-        pairs,
-        sort_by,
-    )
-
-
-def _start_scheduled_voice_job(
-    schedule_id: str,
-    library_ids: list[str],
-    library_name: str,
-    priority: int | str | None,
-    server_id: str | None,
-    scan_filters: dict | None = None,
-    pairs: list[dict] | None = None,
-    sort_by: str | None = None,
-) -> bool:
-    """Create the voice activity job for a schedule tick (``_start_scheduled_audio_job``)."""
-
-    def load():
-        from ..voice.job import VOICE_KIND, create_voice_job
-
-        return VOICE_KIND, create_voice_job
-
-    return _start_scheduled_audio_job(
-        load,
-        "voice",
-        "voice activity",
-        schedule_id,
-        library_ids,
-        library_name,
-        priority,
-        server_id,
-        scan_filters,
-        pairs,
-        sort_by,
-    )
-
-
-def _resume_orphaned_check_servers_jobs() -> None:
-    """Clear the schedule hold on paused Check servers jobs whose schedule no longer exists.
+def resume_orphaned_check_servers_jobs() -> None:
+    """Clear the schedule hold on a paused Check servers job whose schedule will never clear it.
 
     A legacy Check servers schedule's stop time could pause its job; deleting the schedule leaves the job held by a
     stop tick that will never come, and ``unfinished_reconcile_job`` would keep returning it.
     """
     from ..markers.reconcile import unfinished_reconcile_job
-    from .jobs import PAUSED_BY_SCHEDULE, get_job_manager
 
     job = unfinished_reconcile_job()
     if job is None or not job.paused or not (job.config or {}).get(PAUSED_BY_SCHEDULE):
         return
-    manager = _schedule_manager
-    if job.parent_schedule_id and manager is not None:
-        with manager._lock:
-            if job.parent_schedule_id in manager._schedules:
-                return
-    job_manager = get_job_manager()
+    # A job no schedule started has nobody to clear its hold either.
+    if job.parent_schedule_id and schedule_will_resume(job):
+        return
+    job_manager = web_jobs.get_job_manager()
     if job_manager.request_resume(job.id, only_paused_by_schedule=True):
         job_manager.add_log(
-            job.id, f"INFO - Resumed by the daily check: its schedule {job.parent_schedule_id!r} no longer exists"
+            job.id,
+            f"INFO - Resumed by the daily check: its schedule {job.parent_schedule_id!r} no longer resumes it",
         )
 
 
@@ -838,10 +752,232 @@ def run_markers_check_servers_daily() -> None:
         if not load_builtin_jobs()[CHECK_SERVERS_ID]["enabled"]:
             logger.info("Daily Check servers is switched off; skipping")
             return
-        _resume_orphaned_check_servers_jobs()
+        resume_orphaned_check_servers_jobs()
         run_markers_reconcile()
     except Exception:
         logger.exception("Daily Check servers could not start. It will try again tomorrow.")
+
+
+def _schedule_library_ids(library_ids_or_id: Any, library_id: str | None) -> list[str]:
+    """The tick's library ids, however the caller passed them; empty means all libraries."""
+    # Schedules persisted by earlier versions pass one string, or ``library_id=``.
+    if library_ids_or_id is None and library_id is not None:
+        library_ids_or_id = library_id
+    if isinstance(library_ids_or_id, str):
+        return [library_ids_or_id] if library_ids_or_id else []
+    if isinstance(library_ids_or_id, list):
+        return [str(x) for x in library_ids_or_id if str(x).strip()]
+    return []
+
+
+def _schedule_target(
+    cfg: dict, library_ids: list[str], server_id: str | None
+) -> tuple[list[str], str | None, list[dict[str, str]]]:
+    """``(library_ids, server_id, pairs)`` of a tick: exact picks on several servers stay ``pairs``."""
+    pairs = cfg.get("libraries") or []
+    pair_servers = {pair["server_id"] for pair in pairs}
+    if len(pair_servers) == 1:
+        # Exact picks on one server are the same as that server's flat library ids.
+        server_id = next(iter(pair_servers))
+        library_ids = [pair["library_id"] for pair in pairs]
+        pairs = []
+    elif pairs:
+        server_id = None
+        library_ids = [pair["library_id"] for pair in pairs]
+    return library_ids, server_id, pairs
+
+
+def _skipped_as_paused(schedule_id: str) -> bool:
+    """Whether processing is paused, so this tick starts nothing.
+
+    A paused queue (Pause all, or quiet hours) takes no new job from a schedule: a "every 15 min recently added" one
+    would pile them up all day. The first tick outside the pause starts it. Manual jobs and webhooks still queue: the
+    user wants those to pile up.
+    """
+    try:
+        if settings_manager.get_settings_manager().processing_paused:
+            logger.info(
+                "Schedule {} skipped: processing is currently paused (Pause schedule or Pause all). "
+                "It will fire again on its next normal tick.",
+                schedule_id,
+            )
+            return True
+    except Exception:
+        logger.opt(exception=True).debug(
+            "Could not check processing_paused gate for schedule {}; allowing dispatch",
+            schedule_id,
+        )
+    return False
+
+
+def _resume_held_jobs(manager: "ScheduleManager", schedule_id: str, cfg: dict) -> bool:
+    """Resume the jobs this schedule's stop time paused, so a long scan carries on with its Job ID and progress.
+
+    Kind and scan mode must match, and only this schedule's hold is cleared: a manual pause stays.
+
+    Returns:
+        True when the schedule's own job was resumed, so the tick queues nothing else.
+    """
+    try:
+        job_manager = web_jobs.get_job_manager()
+        resumed = []
+        resumed_own_job = False
+        for owner, job in holdable_schedule_jobs(job_manager.get_all_jobs(), schedule_id):
+            # A schedule switched to other job kinds must not resume a kind it no longer runs (the switch logs a
+            # WARNING naming the job).
+            if not _start_tick_resumes(cfg, owner):
+                continue
+            if not job.paused or not (job.config or {}).get(PAUSED_BY_SCHEDULE):
+                continue
+            # Checked again under the job manager's lock: a pause by hand since this listing stays paused.
+            if job_manager.request_resume(job.id, only_paused_by_schedule=True):
+                line = (
+                    f"INFO - Schedule {schedule_id!r} pause cleared; manual pause remains"
+                    if job.paused
+                    else f"INFO - Resumed by schedule {schedule_id!r} start tick"
+                )
+                for logged in {job.id, owner.id}:
+                    job_manager.add_log(logged, line)
+                resumed.append(job.id[:8])
+                resumed_own_job = resumed_own_job or job is owner
+                if job.status is JobStatus.PENDING and not job.paused:
+                    from ..jobs.start import start_job_async
+
+                    start_job_async(job.id, job.config or {})
+        if resumed:
+            logger.info("Schedule {}: resumed paused job(s) {}", schedule_id, ", ".join(resumed))
+        if resumed_own_job:
+            # Nothing else is queued on this tick, whatever the schedule's mode now: a new job would compete with
+            # the resumed ones for a slot and could run past the stop time. It queues on a later tick. Resumed
+            # retries alone don't stand for the scan that is due.
+            manager._update_last_run(schedule_id)
+            return True
+    except Exception:
+        logger.exception(
+            "Could not check for resumable paused jobs for schedule {}: falling back "
+            "to spawning a new job (the previous paused one will need a manual resume).",
+            schedule_id,
+        )
+    return False
+
+
+def _start_scheduled_recently_added_scan(
+    manager: "ScheduleManager",
+    schedule_id: str,
+    library_ids: list[str],
+    library_name: str,
+    cfg: dict,
+    priority: int | None,
+    server_id: str | None,
+) -> None:
+    """Start the Recently Added scan of a tick, over the schedule's libraries or all of them."""
+
+    job_kinds = cfg["job_kinds"]
+    try:
+        lookback = float(cfg.get("lookback_hours", 1) or 1)
+    except (TypeError, ValueError):
+        lookback = 1.0
+    # One hour is the scan's own minimum (run_recently_added_scan); 720 h is 30 days.
+    lookback = max(1.0, min(720.0, lookback))
+    logger.info(
+        "Executing scheduled recently-added scan: {} (library={}, lookback={:.2g}h, server={})",
+        schedule_id,
+        library_name or "all libraries",
+        lookback,
+        server_id or "(all)",
+    )
+    try:
+        # Works for Plex, Emby and Jellyfin: every processor
+        # implements scan_recently_added against its server's API.
+        #
+        # The scan runs as a job on its own thread, not on the
+        # APScheduler worker thread: it shows on the Dashboard and
+        # waits for a start-up slot (JobGate) like any other.
+        from ..jobs.recently_added import start_recently_added_job_async
+
+        display_label = library_name or "all libraries"
+        start_recently_added_job_async(
+            schedule_id=schedule_id,
+            server_id=server_id,
+            library_ids=library_ids or None,
+            lookback_hours=lookback,
+            library_name=f"Recently added: {display_label}",
+            priority=priority,
+            follow_up_kinds=[kind for kind in job_kinds if kind != JOB_KIND_PREVIEWS],
+            make_previews=JOB_KIND_PREVIEWS in job_kinds,
+        )
+        manager._update_last_run(schedule_id)
+    except Exception:
+        logger.exception(
+            "Scheduled 'recently added' scan {} could not run. "
+            "It will retry on its next scheduled tick: verify the target server is reachable and credentials are valid.",
+            schedule_id,
+        )
+
+
+def _start_scheduled_jobs_per_kind(
+    manager: "ScheduleManager",
+    schedule_id: str,
+    library_ids: list[str],
+    library_name: str,
+    cfg: dict,
+    priority: int | None,
+    server_id: str | None,
+    pairs: list[dict[str, str]],
+) -> None:
+    """Queue one job per ticked kind; one that can't start doesn't stop the others."""
+    from ..scan_filters import pick_filter_config
+
+    job_kinds = cfg["job_kinds"]
+    logger.info("Executing scheduled job: {} for library: {} (kinds: {})", schedule_id, library_name, job_kinds)
+    scan_filters = pick_filter_config(cfg)
+    queued = False
+    for kind in job_kinds:
+        try:
+            if kind == JOB_KIND_PREVIEWS:
+                preview_cfg = {key: value for key, value in cfg.items() if key not in ("job_kinds", "libraries")}
+                # Picks on several servers are one unpinned job carrying the pairs, as Start new job creates it, so a
+                # file shared by two servers is processed once.
+                if pairs:
+                    preview_cfg["libraries"] = pairs
+                queued |= _start_scheduled_previews_job(
+                    manager,
+                    schedule_id,
+                    library_ids,
+                    library_name,
+                    preview_cfg,
+                    priority,
+                    server_id,
+                    force=asks_to_regenerate(cfg),
+                )
+            elif kind == JOB_KIND_INTRO_CREDITS:
+                queued |= _start_scheduled_intro_credits_job(
+                    manager, schedule_id, library_ids, library_name, priority, server_id, scan_filters, pairs=pairs
+                )
+            elif kind in (JOB_KIND_LOUDNESS, JOB_KIND_VOICE):
+                if kind == JOB_KIND_LOUDNESS:
+                    from ..loudness.job import LOUDNESS_KIND as spec
+                else:
+                    from ..voice.job import VOICE_KIND as spec
+                queued |= _start_scheduled_audio_job(
+                    spec,
+                    schedule_id,
+                    library_ids,
+                    library_name,
+                    priority,
+                    server_id,
+                    scan_filters,
+                    pairs=pairs,
+                    sort_by=cfg.get("sort_by"),
+                )
+        except Exception:
+            logger.exception(
+                "Scheduled {} job for {} could not start. It will retry on its next scheduled tick.",
+                kind,
+                schedule_id,
+            )
+    if queued:
+        manager._update_last_run(schedule_id)
 
 
 # Module-level function for APScheduler to call
@@ -892,19 +1028,7 @@ def execute_scheduled_job(
             server.
 
     """
-    # Normalise to list[str]; tolerate legacy callers that still pass
-    # ``library_id=`` (single string) instead of the new positional list.
-    if library_ids_or_id is None and library_id is not None:
-        library_ids_or_id = library_id
-    if isinstance(library_ids_or_id, str):
-        library_ids = [library_ids_or_id] if library_ids_or_id else []
-    elif isinstance(library_ids_or_id, list):
-        library_ids = [str(x) for x in library_ids_or_id if str(x).strip()]
-    else:
-        library_ids = []
-
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
-    from ..scan_filters import pick_filter_config
+    library_ids = _schedule_library_ids(library_ids_or_id, library_id)
 
     if is_retired_check_servers_config(config):
         logger.info("Schedule {} is a retired Check servers schedule; ignoring its tick", schedule_id)
@@ -914,208 +1038,19 @@ def execute_scheduled_job(
     except ValueError as exc:
         logger.error("Schedule {} has an invalid config ({}); fix it on the Schedules page", schedule_id, exc)
         return
-    pairs = cfg.get("libraries") or []
-    pair_servers = {pair["server_id"] for pair in pairs}
-    if len(pair_servers) == 1:
-        # Exact picks on one server are the same as that server's flat library ids.
-        server_id = next(iter(pair_servers))
-        library_ids = [pair["library_id"] for pair in pairs]
-        pairs = []
-    elif pairs:
-        server_id = None
-        library_ids = [pair["library_id"] for pair in pairs]
+    library_ids, server_id, pairs = _schedule_target(cfg, library_ids, server_id)
     if server_id and "server_id" not in cfg:
         cfg["server_id"] = server_id
-    job_type = cfg["job_type"]
-    job_kinds = cfg["job_kinds"]
     manager = get_schedule_manager()
 
-    # Global processing-paused gate. When the queue is paused
-    # (manual Pause All button OR quiet hours window), we DO NOT spawn
-    # a new Job from this scheduled tick — that would pile up redundant
-    # work (e.g. a "every 15 min recently_added" schedule firing all
-    # day during quiet hours would balloon the queue). The schedule
-    # re-fires on its next normal tick; the first one to land outside
-    # the paused window will spawn the Job. Manual jobs and webhook
-    # triggers still queue up — those go through different code paths
-    # and are what the user explicitly wanted "to pile up".
-    try:
-        from .settings_manager import get_settings_manager
-
-        if not ignore_pause and get_settings_manager().processing_paused:
-            logger.info(
-                "Schedule {} skipped: processing is currently paused (Pause schedule or Pause all). "
-                "It will fire again on its next normal tick.",
-                schedule_id,
-            )
-            return
-    except Exception:
-        logger.debug(
-            "Could not check processing_paused gate for schedule {}; allowing dispatch",
-            schedule_id,
-            exc_info=True,
-        )
-
-    # Auto-resume the jobs this schedule's stop time paused
-    # instead of spawning a fresh one. Lets a multi-night library scan
-    # span across stop_time pauses with the same Job ID and progress.
-    # Match kind and scan mode; clear only this schedule's hold so manual
-    # pauses remain independent.
-    schedule_kinds = _resumed_kinds(cfg)
-    if schedule_kinds:
-        try:
-            from .jobs import PAUSED_BY_SCHEDULE, JobStatus, get_job_manager
-            from .routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
-
-            # A schedule switched to other job kinds must not resume a kind it no longer runs (the switch logs a
-            # WARNING naming the job).
-            job_manager = get_job_manager()
-            resumed = []
-            for job in job_manager.get_all_jobs():
-                if job.parent_schedule_id != schedule_id or job.kind not in schedule_kinds:
-                    continue
-                if ((job.config or {}).get("source") == RECENTLY_ADDED_JOB_SOURCE) != (job_type == "recently_added"):
-                    continue
-                if not job.paused or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
-                    continue
-                if not (job.config or {}).get(PAUSED_BY_SCHEDULE):
-                    continue
-                # Checked again under the job manager's lock: a pause by hand since this listing stays paused.
-                if job_manager.request_resume(job.id, only_paused_by_schedule=True):
-                    job_manager.add_log(
-                        job.id,
-                        (
-                            f"INFO - Schedule {schedule_id!r} pause cleared; manual pause remains"
-                            if job.paused
-                            else f"INFO - Resumed by schedule {schedule_id!r} start tick"
-                        ),
-                    )
-                    resumed.append(job.id[:8])
-                    if job.status is JobStatus.PENDING and not job.paused:
-                        from .routes.job_runner import _start_job_async
-
-                        _start_job_async(job.id, job.config or {})
-            if resumed:
-                # Nothing else is queued on this tick, whatever the schedule's mode now: a new job would compete with
-                # the resumed ones for a slot and could run past the stop time. It queues on a later tick.
-                logger.info(
-                    "Schedule {}: resumed paused job(s) {} instead of spawning a new one",
-                    schedule_id,
-                    ", ".join(resumed),
-                )
-                manager._update_last_run(schedule_id)
-                return
-        except Exception:
-            logger.exception(
-                "Could not check for resumable paused jobs for schedule {}: falling back "
-                "to spawning a new job (the previous paused one will need a manual resume).",
-                schedule_id,
-            )
-
-    if job_type == "recently_added":
-        try:
-            lookback = float(cfg.get("lookback_hours", 1) or 1)
-        except (TypeError, ValueError):
-            lookback = 1.0
-        lookback = max(0.25, min(720.0, lookback))
-        logger.info(
-            "Executing scheduled recently-added scan: {} (library={}, lookback={:.2g}h, server={})",
-            schedule_id,
-            library_name or "all libraries",
-            lookback,
-            server_id or "(all)",
-        )
-        try:
-            # Per-vendor processor path (Phase E): works for Plex, Emby,
-            # AND Jellyfin — every vendor's processor implements
-            # scan_recently_added against its native API. No fall-back to
-            # the old Plex-only scanner.
-            #
-            # Spawn a gated Job rather than running inline on the
-            # APScheduler worker thread. Pre-fix, this code called
-            # _run_recently_added_multi_server directly here — that did
-            # real publish work without acquiring the JobGate, so it
-            # could start up alongside any number of other enumerations,
-            # and it never appeared as a Job in the UI. The new helper
-            # creates a Job row, waits for a start-up slot, then runs the
-            # same scan.
-            from .routes.job_runner import _start_recently_added_job_async
-
-            display_label = library_name or "all libraries"
-            _start_recently_added_job_async(
-                schedule_id=schedule_id,
-                server_id=server_id,
-                library_ids=library_ids or None,
-                lookback_hours=lookback,
-                library_name=f"Recently added: {display_label}",
-                priority=priority,
-                follow_up_kinds=[kind for kind in job_kinds if kind != JOB_KIND_PREVIEWS],
-                make_previews=JOB_KIND_PREVIEWS in job_kinds,
-            )
-            manager._update_last_run(schedule_id)
-        except Exception:
-            logger.exception(
-                "Scheduled 'recently added' scan {} could not run. "
-                "It will retry on its next scheduled tick: verify the target server is reachable and credentials are valid.",
-                schedule_id,
-            )
+    if not ignore_pause and _skipped_as_paused(schedule_id):
         return
-
-    logger.info("Executing scheduled job: {} for library: {} (kinds: {})", schedule_id, library_name, job_kinds)
-    scan_filters = pick_filter_config(cfg)
-    queued = False
-    for kind in job_kinds:
-        try:
-            if kind == JOB_KIND_PREVIEWS:
-                preview_cfg = {key: value for key, value in cfg.items() if key not in ("job_kinds", "libraries")}
-                # Picks on several servers are one unpinned job carrying the pairs, as Start new job creates it, so a
-                # file shared by two servers is processed once.
-                if pairs:
-                    preview_cfg["libraries"] = pairs
-                queued |= _start_scheduled_previews_job(
-                    manager,
-                    schedule_id,
-                    library_ids,
-                    library_name,
-                    preview_cfg,
-                    priority,
-                    server_id,
-                    force=bool((config or {}).get("force") or (config or {}).get("force_generate")),
-                )
-            elif kind == JOB_KIND_INTRO_CREDITS:
-                queued |= _start_scheduled_intro_credits_job(
-                    manager, schedule_id, library_ids, library_name, priority, server_id, scan_filters, pairs=pairs
-                )
-            elif kind == JOB_KIND_LOUDNESS:
-                queued |= _start_scheduled_loudness_job(
-                    schedule_id,
-                    library_ids,
-                    library_name,
-                    priority,
-                    server_id,
-                    scan_filters,
-                    pairs=pairs,
-                    sort_by=cfg.get("sort_by"),
-                )
-            elif kind == JOB_KIND_VOICE:
-                queued |= _start_scheduled_voice_job(
-                    schedule_id,
-                    library_ids,
-                    library_name,
-                    priority,
-                    server_id,
-                    scan_filters,
-                    pairs=pairs,
-                    sort_by=cfg.get("sort_by"),
-                )
-        except Exception:
-            logger.exception(
-                "Scheduled {} job for {} could not start. It will retry on its next scheduled tick.",
-                kind,
-                schedule_id,
-            )
-    if queued:
-        manager._update_last_run(schedule_id)
+    if _resume_held_jobs(manager, schedule_id, cfg):
+        return
+    if cfg["job_type"] == "recently_added":
+        _start_scheduled_recently_added_scan(manager, schedule_id, library_ids, library_name, cfg, priority, server_id)
+        return
+    _start_scheduled_jobs_per_kind(manager, schedule_id, library_ids, library_name, cfg, priority, server_id, pairs)
 
 
 def _start_scheduled_previews_job(
@@ -1143,7 +1078,6 @@ def _start_scheduled_previews_job(
             schedule_id,
         )
         return False
-    from ..job_kinds import JOB_KIND_PREVIEWS
 
     primary_library_id = library_ids[0] if len(library_ids) == 1 else None
     # Each call owns its config: it gets a ``schedule_scope`` of its own and becomes the job's saved config.
@@ -1160,8 +1094,6 @@ def _start_scheduled_previews_job(
     }
     if priority is not None:
         kwargs["priority"] = priority
-    if server_id:
-        kwargs["server_id"] = server_id
     # One unfinished scan owns this exact scheduled scope, including its pauses, parked checkpoints and retries. A
     # later tick must not restart the same library beside it or clear a manual pause.
     signature = json.dumps(
@@ -1170,19 +1102,25 @@ def _start_scheduled_previews_job(
         separators=(",", ":"),
     )
     cfg["schedule_scope"] = signature
-    from .jobs import JobStatus, get_job_manager
+    # The tick creates each ticked job type itself (execute_scheduled_job), so this scan queues no follow-ups.
+    cfg["follow_up_kinds"] = []
 
+    # Library ids without a server belong to the one server that has them all, as in Start new job; the job is pinned
+    # there so it publishes nowhere else. The scope above keeps the schedule's own server, so a job queued earlier
+    # still matches it.
     pinned_server_id = server_id
     if not pinned_server_id and library_ids and "libraries" not in cfg:
-        from .routes.api_jobs import _infer_server_from_library_ids
+        from .job_scope import infer_server_from_library_ids
 
-        pinned_server_id = _infer_server_from_library_ids(library_ids)[0]
+        pinned_server_id = infer_server_from_library_ids(library_ids)[0]
+    if pinned_server_id:
+        kwargs["server_id"] = pinned_server_id
 
     with _FULL_LIBRARY_TICK_LOCK:
         existing = next(
             (
                 job
-                for job in get_job_manager().get_all_jobs()
+                for job in web_jobs.get_job_manager().get_all_jobs()
                 if job.parent_schedule_id == schedule_id
                 and job.kind == JOB_KIND_PREVIEWS
                 and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
@@ -1199,6 +1137,34 @@ def _start_scheduled_previews_job(
     return True
 
 
+def is_schedules_document(data: Any) -> bool:
+    """Whether parsed JSON has the shape of ``schedules.json``: an object whose ``schedules``, if any, is an object."""
+    return isinstance(data, dict) and isinstance(data.get("schedules", {}), dict)
+
+
+def _read_schedules_file(path: str) -> dict:
+    """Read ``schedules.json`` or one of its backups.
+
+    Raises:
+        OSError: The file can't be read.
+        ValueError: It isn't UTF-8 JSON of the right shape.
+    """
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not is_schedules_document(data):
+        raise ValueError("expected an object with a 'schedules' object")
+    return data
+
+
+def _parse_next_run(value: Any) -> datetime | None:
+    """A saved ``next_run``; None when there is none or it isn't a time with a zone."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else None
+
+
 class ScheduleManager:
     """Manages scheduled jobs using APScheduler.
 
@@ -1213,26 +1179,21 @@ class ScheduleManager:
         self.schedules_file = os.path.join(config_dir, "schedules.json")
         self.run_job_callback = run_job_callback
         self._schedules: dict[str, dict] = {}
-        # Schedules deleted at load whose jobstore entries are removed once the scheduler starts (``start``).
-        self._retired_schedule_ids: list[str] = []
-        # Surface the most recent schedules.json load result to the API +
-        # UI. Pre-fix the loader's PermissionError was logged but the
-        # Schedules page rendered "no schedules" with no recovery hint
-        # (live regression 2026-05-10: /config/schedules.json shipped as
-        # root:root 0600 in the user's container; gunicorn ran as
-        # abc:abc and silently couldn't load any schedules).
+        # The last load's result, for the Schedules page: a file that couldn't be read must show a recovery hint,
+        # not an empty list.
         self._load_status: dict[str, object] = {"status": "ok"}
         # Single RLock guarding ``_schedules`` mutations + reads. Without
         # this, APScheduler firing _update_last_run on multiple schedules
         # concurrently with a CRUD call (create/update/delete) could trip
-        # "dictionary changed size during iteration" inside _save_schedules
-        # which serialises the dict for atomic_json_save_with_backup.
+        # "dictionary changed size during iteration" while a save serialises
+        # the dict.
         self._lock = threading.RLock()
 
         # Ensure config directory exists
         os.makedirs(config_dir, exist_ok=True)
 
-        # Initialize scheduler with SQLite job store
+        # Initialize scheduler with SQLite job store. It only holds what schedules.json can register again.
+        set_aside_if_corrupt(self.db_path, "Scheduler DB")
         jobstores = {"default": SQLAlchemyJobStore(url=f"sqlite:///{self.db_path}")}
 
         self.scheduler = BackgroundScheduler(
@@ -1257,9 +1218,7 @@ class ScheduleManager:
         """Load schedule metadata from persistent storage."""
         if os.path.exists(self.schedules_file):
             try:
-                with open(self.schedules_file) as f:
-                    data = json.load(f)
-                raw_schedules = data.get("schedules", {}) if isinstance(data, dict) else {}
+                raw_schedules = _read_schedules_file(self.schedules_file).get("schedules", {})
 
                 # Filter per-record so one bad schedule doesn't wipe the rest.
                 # Mirrors web/jobs.py:_load_jobs. A
@@ -1267,13 +1226,9 @@ class ScheduleManager:
                 self._schedules = {}
                 bad_count = 0
                 for sched_id, sched in raw_schedules.items():
-                    if not isinstance(sched, dict):
+                    if not isinstance(sched, dict) or not isinstance(sched.get("config") or {}, dict):
                         bad_count += 1
-                        logger.warning(
-                            "Skipping schedule {!r}: not an object on disk (got {}).",
-                            sched_id,
-                            type(sched).__name__,
-                        )
+                        logger.warning("Skipping schedule {!r}: it, or its config, is not an object on disk.", sched_id)
                         continue
                     self._schedules[sched_id] = sched
                 if bad_count:
@@ -1282,7 +1237,7 @@ class ScheduleManager:
                         bad_count,
                     )
 
-                self._retire_check_servers_schedules()
+                retired = self._retire_check_servers_schedules()
 
                 # Legacy schedules stored a single
                 # ``library_id``. Promote to ``library_ids`` (list) so the
@@ -1302,20 +1257,13 @@ class ScheduleManager:
                         "Migrated {} legacy schedule(s) from single library_id to library_ids list",
                         migrated,
                     )
-                if self._normalise_loaded_configs() or migrated or self._retired_schedule_ids:
+                if self._normalise_loaded_configs() or migrated or retired:
                     self._save_schedules()
-                # Re-register every enabled schedule with APScheduler
-                # so a fresh / wiped scheduler.db doesn't leave the schedules
-                # dormant. Treat schedules.json as the source of truth and
-                # the SQLAlchemy jobstore as a derived/cache; rebuilding on
-                # every load makes restarts robust to a scheduler.db that
-                # was wiped, corrupted, or never persisted (we saw this on
-                # the canary: 3 schedules in JSON, 0 jobs in apscheduler_jobs,
-                # crons silently never fired). replace_existing=True is the
-                # safe-merge with whatever the jobstore did persist.
+                # Registered again at every load: a wiped or damaged scheduler.db must not leave schedules dormant.
                 self._reregister_loaded_schedules()
-            except (OSError, json.JSONDecodeError) as e:
-                backup_path = self._latest_schedules_backup()
+            except (OSError, ValueError) as e:
+                self._schedules = {}
+                backup_path = newest_readable_backup(self.schedules_file)
                 bak_hint = (
                     f" A backup is at {backup_path}: `mv` it to {self.schedules_file} and restart to recover."
                     if backup_path
@@ -1323,8 +1271,8 @@ class ScheduleManager:
                 )
                 logger.warning(
                     "Could not read saved schedules from {} ({}: {}).{}"
-                    " Starting with an empty schedule list: your existing schedules will reappear "
-                    "if the file becomes readable; otherwise re-create them on the Schedules page.",
+                    " Starting with an empty schedule list. The file is left as it is, and schedules can't be added "
+                    "until it is fixed: make it readable, recover a backup, or move it away, then restart.",
                     self.schedules_file,
                     type(e).__name__,
                     e,
@@ -1337,7 +1285,7 @@ class ScheduleManager:
                     "status": (
                         "permission_denied"
                         if isinstance(e, PermissionError)
-                        else ("corrupt_json" if isinstance(e, json.JSONDecodeError) else "load_failed")
+                        else ("corrupt_json" if isinstance(e, ValueError) else "load_failed")
                     ),
                     "path": self.schedules_file,
                     "error_type": type(e).__name__,
@@ -1358,27 +1306,32 @@ class ScheduleManager:
                         status["recovery_hint"] = (
                             f"The schedules file is owned {suid} but this process runs as "
                             f"{puid}. Click 'Recover from backup' to restore from {backup_path}, "
-                            f"or run `chown {puid} {self.schedules_file}` on the host."
+                            f"or run `chown {puid} {self.schedules_file}` on the host and restart."
                         )
                     else:
                         status["recovery_hint"] = (
                             f"The schedules file is owned {suid} but this process runs as "
-                            f"{puid}. Run `chown {puid} {self.schedules_file}` on the host to "
-                            f"restore access."
+                            f"{puid}. Run `chown {puid} {self.schedules_file}` on the host, then "
+                            f"restart."
                         )
-                elif isinstance(e, json.JSONDecodeError) and backup_path:
+                elif isinstance(e, ValueError) and backup_path:
                     status["recovery_hint"] = (
                         f"The schedules file is corrupt. Click 'Recover from backup' to restore from {backup_path}."
                     )
                 else:
                     status["recovery_hint"] = (
-                        "Schedules failed to load. Re-create them on the Schedules page, or "
-                        "restore from a backup if one is available in the config directory."
+                        f"Schedules failed to load, and {self.schedules_file} is left as it is. Fix the file, or move "
+                        "it away to start with no schedules, then restart."
                     )
                 self._load_status = status
 
-    def _retire_check_servers_schedules(self) -> None:
-        """Delete legacy Check servers schedules: the check is automatic now (``run_markers_check_servers_daily``)."""
+    def _retire_check_servers_schedules(self) -> bool:
+        """Delete legacy Check servers schedules: the check is automatic now (``run_markers_check_servers_daily``).
+
+        Returns:
+            True when any was deleted and schedules.json needs saving.
+        """
+        retired = False
         for sched_id, sched in list(self._schedules.items()):
             if not is_retired_check_servers_config(sched.get("config")):
                 continue
@@ -1389,16 +1342,22 @@ class ScheduleManager:
                 sched_id,
             )
             del self._schedules[sched_id]
-            self._retired_schedule_ids.append(sched_id)
+            retired = True
+        return retired
 
     def _normalise_loaded_configs(self) -> bool:
-        """Bring every loaded schedule's config to the current shape (``normalize_schedule_config``).
+        """Bring every loaded schedule's config to the current shape (``normalize_schedule_config``) and its stop time
+        to ``HH:MM``, which the edit window's time field needs to show it.
 
         Returns:
-            True when any config changed and schedules.json needs saving.
+            True when anything changed and schedules.json needs saving.
         """
         changed = False
         for sched_id, sched in self._schedules.items():
+            stop_time = pad_hhmm(sched.get("stop_time"))
+            if stop_time and stop_time != sched.get("stop_time"):
+                sched["stop_time"] = stop_time
+                changed = True
             try:
                 normalised = normalize_schedule_config(sched.get("config"))
             except ValueError as exc:
@@ -1414,48 +1373,13 @@ class ScheduleManager:
         return changed
 
     def _enumerate_schedules_backups(self) -> list[str]:
-        """Return ``schedules.json[.<stamp>].bak`` paths newest-first.
+        """The app's own backups of ``schedules.json`` (``app_backups``), newest first; any other copy is the user's.
 
-        We rotate timestamped backups (``schedules.json.20260504-024519.bak``)
-        on every save AND keep a plain ``schedules.json.bak``. Both are
-        candidates for recovery; sort by mtime descending so callers get
-        the closest-to-current state first.
-
-        Live regression 2026-05-10: the user's NEWEST .bak was also
-        owned root:root 0600 (same chown event that broke the live
-        file). We MUST iterate, not pick a single newest, so callers
-        can fall through to the next-readable backup.
+        Recovery walks the list, because a change of owner that broke the live file can have broken the newest backup
+        too.
         """
-        try:
-            cfg_dir = os.path.dirname(self.schedules_file) or "."
-            stem = os.path.basename(self.schedules_file)  # "schedules.json"
-        except OSError:
-            return []
-        candidates: list[tuple[float, str]] = []
-        try:
-            for name in os.listdir(cfg_dir):
-                if not name.startswith(stem):
-                    continue
-                if not name.endswith(".bak"):
-                    continue
-                full = os.path.join(cfg_dir, name)
-                try:
-                    candidates.append((os.path.getmtime(full), full))
-                except OSError:
-                    continue
-        except OSError:
-            return []
-        candidates.sort(reverse=True)
-        return [path for _mtime, path in candidates]
 
-    def _latest_schedules_backup(self) -> str | None:
-        """Newest ``.bak`` file or None — used for the load-status hint.
-
-        Doesn't filter by readability; the recovery flow does that
-        per-candidate (see :meth:`recover_schedules_from_backup`).
-        """
-        backups = self._enumerate_schedules_backups()
-        return backups[0] if backups else None
+        return [path for path, _mtime in utils.app_backups(self.schedules_file)]
 
     @property
     def load_status(self) -> dict[str, object]:
@@ -1463,117 +1387,86 @@ class ScheduleManager:
         return dict(self._load_status)
 
     def recover_schedules_from_backup(self) -> dict[str, object]:
-        """Atomic restore of ``schedules.json`` from the newest readable backup.
+        """Restore ``schedules.json`` from the newest readable backup and run the restored schedules.
 
-        Iterates backups newest-first. Skips any that are unreadable
-        (PermissionError — typical when a host-side `chown root` event
-        broke ownership on the live file AND the most-recent saves
-        that inherited it) or malformed. Returns a dict the API can
-        hand back to the UI describing the outcome (``ok``, count
-        restored, list of attempted backups + per-attempt failure
-        reason, or ``no_backup`` when nothing was usable).
+        Backups that can't be read or don't have the file's shape are passed over. The lock is held throughout, so no
+        save lands between the write and the reload.
 
-        Best-effort ``os.chown`` to the runtime user — surfaces EPERM
-        cleanly instead of failing the whole restore.
+        Returns:
+            ``status`` ``ok`` (with ``backup_path`` and ``restored_count``), ``no_backup`` or ``write_failed``; a
+            failure carries ``error`` and ``recovery_hint`` for the page.
         """
-        backups = self._enumerate_schedules_backups()
-        if not backups:
-            return {
-                "status": "no_backup",
-                "message": "No schedules.json backup file was found in the config directory.",
-            }
+        with self._lock:
+            backups = self._enumerate_schedules_backups()
+            if not backups:
+                message = "No schedules.json backup file was found in the config directory."
+                return {"status": "no_backup", "message": message, "error": message}
 
-        attempts: list[dict[str, str]] = []
-        backup: str | None = None
-        data: dict | None = None
-        for candidate in backups:
-            try:
-                with open(candidate) as f:
-                    parsed = json.load(f)
-            except (OSError, json.JSONDecodeError) as exc:
-                attempts.append({"path": candidate, "error": f"{type(exc).__name__}: {exc}"})
-                continue
-            if not isinstance(parsed, dict) or "schedules" not in parsed:
-                attempts.append(
-                    {
-                        "path": candidate,
-                        "error": "Missing top-level 'schedules' key",
-                    }
-                )
-                continue
-            backup = candidate
-            data = parsed
-            break
+            attempts: list[dict[str, str]] = []
+            backup: str | None = None
+            data: dict | None = None
+            for candidate in backups:
+                try:
+                    parsed = _read_schedules_file(candidate)
+                    if "schedules" not in parsed:
+                        raise ValueError("Missing top-level 'schedules' key")
+                except (OSError, ValueError) as exc:
+                    attempts.append({"path": candidate, "error": f"{type(exc).__name__}: {exc}"})
+                    continue
+                backup, data = candidate, parsed
+                break
 
-        if backup is None or data is None:
-            # All candidates failed. Pick the most-instructive failure
-            # for the surface error: prefer a PermissionError (so the
-            # UI hint can call out chown) over a malformed-shape one.
-            primary = next(
-                (a for a in attempts if "PermissionError" in a.get("error", "")),
-                attempts[0] if attempts else None,
-            )
-            return {
-                "status": "no_backup",
-                "message": (
+            if backup is None or data is None:
+                # A PermissionError first: it is the one the user can fix (the hint below says how).
+                primary = next((a for a in attempts if "PermissionError" in a["error"]), attempts[0])
+                message = (
                     "Backups exist but none could be read. Check the file ownership of schedules.json and its backups."
-                ),
-                "primary_error": primary,
-                "attempts": attempts,
-                "recovery_hint": (
-                    f"Run `chown {os.getuid()}:{os.getgid()} /config/schedules.json*` "
-                    "on the host to restore ownership of every backup, then click "
-                    "Recover from backup again."
-                ),
-            }
+                )
+                return {
+                    "status": "no_backup",
+                    "message": message,
+                    "error": message,
+                    "primary_error": primary,
+                    "attempts": attempts,
+                    "recovery_hint": (
+                        f"Run `chown {os.getuid()}:{os.getgid()} {self.schedules_file}*` on the host to restore "
+                        "ownership of every backup, then click Recover from backup again."
+                    ),
+                }
 
-        # Atomic write: temp file in same dir, then os.replace. Avoids a
-        # partially-written schedules.json if the disk fills mid-write.
-        tmp = self.schedules_file + ".restore.tmp"
-        try:
-            with open(tmp, "w") as f:
-                json.dump(data, f, indent=2)
-            os.replace(tmp, self.schedules_file)
-        except OSError as exc:
             try:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-            except OSError:
-                pass
-            return {
-                "status": "write_failed",
-                "backup_path": backup,
-                "error": f"{type(exc).__name__}: {exc}",
-                "recovery_hint": (
-                    "Could not write the restored file. The config directory may not be "
-                    "writable by the running process: fix ownership on the host."
-                ),
-            }
-        # Best-effort chown so a future load isn't blocked by the same issue
-        # (the original failure was almost always 'wrong owner'). This is
-        # expected to fail in unprivileged containers (EPERM); we surface
-        # it but keep going since the restore itself succeeded.
-        chown_result: dict[str, object] = {"attempted": True}
-        try:
-            os.chown(self.schedules_file, os.getuid(), os.getgid())
-            chown_result["ok"] = True
-        except (OSError, AttributeError) as exc:
-            chown_result["ok"] = False
-            chown_result["error"] = f"{type(exc).__name__}: {exc}"
-            chown_result["hint"] = (
-                f"Could not chown the restored file to {os.getuid()}:{os.getgid()} "
-                "(typical in unprivileged containers). The restore still wrote successfully: "
-                "if the next load fails, run `chown` on the host."
-            )
+                self.restore(data)
+            except OSError as exc:
+                return {
+                    "status": "write_failed",
+                    "backup_path": backup,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "recovery_hint": (
+                        "Could not write the restored file. The config directory may not be "
+                        "writable by the running process: fix ownership on the host."
+                    ),
+                }
+            return {"status": "ok", "backup_path": backup, "restored_count": len(self._schedules)}
 
-        self.reload_schedules()
+    def restore(self, data: Any) -> None:
+        """Replace ``schedules.json`` with a backup's content and run the schedules it holds.
 
-        return {
-            "status": "ok",
-            "backup_path": backup,
-            "restored_count": len(self._schedules),
-            "chown": chown_result,
-        }
+        Both restores go through here (Recover from backup, and Settings -> Backups). The lock is held throughout, so
+        no save lands between the write and the reload.
+
+        Args:
+            data: The backup's parsed JSON.
+
+        Raises:
+            ValueError: It doesn't have the file's shape; nothing is written.
+            OSError: The file couldn't be written.
+        """
+
+        if not is_schedules_document(data):
+            raise ValueError("expected an object with a 'schedules' object")
+        with self._lock:
+            utils.atomic_json_save(self.schedules_file, data)
+            self.reload_schedules()
 
     @contextmanager
     def locked(self) -> Iterator["ScheduleManager"]:
@@ -1591,47 +1484,149 @@ class ScheduleManager:
     def reload_schedules(self) -> None:
         """Run the schedules in ``schedules.json`` instead of the ones in memory, once the file was replaced.
 
-        Loading registers each enabled schedule's crons again; the start and stop crons of schedules the file drops or
-        has switched off, and stop crons it no longer sets, are removed here. As at start-up, nothing is removed when
-        the file can't be read: the empty list would wipe every schedule's cron.
+        Loading registers each enabled schedule's crons again; the crons the file no longer asks for are removed here.
         """
         with self._lock:
             self._schedules = {}
             self._load_status = {"status": "ok"}
             self._load_schedules()
-            if self._load_status.get("status") != "ok":
-                return
+            self._drop_stale_crons()
+
+    def _drop_stale_crons(self) -> None:
+        """Remove start and stop crons that no schedule in ``schedules.json`` asks for.
+
+        Those are the crons of schedules that are gone or switched off, and stop crons of schedules without a daily
+        stop time. The app can die between saving the file and changing the job store. Only jobs running
+        ``execute_scheduled_job`` or ``execute_schedule_stop`` are looked at, so the internal ``__`` jobs stay. Nothing
+        is removed when the file failed to load: the empty list would wipe every schedule's cron.
+        """
+        if self._load_status.get("status") != "ok":
+            return
+        try:
+            jobs = self.scheduler.get_jobs()
+        except Exception:
+            logger.opt(exception=True).warning("Could not list scheduler jobs to find leftovers of old schedules")
+            return
+        with self._lock:
+            enabled = {sid: dict(s) for sid, s in self._schedules.items() if s.get("enabled")}
+        for job in jobs:
+            if job.func not in (execute_scheduled_job, execute_schedule_stop):
+                continue
+            schedule = enabled.get(job.id.removesuffix("__stop"))
+            if schedule is not None and (job.func is execute_scheduled_job or self._daily_stop(schedule) is not None):
+                continue
             try:
-                jobs = self.scheduler.get_jobs()
+                self._remove_cron(job.id)
+                logger.info("Removed scheduler job {} left by a deleted or changed schedule", job.id)
             except Exception:
-                logger.warning("Could not list scheduler jobs to drop those of the replaced schedules", exc_info=True)
-                return
-            for job in jobs:
-                if job.func not in (execute_scheduled_job, execute_schedule_stop):
-                    continue
-                schedule = self._schedules.get(job.id.removesuffix("__stop"))
-                if schedule is not None and schedule.get("enabled"):
-                    if job.func is execute_scheduled_job or _saved_stop_hm(schedule) is not None:
-                        continue
-                try:
-                    self.scheduler.remove_job(job.id)
-                except Exception:
-                    logger.debug("Could not remove scheduler job {} of a replaced schedule", job.id, exc_info=True)
+                logger.opt(exception=True).warning("Could not remove leftover scheduler job {}", job.id)
+
+    @staticmethod
+    def _daily_stop(schedule: dict) -> tuple[int, int] | None:
+        """The stop time a schedule's stop cron runs at: only schedules on a time of day have one."""
+        return _saved_stop_hm(schedule) if schedule.get("trigger_type") == "cron" else None
+
+    @staticmethod
+    def _stopped_since(stop_hm: tuple[int, int] | None, due: datetime, now: datetime) -> bool:
+        """Whether the daily stop time has come between a run that was ``due`` and ``now``."""
+        if stop_hm is None:
+            return False
+        stop = CronTrigger(hour=stop_hm[0], minute=stop_hm[1]).get_next_fire_time(None, due + timedelta(seconds=1))
+        return stop is not None and stop <= now
+
+    def _remove_cron(self, job_id: str) -> None:
+        """Remove a scheduler job if there is one.
+
+        Any other failure (a locked or read-only ``scheduler.db``) is raised: the job would go on firing.
+        """
+        try:
+            self.scheduler.remove_job(job_id)
+        except JobLookupError:
+            logger.debug("No scheduler job {} to remove", job_id)
+
+    def _remove_crons(self, schedule_id: str) -> None:
+        """Remove a schedule's start and stop crons."""
+        self._remove_cron(schedule_id)
+        self._remove_cron(self._stop_job_id(schedule_id))
+
+    def _register_schedule(self, schedule_id: str, schedule: dict, *, keep_timing: bool) -> datetime | None:
+        """Add or replace an enabled schedule's crons.
+
+        Args:
+            schedule_id: The schedule's id.
+            schedule: Its record.
+            keep_timing: The trigger is the one the saved ``next_run`` was worked out from, so keep that timing: an
+                interval goes on counting from it, and a run due while the app was down is left to APScheduler's grace
+                period instead of being forgotten. False starts the timing from now.
+
+        Returns:
+            When the start cron next fires.
+
+        Raises:
+            ValueError: The trigger or its type is invalid.
+        """
+        now = datetime.now(UTC)
+        trigger_type = str(schedule.get("trigger_type") or "")
+        trigger_value = str(schedule.get("trigger_value") or "")
+        saved = _parse_next_run(schedule.get("next_run")) if keep_timing else None
+        anchor = None
+        if trigger_type == "interval" and keep_timing:
+            # A next run is never more than one interval away; a later one is left over from a longer interval.
+            if saved and saved - now > timedelta(minutes=int(trigger_value)):
+                saved = None
+            anchor = saved or _parse_next_run(schedule.get("created_at"))
+        trigger = self._build_trigger(trigger_type, trigger_value, start_date=anchor)
+
+        stop_hm = self._daily_stop(schedule)
+        timing: dict[str, Any] = {}
+        # A running scheduler has already run whatever was due, so only a start-up catches up. A missed run whose stop
+        # time has gone by too isn't caught up: nothing would stop it until the next day's.
+        if saved and (saved > now or (not self.scheduler.running and not self._stopped_since(stop_hm, saved, now))):
+            if trigger.get_next_fire_time(None, saved) == saved:
+                timing["next_run_time"] = saved
+        job = self.scheduler.add_job(
+            execute_scheduled_job,
+            trigger=trigger,
+            id=schedule_id,
+            args=[
+                schedule_id,
+                [str(x) for x in schedule.get("library_ids") or [] if str(x).strip()],
+                schedule.get("library_name", ""),
+                schedule.get("config") or {},
+                schedule.get("priority"),
+                schedule.get("server_id"),
+            ],
+            replace_existing=True,
+            **timing,
+        )
+        if stop_hm is None:
+            self._remove_cron(self._stop_job_id(schedule_id))
+        else:
+            self._register_stop_job(schedule_id, stop_hm)
+        # A job added before the scheduler starts has no next_run_time yet unless one was passed.
+        next_run = getattr(job, "next_run_time", None)
+        if next_run is None or next_run < now:
+            next_run = trigger.get_next_fire_time(None, now)
+        return next_run
+
+    def _restore_crons(self, schedule_id: str, schedule: dict) -> None:
+        """Put a schedule's crons back as they were after a change that couldn't be saved."""
+        try:
+            self._remove_crons(schedule_id)
+            if schedule.get("enabled"):
+                self._register_schedule(schedule_id, schedule, keep_timing=True)
+        except Exception:
+            logger.opt(exception=True).warning(
+                "Could not put back the timers of schedule {!r}; restart the app to rebuild them",
+                schedule.get("name") or schedule_id,
+            )
 
     def _reregister_loaded_schedules(self) -> None:
-        """Re-register every enabled in-memory schedule with APScheduler.
+        """Register every enabled schedule just loaded with APScheduler.
 
-        Called from :meth:`_load_schedules` after the JSON metadata has been
-        loaded. Builds a trigger from each schedule's persisted
-        ``trigger_type``/``trigger_value`` and adds the job back into the
-        APScheduler instance with ``replace_existing=True`` so a fresh /
-        empty / corrupted ``scheduler.db`` (the SQLAlchemy jobstore) can't
-        leave the schedules dormant. The schedules.json file is treated as
-        the source of truth; the jobstore is just a derived cache.
-
-        Disabled schedules and schedules with malformed trigger expressions
-        are skipped with a warning — never raises so a single bad entry can
-        never block boot.
+        ``schedules.json`` is the source of truth and the job store a cache of it, so an empty or damaged
+        ``scheduler.db`` can't leave schedules dormant. A schedule that can't be registered is skipped with a warning,
+        never raised, so one bad entry can't block start-up.
         """
         if not self._schedules:
             return
@@ -1643,59 +1638,9 @@ class ScheduleManager:
                 skipped_disabled += 1
                 continue
             try:
-                trigger_type = sched.get("trigger_type")
-                trigger_value: Any = sched.get("trigger_value")
-                if trigger_type == "cron":
-                    trigger = CronTrigger.from_crontab(str(trigger_value or ""))
-                elif trigger_type == "interval":
-                    trigger = IntervalTrigger(minutes=int(trigger_value))
-                else:
-                    logger.warning(
-                        "Schedule {!r} has unknown trigger_type {!r}; skipping re-registration.",
-                        sched.get("name") or sched_id,
-                        trigger_type,
-                    )
-                    skipped_bad += 1
-                    continue
-
-                ids_canonical = list(sched.get("library_ids") or [])
-                ids_canonical = [str(x) for x in ids_canonical if str(x).strip()]
-                self.scheduler.add_job(
-                    execute_scheduled_job,
-                    trigger=trigger,
-                    id=sched_id,
-                    args=[
-                        sched_id,
-                        ids_canonical,
-                        sched.get("library_name", ""),
-                        sched.get("config") or {},
-                        sched.get("priority"),
-                        sched.get("server_id"),
-                    ],
-                    replace_existing=True,
-                )
-                # Refresh the persisted next_run snapshot so the UI shows
-                # the future fire time immediately (not the stale value
-                # from the previous boot — which the canary observed as
-                # "Next: 3 days ago" until the cron actually fired).
-                # Compute via the trigger directly because add_job() called
-                # BEFORE scheduler.start() returns a pending Job that has
-                # no next_run_time attribute yet (APScheduler queues these
-                # and assigns next_run_time at start time).
-                try:
-                    next_fire = trigger.get_next_fire_time(None, datetime.now(UTC))
-                    if next_fire is not None:
-                        sched["next_run"] = next_fire.isoformat()
-                except Exception as exc:
-                    logger.debug(
-                        "next_run computation failed for schedule {!r}: {}",
-                        sched.get("name") or sched_id,
-                        exc,
-                    )
-                # Re-register the daily stop-cron if configured.
-                stop_hm = _saved_stop_hm(sched)
-                if stop_hm is not None:
-                    self._register_stop_job(sched_id, stop_hm)
+                next_run = self._register_schedule(sched_id, sched, keep_timing=True)
+                if next_run is not None:
+                    sched["next_run"] = next_run.isoformat()
                 registered += 1
             except Exception as exc:
                 logger.warning(
@@ -1712,35 +1657,53 @@ class ScheduleManager:
             skipped_disabled,
             skipped_bad,
         )
-        # Persist the refreshed next_run snapshots so the UI sees future
-        # fire times immediately on next API call instead of the stale
-        # value from the previous boot.
+        # So the Schedules page shows the coming run at once, not the one saved before the restart.
         if registered > 0:
-            self._save_schedules()
+            self._save_schedules(backup=False)
 
-    def _save_schedules(self) -> None:
-        """Save schedule metadata to persistent storage.
+    def _require_loaded(self) -> None:
+        """Refuse a new schedule while the file on disk was never read: saving it would replace the file.
 
-        Caller is expected to hold ``self._lock`` (or this is the bootstrap
-        load path before any concurrent firings can happen). Callers from
-        the public CRUD methods all wrap save under the same lock.
+        Every other save needs a schedule in memory, and after a failed load only a new one could put it there.
+
+        Raises:
+            ScheduleSaveError: The last load failed.
         """
-        try:
-            from ..utils import atomic_json_save_with_backup
-
-            # Snapshot under the lock so the dict can't mutate mid-serialisation.
-            with self._lock:
-                snapshot = copy.deepcopy(self._schedules)
-            atomic_json_save_with_backup(self.schedules_file, {"schedules": snapshot})
-        except OSError as e:
-            logger.error(
-                "Could not save schedules to {} ({}: {}). "
-                "Your changes are still active in memory but won't survive a restart: "
-                "check that the config directory is writable (Docker: confirm the volume mount permissions and PUID/PGID).",
-                self.schedules_file,
-                type(e).__name__,
-                e,
+        if self._load_status.get("status") != "ok":
+            raise ScheduleSaveError(
+                f"Couldn't save the schedule: {self.schedules_file} couldn't be read when the app started, and saving "
+                f"would replace it. {self._load_status.get('recovery_hint', '')}"
             )
+
+    def _write_schedules(self, *, backup: bool = True) -> None:
+        """Write the schedules to ``schedules.json``.
+
+        Args:
+            backup: Keep the previous file as a backup. False for run times, which would otherwise push the backups of
+                real edits out of the list.
+
+        Raises:
+            ScheduleSaveError: The file couldn't be written.
+        """
+
+        with self._lock:
+            # Snapshot under the lock so the dict can't mutate mid-serialisation.
+            snapshot = {"schedules": copy.deepcopy(self._schedules)}
+            save = utils.atomic_json_save_with_backup if backup else utils.atomic_json_save
+            try:
+                save(self.schedules_file, snapshot)
+            except OSError as e:
+                raise ScheduleSaveError(
+                    f"Couldn't save schedules to {self.schedules_file} ({type(e).__name__}: {e}). Check that the config "
+                    "directory is writable (Docker: confirm the volume mount permissions and PUID/PGID)."
+                ) from e
+
+    def _save_schedules(self, *, backup: bool = True) -> None:
+        """``_write_schedules`` for saves nobody is waiting on: a failure is logged."""
+        try:
+            self._write_schedules(backup=backup)
+        except ScheduleSaveError as e:
+            logger.error("{}", e)
 
     def _on_job_fired(self, event) -> None:
         """Store a schedule's next run as soon as APScheduler moves on to it.
@@ -1749,10 +1712,8 @@ class ScheduleManager:
         the ``next_run`` kept in ``schedules.json`` was refreshed only by page
         reads, so a save during the run (``_update_last_run``) stored the run
         that had just fired. APScheduler dispatches this event after it has
-        stored the new ``next_run_time``.
-
-        Saves only when the value changed: every save rotates a backup, and
-        the restore list keeps only the last few.
+        stored the new ``next_run_time``. A restart reads the value back to
+        keep the schedule's timing.
         """
         with self._lock:
             schedule = self._schedules.get(event.job_id)
@@ -1761,24 +1722,31 @@ class ScheduleManager:
             try:
                 job = self.scheduler.get_job(event.job_id)
             except Exception:
-                logger.debug("Could not fetch next_run for schedule {}", event.job_id, exc_info=True)
+                logger.opt(exception=True).debug("Could not fetch next_run for schedule {}", event.job_id)
                 return
             next_run = job.next_run_time.isoformat() if job and job.next_run_time else None
             if schedule.get("next_run") == next_run:
                 return
             schedule["next_run"] = next_run
-            self._save_schedules()
+            self._save_schedules(backup=False)
+
+    def _job_label(self, job_id: str) -> str:
+        """What a log line calls a scheduler job: its schedule's name, else the job id."""
+        with self._lock:
+            schedule = self._schedules.get(job_id.removesuffix("__stop"))
+        return str((schedule or {}).get("name") or job_id)
 
     def _on_job_executed(self, event) -> None:
-        """Handle successful job execution."""
-        logger.info("Scheduled job {} executed successfully", event.job_id)
+        """Log a run; the app's own ``__`` timers, some firing every minute, only at DEBUG."""
+        level = "DEBUG" if event.job_id.startswith("__") else "INFO"
+        logger.log(level, "Scheduled job {} executed successfully", self._job_label(event.job_id))
 
     def _on_job_error(self, event) -> None:
         """Handle job execution error."""
         logger.error(
             "Scheduled job {} raised an error: {}. "
             "It will retry on its next scheduled tick: see earlier log lines for the underlying cause.",
-            event.job_id,
+            self._job_label(event.job_id),
             event.exception,
         )
 
@@ -1788,7 +1756,7 @@ class ScheduleManager:
             "Scheduled job {} did not run on time and was skipped. "
             "This usually means the app was offline when the schedule fired: "
             "it will run normally on the next scheduled tick.",
-            event.job_id,
+            self._job_label(event.job_id),
         )
 
     def start(self) -> None:
@@ -1796,49 +1764,10 @@ class ScheduleManager:
         if not self.scheduler.running:
             self.scheduler.start()
             logger.info("Scheduler started")
-            self._remove_retired_schedule_jobs()
-            self._remove_orphaned_schedule_jobs()
+            self._drop_stale_crons()
             self._register_library_health_nightly()
             self._register_markers_check_servers_daily()
             self._register_plex_held_rereads()
-
-    def _remove_retired_schedule_jobs(self) -> None:
-        """Drop the jobstore entries (start cron and stop cron) of schedules deleted at load."""
-        for sched_id in self._retired_schedule_ids:
-            for job_id in (sched_id, self._stop_job_id(sched_id)):
-                try:
-                    self.scheduler.remove_job(job_id)
-                except Exception:
-                    logger.debug("No scheduler job {} to remove for a retired schedule", job_id)
-        self._retired_schedule_ids = []
-
-    def _remove_orphaned_schedule_jobs(self) -> None:
-        """Drop start and stop crons of schedules missing from ``schedules.json``.
-
-        The app can die between saving ``schedules.json`` (a delete) and removing the jobstore entries. Only jobs
-        running ``execute_scheduled_job`` or ``execute_schedule_stop`` are looked at, so the internal ``__`` jobs stay.
-        Nothing is removed when ``schedules.json`` failed to load: the empty list would wipe every schedule's cron.
-        """
-        if self._load_status.get("status") != "ok":
-            return
-        try:
-            jobs = self.scheduler.get_jobs()
-        except Exception:
-            logger.warning("Could not list scheduler jobs to find leftovers of deleted schedules", exc_info=True)
-            return
-        with self._lock:
-            known = set(self._schedules)
-        for job in jobs:
-            if job.func not in (execute_scheduled_job, execute_schedule_stop):
-                continue
-            schedule_id = job.id.removesuffix("__stop")
-            if schedule_id in known:
-                continue
-            try:
-                self.scheduler.remove_job(job.id)
-                logger.info("Removed scheduler job {} left by a deleted schedule", job.id)
-            except Exception:
-                logger.debug("Could not remove leftover scheduler job {}", job.id, exc_info=True)
 
     def _register_markers_check_servers_daily(self) -> None:
         """Add the internal daily Check servers run (04:30 unless changed), or remove it when switched off.
@@ -1849,22 +1778,22 @@ class ScheduleManager:
             settings = load_builtin_jobs()[CHECK_SERVERS_ID]
             if not settings["enabled"]:
                 try:
-                    self.scheduler.remove_job(_MARKERS_CHECK_SERVERS_DAILY)
+                    self.scheduler.remove_job(MARKERS_CHECK_SERVERS_DAILY)
                 except JobLookupError:
                     logger.debug("No Check servers job to remove")
                 return
-            hour, minute = parse_time(settings["time"])
+            hour, minute = parse_hhmm(settings["time"])
             self.scheduler.add_job(
                 run_markers_check_servers_daily,
                 CronTrigger(hour=hour, minute=minute),
-                id=_MARKERS_CHECK_SERVERS_DAILY,
+                id=MARKERS_CHECK_SERVERS_DAILY,
                 replace_existing=True,
                 coalesce=True,
                 max_instances=1,
                 misfire_grace_time=3600,
             )
         except Exception:
-            logger.warning("Could not register the daily Check servers run", exc_info=True)
+            logger.opt(exception=True).warning("Could not register the daily Check servers run")
 
     def apply_builtin_jobs(self) -> None:
         """Register both built-in daily jobs again from the saved ``builtin_jobs`` settings."""
@@ -1887,7 +1816,7 @@ class ScheduleManager:
                 max_instances=1,
             )
         except Exception:
-            logger.warning("Could not register the held Plex re-reads job", exc_info=True)
+            logger.opt(exception=True).warning("Could not register the held Plex re-reads job")
 
     def _register_library_health_nightly(self) -> None:
         """Add the internal daily library-health check (03:00 unless changed), or remove it when switched off.
@@ -1900,22 +1829,22 @@ class ScheduleManager:
             settings = load_builtin_jobs()[LIBRARY_HEALTH_ID]
             if not settings["enabled"]:
                 try:
-                    self.scheduler.remove_job(_LIBRARY_HEALTH_NIGHTLY)
+                    self.scheduler.remove_job(LIBRARY_HEALTH_NIGHTLY)
                 except JobLookupError:
                     logger.debug("No library health job to remove")
                 return
-            hour, minute = parse_time(settings["time"])
+            hour, minute = parse_hhmm(settings["time"])
             self.scheduler.add_job(
                 nightly_check,
                 CronTrigger(hour=hour, minute=minute),
-                id=_LIBRARY_HEALTH_NIGHTLY,
+                id=LIBRARY_HEALTH_NIGHTLY,
                 replace_existing=True,
                 coalesce=True,
                 max_instances=1,
                 misfire_grace_time=3600,
             )
         except Exception:
-            logger.warning("Could not register the nightly library health check", exc_info=True)
+            logger.opt(exception=True).warning("Could not register the nightly library health check")
 
     def apply_quiet_hours(self, settings_dict: dict | None, *, drain: bool = True) -> None:
         """Re-evaluate quiet hours now and (re)register the per-minute recheck.
@@ -1967,7 +1896,7 @@ class ScheduleManager:
         with self._lock:
             if schedule_id in self._schedules:
                 self._schedules[schedule_id]["last_run"] = datetime.now(UTC).isoformat()
-                self._save_schedules()
+                self._save_schedules(backup=False)
 
     def create_schedule(
         self,
@@ -2011,24 +1940,21 @@ class ScheduleManager:
         """
         schedule_id = str(uuid.uuid4())
         config = normalize_schedule_config(config)
-        # Validate stop_time up front so callers see the ValueError
+        # Validate stop_time and the trigger up front so callers see the ValueError
         # before any partial side-effects (jobstore add, json save).
-        stop_hm = _parse_hhmm(stop_time)
+        stop_time = _stop_time_to_save(stop_time)
 
-        # Create trigger
         if cron_expression:
-            trigger = self._build_trigger("cron", cron_expression)
             trigger_type = "cron"
             trigger_value = cron_expression
         elif interval_minutes:
-            trigger = self._build_trigger("interval", str(interval_minutes))
             trigger_type = "interval"
             trigger_value = str(interval_minutes)
             # stop_time only makes sense for time-of-day triggers.
-            stop_hm = None
             stop_time = ""
         else:
             raise ValueError("Either cron_expression or interval_minutes must be provided")
+        self._build_trigger(trigger_type, trigger_value)
 
         # Multi-select libraries. Canonical store is library_ids
         # (a list); library_id is kept as a derived back-compat field for any
@@ -2053,32 +1979,27 @@ class ScheduleManager:
             "last_run": None,
             "next_run": None,
             "priority": priority,
-            "stop_time": stop_time or "",
+            "stop_time": stop_time,
         }
 
-        # Ensure scheduler is running
-        if not self.scheduler.running:
-            self.start()
-
-        # Add job to scheduler if enabled
-        if enabled:
-            job = self.scheduler.add_job(
-                execute_scheduled_job,
-                trigger=trigger,
-                id=schedule_id,
-                args=[schedule_id, ids_canonical, library_name, config, priority, server_id],
-                replace_existing=True,
-            )
-            schedule_meta["next_run"] = job.next_run_time.isoformat() if job.next_run_time else None
-            if stop_hm is not None:
-                self._register_stop_job(schedule_id, stop_hm)
-
         with self._lock:
-            self._schedules[schedule_id] = schedule_meta
-            self._save_schedules()
+            self._require_loaded()
+            if not self.scheduler.running:
+                self.start()
+            try:
+                if enabled:
+                    next_run = self._register_schedule(schedule_id, schedule_meta, keep_timing=False)
+                    schedule_meta["next_run"] = next_run.isoformat() if next_run else None
+                self._schedules[schedule_id] = schedule_meta
+                self._write_schedules()
+            except Exception:
+                self._schedules.pop(schedule_id, None)
+                self._restore_crons(schedule_id, {})
+                raise
+            created = copy.deepcopy(schedule_meta)
 
         logger.info("Created schedule '{}' (ID: {})", name, schedule_id)
-        return schedule_meta
+        return created
 
     def _stop_job_id(self, schedule_id: str) -> str:
         """APScheduler job id for the per-schedule stop-cron."""
@@ -2094,13 +2015,6 @@ class ScheduleManager:
             args=[schedule_id],
             replace_existing=True,
         )
-
-    def _remove_stop_job(self, schedule_id: str) -> None:
-        """Best-effort removal of the per-schedule stop-cron."""
-        try:
-            self.scheduler.remove_job(self._stop_job_id(schedule_id))
-        except Exception:
-            logger.debug("No stop-cron to remove for schedule {}", schedule_id)
 
     #: Distinguishes "caller omitted priority" from "caller passed null to
     #: clear the pin". A plain ``None`` default cannot express both, and
@@ -2172,8 +2086,7 @@ class ScheduleManager:
                 # Empty string means "clear the pin", null means "leave alone".
                 schedule["server_id"] = server_id or None
             if stop_time is not None:
-                _parse_hhmm(stop_time)  # raises ValueError, surfaced as a 400
-                schedule["stop_time"] = stop_time or ""
+                schedule["stop_time"] = _stop_time_to_save(stop_time)  # a ValueError is surfaced as a 400
 
             if cron_expression is not None:
                 schedule["trigger_type"] = "cron"
@@ -2181,61 +2094,66 @@ class ScheduleManager:
             elif interval_minutes is not None:
                 schedule["trigger_type"] = "interval"
                 schedule["trigger_value"] = str(interval_minutes)
-                # stop_time is meaningless for interval triggers; clear it so
-                # changing trigger type doesn't leave an orphan stop cron.
+            # stop_time is meaningless for interval triggers.
+            if schedule.get("trigger_type") == "interval":
                 schedule["stop_time"] = ""
 
-            trigger = None
             if schedule["enabled"]:
-                trigger = self._build_trigger(schedule["trigger_type"], schedule["trigger_value"])
-            stop_hm = _parse_hhmm(schedule.get("stop_time") or "")
+                self._build_trigger(schedule["trigger_type"], schedule["trigger_value"])
+            same_trigger = bool(stored.get("enabled")) and all(
+                str(stored.get(key)) == str(schedule.get(key)) for key in ("trigger_type", "trigger_value")
+            )
 
             # Everything validated; now swap the jobs.
             try:
-                self.scheduler.remove_job(schedule_id)
+                self._remove_crons(schedule_id)
+                if schedule["enabled"]:
+                    next_run = self._register_schedule(schedule_id, schedule, keep_timing=same_trigger)
+                    schedule["next_run"] = next_run.isoformat() if next_run else None
+                else:
+                    schedule["next_run"] = None
+                self._schedules[schedule_id] = schedule
+                self._write_schedules()
             except Exception:
-                logger.debug("No existing scheduler job to remove for {}", schedule_id)
-            self._remove_stop_job(schedule_id)
-
-            if trigger is not None:
-                job = self.scheduler.add_job(
-                    execute_scheduled_job,
-                    trigger=trigger,
-                    id=schedule_id,
-                    args=[
-                        schedule_id,
-                        schedule.get("library_ids", []),
-                        schedule["library_name"],
-                        schedule["config"],
-                        schedule.get("priority"),
-                        schedule.get("server_id"),
-                    ],
-                    replace_existing=True,
-                )
-                schedule["next_run"] = job.next_run_time.isoformat() if job.next_run_time else None
-                if stop_hm is not None and schedule["trigger_type"] == "cron":
-                    self._register_stop_job(schedule_id, stop_hm)
-            else:
-                schedule["next_run"] = None
-
-            stored.clear()
-            stored.update(schedule)
-            self._save_schedules()
+                self._schedules[schedule_id] = stored
+                self._restore_crons(schedule_id, stored)
+                raise
+            updated = copy.deepcopy(schedule)
+            turned_off = bool(stored.get("enabled")) and not updated["enabled"]
 
         logger.info("Updated schedule {}", schedule_id)
-        if resumes_other_jobs:
-            _warn_stop_paused_jobs_left_behind(schedule_id, schedule.get("name", schedule_id), schedule["config"])
-        return stored
+        if turned_off:
+            _settle_stop_paused_jobs(
+                schedule_id,
+                updated.get("name", schedule_id),
+                None,
+                "Schedule {!r} ({}) was turned off while its job {} ({}) is paused by its stop time; it stays paused "
+                "while the schedule is off. Resume or cancel it on the dashboard.",
+            )
+        elif resumes_other_jobs:
+            _settle_stop_paused_jobs(
+                schedule_id,
+                updated.get("name", schedule_id),
+                updated["config"],
+                "Schedule {!r} ({}) no longer runs the kind of job its stop time paused: job {} ({}) stays paused, "
+                "and no later start tick of this schedule will resume it. Resume or cancel it on the dashboard.",
+            )
+        return updated
 
     @staticmethod
-    def _build_trigger(trigger_type: str, trigger_value: str):
-        """Build the APScheduler trigger for a schedule, raising ValueError if invalid."""
+    def _build_trigger(trigger_type: str, trigger_value: str, *, start_date: datetime | None = None):
+        """Build the APScheduler trigger for a schedule, raising ValueError if invalid.
+
+        ``start_date`` is a fire time an interval counts from; without one it counts from now.
+        """
         if trigger_type == "cron":
             return CronTrigger.from_crontab(trigger_value)
+        if trigger_type != "interval":
+            raise ValueError(f"unknown trigger_type {trigger_type!r}")
         minutes = int(trigger_value)
         if minutes <= 0:
             raise ValueError("interval_minutes must be a positive integer")
-        return IntervalTrigger(minutes=minutes)
+        return IntervalTrigger(minutes=minutes, start_date=start_date)
 
     def delete_schedule(self, schedule_id: str) -> bool:
         """Delete a schedule."""
@@ -2243,47 +2161,49 @@ class ScheduleManager:
             if schedule_id not in self._schedules:
                 return False
 
-            # Remove from scheduler (may not exist if schedule was disabled)
+            stored = self._schedules[schedule_id]
+            name = stored.get("name", schedule_id)
             try:
-                self.scheduler.remove_job(schedule_id)
+                self._remove_crons(schedule_id)
+                del self._schedules[schedule_id]
+                self._write_schedules()
             except Exception:
-                logger.debug("No existing scheduler job to remove for {}", schedule_id)
-            self._remove_stop_job(schedule_id)
-
-            name = self._schedules[schedule_id].get("name", schedule_id)
-            del self._schedules[schedule_id]
-            self._save_schedules()
+                self._schedules[schedule_id] = stored
+                self._restore_crons(schedule_id, stored)
+                raise
 
             logger.info("Deleted schedule {}", schedule_id)
-        _warn_paused_jobs_of_deleted_schedule(schedule_id, name)
+        _settle_stop_paused_jobs(
+            schedule_id,
+            name,
+            None,
+            "Schedule {!r} ({}) was deleted while its job {} ({}) is paused; no later start tick of this schedule "
+            "will resume it. Resume or cancel it on the dashboard.",
+            warn_any_pause=True,
+        )
         return True
 
-    def get_schedule(self, schedule_id: str) -> dict | None:
-        """Get a schedule by ID."""
-        schedule = self._schedules.get(schedule_id)
-        if schedule:
-            try:
-                job = self.scheduler.get_job(schedule_id)
-                if job and job.next_run_time:
-                    schedule["next_run"] = job.next_run_time.isoformat()
-            except Exception:
-                logger.debug("Could not fetch next_run for schedule {}", schedule_id)
+    def _with_next_run(self, schedule_id: str, schedule: dict) -> dict:
+        """Fill the scheduler's next run into a copy that is about to be handed out."""
+        try:
+            job = self.scheduler.get_job(schedule_id)
+            if job and job.next_run_time:
+                schedule["next_run"] = job.next_run_time.isoformat()
+        except Exception:
+            logger.debug("Could not fetch next_run for schedule {}", schedule_id)
         return schedule
 
-    def get_all_schedules(self) -> list[dict]:
-        """Get all schedules."""
+    def get_schedule(self, schedule_id: str) -> dict | None:
+        """A copy of the schedule with this ID, or None."""
         with self._lock:
-            entries = list(self._schedules.items())
-        schedules = []
-        for schedule_id, schedule in entries:
-            try:
-                job = self.scheduler.get_job(schedule_id)
-                if job and job.next_run_time:
-                    schedule["next_run"] = job.next_run_time.isoformat()
-            except Exception:
-                logger.debug("Could not fetch next_run for schedule {}", schedule_id)
-            schedules.append(schedule)
-        return schedules
+            schedule = copy.deepcopy(self._schedules.get(schedule_id))
+        return None if schedule is None else self._with_next_run(schedule_id, schedule)
+
+    def get_all_schedules(self) -> list[dict]:
+        """A copy of every schedule."""
+        with self._lock:
+            entries = copy.deepcopy(self._schedules)
+        return [self._with_next_run(schedule_id, schedule) for schedule_id, schedule in entries.items()]
 
     def enable_schedule(self, schedule_id: str) -> dict | None:
         """Enable a schedule."""
@@ -2295,7 +2215,7 @@ class ScheduleManager:
 
     def run_now(self, schedule_id: str) -> bool:
         """Run a schedule immediately."""
-        schedule = self._schedules.get(schedule_id)
+        schedule = self.get_schedule(schedule_id)
         if not schedule:
             return False
 
@@ -2310,28 +2230,26 @@ class ScheduleManager:
             schedule.get("server_id"),
             ignore_pause=True,  # explicit user action: "Run now" must not silently no-op while paused
         )
-        with self._lock:
-            self._save_schedules()
         return True
 
 
 # Global scheduler instance
-_schedule_manager: ScheduleManager | None = None
-_schedule_lock = threading.Lock()
+schedule_manager: ScheduleManager | None = None
+schedule_lock = threading.Lock()
 
 
 def get_schedule_manager(config_dir: str | None = None, run_job_callback: Callable | None = None) -> ScheduleManager:
     """Get or create the global ScheduleManager instance (thread-safe)."""
-    global _schedule_manager
-    with _schedule_lock:
-        if _schedule_manager is None:
-            _schedule_manager = ScheduleManager(
-                config_dir=config_dir or os.environ.get("CONFIG_DIR", "/config"),
+    global schedule_manager
+    with schedule_lock:
+        if schedule_manager is None:
+            schedule_manager = ScheduleManager(
+                config_dir=config_dir or get_config_dir(),
                 run_job_callback=run_job_callback,
             )
-        elif run_job_callback and _schedule_manager.run_job_callback is None:
-            _schedule_manager.set_run_job_callback(run_job_callback)
-        return _schedule_manager
+        elif run_job_callback and schedule_manager.run_job_callback is None:
+            schedule_manager.set_run_job_callback(run_job_callback)
+        return schedule_manager
 
 
 def job_next_run(job_id: str) -> datetime | None:
@@ -2343,7 +2261,7 @@ def job_next_run(job_id: str) -> datetime | None:
     Returns:
         A timezone-aware datetime; None when no scheduler is running or the job is absent.
     """
-    manager = _schedule_manager
+    manager = schedule_manager
     if manager is None or not manager.scheduler.running:
         return None
     job = manager.scheduler.get_job(job_id)
@@ -2359,7 +2277,7 @@ def schedule_name(schedule_id: str) -> str | None:
     Returns:
         Its name; None when no manager is running or it has no such schedule.
     """
-    manager = _schedule_manager
+    manager = schedule_manager
     if manager is None or not schedule_id:
         return None
     with manager._lock:

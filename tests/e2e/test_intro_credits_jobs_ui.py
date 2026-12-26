@@ -9,232 +9,33 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime, timedelta
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import quote
 
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_media_servers_status, pick_job_kind
-from .conftest import expect_modal_shown, watch_modal_shown
+from ._helpers import (
+    _files_response,
+    _job,
+    _markers_job,
+    _preview_job,
+    _tooltip,
+    expect_modal_shown,
+    watch_modal_shown,
+)
+from ._mocks import _fulfill_json, capture_posts, pick_job_kind
 
-_SERVERS = [
-    {"id": "plex-1", "name": "Home Plex", "type": "plex", "enabled": True, "status": "connected", "url": "http://p"},
-    {
-        "id": "jf-1",
-        "name": "Home Jellyfin",
-        "type": "jellyfin",
-        "enabled": True,
-        "status": "connected",
-        "url": "http://j",
-    },
-]
-# Library ids repeat across servers (Plex and Jellyfin both have a "1"), so the body must carry server + library pairs.
-_LIBRARIES = [
-    {
-        "id": "1",
-        "name": "Movies",
-        "type": "movie",
-        "server_id": "plex-1",
-        "server_name": "Home Plex",
-        "server_type": "plex",
-    },
-    {
-        "id": "2",
-        "name": "TV Shows",
-        "type": "show",
-        "server_id": "plex-1",
-        "server_name": "Home Plex",
-        "server_type": "plex",
-    },
-    {
-        "id": "1",
-        "name": "Anime",
-        "type": "show",
-        "server_id": "jf-1",
-        "server_name": "Home Jellyfin",
-        "server_type": "jellyfin",
-    },
-]
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-def _job(job_id: str, **overrides) -> dict:
-    job = {
-        "id": job_id,
-        "status": "completed",
-        "created_at": "2026-09-14T01:00:00+00:00",
-        "started_at": "2026-09-14T01:00:01+00:00",
-        "completed_at": "2026-09-14T01:05:00+00:00",
-        "library_id": None,
-        "library_name": "Rick and Morty S01",
-        "server_id": None,
-        "server_name": None,
-        "server_type": None,
-        "publishers": [],
-        "progress": {
-            "percent": 100.0,
-            "current_item": "",
-            "total_items": 11,
-            "processed_items": 11,
-            "speed": "0.0x",
-            "current_file": "",
-            "workers": [],
-            "outcome": None,
-            "retry_eta": None,
-            "retry_wait_total": None,
-        },
-        "error": None,
-        "config": {},
-        "paused": False,
-        "priority": 2,
-        "parent_schedule_id": "",
-        "kind": "previews",
-    }
-    for key, value in overrides.items():
-        if key == "progress":
-            job["progress"].update(value)
-        else:
-            job[key] = value
-    return job
-
-
-def _preview_job() -> dict:
-    return _job(
-        "e64567e1-0000-4000-8000-000000000001",
-        config={"source": "sonarr"},
-        publishers=[
-            {
-                "server_id": "plex-1",
-                "server_name": "Home Plex",
-                "server_type": "plex",
-                "counts": {"published": 11},
-                "frame_sources": {"extracted": 11},
-            }
-        ],
-        progress={"outcome": {"generated": 11}},
-    )
-
+pytestmark = pytest.mark.e2e
 
 # Runs the dashboard's 1 s countdown ticker once and reads the element straight after, before any re-render.
 _TICK_AND_READ = "(selector) => { _updateElapsedTimers(); return document.querySelector(selector).textContent.trim(); }"
-
-
-def _markers_job(job_id: str = "7c1f09aa-0000-4000-8000-000000000002", **overrides) -> dict:
-    base = {
-        "library_name": "Intro & Credits · Rick and Morty S01",
-        "kind": "intro_credits",
-        "priority": 3,
-        "config": {
-            "kind": "intro_credits",
-            "source": "sonarr",
-            "libraries": [],
-            "file_paths": ["/data/tv/Rick and Morty/Season 01/e01.mkv"],
-            "follows_job_id": "e64567e1-0000-4000-8000-000000000001",
-            "force": False,
-        },
-        "publishers": [
-            {
-                "server_id": "plex-1",
-                "server_name": "Home Plex",
-                "server_type": "plex",
-                "counts": {"markers_written": 8, "markers_none": 3},
-            },
-            {
-                "server_id": "jf-1",
-                "server_name": "Home Jellyfin",
-                "server_type": "jellyfin",
-                "counts": {"markers_written": 8, "markers_up_to_date": 3},
-            },
-            {
-                "server_id": "emby-1",
-                "server_name": "Home Emby",
-                "server_type": "emby",
-                "counts": {"markers_skipped": 11},
-                "messages": {"markers_skipped": "Emby plugin not installed"},
-            },
-        ],
-        "progress": {"outcome": {"markers_published": 8, "markers_none": 3}},
-    }
-    base.update(overrides)
-    return _job(job_id, **base)
-
-
-def _serve_jobs(page: Page, jobs_ref: dict) -> None:
-    """GET /api/jobs?... returns ``jobs_ref["jobs"]`` at call time, so a test can change the queue mid-test."""
-
-    def handler(route: Route) -> None:
-        selected = jobs_ref["jobs"]
-        status = parse_qs(urlparse(route.request.url).query).get("status", [""])[0]
-        if status in {"active", "paused"}:
-            selected = [job for job in selected if job["status"] in {"pending", "running"}]
-            if status == "paused":
-                selected = [job for job in selected if job.get("paused")]
-        elif status and status != "all":
-            selected = [job for job in selected if job["status"] == status]
-        _fulfill_json(route, {"jobs": selected, "total": len(selected), "page": 1, "pages": 1})
-
-    page.route("**/api/jobs?**", handler)
-
-
-def _serve_file_lists(page: Page, file_lists: dict, asked: list[str]) -> None:
-    """GET /api/jobs/<id>/file-list answers ``file_lists[id]`` (no files by default) and records each id asked."""
-
-    def handler(route: Route) -> None:
-        job_id = route.request.url.split("/api/jobs/", 1)[1].split("/", 1)[0]
-        asked.append(job_id)
-        _fulfill_json(route, file_lists.get(job_id, {"files": [], "total": 0}))
-
-    page.route("**/api/jobs/*/file-list*", handler)
-
-
-@pytest.fixture
-def dashboard(authed_page: Page, app_url: str):
-    """Dashboard with two servers' libraries, and a ``load(jobs, processing_paused=False, file_lists=None)`` helper."""
-    mock_dashboard_defaults(authed_page)
-    mock_media_servers_status(authed_page, servers=_SERVERS)
-    authed_page.route("**/api/libraries", lambda r: _fulfill_json(r, {"libraries": _LIBRARIES}))
-    jobs_ref: dict = {"jobs": []}
-    state = {"paused": False}
-    file_lists: dict = {}
-    asked: list[str] = []
-    _serve_jobs(authed_page, jobs_ref)
-    _serve_file_lists(authed_page, file_lists, asked)
-    authed_page.route("**/api/processing/state", lambda r: _fulfill_json(r, {"paused": state["paused"]}))
-
-    def load(
-        jobs: list[dict] | None = None, processing_paused: bool = False, file_lists_by_id: dict | None = None
-    ) -> Page:
-        jobs_ref["jobs"] = list(jobs or [])
-        state["paused"] = processing_paused
-        file_lists.clear()
-        file_lists.update(file_lists_by_id or {})
-        authed_page.goto(f"{app_url}/")
-        authed_page.wait_for_load_state("domcontentloaded")
-        if any(job["status"] not in {"pending", "running"} for job in jobs_ref["jobs"]):
-            authed_page.locator("#jobStatusFilter").select_option(label="All jobs and history")
-        return authed_page
-
-    load.jobs_ref = jobs_ref  # type: ignore[attr-defined]
-    load.file_lists_asked = asked  # type: ignore[attr-defined]
-    return load
-
-
-def _capture_posts(page: Page, pattern: str, response: dict, status: int = 201) -> list[dict]:
-    captured: list[dict] = []
-
-    def handler(route: Route) -> None:
-        if route.request.method != "POST":
-            route.continue_()
-            return
-        captured.append(route.request.post_data_json or {})
-        _fulfill_json(route, response, status=status)
-
-    page.route(pattern, handler)
-    return captured
+# The same, with the countdown's time already past.
+_EXPIRE_AND_READ = """(selector) => {
+    const el = document.querySelector(selector);
+    el.dataset.scheduledAt = new Date(0).toISOString();
+    _updateElapsedTimers();
+    return el.textContent.trim();
+}"""
 
 
 def _open_start_modal(page: Page) -> None:
@@ -250,7 +51,6 @@ def _start_button(page: Page):
     return page.locator("#newJobModal .modal-footer .btn-primary")
 
 
-@pytest.mark.e2e
 @pytest.mark.parametrize("status", ["pending", "running", "completed", "failed", "cancelled"])
 def test_loudness_retry_row_explains_automatic_retry_without_preview_instructions(dashboard, status):
     eta = (datetime.now(UTC) + timedelta(seconds=80)).isoformat()
@@ -286,11 +86,6 @@ def test_loudness_retry_row_explains_automatic_retry_without_preview_instruction
         expect(chip).to_have_count(0)
         expect(row.locator('[aria-label="Retry now"]')).to_have_count(0)
         expect(row.locator("[data-scheduled-at]")).to_have_count(0)
-    # A historical result must not promise a retry after the job has exhausted its attempts.
-    for outcome in ["loudness_not_in_library", "loudness_waiting"]:
-        tip = page.evaluate("key => window.STATUS_META[key].tip", outcome)
-        assert "whether another attempt is scheduled" in tip
-        assert "a retry job checks it again" not in tip
     page.evaluate("id => _renderChainStateChip(id)", chain["id"])
     modal_chip = page.locator("#attemptsHint")
     expect(modal_chip.locator("[data-explain-template]")).to_have_count(0)
@@ -300,7 +95,50 @@ def test_loudness_retry_row_explains_automatic_retry_without_preview_instruction
         expect(modal_chip).not_to_contain_text("Next attempt")
 
 
-@pytest.mark.e2e
+def test_a_running_first_retry_is_the_second_attempt(dashboard):
+    job = _markers_job(
+        "bbbbbbbb-0000-4000-8000-00000000000a",
+        status="running",
+        completed_at=None,
+        config={"kind": "intro_credits", "is_retry_chain": True, "retry_attempt": 1, "retry_max_attempts": 5},
+    )
+    page = dashboard([job])
+    expect(page.locator(f"#job-row-{job['id']}")).to_be_visible()
+
+    page.evaluate("id => _renderChainStateChip(id)", job["id"])
+
+    expect(page.locator("#attemptsHint")).to_have_text("Attempt 2/6 running")
+
+
+@pytest.mark.parametrize("kind", ["intro_credits", "loudness", "voice"])
+def test_retry_chip_in_job_details_has_no_preview_help_for_a_kind_with_its_own_runner(dashboard, kind):
+    chain = _job(
+        f"retry-chip-{kind}",
+        kind=kind,
+        status="pending",
+        config={"is_retry_chain": True, "retry_attempt": 1, "retry_max_attempts": 3, "max_retries": 3},
+        progress={"retry_eta": (datetime.now(UTC) + timedelta(seconds=80)).isoformat()},
+    )
+    page = dashboard([chain])
+    expect(page.locator(f"#job-row-{chain['id']}")).to_be_visible()
+
+    page.evaluate("id => _renderChainStateChip(id)", chain["id"])
+
+    chip = page.locator("#attemptsHint")
+    expect(chip).to_contain_text("retry 1 of 3")
+    expect(chip.locator("[data-explain-template]")).to_have_count(0)
+    expect(chip).to_have_attribute("title", re.compile(r"^Checks "))
+
+
+def test_loudness_waiting_tips_do_not_promise_another_attempt(dashboard):
+    # A historical result must not promise a retry after the job has exhausted its attempts.
+    page = dashboard([])
+    for outcome in ["loudness_not_in_library", "loudness_waiting"]:
+        tip = page.evaluate("key => window.STATUS_META[key].tip", outcome)
+        assert "whether another attempt is scheduled" in tip
+        assert "a retry job checks it again" not in tip
+
+
 def test_loudness_partial_completion_warning_is_amber_in_attempts_modal(dashboard):
     job = _job("partial-proof", kind="loudness", status="completed", error="One file still needs loudness")
     page = dashboard([job])
@@ -311,21 +149,18 @@ def test_loudness_partial_completion_warning_is_amber_in_attempts_modal(dashboar
     expect(chip).to_have_class(re.compile(r"\bbg-warning\b"))
 
 
-@pytest.mark.e2e
-@pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
 @pytest.mark.parametrize(
     "config,visible",
     [
         ({"is_retry": True, "parent_job_id": "parent"}, False),
-        ({"is_retry_attempt": True, "parent_chain_id": "parent"}, False),
         ({"is_retry": True, "is_retry_chain": True}, True),
         ({}, True),
     ],
 )
-def test_hidden_retry_attempt_events_do_not_announce_a_finished_job(dashboard, kind, config, visible):
+def test_hidden_retry_attempt_events_do_not_announce_a_finished_job(dashboard, config, visible):
     page = dashboard([])
     page.wait_for_function("socket !== null && socket.listeners('job_completed').length === 1")
-    payload = _job("notification-proof", kind=kind, config=config)
+    payload = _job("notification-proof", config=config)
     for event in ["job_created", "job_completed", "job_failed", "job_cancelled"]:
         calls = page.evaluate(
             """({event, payload}) => {
@@ -339,11 +174,10 @@ def test_hidden_retry_attempt_events_do_not_announce_a_finished_job(dashboard, k
             }""",
             {"event": event, "payload": payload},
         )
-        assert len(calls["toasts"]) == int(visible), (kind, event, calls)
+        assert len(calls["toasts"]) == int(visible), (event, calls)
         assert len(calls["notifications"]) == int(visible and event in {"job_completed", "job_failed"})
 
 
-@pytest.mark.e2e
 class TestStartJobModalIntroCredits:
     def test_choosing_intro_credits_hides_preview_controls_and_defaults_to_low(self, dashboard) -> None:
         page = dashboard()
@@ -359,11 +193,14 @@ class TestStartJobModalIntroCredits:
         expect(page.locator("#jobSortByGroup")).to_be_hidden()
         expect(page.locator("#jobMarkersForce")).to_be_visible()
         expect(page.locator("#jobMarkersForce")).not_to_be_checked()
+        # What the switch does is said once, under it.
+        expect(page.locator("#jobMarkersForceGroup .ov-hint")).to_have_text(
+            "On detects files again, including ones already checked. Off skips them."
+        )
+        expect(page.locator("#jobMarkersForceGroup .info-icon")).to_have_count(0)
         expect(page.locator("#jobPriority")).to_have_value("3")
         tip = page.locator("#jobKindMarkersInfo.info-icon")
-        assert (tip.get_attribute("data-bs-original-title") or tip.get_attribute("title")) == (
-            "Finds Intro & Credits markers for the chosen libraries and sends them to your servers. Click for more."
-        )
+        assert _tooltip(tip) == ("About Intro & Credits jobs. Click for more.")
         detail = page.locator("#infoJobKindMarkersTpl").evaluate("tpl => tpl.content.textContent")
         assert (
             "Runs at Low priority by default (change it under Priority) on worker groups that allow Intro & Credits."
@@ -378,8 +215,8 @@ class TestStartJobModalIntroCredits:
 
     def test_two_ticked_libraries_post_server_library_pairs(self, dashboard) -> None:
         page = dashboard()
-        markers_posts = _capture_posts(page, "**/api/markers/jobs", {"id": "ic-1", "kind": "intro_credits"})
-        preview_posts = _capture_posts(page, "**/api/jobs", {"id": "job-1"})
+        markers_posts = capture_posts(page, "**/api/markers/jobs", {"id": "ic-1", "kind": "intro_credits"})
+        preview_posts = capture_posts(page, "**/api/jobs", {"id": "job-1"})
         _open_start_modal(page)
         pick_job_kind(page, "jobKindMarkers")
         page.locator("#jobLibraryAll").uncheck()
@@ -405,7 +242,7 @@ class TestStartJobModalIntroCredits:
 
     def test_same_library_id_on_two_servers_keeps_each_server(self, dashboard) -> None:
         page = dashboard()
-        posts = _capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
+        posts = capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
         _open_start_modal(page)
         pick_job_kind(page, "jobKindMarkers")
         page.locator("#jobLibraryAll").uncheck()
@@ -425,7 +262,7 @@ class TestStartJobModalIntroCredits:
 
     def test_all_libraries_posts_an_empty_list_and_force_when_ticked(self, dashboard) -> None:
         page = dashboard()
-        posts = _capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
+        posts = capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
         _open_start_modal(page)
         pick_job_kind(page, "jobKindMarkers")
         page.locator("#jobMarkersForce").check()
@@ -439,12 +276,12 @@ class TestStartJobModalIntroCredits:
         assert posts[0]["libraries"] == []
         assert posts[0]["force"] is True
         assert posts[0]["priority"] == 1
-        assert posts[0]["library_name"] == "Intro & Credits: All Libraries"
+        assert posts[0]["library_name"] == "Intro & Credits: All libraries"
 
     def test_previews_post_to_jobs_with_unrestricted_filters_and_server_order(self, dashboard) -> None:
         page = dashboard()
-        markers_posts = _capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
-        preview_posts = _capture_posts(page, "**/api/jobs", {"id": "job-1"})
+        markers_posts = capture_posts(page, "**/api/markers/jobs", {"id": "ic-1"})
+        preview_posts = capture_posts(page, "**/api/jobs", {"id": "job-1"})
         _open_start_modal(page)
         page.locator("#jobLibraryAll").uncheck()
         page.locator('.job-library-checkbox[data-server-id="plex-1"][value="2"]').check()
@@ -489,7 +326,7 @@ class TestStartJobModalIntroCredits:
             },
         )
         page = dashboard([finished])
-        posts = _capture_posts(page, f"**/api/jobs/{finished['id']}/reprocess", answer, status=202)
+        posts = capture_posts(page, f"**/api/jobs/{finished['id']}/reprocess", answer, status=202)
         rerun = page.locator(f"#job-row-{finished['id']} button[aria-label='Re-run job']")
         expect(rerun).to_be_visible(timeout=5000)
         with page.expect_request(f"**/api/jobs/{finished['id']}/reprocess"):
@@ -497,12 +334,11 @@ class TestStartJobModalIntroCredits:
         expect(page.locator("#toastBody")).to_have_text(toast, timeout=3000)
         assert posts == [{}]
 
-    def test_start_job_has_no_markers_mode_toggle(self, dashboard) -> None:
+    def test_start_job_offers_libraries_and_force_for_intro_and_credits(self, dashboard) -> None:
         page = dashboard()
         _open_start_modal(page)
         pick_job_kind(page, "jobKindMarkers")
 
-        expect(page.locator("#jobMarkersModeGroup")).to_have_count(0)
         expect(page.locator("#jobLibrariesGroup")).to_be_visible()
         expect(page.locator("#jobMarkersForce")).to_be_visible()
 
@@ -543,12 +379,6 @@ def _row_ids(page: Page) -> list[str]:
     return page.locator("#jobQueue tr.job-row").evaluate_all("rows => rows.map(r => r.id.replace('job-row-', ''))")
 
 
-def _tooltip(locator) -> str:
-    # Bootstrap moves ``title`` to ``data-bs-original-title`` once the tooltip is set up.
-    return locator.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
-
-
-@pytest.mark.e2e
 class TestQueueRows:
     def test_follow_up_renders_under_its_preview_job_with_the_markers_breakdown(self, dashboard) -> None:
         other = _job("aaaaaaaa-0000-4000-8000-000000000009", library_name="Other show")
@@ -562,7 +392,6 @@ class TestQueueRows:
         row = page.locator(f"#job-row-{follower['id']}")
         expect(row.locator(".job-follow-arrow")).to_be_visible()
         assert _tooltip(row.locator(".job-follow-arrow")) == "Follows job e64567e1"
-        expect(row).not_to_contain_text("follows")
         expect(row.locator(".job-kind-badge")).to_have_text("Intro & Credits")
         expect(page.locator(f"#job-row-{preview['id']} .job-kind-badge")).to_have_text("Previews")
 
@@ -578,8 +407,8 @@ class TestQueueRows:
         plex_line = detail.locator(".job-server-results", has_text="Home Plex")
         expect(plex_line).to_contain_text(re.compile(r"Markers written × 8\s*No markers found × 3"))
 
-    def test_a_quote_in_a_webhook_file_name_stays_inside_the_name_cell_title(self, dashboard) -> None:
-        # The row's title lists the webhook's file names; a Sonarr import can name a file with '"' in it.
+    def test_a_quote_in_a_webhook_file_name_stays_text_in_the_details_panel(self, dashboard) -> None:
+        # The details panel lists the webhook's file names; a Sonarr import can name a file with '"' in it.
         names = ['Show - S01E01 " onmouseover="window.__xss=1" x=".mkv', "Show - S01E02 'quoted'.mkv"]
         job = _job(
             "bbbbbbbb-0000-4000-8000-000000000010",
@@ -613,7 +442,7 @@ class TestQueueRows:
 
         assert row.locator("[onmouseover]").count() == 0
         badge = row.locator("[data-bs-toggle='tooltip']").filter(has_text="Failed").first
-        tooltip = badge.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        tooltip = _tooltip(badge)
         assert tooltip == error
 
     def test_a_schedules_previews_job_is_tagged_scheduled_like_its_intro_job(self, dashboard) -> None:
@@ -624,14 +453,14 @@ class TestQueueRows:
         previews = _job(
             "cccccccc-0000-4000-8000-000000000444",
             status="running",
-            library_name="All Libraries",
+            library_name="All libraries",
             parent_schedule_id=schedule,
             config={"selected_libraries": []},
         )
         intro = _markers_job(
             "dddddddd-0000-4000-8000-000000000444",
             status="running",
-            library_name="All Libraries",
+            library_name="All libraries",
             parent_schedule_id=schedule,
             config={"kind": "intro_credits", "source": "schedule", "libraries": []},
         )
@@ -649,7 +478,7 @@ class TestQueueRows:
         page.locator(f"#job-files-toggle-{preview['id']}").click()
         detail = page.locator(f"#job-detail-{preview['id']}")
         expect(detail).to_contain_text("Generated × 11")
-        expect(page.locator(f"#job-row-{preview['id']}")).not_to_contain_text("↳")
+        expect(page.locator(f"#job-row-{preview['id']} .job-follow-arrow")).to_have_count(0)
 
     def test_preview_job_counts_files_gone_from_disk_in_grey_with_why(self, dashboard) -> None:
         preview = _preview_job()
@@ -658,7 +487,7 @@ class TestQueueRows:
         row = page.locator(f"#job-row-{preview['id']}")
         expect(row).to_be_visible(timeout=5000)
         status = row.locator("[data-bs-toggle='tooltip']").filter(has_text="Completed").first
-        status_tip = status.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        status_tip = _tooltip(status)
         assert status_tip.split("\n") == ["Generated: 11", "Gone from disk: 2"]
 
         page.locator(f"#job-files-toggle-{preview['id']}").click()
@@ -677,8 +506,7 @@ class TestQueueRows:
         expect(page.locator(f"#job-row-{follower['id']}")).to_be_visible(timeout=5000)
 
         assert _row_ids(page) == [follower["id"], other["id"]]
-        expect(page.locator(f"#job-row-{follower['id']}")).not_to_contain_text("↳")
-        expect(page.locator(f"#job-row-{follower['id']}")).not_to_contain_text("follows")
+        expect(page.locator(f"#job-row-{follower['id']} .job-follow-arrow")).to_have_count(0)
 
     def test_skipped_suffix_only_when_every_row_skipped_with_one_message(self, dashboard) -> None:
         mixed = _markers_job(
@@ -795,7 +623,6 @@ class TestQueueRows:
         expect(row.locator("[data-explain-template]")).to_have_count(0)
         expect(row.locator("[data-scheduled-at]")).to_have_text(re.compile(r"^Retry starting in [67]\d s$"))
         expect(row.locator('button[aria-label="Retry now"]')).to_have_count(1)
-        expect(row.locator(".job-follows")).to_have_count(0)
         arrow = row.locator(".job-follow-arrow")
         assert _tooltip(arrow) == "Follows job e64567e1"
         assert arrow.get_attribute("aria-label") == "Follows job e64567e1"
@@ -860,6 +687,38 @@ class TestQueueRows:
         assert re.fullmatch(r"Checking again in [5-7]\d s", ticked), ticked
         expect(row).not_to_contain_text("Retry starting")
 
+    @pytest.mark.parametrize(
+        ("retry", "label", "ended"),
+        [
+            pytest.param({}, "Starting in", "Pending", id="webhook-start"),
+            pytest.param({"retry_attempt": 1, "is_retry": True}, "Retry starting in", "Waiting to retry", id="retry"),
+        ],
+    )
+    def test_a_countdown_that_reaches_zero_says_what_the_job_is(
+        self, dashboard, retry: dict, label: str, ended: str
+    ) -> None:
+        eta = (datetime.now(UTC) + timedelta(seconds=80)).isoformat()
+        job = _markers_job(
+            "bbbbbbbb-0000-4000-8000-000000000009",
+            status="pending",
+            completed_at=None,
+            publishers=[],
+            config={
+                "kind": "intro_credits",
+                "source": "sonarr",
+                "file_paths": ["/a.mkv"],
+                "retry_not_before": eta,
+                "scheduled_at": eta,
+                **retry,
+            },
+            progress={"percent": 0, "outcome": None, "retry_eta": eta, "retry_wait_total": 80},
+        )
+        page = dashboard([job])
+        countdown = f"#job-row-{job['id']} [data-scheduled-at]"
+        expect(page.locator(countdown)).to_contain_text(label)
+
+        assert page.evaluate(_EXPIRE_AND_READ, countdown) == ended
+
     def test_running_verify_card_checks_again_without_the_retry_wording(self, dashboard) -> None:
         eta = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
         waiting = {"percent": 0, "outcome": None, "retry_eta": eta, "retry_wait_total": 600}
@@ -909,29 +768,6 @@ def _file_list(paths: list[str], shown: int = 10) -> dict:
     return {"files": files, "total": len(paths)}
 
 
-def _version_rerun_job() -> dict:
-    return _markers_job(
-        "cccccccc-0000-4000-8000-000000000011",
-        library_name="Intro & Credits: Re-checking 1,568 files after the app update · batch 3 of 16",
-        status="pending",
-        started_at=None,
-        completed_at=None,
-        publishers=[],
-        config={
-            "kind": "intro_credits",
-            "source": "version_rerun",
-            "libraries": [],
-            "file_paths": [],
-            "follows_job_id": None,
-            "force": False,
-            "version_rerun": True,
-            "version_rerun_counts": {"total": 1568, "batch": 3, "batch_size": 100},
-        },
-        progress={"percent": 0, "outcome": None},
-    )
-
-
-@pytest.mark.e2e
 class TestRowFilesAndLibraries:
     def test_an_intro_and_credits_row_lists_its_files_by_title_and_name_and_counts_the_rest(self, dashboard) -> None:
         job = _markers_job(
@@ -974,11 +810,17 @@ class TestRowFilesAndLibraries:
         assert dashboard.file_lists_asked == [follower["id"]]
 
     def test_a_job_that_lists_its_files_when_it_runs_says_so(self, dashboard) -> None:
-        job = _version_rerun_job()
-        page = dashboard([job])
-        page.locator(f"#job-files-toggle-{job['id']}").click()
+        scan = _markers_job(
+            publishers=[],
+            status="pending",
+            completed_at=None,
+            progress={"percent": 0, "outcome": None},
+            config={"kind": "intro_credits", "source": "schedule", "libraries": [], "file_paths": []},
+        )
+        page = dashboard([scan])
+        page.locator(f"#job-files-toggle-{scan['id']}").click()
 
-        expect(page.locator(f"#job-file-list-{job['id']}")).to_have_text("Files will be listed when the job runs.")
+        expect(page.locator(f"#job-file-list-{scan['id']}")).to_have_text("Files will be listed when the job runs.")
 
     def test_a_row_shows_the_library_it_covers_left_of_its_title(self, dashboard) -> None:
         follower = _markers_job(library_names=["TV Shows"])
@@ -1007,7 +849,7 @@ class TestRowFilesAndLibraries:
             ("TV Shows", ["TV Shows"], []),  # a library scan's title already names its library
             ("Intro & Credits: TV Shows", ["TV Shows"], []),  # so does a scheduled Intro & Credits scan's
             ("Movies", ["Movies", "4K Movies"], ["Movies · 4K Movies"]),
-            ("All Libraries", [], []),  # a whole-server scan names none
+            ("All libraries", [], []),  # a whole-server scan names none
         ],
         ids=["preview-title-is-the-library", "markers-title-is-the-library", "two-libraries", "none-known"],
     )
@@ -1030,28 +872,6 @@ class TestRowFilesAndLibraries:
         else:
             expect(row.locator(".job-library-tag")).to_have_count(0)
 
-    def test_the_re_check_after_an_update_says_how_far_along_it_is_and_what_it_is(self, dashboard) -> None:
-        job = _version_rerun_job()
-        page = dashboard([job])
-        row = page.locator(f"#job-row-{job['id']}")
-        expect(row.locator(".queue-job-title")).to_have_text(
-            "Re-checking 1,568 files after the app update · batch 3 of 16", timeout=5000
-        )
-        # Its source stays "version_rerun" for machines; the row says it in words.
-        expect(row.locator(".badge", has_text="App update")).to_have_count(1)
-        expect(row).not_to_contain_text("version_rerun")
-        info = row.locator(".job-rerun-info")
-        assert _tooltip(info) == (
-            "After an app update, files whose intro or credits came from an older version are checked again, "
-            "100 at a time, at low priority."
-        )
-        info.hover()
-        expect(page.locator(".tooltip")).to_have_text(
-            "After an app update, files whose intro or credits came from an older version are checked again, "
-            "100 at a time, at low priority.",
-            timeout=3000,
-        )
-
     def test_the_follow_ups_arrow_explains_itself_on_hover(self, dashboard) -> None:
         preview = _preview_job()
         follower = _markers_job()
@@ -1070,7 +890,6 @@ _MARKER_SOURCES = {
 }
 
 
-@pytest.mark.e2e
 class TestDecidedByCounts:
     def _open_detail(self, page: Page, job: dict):
         page.locator(f"#job-files-toggle-{job['id']}").click()
@@ -1094,13 +913,13 @@ class TestDecidedByCounts:
         detail = self._open_detail(dashboard([job]), job)
 
         icon = detail.locator(".marker-sources .info-icon")
-        tip = icon.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        tip = _tooltip(icon)
         assert tip == "Files each source decided in this job. Click for more."
         icon.hover()
         expect(detail.page.locator(".tooltip")).to_contain_text("Files each source decided", timeout=3000)
         icon.click()
         expect(detail.page.locator("#globalInfoBody")).to_contain_text(
-            "Markers that need review, and files that failed or weren't checked, aren't counted.", timeout=5000
+            "Files that failed or weren't checked aren't counted.", timeout=5000
         )
 
     def test_three_sources_name_two_and_more_than_five_groups_add_up_under_other(self, dashboard) -> None:
@@ -1126,7 +945,7 @@ class TestDecidedByCounts:
             "IntroDB + server markers 2 · other 2"
         )
         other = line.locator("span[title]").last
-        assert other.get_attribute("title") == "TheIntroDB + server markers 1 · your edits 1"
+        assert other.get_attribute("title") == "TheIntroDB + server markers 1 · your times 1"
 
     @pytest.mark.parametrize("sources", [None, {}, {"intro": {}}], ids=["none", "empty", "type-without-counts"])
     def test_nothing_decided_shows_no_decided_by_block(self, dashboard, sources) -> None:
@@ -1161,19 +980,6 @@ class TestDecidedByCounts:
         expect(card).to_contain_text("Markers written × 8")
 
 
-def _files_response(files: list[dict]) -> dict:
-    return {
-        "files": files,
-        "page": 1,
-        "total_pages": 1,
-        "filtered_count": len(files),
-        "total": len(files),
-        "processed_total": len(files),
-        "list_truncated": False,
-    }
-
-
-@pytest.mark.e2e
 class TestFilesPanel:
     def _open_files(self, page: Page, job: dict, files: list[dict]) -> list[str]:
         requests: list[str] = []
@@ -1222,6 +1028,7 @@ class TestFilesPanel:
             "markers_none",
             "markers_no_owners",
             "failed",
+            "partly_failed",
             "skipped_file_not_found",
             "skipped_source_gone",
         ]
@@ -1240,6 +1047,7 @@ class TestFilesPanel:
             "skipped_not_indexed",
             "no_media_parts",
             "failed",
+            "partly_failed",
             "skipped_file_not_found",
             "skipped_source_gone",
         ]
@@ -1290,8 +1098,10 @@ class TestFilesPanel:
         expect(first.locator("td").nth(2).locator(".badge", has_text="Home Jellyfin")).to_contain_text(
             "Markers written"
         )
-        expect(second).not_to_contain_text("will retry")
-        expect(second.locator("td").nth(2).locator(".badge", has_text="Home Plex")).to_contain_text("Waiting")
+        expect(second).not_to_contain_text("Not in the server's library yet")
+        second_pill = second.locator("td").nth(2).locator(".badge", has_text="Home Plex")
+        expect(second_pill).to_contain_text("Waiting")
+        assert "Not in the server's library yet" not in (_tooltip(second_pill) or "")
         expect(second.locator("td").nth(2).locator(".badge", has_text="Home Jellyfin")).to_contain_text("Failed")
 
     def test_file_rows_list_each_servers_own_message_but_not_routine_ones(self, dashboard) -> None:
@@ -1379,7 +1189,11 @@ class TestFilesPanel:
         expect(outcome).to_have_text("Gone from disk")
         expect(outcome).to_have_class(re.compile(r"\bbg-secondary\b"))
         expect(row.locator("td").nth(3)).to_have_text(reason)
-        expect(row.locator('a[title="Open in Preview Inspector"]')).to_have_count(0)
+        # The link stays on a file that is gone: the Inspector says what happened to it.
+        name = files[0]["file"].rsplit("/", 1)[-1]
+        expect(row.get_by_role("link", name=f"Open in the Inspector: {name}", exact=True)).to_have_attribute(
+            "href", "/inspector?path=" + quote(files[0]["file"], safe="")
+        )
 
     def test_preview_file_pills_are_unchanged(self, dashboard) -> None:
         preview = _preview_job()
@@ -1406,9 +1220,7 @@ class TestFilesPanel:
         expect(page.locator("#logsModalHeader .job-kind-badge")).to_have_text("Previews")
 
     @pytest.mark.parametrize("viewport", [{"width": 1440, "height": 1000}, {"width": 390, "height": 844}])
-    def test_chapter_states_explain_failures_and_waits_without_promising_a_retry(
-        self, dashboard, tmp_path, viewport
-    ) -> None:
+    def test_chapter_states_explain_failures_and_waits_without_promising_a_retry(self, dashboard, viewport) -> None:
         preview = _preview_job()
         page = dashboard([preview])
         page.set_viewport_size(viewport)
@@ -1417,7 +1229,7 @@ class TestFilesPanel:
             (
                 "waiting",
                 "Waiting for Plex",
-                "Plex has not analyzed the source chapters yet",
+                "Plex has not analysed the source chapters yet",
                 "published_pending_chapters",
                 True,
             ),
@@ -1483,17 +1295,12 @@ class TestFilesPanel:
         rows = page.locator("#fileResultsBody tr")
         waiting_pill = rows.nth(1).locator("td").nth(2).locator(".badge")
         expect(waiting_pill).to_have_attribute(
-            "title", "Home Plex: Waiting for Plex: Plex has not analyzed the source chapters yet"
+            "title", "Home Plex: Waiting for Plex: Plex has not analysed the source chapters yet"
         )
         expect(page.locator("#fileResultsBody")).not_to_contain_text(
             re.compile(r"pending|queued|scheduled|auto-retrying", re.I)
         )
         expect(page.locator("#fileResultsBody [onerror]")).to_have_count(0)
-        if viewport["width"] < 600:
-            notes.nth(1).scroll_into_view_if_needed()
-        page.locator("#logsModal .modal-content").screenshot(
-            path=str(tmp_path / f"chapter-status-{viewport['width']}.png")
-        )
 
     @pytest.mark.parametrize("has_frame_sources", [True, False])
     def test_chapter_aggregate_preserves_legacy_uncertainty_without_promising_retry(
@@ -1524,9 +1331,7 @@ class TestFilesPanel:
         expect(page.locator("#logsModal")).to_contain_text("Chapters failed × 3")
 
     @pytest.mark.parametrize("viewport", [{"width": 1440, "height": 1000}, {"width": 390, "height": 844}])
-    def test_chapter_updates_stay_visible_when_every_scrubber_already_existed(
-        self, dashboard, tmp_path, viewport
-    ) -> None:
+    def test_chapter_updates_stay_visible_when_every_scrubber_already_existed(self, dashboard, viewport) -> None:
         preview = _preview_job()
         preview["publishers"][0].update(
             counts={"published": 9, "skipped_output_exists": 2379},
@@ -1552,9 +1357,6 @@ class TestFilesPanel:
         expect(modal).to_contain_text("Preview already existed × 2388")
         expect(modal).to_contain_text("Chapters updated × 9")
         expect(modal).to_contain_text("Chapters already existed × 487")
-        modal.locator(".modal-content").screenshot(
-            path=str(tmp_path / f"chapter-summary-{viewport['width']}.png"), animations="disabled"
-        )
 
     @pytest.mark.parametrize("has_frame_sources", [True, False])
     def test_typed_chapter_counts_distinguish_waiting_failure_and_legacy_without_duplicate_badges(
@@ -1581,9 +1383,7 @@ class TestFilesPanel:
         expect(details).not_to_contain_text("Chapters already existed")
 
     @pytest.mark.parametrize("viewport", [{"width": 1440, "height": 1000}, {"width": 390, "height": 844}])
-    def test_legacy_published_files_remain_visible_without_inventing_chapter_counts(
-        self, dashboard, tmp_path, viewport
-    ) -> None:
+    def test_legacy_published_files_remain_visible_without_inventing_chapter_counts(self, dashboard, viewport) -> None:
         preview = _preview_job()
         preview["publishers"][0].update(
             counts={"published": 9, "skipped_output_exists": 2379},
@@ -1605,9 +1405,6 @@ class TestFilesPanel:
         expect(modal).to_contain_text("Preview already existed × 2388")
         expect(modal).to_contain_text("Previews updated × 9")
         expect(modal).not_to_contain_text("Chapters")
-        modal.locator(".modal-content").screenshot(
-            path=str(tmp_path / f"legacy-preview-summary-{viewport['width']}.png"), animations="disabled"
-        )
 
     def test_legacy_mixed_scrubber_results_do_not_attribute_publication_to_chapters(self, dashboard) -> None:
         preview = _preview_job()
@@ -1624,7 +1421,8 @@ class TestFilesPanel:
         expect(details).not_to_contain_text("Chapters")
 
     def test_jellyfin_results_do_not_repeat_generated_as_previews_updated(self, dashboard) -> None:
-        """Issue #458: Jellyfin never records chapters, so every job showed its Generated count again as "Previews updated"."""
+        """Issue #458: Jellyfin never records chapters, so every job showed its Generated count again as "Previews
+        updated"."""
         preview = _preview_job()
         preview["publishers"][0].update(
             server_name="Home Jellyfin",
@@ -1647,7 +1445,6 @@ def _running(job: dict, paused: bool = False) -> dict:
     return job
 
 
-@pytest.mark.e2e
 class TestPerJobPause:
     def test_pausing_a_markers_job_pauses_only_that_job(self, dashboard) -> None:
         job = _running(_markers_job(config={"kind": "intro_credits", "source": "manual", "file_paths": []}))

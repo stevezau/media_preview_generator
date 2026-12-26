@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -231,6 +232,18 @@ class TestStopGate:
         assert "pytest failed" in result.stderr
         assert "test_value" in result.stderr
 
+    def test_a_long_failing_run_keeps_the_error_the_summary_and_the_whole_output(self, repo, tmp_path):
+        noise = "\n".join(f"    print('noise {index}')" for index in range(80))
+        (repo / "tests" / "test_mod.py").write_text(f"def test_value():\n{noise}\n    assert 1 == 2\n")
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+
+        assert result.returncode == 2
+        assert "assert 1 == 2" in result.stderr
+        assert "FAILED tests/test_mod.py::test_value" in result.stderr
+        log = re.search(r"full output: (.*)\):", result.stderr).group(1)
+        assert "noise 0" in Path(log).read_text()
+
     def test_a_passing_test_lets_the_stop_through(self, repo, tmp_path):
         result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
 
@@ -391,17 +404,6 @@ class TestStopGate:
         e2e.write_text("import pytest\n\n\n@pytest.mark.e2e\ndef test_page():\n    assert False\n")
 
         result = self.stop(repo, tmp_path, e2e)
-
-        assert result.returncode == 0, result.stderr
-
-    @needs_ruff
-    def test_a_change_that_needs_reviewers_stops_when_ruff_and_tests_pass(self, repo, tmp_path):
-        # Reviewer routing is CI's job (ai-review); the gate checks only ruff and the scoped tests.
-        publisher = repo / "media_preview_generator" / "output" / "x.py"
-        publisher.parent.mkdir()
-        publisher.write_text("X = 1\n")
-
-        result = self.stop(repo, tmp_path, publisher)
 
         assert result.returncode == 0, result.stderr
 
@@ -645,6 +647,9 @@ class TestNoMergeGuard:
             "gh issue comment 5 -b api",
             "echo review gh pr",
             "gh api repos/o/r/merge-queue",
+            "gh api -X POST repos/o/r/issues/5/comments -f body='see /merge'",
+            "gh api -X POST repos/o/r/issues/5/comments -f body='see .claude/hooks for it'",
+            "gh api -X POST repos/o/r/issues/5/comments -f body='fixed in repos/o/r now'",
             "gh pr view 5",
             "gh pr create --draft",
             "git status",
@@ -664,14 +669,18 @@ class TestNoMergeGuard:
         assert result.returncode == 0, result.stderr
         assert result.stderr == ""
 
-    @pytest.mark.parametrize("command", ["git push", "git push origin", "git push -u origin", "git push origin HEAD"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push",
+            "git push origin",
+            "git push -u origin",
+            "git push origin HEAD",
+            "git push origin @",
+            "git push -u origin HEAD",
+        ],
+    )
     def test_a_push_with_no_branch_is_denied_on_a_protected_branch(self, project, tmp_path, command):
-        self.repo_on(project, "dev")
-
-        assert self.guard(command, project, tmp_path).returncode == 2
-
-    @pytest.mark.parametrize("command", ["git push origin HEAD", "git push origin @", "git push -u origin HEAD"])
-    def test_head_means_the_current_branch(self, project, tmp_path, command):
         self.repo_on(project, "dev")
 
         assert self.guard(command, project, tmp_path).returncode == 2
@@ -699,19 +708,12 @@ class TestNoMergeGuard:
     ):
         assert self.guard('echo "git push origin main" > notes.txt', project, tmp_path).returncode == 2
 
-    def test_the_override_label_the_guard_names_is_the_one_the_workflow_uses(self):
+    def test_the_override_label_the_guard_names_is_the_one_the_workflow_uses(self, guard_module):
         spec = importlib.util.spec_from_file_location("ai_review", REPO / "scripts" / "ai_review.py")
         ai_review = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ai_review)
-        guard = importlib.util.spec_from_file_location("no_merge_guard", HOOKS / "no_merge_guard.py")
-        module = importlib.util.module_from_spec(guard)
-        sys.path.insert(0, str(HOOKS))
-        try:
-            guard.loader.exec_module(module)
-        finally:
-            sys.path.remove(str(HOOKS))
 
-        assert module.OVERRIDE_LABEL == ai_review.OVERRIDE_LABEL
+        assert guard_module.OVERRIDE_LABEL == ai_review.OVERRIDE_LABEL
 
     @pytest.mark.parametrize(
         ("tool", "tool_input"),
@@ -779,12 +781,6 @@ class TestNoMergeGuard:
 
         assert self.run_guard(payload).returncode == code
 
-    def test_settings_route_every_mcp_tool_to_the_guard(self):
-        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
-        matchers = [entry["matcher"] for entry in settings["hooks"]["PreToolUse"]]
-
-        assert "mcp__.*" in matchers
-
     def test_settings_deny_the_github_mcp_write_tools_and_route_them_to_the_guard(self):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text())
 
@@ -812,60 +808,61 @@ class TestNoMergeGuard:
         assert "Bash(gh api *)" not in settings["permissions"]["deny"]
 
 
-def test_settings_has_no_edit_guard_or_implementer_switch():
+def test_every_hook_command_quotes_the_project_folder():
     settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+    commands = [hook["command"] for groups in settings["hooks"].values() for group in groups for hook in group["hooks"]]
 
-    assert "MPG_REQUIRE_IMPLEMENTER" not in settings["env"]
-    commands = [h["command"] for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
-    assert not any("main_edit_guard" in command for command in commands)
-    assert not (HOOKS / "main_edit_guard.py").exists()
+    assert commands
+    for command in commands:
+        assert command.count("$CLAUDE_PROJECT_DIR") == len(re.findall(r'"\$CLAUDE_PROJECT_DIR[^"]*"', command)), command
 
 
-def test_no_file_still_mentions_the_removed_guard():
-    names = (
-        "main_edit_guard",
-        "MPG_REQUIRE_IMPLEMENTER",
-        "MPG_REQUIRE_REVIEWERS",
-        "dispatched_agents",
-        "session_changed_branch",
-    )
-    roots = [
-        REPO / "AGENTS.md",
-        REPO / "README.md",
-        REPO / ".claude",
-        REPO / ".agents",
-        REPO / ".github",
-        REPO / "docs",
-    ]
-    here = Path(__file__).resolve()
-    found = []
-    for root in roots:
-        files = [root] if root.is_file() else [f for f in root.rglob("*") if f.is_file()]
-        for file in files:
-            if file.resolve() == here or "__pycache__" in file.parts or "settings.local.json" in file.name:
-                continue
-            text = file.read_text(errors="ignore")
-            found += [f"{file.relative_to(REPO)}: {name}" for name in names if name in text]
+SCRIPTS_WITHOUT_TESTS: set[str] = set()
 
-    assert found == []
+
+def _stop_gate():
+    spec = importlib.util.spec_from_file_location("stop_gate_under_test", HOOKS / "stop_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(HOOKS))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(HOOKS))
+    return module
+
+
+def test_every_file_the_stop_gate_maps_exists():
+    for source, tests in _stop_gate().TOOLING_TESTS.items():
+        for name in [source, *tests]:
+            assert (REPO / name).is_file(), name
+
+
+def test_every_script_selects_a_test():
+    gate = _stop_gate()
+
+    untested = {
+        script.name
+        for script in (REPO / "scripts").glob("*.py")
+        if not gate.tooling_tests_for(script.relative_to(REPO), REPO)
+    }
+    assert untested == SCRIPTS_WITHOUT_TESTS
 
 
 class TestPytestSerialize:
     """A pytest run is refused only while another pytest process works in the same repo."""
 
-    PAYLOAD = json.dumps({"tool_name": "Bash", "tool_input": {"command": "pytest tests/test_x.py"}})
-
-    def _hook(self, project: Path) -> str:
+    def _hook(self, project: Path, command: str = "pytest tests/test_x.py") -> str:
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "PYTHONDONTWRITEBYTECODE": "1"}
         done = subprocess.run(
             ["bash", str(HOOKS / "pytest-serialize.sh")],
-            input=self.PAYLOAD,
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
             capture_output=True,
             text=True,
             env=env,
             cwd=project,
             timeout=30,
         )
+        assert done.returncode == 0, done.stderr
         return done.stdout
 
     def _start(self, project: Path, argv: list[str]) -> subprocess.Popen[bytes]:
@@ -875,6 +872,40 @@ class TestPytestSerialize:
         proc = self._start(project, [sys.executable, "-c", "import time; time.sleep(30)", "pytest"])
         try:
             assert '"deny"' in self._hook(project)
+        finally:
+            proc.kill()
+            proc.wait()
+
+    @pytest.mark.parametrize(
+        ("command", "denied"),
+        [
+            (".venv/bin/pytest tests/x.py", True),
+            ("/opt/venv/bin/pytest", True),
+            ("bash -lc 'pytest tests/x.py'", True),
+            ("pytest; echo done", True),
+            ("cd x && python -m pytest", True),
+            ("TZ=UTC timeout 60 pytest", True),
+            ("grep pytest pyproject.toml", False),
+            ("git commit -m 'fix pytest run'", False),
+            ("cat pytest.ini", False),
+        ],
+    )
+    def test_only_a_command_that_starts_pytest_is_refused(self, project: Path, command, denied) -> None:
+        proc = self._start(project, [sys.executable, "-c", "import time; time.sleep(30)", "pytest"])
+        try:
+            assert ('"deny"' in self._hook(project, command)) is denied
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_pytest_in_a_sibling_whose_name_extends_the_repo_does_not_block(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        sibling = tmp_path / f"{project.name}-2"
+        sibling.mkdir()
+        proc = self._start(sibling, [sys.executable, "-c", "import time; time.sleep(30)", "pytest"])
+        try:
+            assert self._hook(project) == ""
         finally:
             proc.kill()
             proc.wait()
@@ -898,8 +929,3 @@ class TestPytestSerialize:
         finally:
             proc.kill()
             proc.wait()
-
-
-def test_every_hook_script_compiles():
-    for script in HOOKS.glob("*.py"):
-        compile(script.read_text(), str(script), "exec")

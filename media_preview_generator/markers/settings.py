@@ -15,7 +15,8 @@ from typing import Any
 
 from loguru import logger
 
-from .decide import APP_PUBLISH_WHEN
+from ..marker_types import Source
+from ..plex_db.remote import node_in_use
 from .sources.theintrodb import sendable_api_key
 
 SOURCE_IDS: tuple[str, ...] = (
@@ -116,6 +117,16 @@ class GlobalMarkersSettings:
         s = self.source(source_id)
         return bool(s and s.enabled)
 
+    @property
+    def reads_credit_text(self) -> bool:
+        """Whether a run has credit text read a file: credits are detected and the source is on."""
+        return self.detect_credits and self.source_enabled(Source.CREDITS_TEXT.value)
+
+    @property
+    def matches_season_audio(self) -> bool:
+        """Whether a run compares a file's audio across its season: intros are detected and the source is on."""
+        return self.detect_intro and self.source_enabled(Source.SEASON_AUDIO.value)
+
     def ordered_enabled_sources(self) -> tuple[str, ...]:
         """Enabled source ids in the user's order (also the timestamp precedence order)."""
         return tuple(s.id for s in self.sources if s.enabled)
@@ -134,17 +145,18 @@ class GlobalMarkersSettings:
         credits answer, so decisions made on another window are made again.
 
         Locks are not part of it, and that is not an oversight. A lock is applied after the rules have run —
-        ``decide()`` takes it as a separate argument and a locked marker wins whatever the evidence says — so it changes nothing this hash is for: whether a file's *stored decision* was reached under
-        different rules and has to be reached again.
+        ``decide()`` takes it as a separate argument and a locked marker wins whatever the evidence says — so it
+        changes nothing this hash is for: whether a file's *stored decision* was reached under different rules and has
+        to be reached again.
 
         Returns:
             A stable sha1 hex digest.
         """
         payload = {
             "detect": [self.detect_intro, self.detect_credits, self.detect_recap],
-            # The level every decision is made at now. Still hashed, so an install that was at "medium" keeps the hash
-            # it had, and one that was at "high" (the removed setting) decides its files again.
-            "publish_when": APP_PUBLISH_WHEN,
+            # A removed setting's one remaining value. Still hashed, so an install that was at "medium" keeps the hash
+            # it had, and one that was at "high" decides its files again.
+            "publish_when": "medium",
             "sources": [[s.id, s.enabled, bool(s.api_key)] for s in self.sources],
         }
         if self.credits_tv_s is not None or self.credits_movie_s is not None:
@@ -161,7 +173,7 @@ class ServerMarkersSettings:
     db_write_confirmed_at: str | None
     on_plex_redetect: str
     on_emby_redetect: str = "restore"
-    # The Plex marker agent beside a Plex on another machine (``publishers.plex_remote``). The server stores only
+    # The Plex database node beside a Plex on another machine (``plex_db.remote``). The server stores only
     # which node it is (``agent_node_id``); the address and key are read from that node's record.
     agent_enabled: bool = False
     agent_url: str = ""
@@ -169,7 +181,7 @@ class ServerMarkersSettings:
     agent_token: str = field(default="", repr=False)
     agent_node_id: str | None = None
     agent_node_name: str = ""
-    # False when the node is turned off on the Nodes page: nothing is then sent to it (``plex_remote.node_refusal``).
+    # False when the node is turned off on the Nodes page: nothing is then sent to it (``plex_db.remote.node_refusal``).
     agent_node_enabled: bool = True
 
     @property
@@ -181,8 +193,41 @@ class ServerMarkersSettings:
         return self.on_plex_redetect == "keep_plex" or self.on_emby_redetect == "keep_emby"
 
 
+def _switch(raw: dict, stored: object, key: str, default: bool, name: str) -> tuple[bool, str]:
+    """Read one on/off switch of a posted block.
+
+    Only a new value is refused, like TheIntroDB's key: a stored one that isn't a boolean (a hand-edited settings.json)
+    reads as ``default`` on its own, so it can't make the whole block invalid on load or refuse an unrelated save.
+
+    Args:
+        raw: The posted object holding the switch.
+        stored: The stored object it replaces (any shape; ``raw`` itself when a stored block is loaded).
+        key: The switch's key in both.
+        default: Its value when ``raw`` doesn't have it, or only repeats a stored one that can't be read.
+        name: What the switch is called in the message.
+
+    Returns:
+        ``(value, "")`` on success, ``(default, message)`` on error.
+    """
+    value = raw.get(key, default)
+    if isinstance(value, bool):
+        return value, ""
+    kept = stored.get(key, default) if isinstance(stored, dict) else default
+    if isinstance(kept, bool) or value != kept:
+        return default, f"{name} must be true or false"
+    logger.warning(
+        "Ignoring an invalid Intro & Credits switch in settings.json ({} must be true or false); using {} instead.",
+        name,
+        str(default).lower(),
+    )
+    return default, ""
+
+
 def _share_fields(share: bool, mode: str) -> dict[str, Any]:
-    """The sharing keys to store: none while both are at their defaults, so a stored block that never used sharing is unchanged."""
+    """The sharing keys to store.
+
+    None while both are at their defaults, so a stored block that never used sharing is unchanged.
+    """
     return {"share": share, "share_mode": mode} if share or mode != "sure" else {}
 
 
@@ -210,14 +255,12 @@ def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[di
     Returns:
         ``(sources, "")`` on success, ``(None, message)`` on error.
     """
-    existing_key = ""
-    existing_share, existing_mode = False, "sure"
-    if isinstance(existing_sources, list):
-        for s in existing_sources:
-            if isinstance(s, dict) and s.get("id") == "theintrodb":
-                existing_key = str(s.get("api_key") or "")
-                existing_share = s.get("share") is True
-                existing_mode = str(s["share_mode"]) if s.get("share_mode") in SHARE_MODES else "sure"
+    existing_entries = existing_sources if isinstance(existing_sources, list) else []
+    existing_by_id = {s["id"]: s for s in existing_entries if isinstance(s, dict) and s.get("id") in SOURCE_IDS}
+    existing_tidb = existing_by_id.get("theintrodb", {})
+    existing_key = str(existing_tidb.get("api_key") or "")
+    existing_share = existing_tidb.get("share") is True
+    existing_mode = str(existing_tidb["share_mode"]) if existing_tidb.get("share_mode") in SHARE_MODES else "sure"
     if raw_sources is None:
         defaults = copy.deepcopy(DEFAULT_GLOBAL_MARKERS["sources"])
         for s in defaults:
@@ -227,6 +270,7 @@ def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[di
         return defaults, ""
     if not isinstance(raw_sources, list):
         return None, "markers.sources must be a list"
+    default_enabled = {default["id"]: default["enabled"] for default in DEFAULT_GLOBAL_MARKERS["sources"]}
     seen: set[str] = set()
     out: list[dict] = []
     for raw in raw_sources:
@@ -238,7 +282,11 @@ def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[di
         if sid in seen:
             return None, f"markers.sources: duplicate source id {sid!r}"
         seen.add(sid)
-        entry: dict[str, Any] = {"id": sid, "enabled": bool(raw.get("enabled", True))}
+        existing = existing_by_id.get(sid)
+        enabled, err = _switch(raw, existing, "enabled", default_enabled[sid], f"markers.sources: {sid} enabled")
+        if err:
+            return None, err
+        entry: dict[str, Any] = {"id": sid, "enabled": enabled}
         if sid == "theintrodb":
             key = raw.get("api_key", existing_key)
             key = existing_key if key == SECRET_MASK else str(key or "").strip()
@@ -254,9 +302,9 @@ def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[di
             mode = raw.get("share_mode", existing_mode)
             if mode not in SHARE_MODES:
                 return None, "markers.sources: theintrodb share_mode must be 'sure' or 'mine'"
-            share = raw.get("share", existing_share)
-            if not isinstance(share, bool):
-                return None, "markers.sources: theintrodb share must be true or false"
+            share, err = _switch(raw, existing, "share", existing_share, "markers.sources: theintrodb share")
+            if err:
+                return None, err
             entry.update(_share_fields(share, mode))
         out.append(entry)
     for default in DEFAULT_GLOBAL_MARKERS["sources"]:
@@ -273,11 +321,12 @@ def validate_global(raw: object, existing: object) -> tuple[dict | None, str]:
     """Validate and normalise a posted global ``markers`` block.
 
     Keys it doesn't know are dropped, including ``publish_when``: an older settings.json (or client) still has it, and
-    every decision is now made at :data:`~.decide.APP_PUBLISH_WHEN` whatever it says.
+    every decision is now made the way "medium" decided, whatever it says.
 
     Args:
         raw: The posted block.
-        existing: The stored block (used to keep the TheIntroDB key when ``****`` is posted back).
+        existing: The stored block (used to keep the TheIntroDB key when ``****`` is posted back, and to tell a new
+            switch value from a stored one that can't be read).
 
     Returns:
         ``(block, "")`` on success, ``(None, message)`` on error.
@@ -287,9 +336,13 @@ def validate_global(raw: object, existing: object) -> tuple[dict | None, str]:
     detect_raw = raw.get("detect", {})
     if not isinstance(detect_raw, dict):
         return None, "markers.detect must be an object"
-    detect = {k: bool(detect_raw.get(k, v)) for k, v in DEFAULT_GLOBAL_MARKERS["detect"].items()}
-    existing_sources = existing.get("sources") if isinstance(existing, dict) else None
-    sources, err = _normalise_sources(raw.get("sources"), existing_sources)
+    stored = existing if isinstance(existing, dict) else {}
+    detect: dict[str, bool] = {}
+    for key, default in DEFAULT_GLOBAL_MARKERS["detect"].items():
+        detect[key], err = _switch(detect_raw, stored.get("detect"), key, default, f"markers.detect.{key}")
+        if err:
+            return None, err
+    sources, err = _normalise_sources(raw.get("sources"), stored.get("sources"))
     if err:
         return None, err
     credits_window, err = _normalise_credits_window(raw.get("credits_window"))
@@ -348,8 +401,8 @@ def _node_choice_error(node_id: str) -> str:
     if find_node(stored_nodes(), node_id) is None:
         return "That node isn't on the Nodes page any more. Choose another node or add it again."
     view = get_registry().view(node_id)
-    # Roles are known once the node has answered; an older Plex helper only has this role.
-    if view is not None and view.roles and not view.legacy and protocol.ROLE_PLEX_DB not in view.roles:
+    # Roles are known once the node has answered; an old Plex helper only has this role.
+    if view is not None and view.roles and protocol.ROLE_PLEX_DB not in view.roles:
         return (
             f"{view.name or 'That node'} doesn't have its Plex database role turned on. Start it with that role "
             "(NODE_ROLES=worker,plex_db), or choose another node."
@@ -363,8 +416,8 @@ def _normalise_agent(raw: object, stored: dict) -> tuple[dict | None, str]:
     The address and key live on the node's record (Nodes page); a server only says which node opens its database.
     Only a newly chosen node is looked up: a stored choice is never re-checked on load, so a hand-edited nodes list
     can't make the server's whole Intro & Credits block fall back to its defaults. For the same reason a stored
-    block that is switched on with no node (a helper the v24 upgrade couldn't move) is kept: its server is refused
-    with "no node" rather than opening this app's own copy of the database.
+    block that is switched on with no node (an old Plex helper the v24 upgrade couldn't move) is kept: its server
+    is refused with "no node" rather than opening this app's own copy of the database.
 
     Args:
         raw: The posted ``markers.plex.agent`` value (None → the stored node, switched off).
@@ -373,14 +426,18 @@ def _normalise_agent(raw: object, stored: dict) -> tuple[dict | None, str]:
     Returns:
         ``(block, "")`` on success, ``(None, message)`` on error.
     """
-    stored_id = str(stored.get("node_id")) if stored.get("node_id") else None
+    stored_id = str(stored.get("node_id") or "").strip() or None
     if raw is None:
         return {"enabled": False, "node_id": stored_id}, ""
     if not isinstance(raw, dict):
         return None, "markers.plex.agent must be an object"
     node_raw = raw.get("node_id", stored_id)
     node_id = str(node_raw).strip() if node_raw else None
-    enabled = bool(raw.get("enabled"))
+    # Its stored value is the default, and one that can't be read counts as on unless it is empty: off would open this
+    # app's own copy of the database instead of the chosen node's.
+    enabled, err = _switch(raw, stored, "enabled", bool(stored.get("enabled")), "markers.plex.agent.enabled")
+    if err:
+        return None, err
     kept_without_node = bool(stored.get("enabled")) and stored_id is None
     if enabled and not node_id and not kept_without_node:
         return None, "Choose the node that opens this Plex server's database before turning it on"
@@ -416,7 +473,8 @@ def validate_server(raw: object, server_type: str, existing: object = None) -> t
     Args:
         raw: The posted block (None → defaults).
         server_type: ``plex``, ``emby`` or ``jellyfin``.
-        existing: The stored block, used only to tell a newly chosen Plex database node from the stored one.
+        existing: The stored block, used only to tell a newly chosen Plex database node, or a new switch value, from
+            the stored one.
 
     Returns:
         ``(block, "")`` on success, ``(None, message)`` on error.
@@ -431,7 +489,10 @@ def validate_server(raw: object, server_type: str, existing: object = None) -> t
         if not isinstance(library_ids_raw, list):
             return None, "markers.library_ids must be a list or null"
         library_ids = list(dict.fromkeys(str(x) for x in library_ids_raw))
-    block: dict[str, Any] = {"enabled": bool(raw.get("enabled", False)), "library_ids": library_ids}
+    enabled, err = _switch(raw, existing, "enabled", False, "markers.enabled")
+    if err:
+        return None, err
+    block: dict[str, Any] = {"enabled": enabled, "library_ids": library_ids}
     if server_type == "plex":
         plex_raw = raw.get("plex") or {}
         if not isinstance(plex_raw, dict):
@@ -477,7 +538,7 @@ def mask_global(block: object) -> dict:
 
 
 def mask_server(block: object, server_type: str) -> dict:
-    """Return a copy of a per-server block with the Plex marker agent's key replaced by ``****`` when set.
+    """Return a copy of a per-server block with the Plex database node's key replaced by ``****`` when set.
 
     Args:
         block: The stored (unmasked) ``media_servers[].markers`` block.
@@ -539,13 +600,15 @@ def load_server(raw: object, server_type: str) -> ServerMarkersSettings:
     Args:
         raw: The stored ``media_servers[].markers`` value (any shape; ``None`` for a server added
             before this field existed).
-        server_type: ``plex``, ``emby`` or ``jellyfin``.
+        server_type: ``plex``, ``emby`` or ``jellyfin``, in any case (settings.json is read as stored).
 
     Returns:
         A :class:`ServerMarkersSettings`. Falls back to :func:`default_server_markers` — i.e.
         disabled — (logged as a warning when ``raw`` was a dict that failed validation, e.g. a
-        Plex block with ``enabled: true`` but no confirmation) when invalid.
+        Plex block with ``enabled: true`` but no confirmation) when invalid. A Plex server keeps its Plex database node
+        even then: the other features that write Plex's database go through it as well.
     """
+    server_type = server_type.strip().lower()
     block, err = validate_server(raw, server_type, raw)
     if err or block is None:
         if err:
@@ -555,6 +618,10 @@ def load_server(raw: object, server_type: str) -> ServerMarkersSettings:
                 err,
             )
         block = default_server_markers(server_type)
+        if server_type == "plex":
+            stored_agent = _stored_agent(raw)
+            agent_block, _ = _normalise_agent(stored_agent, stored_agent)
+            block["plex"]["agent"] = agent_block or default_plex_agent()
     plex = block.get("plex") or {}
     emby = block.get("emby") or {}
     agent = plex.get("agent") or {}
@@ -597,6 +664,20 @@ def is_sports_library(name: str, kind: str | None) -> bool:
     return bool(_SPORTS_NAME_RE.search(name or "")) or (kind or "").lower() in {"sport", "sports"}
 
 
+def saved_server_node_id(server_id: str) -> str | None:
+    """The Plex database node a saved server uses now (``node_in_use``), or None when it uses none or is gone.
+
+    Args:
+        server_id: The server's id.
+    """
+    from ..web.settings_manager import get_settings_manager
+
+    for entry in get_settings_manager().get("media_servers") or []:
+        if isinstance(entry, dict) and str(entry.get("id") or "") == server_id:
+            return node_in_use(load_server(entry.get("markers"), str(entry.get("type") or "")))
+    return None
+
+
 def library_allowed(
     server: ServerMarkersSettings, *, library_id: str | None, library_name: str, kind: str | None
 ) -> bool:
@@ -614,7 +695,8 @@ def library_allowed(
     Returns:
         True if this library should receive markers.
     """
-    # servers.base.PHOTO_LIBRARY_KIND. The Plex database node loads this module without plexapi, which `servers` imports.
+    # servers.base.PHOTO_LIBRARY_KIND. The Plex database node loads this module without plexapi, which `servers`
+    # imports.
     if kind == "photo":
         return False
     if server.library_ids is not None:

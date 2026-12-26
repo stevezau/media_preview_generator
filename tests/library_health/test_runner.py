@@ -6,7 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.job_kinds import PRIORITY_LOW
 from media_preview_generator.library_health import runner as runner_module
+from media_preview_generator.library_health.markers_db import nfc_path
 from media_preview_generator.library_health.models import (
     Cell,
     CellState,
@@ -19,22 +21,7 @@ from media_preview_generator.library_health.models import (
 from media_preview_generator.library_health.runner import REREAD_INTERVAL_S, HealthRunner
 from media_preview_generator.library_health.store import HealthStore
 from media_preview_generator.servers.base import ServerType
-
-
-def _cfg(server_id, server_type=ServerType.PLEX, enabled=True):
-    return SimpleNamespace(id=server_id, type=server_type, name=f"name-{server_id}", enabled=enabled)
-
-
-class FakeRegistry:
-    def __init__(self, entries):
-        self._cfgs = [cfg for cfg, _ in entries]
-        self._servers = {cfg.id: server for cfg, server in entries}
-
-    def configs(self):
-        return list(self._cfgs)
-
-    def get(self, server_id):
-        return self._servers.get(server_id)
+from tests.library_health.runner_helpers import FakeRegistry, _catch_up_result, _cfg
 
 
 def _result(server_id, marker="new"):
@@ -155,7 +142,17 @@ def test_disabled_server_skipped_and_removed_servers_dropped(store, monkeypatch,
     ("server_type", "plex_calls", "embyish_calls"),
     [(ServerType.PLEX, 1, 0), (ServerType.EMBY, 0, 1), (ServerType.JELLYFIN, 0, 1)],
 )
-def test_counter_chosen_by_server_type(store, monkeypatch, plex_server, server_type, plex_calls, embyish_calls):
+def test_counter_chosen_by_server_type(
+    store, monkeypatch, plex_server, tmp_path, server_type, plex_calls, embyish_calls
+):
+    """Without these arguments, files already searched or that no job can do come back as to-dos."""
+    broken = tmp_path / "broken.mkv"
+    broken.write_bytes(b"x")
+    info = broken.stat()
+    store.record_failure(Feature.PREVIEWS, str(broken), info.st_size, info.st_mtime_ns, "no video stream")
+    found = {nfc_path("/m/searched.mkv"): {Feature.CREDITS}}
+    asked = []
+    monkeypatch.setattr(runner_module, "nothing_found", lambda db: asked.append(db) or found)
     plex_mock = MagicMock(return_value=_result("a"))
     embyish_mock = MagicMock(return_value=_result("a"))
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", plex_mock)
@@ -167,6 +164,11 @@ def test_counter_chosen_by_server_type(store, monkeypatch, plex_server, server_t
 
     assert plex_mock.call_count == plex_calls
     assert embyish_mock.call_count == embyish_calls
+    assert asked == ["/nope"]
+    counter = plex_mock if server_type is ServerType.PLEX else embyish_mock
+    assert counter.call_args.kwargs["nothing_found"] == found
+    if server_type is ServerType.PLEX:
+        assert counter.call_args.kwargs["unreadable"] == {Feature.PREVIEWS: frozenset({nfc_path(str(broken))})}
 
 
 def test_cancel_stops_and_clears_progress(store, monkeypatch, plex_server):
@@ -247,9 +249,7 @@ def test_reread_dedups_paces_and_rechecks(store, monkeypatch):
     store.replace_server(
         ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("12"), _not_showing("11")])
     )
-    plex_api = MagicMock()
     server = MagicMock()
-    server._connect.return_value = plex_api
     sleeps = []
     count_mock = MagicMock(return_value=_result("p"))
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", count_mock)
@@ -260,12 +260,8 @@ def test_reread_dedups_paces_and_rechecks(store, monkeypatch):
 
     assert started is True
     assert progress.kind == "reread"
-    paths = [c.args[0] for c in plex_api.query.call_args_list]
-    assert paths == ["/library/metadata/11/analyze", "/library/metadata/12/analyze"]
-    for call in plex_api.query.call_args_list:
-        assert call.kwargs["method"] is plex_api._session.put
+    assert [c.args[0] for c in server.analyze_item.call_args_list] == ["11", "12"]
     assert sleeps == [REREAD_INTERVAL_S]
-    assert REREAD_INTERVAL_S == 0.5
     assert count_mock.call_count == 1
     assert count_mock.call_args.args[0].id == "p"
     assert runner.progress() is None
@@ -273,10 +269,8 @@ def test_reread_dedups_paces_and_rechecks(store, monkeypatch):
 
 def test_reread_failure_does_not_stop_the_rest(store, monkeypatch):
     store.replace_server(ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("12")]))
-    plex_api = MagicMock()
-    plex_api.query.side_effect = [RuntimeError("500"), None]
     server = MagicMock()
-    server._connect.return_value = plex_api
+    server.analyze_item.side_effect = [RuntimeError("500"), None]
     count_mock = MagicMock(return_value=_result("p"))
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", count_mock)
     runner = _make_runner(store, FakeRegistry([(_cfg("p"), server)]))
@@ -284,22 +278,33 @@ def test_reread_failure_does_not_stop_the_rest(store, monkeypatch):
     runner.start_reread("p")
     runner.wait(5)
 
-    assert plex_api.query.call_count == 2
+    assert server.analyze_item.call_count == 2
     assert count_mock.call_count == 1
+
+
+def test_reread_of_an_unreachable_plex_ends_at_once(store):
+    store.replace_server(ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("12")]))
+    server = MagicMock()
+    server.connect.side_effect = ConnectionError("Couldn't reach Plex")
+    runner = _make_runner(store, FakeRegistry([(_cfg("p"), server)]))
+
+    runner.start_reread("p")
+    runner.wait(5)
+
+    server.analyze_item.assert_not_called()
+    assert "Couldn't reach Plex" in runner.last_error()
 
 
 def test_reread_skips_non_numeric_ids(store, monkeypatch):
     store.replace_server(ServerResult("p", "Plex", "plex", [], [_not_showing("11"), _not_showing("../x")]))
-    plex_api = MagicMock()
     server = MagicMock()
-    server._connect.return_value = plex_api
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", MagicMock(return_value=_result("p")))
     runner = _make_runner(store, FakeRegistry([(_cfg("p"), server)]))
 
     runner.start_reread("p")
     runner.wait(5)
 
-    assert [c.args[0] for c in plex_api.query.call_args_list] == ["/library/metadata/11/analyze"]
+    assert [c.args[0] for c in server.analyze_item.call_args_list] == ["11"]
 
 
 def test_reread_cancel_stops_showing_sent_items_as_not_showing(store, monkeypatch):
@@ -330,7 +335,7 @@ def test_reread_cancel_skips_recheck(store, monkeypatch):
     runner.start_reread("p")
     runner.wait(5)
 
-    assert server._connect.return_value.query.call_count == 1
+    assert server.analyze_item.call_count == 1
     assert count_mock.call_count == 0
     assert runner.progress() is None
 
@@ -356,7 +361,7 @@ def test_reread_rejected_while_check_runs(store, monkeypatch, plex_server):
 
     assert started is False
     assert (refusal.message, refusal.status) == ("A check or re-read is already running", 409)
-    plex_server._connect.assert_not_called()
+    plex_server.connect.assert_not_called()
 
 
 @pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
@@ -455,7 +460,10 @@ def _failing_library(library_id, name, message="db locked"):
 
 
 def test_whole_server_failure_keeps_old_numbers_and_todo_rows(store, monkeypatch, plex_server):
-    store.replace_server(_good_two_libraries())
+    good = _good_two_libraries()
+    good.libraries[0].cells[Feature.PREVIEWS].nothing_found = 1
+    good.libraries[0].cells[Feature.PREVIEWS].cant_do = 1
+    store.replace_server(good)
 
     def fake_count(cfg, server, **_kw):
         libs = [_failing_library("1", "Movies"), _failing_library("2", "Shows")]
@@ -474,7 +482,7 @@ def test_whole_server_failure_keeps_old_numbers_and_todo_rows(store, monkeypatch
         2,
         "db locked",
     )
-    assert movies.todo == 3
+    assert (movies.nothing_found, movies.cant_do, movies.todo) == (1, 1, 1)
     assert store.list_todo("a", "1", Feature.PREVIEWS)[0] == 1
     assert store.list_todo("a", "1", Feature.PREVIEWS, not_showing=True)[0] == 2
     assert store.reread_items("a") == [("12", "1"), ("13", "1")]
@@ -780,14 +788,14 @@ class TestChapterThumbnailsAfterReread:
 
 
 def _capture_jobs(monkeypatch):
+    from media_preview_generator.jobs import start as start_mod
     from media_preview_generator.web import jobs as jobs_module
-    from media_preview_generator.web.routes import job_runner
 
     manager = MagicMock()
     manager.create_job.side_effect = lambda **kw: SimpleNamespace(id=f"job-{manager.create_job.call_count}")
     started = []
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(job_runner, "_start_job_async", lambda job_id, overrides: started.append((job_id, overrides)))
+    monkeypatch.setattr(start_mod, "start_job_async", lambda job_id, overrides: started.append((job_id, overrides)))
     return manager, started, jobs_module
 
 
@@ -803,10 +811,15 @@ def test_start_files_job_splits_into_jobs_of_a_thousand(monkeypatch):
     assert all(o["server_id"] == "p" and o["force_generate"] is False for _id, o in started)
     assert started[2][1]["webhook_item_id_hints"] == {"/m/2000": {"p": "2000"}}
     first = manager.create_job.call_args_list[0].kwargs
-    assert (first["server_id"], first["server_type"], first["priority"]) == ("p", "plex", jobs_module.PRIORITY_LOW)
+    assert (first["server_id"], first["server_type"], first["priority"]) == ("p", "plex", PRIORITY_LOW)
     assert first["library_name"] == "Chapter thumbnails after Plex re-read: 1,000 files"
-    # Saved with the job, so a job revived after a restart keeps its item ids.
+    # Saved with the job, so a job revived after a restart keeps its item ids and its server.
     assert first["config"]["webhook_item_id_hints"]["/m/0"] == {"p": "0"}
+    assert [c.kwargs["config"]["server_id"] for c in manager.create_job.call_args_list] == ["p", "p", "p"]
+    assert (
+        manager.create_job.call_args_list[2].kwargs["library_name"] == "Chapter thumbnails after Plex re-read: 1 file"
+    )
+    assert all("catch_up_library_id" not in c.kwargs["config"] for c in manager.create_job.call_args_list)
 
 
 def test_each_episode_of_a_shared_file_gets_its_own_job(monkeypatch):
@@ -823,6 +836,21 @@ def test_each_episode_of_a_shared_file_gets_its_own_job(monkeypatch):
     assert [o["webhook_paths"] for _id, o in started] == [["/m/e1-e2", "/m/solo"], ["/m/e1-e2"]]
 
 
+def test_a_job_that_cant_be_started_is_failed_and_the_others_still_start(monkeypatch):
+    manager, _started, _jobs = _capture_jobs(monkeypatch)
+    cfg = SimpleNamespace(id="p", name="Plex", type=ServerType.PLEX)
+    start = MagicMock(side_effect=[RuntimeError("can't start new thread"), None])
+    monkeypatch.setattr("media_preview_generator.jobs.start.start_job_async", start)
+    failed = MagicMock()
+    monkeypatch.setattr("media_preview_generator.web.job_start.fail_unstarted_job", failed)
+
+    runner_module.start_files_job(cfg, [("/m/e1-e2", "41"), ("/m/e1-e2", "42")], "Restore")
+
+    assert start.call_count == 2 == manager.create_job.call_count
+    assert str(failed.call_args.args[1]) == "can't start new thread"
+    failed.assert_called_once_with(start.call_args_list[0].args[0], failed.call_args.args[1])
+
+
 def test_failed_library_carries_the_waiting_count_too(store, monkeypatch, plex_server):
     good = _good_two_libraries()
     good.libraries[0].cells[Feature.PREVIEWS].waiting = 3
@@ -836,32 +864,18 @@ def test_failed_library_carries_the_waiting_count_too(store, monkeypatch, plex_s
     assert (movies.state, movies.waiting) == (CellState.ERROR, 3)
 
 
-def _catch_up_result(server_id, *, previews=2, chapters=1, library_id="1", name="TV Shows"):
-    todo = [TodoFile(Feature.PREVIEWS, f"/tv/p{i}.mkv", f"p{i}", str(i), False, library_id) for i in range(previews)]
-    todo += [
-        TodoFile(Feature.CHAPTERS, f"/tv/c{i}.mkv", f"c{i}", str(100 + i), False, library_id) for i in range(chapters)
-    ]
-    cells = {
-        Feature.PREVIEWS: Cell(CellState.COUNTED, total=previews + 5, done=5),
-        Feature.CHAPTERS: Cell(CellState.COUNTED, total=chapters + 5, done=5),
-    }
-    return ServerResult(
-        server_id, f"name-{server_id}", "plex", [LibraryResult(library_id, name, "show", 9, cells)], todo
-    )
-
-
 def _catch_up_runner(store, monkeypatch, result, *, chapter_thumbnails=True, in_progress=False, server_type=None):
     cfg = _cfg("a", server_type or ServerType.PLEX)
     cfg.output = {"chapter_thumbnails": chapter_thumbnails}
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", lambda *_a, **_kw: result)
     monkeypatch.setattr(runner_module, "unreadable_paths", lambda _store: {})
-    monkeypatch.setattr(runner_module, "catch_up_in_progress", lambda _cfg, _title: in_progress)
+    monkeypatch.setattr(runner_module, "catch_up_in_progress", lambda _cfg, _library_id: in_progress)
     started = []
     runner = HealthRunner(
         store,
         registry_factory=lambda: FakeRegistry([(cfg, MagicMock())]),
         markers_db_path=lambda: "/nope",
-        start_files_job=lambda cfg_, files, title: started.append((cfg_.id, sorted(files), title)),
+        start_files_job=lambda cfg_, files, title, **_kw: started.append((cfg_.id, sorted(files), title)),
     )
     return runner, started
 
@@ -907,7 +921,7 @@ def test_catch_up_jobs_are_labelled_as_started_by_the_library_health_check(monke
     manager = MagicMock()
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: manager)
     started = MagicMock()
-    monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", started)
+    monkeypatch.setattr("media_preview_generator.jobs.start.start_job_async", started)
     cfg = _cfg("a")
     cfg.output = {}
 
@@ -961,6 +975,8 @@ def test_catch_up_is_for_plex_servers_only(store, monkeypatch):
 
 def test_catch_up_skips_a_server_whose_check_failed(store, monkeypatch):
     runner, started = _catch_up_runner(store, monkeypatch, _catch_up_result("a"))
+    # Last night's rows, which this check must not act on.
+    store.replace_server(_catch_up_result("a"))
     monkeypatch.setattr(runner_module.plex_counter, "count_plex", MagicMock(side_effect=RuntimeError("down")))
 
     _check(runner, "nightly")
@@ -969,26 +985,30 @@ def test_catch_up_skips_a_server_whose_check_failed(store, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("status", "server_id", "name", "expected"),
+    ("status", "server_id", "config", "expected"),
     [
-        ("pending", "a", "Catch-up for TV Shows: 3 files", True),
-        ("running", "a", "Catch-up for TV Shows: 3 files", True),
-        ("completed", "a", "Catch-up for TV Shows: 3 files", False),
-        ("running", "b", "Catch-up for TV Shows: 3 files", False),
-        ("running", "a", "Catch-up for Movies: 3 files", False),
+        ("pending", "a", {"catch_up_library_id": "1"}, True),
+        ("running", "a", {"catch_up_library_id": "1"}, True),
+        ("completed", "a", {"catch_up_library_id": "1"}, False),
+        ("running", "b", {"catch_up_library_id": "1"}, False),
+        ("running", "a", {"catch_up_library_id": "2"}, False),
+        ("running", "a", {}, False),
     ],
+    ids=["pending", "running", "finished", "other-server", "other-library", "not-a-catch-up"],
 )
-def test_catch_up_in_progress_looks_for_a_live_job_of_that_library(monkeypatch, status, server_id, name, expected):
+def test_catch_up_in_progress_looks_for_a_live_job_of_that_library(monkeypatch, status, server_id, config, expected):
+    from media_preview_generator.web import job_models
     from media_preview_generator.web import jobs as jobs_module
 
-    job = SimpleNamespace(server_id=server_id, status=jobs_module.JobStatus(status), library_name=name)
+    job = SimpleNamespace(server_id=server_id, status=job_models.JobStatus(status), config=config)
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: SimpleNamespace(get_all_jobs=lambda: [job]))
 
-    assert runner_module.catch_up_in_progress(_cfg("a"), "Catch-up for TV Shows") is expected
+    assert runner_module.catch_up_in_progress(_cfg("a"), "1") is expected
 
 
-def test_the_catch_up_title_matches_the_job_name_start_files_job_creates(monkeypatch):
-    """A running catch-up job is found by the title ``_catch_up_library`` passes; a finished one isn't."""
+def test_a_catch_up_is_found_by_its_library_not_by_the_job_name(monkeypatch):
+    """Another library of the same name on the server is not held back; the started one is, until it finishes."""
+    from media_preview_generator.web import job_models
     from media_preview_generator.web import jobs as jobs_module
 
     created = []
@@ -996,7 +1016,11 @@ def test_the_catch_up_title_matches_the_job_name_start_files_job_creates(monkeyp
     class FakeJobManager:
         def create_job(self, *, library_name, **kwargs):
             job = SimpleNamespace(
-                id="j1", server_id=kwargs["server_id"], status=jobs_module.JobStatus.RUNNING, library_name=library_name
+                id="j1",
+                server_id=kwargs["server_id"],
+                status=job_models.JobStatus.RUNNING,
+                library_name=library_name,
+                config=kwargs["config"],
             )
             created.append(job)
             return job
@@ -1006,27 +1030,22 @@ def test_the_catch_up_title_matches_the_job_name_start_files_job_creates(monkeyp
 
     manager = FakeJobManager()
     monkeypatch.setattr(jobs_module, "get_job_manager", lambda: manager)
-    monkeypatch.setattr("media_preview_generator.web.routes.job_runner._start_job_async", lambda *_a, **_kw: None)
+    monkeypatch.setattr("media_preview_generator.jobs.start.start_job_async", lambda *_a, **_kw: None)
     cfg = _cfg("a")
     cfg.output = {}
-    titles = []
-
-    def start(cfg_, files, title):
-        titles.append(title)
-        runner_module.start_files_job(cfg_, files, title)
-
     runner = HealthRunner(
         MagicMock(),
         registry_factory=lambda: None,
         markers_db_path=lambda: "/nope",
-        start_files_job=start,
+        start_files_job=runner_module.start_files_job,
     )
     runner._store.todo_for.return_value = [TodoFile(Feature.PREVIEWS, "/tv/p.mkv", "p", "1", False, "1")]
     library = _catch_up_result("a").libraries[0]
 
     runner._catch_up_library(cfg, library)
 
-    assert titles == ["Catch-up for TV Shows"]
-    assert runner_module.catch_up_in_progress(cfg, titles[0]) is True
-    created[0].status = jobs_module.JobStatus.COMPLETED
-    assert runner_module.catch_up_in_progress(cfg, titles[0]) is False
+    assert [job.library_name for job in created] == ["Catch-up for TV Shows: 1 file"]
+    assert runner_module.catch_up_in_progress(cfg, "1") is True
+    assert runner_module.catch_up_in_progress(cfg, "2") is False
+    created[0].status = job_models.JobStatus.COMPLETED
+    assert runner_module.catch_up_in_progress(cfg, "1") is False

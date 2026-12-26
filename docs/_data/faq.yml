@@ -15,7 +15,7 @@
 - q: How do I make Jellyfin trickplay generation faster?
   a: >-
     Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction, and more FFmpeg
-    threads than the default of 1. If it still falls behind, this app can make the trickplay tiles on
+    threads than the default of 1. If it still falls behind, this app can make the trickplay images on
     a GPU, on another machine if you like, and tell Jellyfin about them. [More](/jellyfin-trickplay-gpu/)
 - q: Does Emby's thumbnail extraction use the GPU?
   a: >-
@@ -32,7 +32,7 @@
   a: >-
     The frames were grabbed without tone mapping, so HDR colours land in an ordinary picture. This app
     tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision profiles 7 and 8. Profile
-    5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container. [More](/hdr-dolby-vision-thumbnails/)
+    5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver. [More](/hdr-dolby-vision-thumbnails/)
 - q: Do I need a GPU to use Media Preview Generator?
   a: >-
     No. Without one it runs on CPU workers; set how many in Settings → Workers. Remove the GPU devices from your worker groups, or turn off the groups that use them. With a GPU,
@@ -40,7 +40,8 @@
 - q: Does it run on Windows or Unraid?
   a: >-
     Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with
-    WSL2) only NVIDIA GPUs are used; Intel and AMD GPUs there, and everything on macOS, run on the CPU.
+    WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there run on the CPU, and so does Docker on macOS.
+    A [worker node](/remote-nodes/) installed natively on a Mac with Apple silicon uses its GPU.
     A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](/remote-nodes/)
     beside it for Intro & Credits.
     [More](/getting-started/#windows)

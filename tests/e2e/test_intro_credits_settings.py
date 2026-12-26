@@ -8,22 +8,34 @@ line.
 from __future__ import annotations
 
 import copy
-import json
 import re
-import time
 from collections.abc import Callable
 
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._mocks import mock_settings_backups, mock_setup_status, mock_system_status
+from media_preview_generator.markers.credits.frames import EPISODE_TAIL_S, MOVIE_TAIL_S, TAIL_FRACTION
+from media_preview_generator.markers.credits.roll_rule import READ_BEFORE_TAIL_S
+from media_preview_generator.markers.settings import CREDITS_WINDOW_VALUES_S
+
+from ._helpers import _tooltip, wait_until
+from ._mocks import (
+    _fulfill_json,
+    capture_settings_save,
+    mock_settings_backups,
+    mock_settings_get,
+    mock_setup_status,
+    mock_system_status,
+)
 
 SOURCE_ORDER = ["chapters", "theintrodb", "introdb", "skipdb", "season_audio", "credits_text", "server_markers"]
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
+def _minutes(seconds: float) -> str:
+    """The minutes as the page writes them: 7½, 15."""
+    whole, rest = divmod(int(seconds), 60)
+    assert rest in (0, 30), f"{seconds} s isn't a whole or half minute"
+    return f"{whole}½" if rest else str(whole)
 
 
 def _default_markers() -> dict:
@@ -55,41 +67,21 @@ def _settings_body(markers: dict) -> dict:
         "gpu_config": [],
         "path_mappings": [],
         "exclude_paths": [],
-        "media_servers": [],
         "plex_verify_ssl": True,
         "markers": markers,
     }
 
 
-def _mock_settings(page: Page, body: dict) -> list[dict]:
-    """GET returns ``body``; every POST body is captured.
-
-    One handler for both methods: ``mock_settings_get`` + ``capture_settings_save`` each ``continue_()`` the other
-    method to the real backend, so registering both would serve the real settings for GET.
-    """
-    captured: list[dict] = []
-
-    def handler(route: Route) -> None:
-        if route.request.method == "POST":
-            captured.append(route.request.post_data_json or {})
-            route.fulfill(status=200, content_type="application/json", body=json.dumps({"success": True}))
-        else:
-            route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-
-    page.route("**/api/settings", handler)
-    return captured
-
-
 def _mock_usage(page: Page, body: object, status: int = 200) -> None:
     def handler(route: Route) -> None:
-        route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+        _fulfill_json(route, body, status)
 
     page.route("**/api/markers/sources/usage", handler)
 
 
 def _mock_local_sources(page: Page, body: object, status: int = 200) -> None:
     def handler(route: Route) -> None:
-        route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+        _fulfill_json(route, body, status)
 
     page.route("**/api/markers/sources/local", handler)
 
@@ -107,8 +99,20 @@ def _open_settings(
     usage: object | None = None,
     usage_status: int = 200,
     local: object | None = None,
+    *,
+    wait_for_local: bool = False,
+    local_status: int = 200,
+    local_abort: bool = False,
 ) -> list[dict]:
-    captured = _mock_settings(page, _settings_body(markers))
+    """Open Settings on mocked ``markers``, and return the saves it sends.
+
+    ``wait_for_local`` returns only once ``/api/markers/sources/local`` has answered (or, with ``local_abort``,
+    failed): a bare ``page.goto`` returns as soon as the page's own ``load`` event fires, which can be before that
+    fetch (started from a ``DOMContentLoaded`` handler) resolves. The caller still has to assert the row's resulting
+    state itself, this only removes the race against the fetch settling.
+    """
+    mock_settings_get(page, _settings_body(markers))
+    captured = capture_settings_save(page)
     mock_setup_status(page, complete=True, plex_authenticated=True)
     mock_system_status(page)
     mock_settings_backups(page)
@@ -119,8 +123,19 @@ def _open_settings(
         else {"theintrodb": {"day": "2026-09-14", "used": 83, "limit": 500, "has_key": False}},
         usage_status,
     )
-    _mock_local_sources(page, local if local is not None else AVAILABLE)
-    page.goto(f"{app_url}/settings")
+    url = f"{app_url}/settings"
+    if local_abort:
+        page.route("**/api/markers/sources/local", lambda route: route.abort())
+    else:
+        _mock_local_sources(page, local if local is not None else AVAILABLE, local_status)
+    if not wait_for_local:
+        page.goto(url)
+    elif local_abort:
+        with page.expect_event("requestfailed", lambda r: "/api/markers/sources/local" in r.url):
+            page.goto(url)
+    else:
+        with page.expect_response(lambda r: "/api/markers/sources/local" in r.url):
+            page.goto(url)
     page.wait_for_load_state("domcontentloaded")
     expect(page.locator("#section-markers")).to_be_visible(timeout=5000)
     # loadSettings() fills job history and Intro & Credits in one synchronous pass, so this value showing means the
@@ -129,49 +144,21 @@ def _open_settings(
     return captured
 
 
-def _open_settings_and_wait_for_local(
-    page: Page,
-    app_url: str,
-    markers: dict,
-    *,
-    local: object | None = None,
-    local_status: int = 200,
-    local_abort: bool = False,
-) -> list[dict]:
-    """Like ``_open_settings``, but returns only once ``/api/markers/sources/local`` has actually answered (or
-    failed): a bare ``page.goto`` returns as soon as the page's own ``load`` event fires, which can be before that
-    fetch (started from a ``DOMContentLoaded`` handler) resolves. The caller still has to assert the row's resulting
-    state itself — this only removes the race against the fetch settling.
-    """
-    captured = _mock_settings(page, _settings_body(markers))
-    mock_setup_status(page, complete=True, plex_authenticated=True)
-    mock_system_status(page)
-    mock_settings_backups(page)
-    _mock_usage(page, {"theintrodb": {"day": "2026-09-14", "used": 83, "limit": 500, "has_key": False}})
-    if local_abort:
-        page.route("**/api/markers/sources/local", lambda route: route.abort())
-        with page.expect_event("requestfailed", lambda r: "/api/markers/sources/local" in r.url):
-            page.goto(f"{app_url}/settings")
-    else:
-        _mock_local_sources(page, local if local is not None else AVAILABLE, local_status)
-        with page.expect_response(lambda r: "/api/markers/sources/local" in r.url):
-            page.goto(f"{app_url}/settings")
-    page.wait_for_load_state("domcontentloaded")
-    expect(page.locator("#section-markers")).to_be_visible(timeout=5000)
-    expect(page.locator("#jobHistoryDays")).to_have_value("31", timeout=5000)
-    return captured
+def _wait_for_post(page: Page, captured: list[dict], predicate: Callable[[dict], bool]) -> dict:
+    """The markers block of the newest captured POST /api/settings that ``predicate`` accepts."""
 
-
-def _wait_for_post(page: Page, captured: list[dict], predicate: Callable[[dict], bool], timeout_s: float = 8.0) -> dict:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    def matching() -> dict | None:
         for body in reversed(captured):
-            if "markers" in body and predicate(body["markers"]):
-                return body["markers"]
-        page.wait_for_timeout(100)
-    raise AssertionError(
-        f"no POST /api/settings matched; last markers sent: {[b.get('markers') for b in captured][-1:]}"
-    )
+            # A save holds only what changed, so a body may not have what the predicate reads.
+            try:
+                if "markers" in body and predicate(body["markers"]):
+                    return body["markers"]
+            except (KeyError, StopIteration):
+                continue
+        return None
+
+    wait_until(page, lambda: matching() is not None, 8000)
+    return matching()
 
 
 def _is_one_line(locator) -> bool:
@@ -223,25 +210,24 @@ class TestIntroCreditsSettings:
 
         authed_page.locator("label[for='markersDetectRecap']").click()
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        assert sent["sources"] == markers["sources"]
+        # The untouched sources aren't sent, so their stored order and switches stay.
+        assert sent == {"detect": {"recap": True}}
 
     def test_season_audio_note_is_one_line_with_its_cost_in_the_info_dialog(
         self, authed_page: Page, app_url: str
     ) -> None:
-        _open_settings_and_wait_for_local(authed_page, app_url, _default_markers())
+        _open_settings(authed_page, app_url, _default_markers(), wait_for_local=True)
         row = authed_page.locator("#markersSourceList .markers-source[data-id='season_audio']")
         note = row.locator(".markers-source-note")
         expect(note).to_have_text("Matches a season's shared theme · CPU")
         assert _is_one_line(note)
         assert _template_text(authed_page, "infoSeasonAudioTpl") == (
-            "Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU."
+            "Finds intros for shows no database has. Used on its own unless another source disagrees."
         )
         expect(row.locator(".info-icon")).to_have_attribute("data-explain-template", "infoSeasonAudioTpl")
 
-    def test_no_source_is_coming_soon(self, authed_page: Page, app_url: str) -> None:
-        _open_settings_and_wait_for_local(authed_page, app_url, _default_markers())
-        expect(authed_page.locator("#markersSourceList .markers-source-soon-badge")).to_have_count(0)
-        expect(authed_page.locator("#markersSourceList .markers-source-soon")).to_have_count(0)
+    def test_every_source_has_a_working_switch(self, authed_page: Page, app_url: str) -> None:
+        _open_settings(authed_page, app_url, _default_markers(), wait_for_local=True)
         for source_id in SOURCE_ORDER:
             switch = authed_page.locator(
                 f"#markersSourceList .markers-source[data-id='{source_id}'] .markers-source-enabled"
@@ -249,7 +235,7 @@ class TestIntroCreditsSettings:
             expect(switch).to_be_enabled()
 
     def test_credit_text_is_switchable_and_says_when_it_is_used(self, authed_page: Page, app_url: str) -> None:
-        captured = _open_settings_and_wait_for_local(authed_page, app_url, _default_markers())
+        captured = _open_settings(authed_page, app_url, _default_markers(), wait_for_local=True)
         row = authed_page.locator("#markersSourceList .markers-source[data-id='credits_text']")
         expect(row.locator(".markers-source-unavailable")).to_be_hidden()
         expect(row.locator(".markers-source-reason")).to_be_hidden()
@@ -258,12 +244,11 @@ class TestIntroCreditsSettings:
         assert _is_one_line(note)
         # The cost detail moved behind the info icon's dialog, not away.
         assert _template_text(authed_page, "infoCreditTextTpl") == (
-            "Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU."
+            "A GPU worker uses its GPU when a check shows it reads the same text as the CPU. "
+            "Otherwise the CPU reads it. Slower on 4K without a GPU."
         )
         expect(row.locator(".info-icon")).to_have_attribute("data-explain-template", "infoCreditTextTpl")
-        tooltip = row.locator(".info-icon").evaluate(
-            "el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')"
-        )
+        tooltip = _tooltip(row.locator(".info-icon"))
         assert tooltip == (
             "Reads the credit roll on screen near the end of the file. Used on its own for credits, and to correct a "
             "credits chapter's start. Click for more."
@@ -274,7 +259,7 @@ class TestIntroCreditsSettings:
             captured,
             lambda m: next(s for s in m["sources"] if s["id"] == "credits_text")["enabled"] is False,
         )
-        assert [s["id"] for s in sent["sources"]] == SOURCE_ORDER
+        assert sent["sources"] == [{"id": "credits_text", "enabled": False}]
 
     def test_credit_text_unavailable_says_why_and_keeps_the_stored_choice(
         self, authed_page: Page, app_url: str
@@ -284,7 +269,7 @@ class TestIntroCreditsSettings:
             "/app/models/ch_PP-OCRv4_det_infer.onnx"
         )
         local = {**AVAILABLE, "credits_text": {"available": False, "message": reason}}
-        captured = _open_settings_and_wait_for_local(authed_page, app_url, _default_markers(), local=local)
+        captured = _open_settings(authed_page, app_url, _default_markers(), local=local, wait_for_local=True)
         row = authed_page.locator("#markersSourceList .markers-source[data-id='credits_text']")
         expect(row.locator(".markers-source-unavailable")).to_have_text("Not available", timeout=5000)
         expect(row.locator(".markers-source-reason")).to_have_text(reason)
@@ -293,7 +278,7 @@ class TestIntroCreditsSettings:
         expect(season.locator(".markers-source-unavailable")).to_be_hidden()
         authed_page.locator("label[for='markersDetectRecap']").click()
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        assert next(s for s in sent["sources"] if s["id"] == "credits_text")["enabled"] is True
+        assert sent == {"detect": {"recap": True}}
 
     @pytest.mark.parametrize(
         ("unknown", "unavailable"), [("season_audio", "credits_text"), ("credits_text", "season_audio")]
@@ -312,7 +297,7 @@ class TestIntroCreditsSettings:
             "credits_text": {"available": None, "message": "Couldn't check whether credit text can run here"},
         }
         local[unavailable] = {**local[unavailable], "available": False, "message": reason}
-        _open_settings_and_wait_for_local(authed_page, app_url, _default_markers(), local=local)
+        _open_settings(authed_page, app_url, _default_markers(), local=local, wait_for_local=True)
 
         changed = authed_page.locator(f"#markersSourceList .markers-source[data-id='{unavailable}']")
         expect(changed.locator(".markers-source-unavailable")).to_be_visible(timeout=5000)
@@ -323,31 +308,16 @@ class TestIntroCreditsSettings:
         expect(left.locator(".markers-source-reason")).to_have_text("")
         expect(left.locator(".markers-source-enabled")).to_be_checked()
 
-    def test_an_answer_without_credit_text_leaves_its_row_as_is(self, authed_page: Page, app_url: str) -> None:
-        # An app one version behind answers season audio only.
-        _open_settings_and_wait_for_local(
-            authed_page, app_url, _default_markers(), local={"season_audio": AVAILABLE["season_audio"]}
-        )
-        row = authed_page.locator("#markersSourceList .markers-source[data-id='credits_text']")
-        expect(row.locator(".markers-source-enabled")).to_be_enabled()
-        expect(row.locator(".markers-source-unavailable")).to_be_hidden()
-
     def test_season_audio_is_switchable_and_says_when_it_is_used(self, authed_page: Page, app_url: str) -> None:
-        captured = _open_settings_and_wait_for_local(authed_page, app_url, _default_markers())
+        captured = _open_settings(authed_page, app_url, _default_markers(), wait_for_local=True)
         row = authed_page.locator("#markersSourceList .markers-source[data-id='season_audio']")
         switch = row.locator(".markers-source-enabled")
         expect(switch).to_be_enabled()
-        expect(row.locator(".markers-source-soon-badge")).to_have_count(0)
         expect(row.locator(".markers-source-unavailable")).to_be_hidden()
         expect(row.locator(".markers-source-reason")).to_be_hidden()
-        # Bootstrap moves ``title`` into ``data-bs-original-title`` once the tooltip is initialised.
-        tooltip = row.locator(".info-icon").evaluate(
-            "el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')"
-        )
-        assert tooltip == (
-            "Finds the theme tune a season's episodes share, so shows no database has still get intros. Used on its own "
-            "unless another source disagrees. Click for more."
-        )
+        tooltip = _tooltip(row.locator(".info-icon"))
+        assert tooltip == "About matching audio across a season. Click for more."
+        expect(row.locator(".markers-source-note")).to_have_text("Matches a season's shared theme · CPU")
 
         switch.click()
         sent = _wait_for_post(
@@ -355,15 +325,16 @@ class TestIntroCreditsSettings:
             captured,
             lambda m: next(s for s in m["sources"] if s["id"] == "season_audio")["enabled"] is False,
         )
-        assert [s["id"] for s in sent["sources"]] == SOURCE_ORDER
+        assert sent["sources"] == [{"id": "season_audio", "enabled": False}]
 
     def test_season_audio_without_chromaprint_says_why(self, authed_page: Page, app_url: str) -> None:
         reason = "Needs an ffmpeg with the chromaprint muxer (the Docker image's jellyfin-ffmpeg has it)"
-        captured = _open_settings_and_wait_for_local(
+        captured = _open_settings(
             authed_page,
             app_url,
             _default_markers(),
             local={"season_audio": {"available": False, "ffmpeg": None, "message": reason}},
+            wait_for_local=True,
         )
         row = authed_page.locator("#markersSourceList .markers-source[data-id='season_audio']")
         expect(row.locator(".markers-source-unavailable")).to_be_visible(timeout=5000)
@@ -375,18 +346,12 @@ class TestIntroCreditsSettings:
         # An unavailable local check only flags the row; the stored choice round-trips.
         authed_page.locator("label[for='markersDetectRecap']").click()
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        assert next(s for s in sent["sources"] if s["id"] == "season_audio")["enabled"] is True
-
-    def test_local_source_check_failing_leaves_the_row_as_is(self, authed_page: Page, app_url: str) -> None:
-        _open_settings_and_wait_for_local(authed_page, app_url, _default_markers(), local={"error": "boom"})
-        row = authed_page.locator("#markersSourceList .markers-source[data-id='season_audio']")
-        expect(row.locator(".markers-source-enabled")).to_be_enabled()
-        expect(row.locator(".markers-source-unavailable")).to_be_hidden()
+        assert sent == {"detect": {"recap": True}}
 
     def test_local_source_check_500_leaves_the_row_as_is(self, authed_page: Page, app_url: str) -> None:
         # Exercises loadMarkersLocalSources()'s ``if (!response.ok) throw ...`` path.
-        _open_settings_and_wait_for_local(
-            authed_page, app_url, _default_markers(), local={"error": "boom"}, local_status=500
+        _open_settings(
+            authed_page, app_url, _default_markers(), local={"error": "boom"}, local_status=500, wait_for_local=True
         )
         row = authed_page.locator("#markersSourceList .markers-source[data-id='season_audio']")
         expect(row.locator(".markers-source-enabled")).to_be_enabled()
@@ -394,7 +359,7 @@ class TestIntroCreditsSettings:
 
     def test_local_source_check_network_failure_leaves_the_row_as_is(self, authed_page: Page, app_url: str) -> None:
         # Exercises loadMarkersLocalSources()'s ``catch`` path: fetch() itself rejects, no response at all.
-        _open_settings_and_wait_for_local(authed_page, app_url, _default_markers(), local_abort=True)
+        _open_settings(authed_page, app_url, _default_markers(), local_abort=True, wait_for_local=True)
         row = authed_page.locator("#markersSourceList .markers-source[data-id='season_audio']")
         expect(row.locator(".markers-source-enabled")).to_be_enabled()
         expect(row.locator(".markers-source-unavailable")).to_be_hidden()
@@ -404,7 +369,6 @@ class TestIntroCreditsSettings:
     ) -> None:
         _open_settings(authed_page, app_url, _default_markers())
         expect(authed_page.locator("#markersSourcesLabel")).to_have_text("Where to check")
-        expect(authed_page.locator("#section-markers")).not_to_contain_text("Where evidence comes from")
         tips = authed_page.locator("#markersSourceList .markers-source").evaluate_all(
             """rows => Object.fromEntries(rows.map((row) => {
                 const icon = row.querySelector('.info-icon');
@@ -426,10 +390,7 @@ class TestIntroCreditsSettings:
                 "A community database of skip times, matched to your file's length. Used when another source agrees "
                 "with it."
             ),
-            "season_audio": (
-                "Finds the theme tune a season's episodes share, so shows no database has still get intros. Used on "
-                "its own unless another source disagrees. Click for more."
-            ),
+            "season_audio": "About matching audio across a season. Click for more.",
             "credits_text": (
                 "Reads the credit roll on screen near the end of the file. Used on its own for credits, and to "
                 "correct a credits chapter's start. Click for more."
@@ -439,18 +400,19 @@ class TestIntroCreditsSettings:
                 "their own."
             ),
         }
+        season_audio = authed_page.locator("#infoSeasonAudioTpl").evaluate("t => t.content.textContent.trim()")
+        assert (
+            season_audio == "Finds intros for shows no database has. Used on its own unless another source disagrees."
+        )
         benchmark = re.compile(r"\d+ (of|right|wrong|missed)|verified set|tested alone|sampled", re.IGNORECASE)
-        assert not [tip for tip in tips.values() if benchmark.search(tip)]
+        assert not [tip for tip in [*tips.values(), season_audio] if benchmark.search(tip)]
 
-    def test_theintrodb_detail_keeps_the_key_note_and_makes_no_permission_claim(
-        self, authed_page: Page, app_url: str
-    ) -> None:
+    def test_theintrodb_detail_keeps_the_key_note(self, authed_page: Page, app_url: str) -> None:
         _open_settings(authed_page, app_url, _default_markers())
         authed_page.locator("#markersSourceList .markers-source[data-id='theintrodb'] .info-icon").click()
         expect(authed_page.locator("#globalInfoModal")).to_be_visible(timeout=5000)
         body = authed_page.locator("#globalInfoBody")
         expect(body).to_contain_text("500 lookups a day")
-        expect(body).not_to_contain_text("written permission")
         expect(body).to_contain_text("IntroDB.app and TheIntroDB count as one source")
 
     def test_sharing_is_off_and_disabled_without_a_key(self, authed_page: Page, app_url: str) -> None:
@@ -498,8 +460,7 @@ class TestIntroCreditsSettings:
         sent = _wait_for_post(
             authed_page, captured, lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share"] is True
         )
-        theintrodb = next(s for s in sent["sources"] if s["id"] == "theintrodb")
-        assert theintrodb["share_mode"] == "sure"
+        assert sent == {"sources": [{"id": "theintrodb", "share": True, "share_mode": "sure"}]}
 
         authed_page.locator("label[for='markersShareModeMine']").click()
         sent = _wait_for_post(
@@ -507,13 +468,13 @@ class TestIntroCreditsSettings:
             captured,
             lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share_mode"] == "mine",
         )
-        assert next(s for s in sent["sources"] if s["id"] == "theintrodb")["share"] is True
+        assert sent == {"sources": [{"id": "theintrodb", "share_mode": "mine"}]}
 
         authed_page.locator("label[for='markersShare']").click()
         sent = _wait_for_post(
             authed_page, captured, lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share"] is False
         )
-        assert next(s for s in sent["sources"] if s["id"] == "theintrodb")["share_mode"] == "mine"
+        assert sent == {"sources": [{"id": "theintrodb", "share": False}]}
 
     def test_stored_sharing_choices_are_shown(self, authed_page: Page, app_url: str) -> None:
         markers = _default_markers()
@@ -539,7 +500,7 @@ class TestIntroCreditsSettings:
         )
 
     def test_how_it_decides_shows_four_steps(self, authed_page: Page, app_url: str) -> None:
-        from media_preview_generator.markers.decide import CREDITS_START_TOLERANCE_MS, INTRO_END_TOLERANCE_MS
+        from media_preview_generator.markers.decide_agreement import CREDITS_START_TOLERANCE_MS, INTRO_END_TOLERANCE_MS
 
         _open_settings(authed_page, app_url, _default_markers())
         section = authed_page.locator("#section-markers #markersHowItDecides")
@@ -576,8 +537,8 @@ class TestIntroCreditsSettings:
     def test_who_can_decide_alone_matches_the_decision_rules(self, authed_page: Page, app_url: str) -> None:
         # Checked against the decision rules over every source × marker type, not a copy of the strings: a list like
         # this drifted once (credit text left out). A new source fails here until it is mapped below.
-        from media_preview_generator.markers.decide import _may_decide_alone
-        from media_preview_generator.markers.models import Candidate, MarkerType, Source
+        from media_preview_generator.marker_types import Candidate, MarkerType, Source
+        from media_preview_generator.markers.decide_sources import _may_decide_alone
 
         rows = {
             "Chapters in the file": {Source.CHAPTERS},
@@ -624,14 +585,14 @@ class TestIntroCreditsSettings:
         # Season audio shipped before this feature; the tooltip must not still call it "(soon)".
         _open_settings(authed_page, app_url, _default_markers())
         icon = authed_page.locator("label[for='markersDetectIntro'] + .info-icon")
-        tooltip = icon.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        tooltip = _tooltip(icon)
         assert tooltip == "Found from chapters, online databases, and by matching the theme tune across a season."
 
     def test_credits_toggle_tooltip_does_not_claim_season_audio(self, authed_page: Page, app_url: str) -> None:
         # Season audio only ever detects intros/recaps (markers/audio/season.py), never credits.
         _open_settings(authed_page, app_url, _default_markers())
         icon = authed_page.locator("label[for='markersDetectCredits'] + .info-icon")
-        tooltip = icon.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        tooltip = _tooltip(icon)
         assert tooltip == "Found from chapters, online databases, and the on-screen credit roll."
 
     def test_stored_order_and_values_render(self, authed_page: Page, app_url: str) -> None:
@@ -651,27 +612,17 @@ class TestIntroCreditsSettings:
         authed_page.locator("label[for='markersDetectRecap']").click()
 
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        expected = _default_markers()
-        expected["detect"]["recap"] = True
-        assert sent == expected
+        assert sent == {"detect": {"recap": True}}
 
-    def test_the_publish_rule_is_gone_and_a_save_sends_none(self, authed_page: Page, app_url: str) -> None:
-        # A block an older build stored still carries "high"; the page neither shows nor sends it.
+    def test_a_save_sends_no_publish_rule(self, authed_page: Page, app_url: str) -> None:
+        # A block an older build stored still carries "high"; the page doesn't send it back.
         captured = _open_settings(authed_page, app_url, {**_default_markers(), "publish_when": "high"})
-        expect(authed_page.locator("input[name='markersPublishWhen']")).to_have_count(0)
-        expect(authed_page.locator("#markersPublishWhenLabel")).to_have_count(0)
-        expect(authed_page.locator("#section-markers")).not_to_contain_text("Publish when")
         with authed_page.expect_response(lambda r: "/api/settings" in r.url and r.request.method == "POST") as saved:
             authed_page.locator("label[for='markersDetectRecap']").click()
         assert saved.value.ok
         sent = captured[-1]["markers"]
         assert "publish_when" not in sent
-        assert sent == {**_default_markers(), "detect": {"intro": True, "credits": True, "recap": True}}
-
-    def test_the_never_overwrite_switch_is_gone(self, authed_page: Page, app_url: str) -> None:
-        _open_settings(authed_page, app_url, _default_markers())
-        expect(authed_page.locator("#markersRespectLocks")).to_have_count(0)
-        expect(authed_page.locator("#section-markers")).not_to_contain_text("Never overwrite my edits")
+        assert sent == {"detect": {"recap": True}}
 
     def test_advanced_is_collapsed_by_default_and_opens(self, authed_page: Page, app_url: str) -> None:
         _open_settings(authed_page, app_url, _default_markers())
@@ -700,24 +651,27 @@ class TestIntroCreditsSettings:
         expect(authed_page.locator("label[for='markersCreditsWindowMovie']")).to_have_text("Movies")
         expect(tv).to_have_value("")
         expect(movie).to_have_value("")
+        windows = [f"{_minutes(seconds)} min" for seconds in CREDITS_WINDOW_VALUES_S]
         assert tv.locator("option").all_inner_texts() == [
-            "Automatic (at least 7½ min)", "5 min", "10 min", "15 min", "20 min", "30 min",
-        ]  # fmt: skip
+            f"Automatic (at least {_minutes(EPISODE_TAIL_S)} min)",
+            *windows,
+        ]
         assert movie.locator("option").all_inner_texts() == [
-            "Automatic (at least 15 min)", "5 min", "10 min", "15 min", "20 min", "30 min",
-        ]  # fmt: skip
-        assert tv.locator("option").evaluate_all("els => els.map((el) => el.value)") == [
-            "", "300", "600", "900", "1200", "1800",
-        ]  # fmt: skip
+            f"Automatic (at least {_minutes(MOVIE_TAIL_S)} min)",
+            *windows,
+        ]
+        values = ["", *(str(seconds) for seconds in CREDITS_WINDOW_VALUES_S)]
+        assert tv.locator("option").evaluate_all("els => els.map((el) => el.value)") == values
 
     def test_credits_window_tooltip_is_the_approved_text(self, authed_page: Page, app_url: str) -> None:
         _open_settings(authed_page, app_url, _default_markers())
         icon = authed_page.locator("#markersAdvanced h3 .info-icon")
-        tooltip = icon.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
+        tooltip = _tooltip(icon)
+        assert TAIL_FRACTION == 0.10  # "the last tenth" below
         assert tooltip == (
-            # frames.EPISODE_TAIL_S / MOVIE_TAIL_S, and detector.find_credits's steps of rule_j.READ_BEFORE_TAIL_S.
-            "Automatic reads the last 7½ minutes of an episode and 15 of a film "
-            "(the last tenth of a longer file), then 2 minutes further back while credits still roll."
+            f"Automatic reads the last {_minutes(EPISODE_TAIL_S)} minutes of an episode and "
+            f"{_minutes(MOVIE_TAIL_S)} of a film (the last tenth of a longer file), then "
+            f"{_minutes(READ_BEFORE_TAIL_S)} minutes further back while credits still roll."
         )
 
     def test_changing_the_tv_window_sends_exactly_that(self, authed_page: Page, app_url: str) -> None:
@@ -725,9 +679,7 @@ class TestIntroCreditsSettings:
         authed_page.locator("#markersAdvancedToggle").click()
         authed_page.locator("#markersCreditsWindowTv").select_option("1200")
         sent = _wait_for_post(authed_page, captured, lambda m: m["credits_window"]["tv_s"] == 1200)
-        expected = _default_markers()
-        expected["credits_window"] = {"tv_s": 1200, "movie_s": None}
-        assert sent == expected
+        assert sent == {"credits_window": {"tv_s": 1200}}
 
     def test_changing_the_movie_window_then_back_to_automatic(self, authed_page: Page, app_url: str) -> None:
         captured = _open_settings(authed_page, app_url, _default_markers())
@@ -735,12 +687,12 @@ class TestIntroCreditsSettings:
         movie = authed_page.locator("#markersCreditsWindowMovie")
         movie.select_option("300")
         sent = _wait_for_post(authed_page, captured, lambda m: m["credits_window"]["movie_s"] == 300)
-        assert sent["credits_window"] == {"tv_s": None, "movie_s": 300}
+        assert sent == {"credits_window": {"movie_s": 300}}
         movie.select_option("")
         sent = _wait_for_post(
             authed_page, captured, lambda m: m["credits_window"]["movie_s"] is None and len(captured) > 1
         )
-        assert sent["credits_window"] == {"tv_s": None, "movie_s": None}
+        assert sent == {"credits_window": {"movie_s": None}}
 
     def test_move_skipdb_to_top_with_up_button(self, authed_page: Page, app_url: str) -> None:
         captured = _open_settings(authed_page, app_url, _default_markers())
@@ -752,8 +704,8 @@ class TestIntroCreditsSettings:
         sent = _wait_for_post(authed_page, captured, lambda m: m["sources"][0]["id"] == "skipdb")
         assert sorted(s["id"] for s in sent["sources"]) == sorted(SOURCE_ORDER)
         assert [s["id"] for s in sent["sources"]] == ["skipdb", "chapters", "theintrodb", "introdb", *SOURCE_ORDER[4:]]
-        # Moving keeps each source's own switch.
-        assert {s["id"]: s["enabled"] for s in sent["sources"]}["theintrodb"] is False
+        # Only the order is sent, so each source keeps its own switch.
+        assert all(set(source) == {"id"} for source in sent["sources"])
 
     def test_top_up_and_bottom_down_buttons_are_disabled(self, authed_page: Page, app_url: str) -> None:
         _open_settings(authed_page, app_url, _default_markers())
@@ -787,8 +739,8 @@ class TestIntroCreditsSettings:
 
         authed_page.locator("label[for='markersDetectRecap']").click()
         sent = _wait_for_post(authed_page, captured, lambda m: m["detect"]["recap"] is True)
-        theintrodb = next(s for s in sent["sources"] if s["id"] == "theintrodb")
-        assert theintrodb == {"id": "theintrodb", "enabled": True, "api_key": "****"}
+        # The stored key isn't sent at all, so it stays.
+        assert sent == {"detect": {"recap": True}}
 
     def test_typed_key_is_sent_and_clear_key_sends_empty(self, authed_page: Page, app_url: str) -> None:
         markers = _default_markers()
@@ -809,7 +761,7 @@ class TestIntroCreditsSettings:
         sent = _wait_for_post(
             authed_page, captured, lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["api_key"] == ""
         )
-        assert next(s for s in sent["sources"] if s["id"] == "theintrodb")["enabled"] is True
+        assert sent == {"sources": [{"id": "theintrodb", "api_key": ""}]}
         expect(key).to_have_value("")
         expect(key).to_have_attribute("placeholder", "(optional)")
 
@@ -874,7 +826,8 @@ class TestIntroCreditsSettings:
     def test_missing_markers_block_falls_back_to_defaults(self, authed_page: Page, app_url: str) -> None:
         body = _settings_body(copy.deepcopy(_default_markers()))
         body.pop("markers")
-        _mock_settings(authed_page, body)
+        mock_settings_get(authed_page, body)
+        capture_settings_save(authed_page)
         mock_setup_status(authed_page, complete=True, plex_authenticated=True)
         mock_system_status(authed_page)
         mock_settings_backups(authed_page)

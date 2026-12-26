@@ -4,18 +4,18 @@ Provides Worker and WorkerPool classes that use threading instead of
 multiprocessing for better simplicity and performance with FFmpeg tasks.
 """
 
-import re
 import threading
 import time
-from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
-from typing import Any, Optional, cast
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, cast
 
 from loguru import logger
 
+from .. import worker_groups
 from ..config import Config
-from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome, outcome_value
+from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome
 from ..markers.credits.textdet_helper import (
     CREDITS_GPU_UNSUPPORTED,
     CREDITS_KEPT_ON_CPU_PREFIX,
@@ -23,38 +23,47 @@ from ..markers.credits.textdet_helper import (
     CREDITS_VULKAN_UNKNOWN,
 )
 from ..nodes.executor import FileNotVisibleError, NodeRequeue, NodeUnavailableError, Placement, placed_on, requeue_for
-from ..processing.generator import (
-    FALLBACK_CODEC,
+from ..processing.failures import ProcessingResult, failure_scope
+from ..processing.ffmpeg_exits import (
     FALLBACK_IO_ERROR,
     FALLBACK_STALL,
-    GPU_LACKS_FORMAT,
+    GPU_LACKS_FORMAT_REASONS,
     CancellationError,
     CodecNotSupportedError,
-    ProcessingResult,
-    _notify_file_result,
-    failure_scope,
     gpu_fallback_advice,
 )
+from ..processing.retry_queue import SAVED_PREVIEW_STATUSES
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
-from ..utils import JOB_CONTINUES, format_display_title, redact_secrets, redacted_traceback
+from ..utils import JOB_CONTINUES, JOB_LOG_SKIP, log_failure, redact_secrets, redacted_traceback
+from .file_results import notify_file_result
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
     EMPTY_NODE_HARDWARE,
+    MEMBER_STATE_NODE_UNAVAILABLE,
     NODE_GPU_FFMPEG_THREADS,
     NodeHardware,
     NodeMemberHardware,
     checked_ready_since_drop,
+    member_detected,
+    read_node_hardware,
+    worker_node_id,
 )
 from .worker_naming import friendly_device_label
+
+if TYPE_CHECKING:
+    from loguru import Logger
+
+    from ..processing.publish_results import MultiServerResult
+    from ..servers import ServerRegistry
 
 # Map thread_id -> job_id. Each job's log handler filters on its own id, so concurrent jobs
 # don't pick up each other's worker logs.
 _job_thread_to_job_id: dict[int, str] = {}
 _job_thread_ids_lock = threading.Lock()
-# Loguru ``extra`` key: a record bound with it stays out of a job's own log (the app log still has it) — a traceback,
-# say, that belongs in the log file but would bury the job's Logs panel. Honoured by both kinds' job logs.
-JOB_LOG_SKIP = "job_log_skip"
+
+# Why a GPU run stopped that isn't the GPU's doing: the disk or share under the file stalled or failed a read.
+_DISK_FALLBACKS = (FALLBACK_IO_ERROR, FALLBACK_STALL)
 
 
 def register_job_thread(job_id: str = "") -> None:
@@ -131,7 +140,7 @@ def is_job_thread_for(thread_id: int, job_id: str) -> bool:
         return _job_thread_to_job_id.get(thread_id) == job_id
 
 
-def resolve_per_item_pin(config, item, registry) -> str | frozenset[str] | None:
+def resolve_per_item_pin(config: Any, item: ProcessableItem, registry: Any) -> str | frozenset[str] | None:
     """Decide which server (or set of servers) a dispatch should publish to.
 
     Shared by the processing path (:meth:`Worker._process_item`) and the
@@ -141,9 +150,10 @@ def resolve_per_item_pin(config, item, registry) -> str | frozenset[str] | None:
 
     1. Caller-supplied ``config.server_id_filter`` always wins (explicit
        "publish to this server only" pin from the job config).
-    2. No caller pin + non-Plex originator → scope to that originator's id
+    2. No caller pin + an originator that is still configured and isn't Plex → scope to that originator's id
        (``item.server_id`` carries the vendor that fired the webhook).
-    3. No caller pin + Plex originator → fan out (return None).
+    3. No caller pin + a Plex originator, or one that was removed since → fan out (return None). A removed server's
+       type isn't stored, and each file still only goes to servers whose enabled libraries hold it.
 
     A job that picked libraries on several servers (``config.library_ids_by_server``) has no single pin; its picked
     servers are the allow-list for every item that isn't scoped to its own non-Plex originator (rule 2 still holds),
@@ -151,41 +161,42 @@ def resolve_per_item_pin(config, item, registry) -> str | frozenset[str] | None:
     """
     from ..servers.base import ServerType as _ST
 
-    _config_pin = getattr(config, "server_id_filter", None) or None
-    if _config_pin:
-        return _config_pin
-    picked = getattr(config, "library_ids_by_server", None)
+    config_pin = config.server_id_filter or None
+    if config_pin:
+        return config_pin
+    picked = config.library_ids_by_server
     allow_list = frozenset(picked) if isinstance(picked, dict) and picked else None
-    if getattr(item, "server_id", None):
-        origin_cfg = registry.get_config(item.server_id) if registry else None
-        origin_is_plex = bool(origin_cfg and origin_cfg.type is _ST.PLEX)
-        return item.server_id if not origin_is_plex else allow_list
+    origin_cfg = registry.get_config(item.server_id) if registry and item.server_id else None
+    if origin_cfg is not None and origin_cfg.type is not _ST.PLEX:
+        return item.server_id
     return allow_list
 
 
-def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool:
+def resolve_per_item_regenerate(config: Config, item: ProcessableItem) -> bool | frozenset[str]:
     """Decide whether a dispatch regenerates this item's previews.
 
     Shared by the processing path and the dispatcher's checking stage, like
-    :func:`resolve_per_item_pin`. A Regenerate job regenerates every file,
-    except the ones its retry chain already regenerated
-    (``config.regenerated_paths``): those only wait on a server indexing them
-    or on Plex chapters, so each retry checks them like a normal run instead of
-    re-running FFmpeg on them.
+    :func:`resolve_per_item_pin`. A Regenerate job regenerates every file. Its
+    retry goes by ``config.retry_owed``: a file listed there is regenerated
+    only on the servers that got no preview, and one no server is missing is
+    checked like a normal run instead of re-running FFmpeg on it.
 
     Args:
         config: The job's Config.
         item: The :class:`ProcessableItem` being dispatched.
 
     Returns:
-        True when the item's previews and chapters must be made again.
+        True when the item's previews and chapters must be made again, or the ids of the servers where they must.
     """
-    if not getattr(config, "regenerate_thumbnails", False):
+    if not config.regenerate_thumbnails:
         return False
-    return item.canonical_path not in (getattr(config, "regenerated_paths", None) or ())
+    owed = config.retry_owed.get(item.canonical_path)
+    if owed is None:
+        return True
+    return frozenset(server_id for server_id, status in owed.items() if status not in SAVED_PREVIEW_STATUSES) or False
 
 
-def _extracted_frames(ms_result) -> bool:
+def _extracted_frames(ms_result: "MultiServerResult") -> bool:
     """Whether FFmpeg decoded this file for this run: a publisher row that took frames (``frame_source`` "extracted"
     on a status that describes a frame outcome), as opposed to frames from the cache or an output already there.
 
@@ -196,13 +207,22 @@ def _extracted_frames(ms_result) -> bool:
         True when at least one publisher row records extracted frames.
     """
     # Lazy: the orchestrator imports this module at load time.
-    from .orchestrator import _FRAME_PROVENANCE_STATUSES
+    from .orchestrator import FRAME_PROVENANCE_STATUSES
 
     return any(
-        getattr(p.status, "value", str(p.status)) in _FRAME_PROVENANCE_STATUSES
+        getattr(p.status, "value", str(p.status)) in FRAME_PROVENANCE_STATUSES
         and (p.frame_source or "extracted") == "extracted"
         for p in getattr(ms_result, "publishers", None) or []
     )
+
+
+class _Attempt(NamedTuple):
+    """How running one file on a worker ended: what the run returned, or why it failed."""
+
+    value: Any = None
+    # Masked, and None when the run returned.
+    error: str | None = None
+    cancelled: bool = False
 
 
 class Worker:
@@ -259,9 +279,9 @@ class Worker:
         # Task state
         self.is_busy = False
         self.current_thread: threading.Thread | None = None
-        self.current_task = None
+        self.current_task: str | None = None
         # The item last assigned, kept after the task ends so the dispatcher can queue it again.
-        self.current_item = None
+        self.current_item: ProcessableItem | None = None
         # Set when the last task gave its file back without an outcome (its node dropped, or can't see the file);
         # the dispatcher queues it again or fails it, and the worker's counters say nothing about it.
         self.last_task_requeue: NodeRequeue | None = None
@@ -278,41 +298,22 @@ class Worker:
         self.task_ended_at = 0.0
 
         # Progress tracking
-        self.progress_percent = 0
+        self.progress_percent: float = 0
         self.speed = "0.0x"
-        self.current_duration = 0.0
-        self.total_duration = 0.0
         self.remaining_time = 0.0  # Remaining time calculated from FFmpeg data
-        self.task_title = ""
-        self.display_title = ""
         self.media_title = ""
-        # Display-only flag, "episode" or "video", derived from the title;
-        # drives how the worker card truncates long titles. NOT a real
-        # semantic media type — vendor processors derive that from the path.
-        self.title_kind = ""
         self.media_file = ""  # Actual file path being processed
-        self.library_name = ""
-        self.title_max_width = 20
         self.ffmpeg_started = False  # Track if FFmpeg has started outputting progress
-        self.start_logged = False  # "Started processing" once per file, though a step-by-step kind restarts progress
-        self.task_start_time: float = 0  # Track when task started
+        self.start_logged = False  # "Started processing" once per file, though a file can have several steps
         # Free-form sub-phase string emitted by the multi-server
-        # processor (e.g. "Resolving item id on EmbyTest…"). Surfaced
+        # processor (e.g. "Looking up the file on EmbyTest…"). Surfaced
         # to the UI so the user sees what the worker is actually doing
         # before FFmpeg starts reporting.
         self.current_phase: str = ""
         self.chapter_progress: dict | None = None
 
-        # FFmpeg data fields for display
-        self.frame = 0
-        self.fps = 0
-        self.q = 0
-        self.size = 0
-        self.time_str = "00:00:00.00"
-        self.bitrate = 0
-
         # Track verbose logging
-        self.last_verbose_log_time = 0
+        self.last_verbose_log_time: float = 0
 
         # Job tracking for multi-job dispatch
         self.current_job_id: str | None = None
@@ -341,6 +342,8 @@ class Worker:
         # Set per task by assign_task: a non-preview kind's process function and its valid outcome keys.
         # None keeps the previews process_canonical_path flow.
         self.process_fn: Callable[..., ItemOutcome] | None = None
+        self.cancel_check: Callable[[], bool] | None = None
+        self.pause_check: Callable[[], bool] | None = None
         self.outcome_keys: tuple[str, ...] = ()
         # A non-preview kind's own "picked up" line (``KindHandlers.pickup_fn``); None logs the generic one.
         self.pickup_fn: Callable[[Any, str], None] | None = None
@@ -357,6 +360,8 @@ class Worker:
         # True once the CPU decodes this file for a GPU worker (its CPU rerun, or a step that fell back to the CPU).
         # Credit text read on the CPU sets fallback_active only: the GPU still decodes the frames it reads.
         self.decoding_on_cpu = False
+        # True from the moment a GPU worker starts the whole file again on its CPU.
+        self.rerunning_on_cpu = False
         # True once the last finished file needed the CPU fallback (cancelled files stay False); the dispatcher
         # folds it into the job's "N files ran on the CPU because the GPU failed" tally.
         self.last_task_cpu_fallback = False
@@ -364,10 +369,7 @@ class Worker:
         # far apart (else None); the dispatcher folds it into the job's slow-path tally.
         self.last_task_slow_path_interval: int | None = None
 
-        # Per-worker removal flag set by reconcile_gpu_workers for busy
-        # workers that should be retired after completing their current task.
-        # Unlike the type-level _pending_removals counter, this is
-        # device-aware and avoids retiring workers from the wrong GPU.
+        # Set by reconcile_groups on a busy worker that goes once its current task is done.
         self._pending_removal = False
 
         # Optional event signalled when _process_item finishes, allowing the
@@ -409,57 +411,15 @@ class Worker:
         """Check if this worker is available for a new task."""
         return not self.is_busy and not self._pending_removal
 
-    def _format_gpu_name_for_display(self) -> str:
-        """Format GPU name for consistent display width."""
-        if not self.gpu_name:
-            return f"GPU {self.gpu_index}"
-
-        # If already short enough, pad to 10 characters
-        if len(self.gpu_name) <= 10:
-            return self.gpu_name.ljust(10)[:10]
-
-        # Dictionary of GPU name patterns and their shortened forms
-        # Pattern matching rules: (pattern, replacement or extraction function)
-        patterns = [
-            (r".*TITAN.*RTX.*", lambda m: "TITAN RTX"),  # TITAN RTX -> "TITAN RTX"
-            (
-                r".*RTX\s*(\d+).*",
-                lambda m: f"RTX{m.group(1)}"[:8],
-            ),  # Extract RTX number
-            (
-                r".*GTX\s*(\d+).*",
-                lambda m: f"GTX{m.group(1)}"[:8],
-            ),  # Extract GTX number
-            (
-                r".*GeForce\s+([A-Z0-9\s]+).*",
-                lambda m: m.group(1).strip()[:8],
-            ),  # Extract GeForce model
-            (r".*TITAN.*", lambda m: "TITAN"),  # TITAN (without RTX)
-            (r".*Intel.*", lambda m: "Intel"),  # Intel GPUs
-            (r".*AMD.*", lambda m: "AMD"),  # AMD GPUs
-        ]
-
-        # Try each pattern in order
-        for pattern, replacement in patterns:
-            match = re.search(pattern, self.gpu_name)
-            if match:
-                result = replacement(match) if callable(replacement) else replacement
-                return result.ljust(10)[:10]
-
-        # Fallback: truncate to 8 characters
-        return self.gpu_name[:8].ljust(10)[:10]
-
     def assign_task(
         self,
-        item,
+        item: ProcessableItem,
         config: Config,
-        registry,
-        progress_callback=None,
-        title_max_width: int = 20,
+        registry: "ServerRegistry",
+        progress_callback: Callable[..., None] | None = None,
         job_id: str | None = None,
-        library_name: str = "",
-        cancel_check=None,
-        pause_check=None,
+        cancel_check: Callable[[], bool] | None = None,
+        pause_check: Callable[[], bool] | None = None,
         process_fn: Callable[..., ItemOutcome] | None = None,
         outcome_keys: tuple[str, ...] | None = None,
         pickup_fn: Callable[[Any, str], None] | None = None,
@@ -469,7 +429,7 @@ class Worker:
     ) -> None:
         """Assign a :class:`ProcessableItem` to this worker.
 
-        Worker UI fields (media_title, media_file, library_name) are
+        Worker UI fields (media_title, media_file) are
         populated from the ProcessableItem so the dashboard's per-worker
         panel shows what each worker is doing.
 
@@ -480,9 +440,7 @@ class Worker:
             registry: Live :class:`ServerRegistry` — publishers fan out via
                 this.
             progress_callback: Optional callback for progress updates.
-            title_max_width: Maximum width for title display.
             job_id: Optional job identifier for multi-job dispatch routing.
-            library_name: Library name the item belongs to.
             cancel_check: Optional callable returning True when job is
                 cancelled.
             pause_check: Optional callable returning True while the job is
@@ -501,7 +459,7 @@ class Worker:
                 the file to another GPU.
         """
         # Pre-claimed workers (is_busy=True but no current_task yet) are
-        # acceptable — _find_available_worker(claim=True) atomically reserves
+        # acceptable — find_available_worker(claim=True) atomically reserves
         # the worker before this call to close the race between dispatcher
         # and per-job consumer threads. Only raise if the worker is mid-task.
         if self.is_busy and self.current_task is not None:
@@ -528,32 +486,18 @@ class Worker:
         self.current_item = item
         self.current_job_id = job_id
         self.media_title = item.title or item.canonical_path
-        # Display-only heuristic: " - S" in the title means episode-style
-        # truncation (preserve trailing S01E01); everything else gets
-        # movie-style truncation. Has no bearing on processing logic.
-        self.title_kind = "episode" if " - S" in self.media_title else "video"
         self.media_file = item.canonical_path
-        self.library_name = library_name
-        self.title_max_width = title_max_width
-        self.display_title = format_display_title(self.media_title, self.title_kind, title_max_width)
-        if self.worker_type == "GPU":
-            gpu_display = self._format_gpu_name_for_display()
-            self.task_title = f"[{gpu_display}]: {self.display_title}"
-        else:
-            self.task_title = f"[CPU      ]: {self.display_title}"
         self.progress_percent = 0
         self.speed = "0.0x"
-        self.current_duration = 0.0
-        self.total_duration = 0.0
         self.remaining_time = 0.0
         self.ffmpeg_started = False
         self.start_logged = False
-        self.task_start_time = time.time()
         self.fallback_active = False
         self.fallback_reason = None
         self.gpu_blame_reason = None
         self.gpu_lacked_format = False
         self.decoding_on_cpu = False
+        self.rerunning_on_cpu = False
         self.last_task_cpu_fallback = False
         self.last_task_slow_path_interval = None
         self.cancel_check = cancel_check
@@ -561,13 +505,6 @@ class Worker:
         self.process_fn = process_fn
         self.outcome_keys = tuple(outcome_keys or ())
         self.pickup_fn = pickup_fn
-
-        self.frame = 0
-        self.fps = 0
-        self.q = 0
-        self.size = 0
-        self.time_str = "00:00:00.00"
-        self.bitrate = 0
 
         self.last_verbose_log_time = 0
 
@@ -582,12 +519,53 @@ class Worker:
 
     def _process_item(
         self,
-        item,
+        item: ProcessableItem,
         config: Config,
-        registry,
-        progress_callback=None,
+        registry: "ServerRegistry",
+        progress_callback: Callable[..., None] | None = None,
     ) -> None:
-        """Background-thread target for :meth:`assign_task`.
+        """Background-thread target for :meth:`assign_task`: run the file, then say the task is finished.
+
+        A raise outside the file's own handling (setting the run up) still ends the file as failed. A task assigned
+        with ``process_fn`` (a non-preview kind) runs :meth:`_process_custom_item`, any other
+        :meth:`_process_preview_item`.
+        """
+        with self._signals_finished():
+            try:
+                if self.process_fn is not None:
+                    self._process_custom_item(item, progress_callback)
+                else:
+                    self._process_preview_item(item, config, registry, progress_callback)
+            except Exception as exc:
+                self._fail_broken_task(item, exc)
+            finally:
+                # Like the dispatcher's check threads: a later thread reusing this ident mustn't log into this job.
+                unregister_job_thread()
+
+    def _fail_broken_task(self, item: ProcessableItem, exc: Exception) -> None:
+        """Count a task that raised as a failed file, unless it already has an outcome or went back to the queue.
+
+        Args:
+            item: The :class:`ProcessableItem`.
+            exc: What it raised.
+        """
+        with job_thread(self.current_job_id), failure_scope(self.current_job_id):
+            settled = self.completed + self.failed > self._pre_task_completed + self._pre_task_failed
+            if settled or self.last_task_requeue is not None or self.last_task_handed_off is not None:
+                log_failure("WARNING", f"{self.display_name}: an error after {item.canonical_path} was dealt with", exc)
+                return
+            attempt = self._failed_attempt(exc, self.media_file or item.canonical_path, logger)
+            self._count_outcome(ProcessingResult.FAILED.value, failed=True)
+            notify_file_result(item.canonical_path, ProcessingResult.FAILED, attempt.error or "", self.display_name)
+
+    def _process_preview_item(
+        self,
+        item: ProcessableItem,
+        config: Config,
+        registry: "ServerRegistry",
+        progress_callback: Callable[..., None] | None = None,
+    ) -> None:
+        """Make one file's previews.
 
         Dispatches into ``process_canonical_path`` (the per-vendor publisher
         funnel) and translates its :class:`MultiServerResult` into the
@@ -595,29 +573,17 @@ class Worker:
         Handles GPU→CPU fallback on :class:`CodecNotSupportedError`: the file
         goes to another GPU first when one can take it
         (:meth:`_hand_off_to_another_gpu`), else this worker reruns it on its
-        CPU in place. A task assigned with ``process_fn`` (a non-preview kind) runs
-        :meth:`_process_custom_item` instead.
+        CPU in place.
         """
-        if self.process_fn is not None:
-            try:
-                self._process_custom_item(item, progress_callback)
-            finally:
-                # Like the dispatcher's check threads: a later thread reusing this ident mustn't log into this job.
-                unregister_job_thread()
-                self._signal_task_finished()
-            return
-
         from ..processing.multi_server import process_canonical_path
 
         # Lazy: the orchestrator imports this module at load time.
-        from .orchestrator import _outcome_for_multi_server_status
+        from .orchestrator import outcome_for_multi_server_status, publisher_rows_from_result
 
         # Register THIS worker thread under THIS job's id so the per-job
         # log handler captures only its own messages — not a sibling job
         # running concurrently.
-        # Listed first so it exits last: after the job thread is unregistered and the GPU tally recorded.
         with (
-            self._signals_finished(),
             job_thread(self.current_job_id),
             failure_scope(self.current_job_id),
             placed_on(self.placement),
@@ -634,7 +600,7 @@ class Worker:
             # "Picked up" rather than "started" — this fires when the worker
             # thread RECEIVES the assignment, before any ownership check, cache
             # check, or FFmpeg invocation. The actual encoding-start log lives
-            # in multi_server.py ("<path>: starting FFmpeg on ..."); this
+            # in preview_frames.py ("<path>: starting FFmpeg on ..."); this
             # one only signals the worker is now responsible for the item.
             ctx_logger.info("{} picked up: {}", self.display_name, display_name)
 
@@ -654,16 +620,10 @@ class Worker:
             # — see resolve_per_item_pin.
             per_item_pin: str | frozenset[str] | None = resolve_per_item_pin(config, item, registry)
 
-            # ``webhook_source`` lives on Config when this dispatch came
-            # from a webhook (Sonarr/Radarr/Plex/…). Use it as the gate
-            # for ``display_name``: webhook jobs have ``library_name``
-            # set to the cleaned title (e.g. ``"Deadliest Catch S22E01"``);
-            # full library scans set it to the section name (e.g.
-            # ``"Movies"``) which would mislead the chain row.
-            _webhook_source = getattr(config, "webhook_source", None) or None
-            _retry_display_name = self.library_name or None if _webhook_source else None
+            # Set on Config when this dispatch came from a webhook (Sonarr/Radarr/Plex/…).
+            _webhook_source = config.webhook_source or None
 
-            def _run_once(gpu, gpu_device):
+            def _run_once(gpu: str | None, gpu_device: str | None) -> "MultiServerResult":
                 return process_canonical_path(
                     canonical_path=item.canonical_path,
                     registry=registry,
@@ -686,18 +646,8 @@ class Worker:
                     # pass inside process_canonical_path looks at each
                     # path's parent folder so unrelated entries simply
                     # find no matching artifacts and become no-ops.
-                    deleted_paths=getattr(config, "webhook_deleted_paths", None) or None,
-                    display_name=_retry_display_name,
+                    deleted_paths=config.webhook_deleted_paths or None,
                     source=_webhook_source,
-                    # Identify this dispatch as the "Original" in any
-                    # retry chain that gets spawned from a publisher
-                    # returning PUBLISHED_PENDING_REGISTRATION. The
-                    # chain's modal-dropdown surfaces this UUID as
-                    # the first entry ("Original dispatch") so the
-                    # user sees the full lifecycle (initial FFmpeg
-                    # + Plex/Emby publish, then each retry firing)
-                    # from one row.
-                    originating_job_id=self.current_job_id,
                 )
 
             # Persist the per-file outcome via the job-runner-installed
@@ -714,28 +664,13 @@ class Worker:
 
             def _persist(outcome: ProcessingResult, reason: str = "") -> None:
                 effective_reason = reason or self.last_ms_message or ""
-                # Defensive: _notify_file_result writes a JSONL row + emits
-                # SocketIO. A disk-full or emit-state hiccup must not bubble
-                # out of the per-item try/except (which is scoped to FFmpeg
-                # failures) and drop the worker out of the dispatch loop.
-                # Swallow with a WARNING so the operator sees the persist
-                # failure even though this file's row is lost.
-                try:
-                    _notify_file_result(
-                        item.canonical_path,
-                        outcome,
-                        effective_reason,
-                        self.display_name,
-                        servers=list(self.last_publishers or []),
-                    )
-                except Exception as persist_exc:
-                    logger.warning(
-                        "Failed to persist {} result for {}: {}: {}",
-                        outcome.value if hasattr(outcome, "value") else outcome,
-                        item.canonical_path,
-                        type(persist_exc).__name__,
-                        persist_exc,
-                    )
+                notify_file_result(
+                    item.canonical_path,
+                    outcome,
+                    effective_reason,
+                    self.display_name,
+                    servers=list(self.last_publishers or []),
+                )
 
             # Capture this task's publisher fan-out for the dispatcher to
             # merge into JobTracker.publishers_by_server. Each entry
@@ -744,171 +679,174 @@ class Worker:
             # is looked up from the registry by id so the Files-panel
             # pills get the right colour palette (PublisherResult itself
             # doesn't carry the vendor type).
-            def _capture_publishers(ms_result_obj) -> None:
+            def _capture_publishers(ms_result_obj: "MultiServerResult") -> None:
                 # Aggregate-level message (set by process_canonical_path on
                 # FAILED / NO_FRAMES when no publisher even ran). Surfaced
                 # via _persist when no caller-supplied reason exists.
                 self.last_ms_message = (ms_result_obj.message or "").strip()
-                rows = []
-                for p in ms_result_obj.publishers or []:
-                    server_type = ""
-                    try:
-                        cfg = registry.get_config(p.server_id)
-                        if cfg is not None:
-                            server_type = (
-                                cfg.type.value if hasattr(cfg.type, "value") else str(cfg.type or "")
-                            ).lower()
-                    except Exception:
-                        pass
-                    rows.append(
-                        {
-                            "server_id": p.server_id,
-                            "server_name": p.server_name,
-                            "server_type": server_type,
-                            "adapter_name": p.adapter_name,
-                            "status": getattr(p.status, "value", str(p.status)),
-                            "message": p.message or "",
-                            "frame_source": p.frame_source or "extracted",
-                            # canonical_path lets the Job-Details Publishers
-                            # block group rows by file (each file gets its
-                            # own section). Without it the modal renders
-                            # every server entry under "(unknown path)".
-                            "canonical_path": item.canonical_path,
-                            # output_paths feeds the BIF-viewer deep-link
-                            # in the Files panel — when present, the
-                            # inspector links straight to the BIF file
-                            # rather than running a Plex title search
-                            # that can mis-resolve episodes (e.g. "S04E17"
-                            # mishandled by the title-stripping regex).
-                            "output_paths": [str(op) for op in (p.output_paths or [])],
-                            "artifacts": getattr(p, "artifacts", {}),
-                        }
-                    )
+                rows = publisher_rows_from_result(ms_result_obj, item.canonical_path, registry)
                 self.last_publishers = rows
                 # Frames from the cache or an output already on disk never count, whatever an earlier run did.
                 self.last_task_slow_path_interval = (
-                    getattr(ms_result_obj, "slow_path_interval", None) if _extracted_frames(ms_result_obj) else None
+                    ms_result_obj.slow_path_interval if _extracted_frames(ms_result_obj) else None
                 )
 
-            cancelled = False
+            def _attempt(gpu: str | None, gpu_device: str | None) -> "MultiServerResult":
+                ms_result = _run_once(gpu, gpu_device)
+                _capture_publishers(ms_result)
+                return ms_result
+
+            attempt: _Attempt | None = None
             gpu_decoded = False
             try:
-                self._skip_gpu_that_failed_it()
-                ms_result = _run_once(self.gpu, self.gpu_device)
-                gpu_decoded = self.gpu is not None and _extracted_frames(ms_result)
-                _capture_publishers(ms_result)
-                result = _outcome_for_multi_server_status(ms_result.status)
-                self.outcome_counts[result.value] += 1
-                if result == ProcessingResult.FAILED:
-                    self.failed += 1
-                else:
-                    self.completed += 1
-                _persist(result)
-            except CancellationError:
-                ctx_logger.info("{} cancelled while processing {}", self.display_name, display_name)
-                cancelled = True
-                self.outcome_counts["failed"] += 1
-                self.failed += 1
-                _persist(ProcessingResult.FAILED, "cancelled by user")
-            except CodecNotSupportedError as e:
-                if self.worker_type == "GPU":
-                    # The GPU path couldn't finish this item (unsupported
-                    # codec on HW decoder, HW-accel runtime failure,
-                    # signal-killed FFmpeg): it goes to another GPU, or
-                    # this worker reruns it on its CPU and surfaces the
-                    # reason to the UI + logs.
-                    reason = str(e) or "GPU processing failed"
-                    if self.cancel_check and self.cancel_check():
-                        ctx_logger.info("{} cancelled before CPU fallback for {}", self.display_name, display_name)
-                        cancelled = True
-                        self.outcome_counts["failed"] += 1
-                        self.failed += 1
-                        _persist(ProcessingResult.FAILED, "cancelled before CPU fallback")
-                    elif is_shutting_down():
-                        # The stop killed FFmpeg: the GPU didn't fail. Nothing is blamed or handed on; the file is
-                        # redone when the job is revived at the next start.
-                        stopped_reason = self._note_stopped(ctx_logger, display_name)
-                        self.outcome_counts["failed"] += 1
-                        self.failed += 1
-                        _persist(ProcessingResult.FAILED, stopped_reason)
-                    elif not self._hand_off_to_another_gpu(e, reason, display_name):
-                        self.fallback_active = True
-                        self.decoding_on_cpu = True
-                        self.fallback_reason = reason
-                        self._blame_gpu_for(reason)
-                        ctx_logger.warning(
-                            "{} couldn't process {} on the GPU and is retrying on CPU. Reason: {}. {}{}",
-                            self.display_name,
-                            display_name,
-                            reason,
-                            gpu_fallback_advice(getattr(e, "kind", FALLBACK_CODEC)),
-                            self._no_other_gpu_note(),
-                        )
-                        try:
-                            ms_result = _run_once(None, None)
-                            _capture_publishers(ms_result)
-                            result = _outcome_for_multi_server_status(ms_result.status)
-                            self.outcome_counts[result.value] += 1
-                            if result == ProcessingResult.FAILED:
-                                self.failed += 1
-                            else:
-                                self.completed += 1
-                            ctx_logger.info(
-                                "{} completed CPU fallback for {} ({})",
-                                self.display_name,
-                                display_name,
-                                result.value,
-                            )
-                            _persist(result, f"CPU fallback after GPU error: {reason}")
-                        except CancellationError:
-                            ctx_logger.info("{} cancelled during CPU fallback for {}", self.display_name, display_name)
-                            cancelled = True
-                            self.outcome_counts["failed"] += 1
-                            self.failed += 1
-                            _persist(ProcessingResult.FAILED, "cancelled during CPU fallback")
-                        except (NodeUnavailableError, FileNotVisibleError) as node_exc:
-                            self._give_back(node_exc, display_name)
-                        except Exception as fallback_exc:
-                            ctx_logger.exception(
-                                "{} also couldn't process {} on CPU after the GPU attempt failed. "
-                                "The file is marked failed. " + JOB_CONTINUES + " The traceback is above.",
-                                self.display_name,
-                                display_name,
-                            )
-                            self.outcome_counts["failed"] += 1
-                            self.failed += 1
-                            _persist(ProcessingResult.FAILED, f"CPU fallback failed: {fallback_exc}")
-                else:
-                    # CPU worker received codec error — unexpected, treat as failure.
-                    ctx_logger.error(
-                        "CPU worker {} couldn't decode {}: {}. The file may be corrupt or use a codec "
-                        "FFmpeg doesn't support. The file is marked failed. " + JOB_CONTINUES,
-                        self.display_name,
-                        display_name,
-                        e,
-                    )
-                    self.outcome_counts["failed"] += 1
-                    self.failed += 1
-                    _persist(ProcessingResult.FAILED, f"CPU codec error: {e}")
-            except (NodeUnavailableError, FileNotVisibleError) as exc:
-                self._give_back(exc, display_name)
-            except Exception as exc:
-                ctx_logger.exception(
-                    "{} failed to generate a preview for {}. The file is marked failed. "
-                    + JOB_CONTINUES
-                    + " The traceback is above.",
-                    self.display_name,
-                    display_name,
-                )
-                self.outcome_counts["failed"] += 1
-                self.failed += 1
-                _persist(ProcessingResult.FAILED, str(exc) or type(exc).__name__)
+                attempt = self._run_with_gpu_fallback(_attempt, display_name, ctx_logger)
+                if attempt is None:
+                    return
+                if attempt.error is not None:
+                    self._count_outcome(ProcessingResult.FAILED.value, failed=True)
+                    _persist(ProcessingResult.FAILED, attempt.error)
+                    return
+                gpu_decoded = not self.rerunning_on_cpu and self.gpu is not None and _extracted_frames(attempt.value)
+                result = outcome_for_multi_server_status(attempt.value.status, attempt.value.publishers)
+                failed = result in (ProcessingResult.FAILED, ProcessingResult.PARTLY_FAILED)
+                self._count_outcome(result.value, failed=failed)
+                if not self.rerunning_on_cpu:
+                    _persist(result)
+                    return
+                ctx_logger.info("{} completed CPU fallback for {} ({})", self.display_name, display_name, result.value)
+                _persist(result, f"CPU fallback after GPU error: {self.fallback_reason}")
             finally:
                 # A file a node gave back says nothing about the GPU, as a cancelled one doesn't. One handed to another
                 # GPU counts against this GPU like a CPU fallback (``_hand_off_to_another_gpu`` blamed it).
+                cancelled = attempt is not None and attempt.cancelled
                 self._record_gpu_file(
                     gpu_decoded=gpu_decoded, cancelled=cancelled or self.last_task_requeue is not None
                 )
+
+    def _count_outcome(self, outcome_key: str, *, failed: bool) -> None:
+        """Count a finished file, before anything that could raise: the job's outcome breakdown reads these."""
+        self.outcome_counts[outcome_key] = self.outcome_counts.get(outcome_key, 0) + 1
+        if failed:
+            self.failed += 1
+        else:
+            self.completed += 1
+
+    def _run_with_gpu_fallback(
+        self,
+        run: Callable[[str | None, str | None], Any],
+        display_name: str,
+        log: "Logger",
+    ) -> _Attempt | None:
+        """Run a file on this worker, moving it off a GPU that can't run it. Every job kind runs files through this.
+
+        A :class:`CodecNotSupportedError` on a GPU worker sends the file to another GPU
+        (:meth:`_hand_off_to_another_gpu`), else this worker reruns it on its CPU.
+
+        Args:
+            run: Runs the file on ``(gpu, gpu_device)``; ``(None, None)`` is the CPU.
+            display_name: The file, for the job log.
+            log: The task's logger.
+
+        Returns:
+            What happened, or None when the file was given back to the queue (its node couldn't run it, or another GPU
+            gets it): no outcome is recorded for it.
+        """
+        try:
+            self._skip_gpu_that_failed_it()
+            return _Attempt(run(self.gpu, self.gpu_device))
+        except CancellationError:
+            log.info("{} cancelled while processing {}", self.display_name, display_name)
+            return _Attempt(error="cancelled by user", cancelled=True)
+        except CodecNotSupportedError as exc:
+            return self._rerun_on_cpu(exc, run, display_name, log)
+        except (NodeUnavailableError, FileNotVisibleError) as exc:
+            self._give_back(exc, display_name)
+            return None
+        except Exception as exc:
+            return self._failed_attempt(exc, display_name, log)
+
+    def _rerun_on_cpu(
+        self,
+        exc: CodecNotSupportedError,
+        run: Callable[[str | None, str | None], Any],
+        display_name: str,
+        log: "Logger",
+    ) -> _Attempt | None:
+        """What happens to a file a run couldn't decode: see :meth:`_run_with_gpu_fallback`, whose arguments these are.
+
+        Returns:
+            As :meth:`_run_with_gpu_fallback`.
+        """
+        # Exception text reaches the file's row (served by the jobs API) and can carry a server URL with its token.
+        reason = redact_secrets(str(exc)) or "GPU processing failed"
+        if self.worker_type != "GPU":
+            log.error(
+                "CPU worker {} couldn't decode {}: {}. The file may be corrupt or use a codec FFmpeg doesn't "
+                "support. The file is marked failed. " + JOB_CONTINUES,
+                self.display_name,
+                display_name,
+                reason,
+            )
+            return _Attempt(error=f"CPU codec error: {reason}")
+        if self.cancel_check and self.cancel_check():
+            log.info("{} cancelled before CPU fallback for {}", self.display_name, display_name)
+            return _Attempt(error="cancelled before CPU fallback", cancelled=True)
+        if is_shutting_down():
+            # The stop killed FFmpeg: the GPU didn't fail. Nothing is blamed or handed on; the file is redone when
+            # the job is revived at the next start.
+            return _Attempt(error=self._note_stopped(log, display_name))
+        if self._hand_off_to_another_gpu(exc, reason, display_name):
+            return None
+        self.fallback_active = True
+        self.decoding_on_cpu = True
+        self.rerunning_on_cpu = True
+        self.fallback_reason = reason
+        if exc.kind not in _DISK_FALLBACKS:
+            self._blame_gpu_for(reason)
+        note = self._no_other_gpu_note()
+        if self.process_fn is None:
+            after_reason = f". {gpu_fallback_advice(exc.kind)}{note}"
+        else:
+            # The advice speaks of previews, so another job kind's line ends at the reason.
+            after_reason = f".{note}" if note else ""
+        log.warning(
+            "{} couldn't process {} on the GPU and is retrying on CPU. Reason: {}{}",
+            self.display_name,
+            display_name,
+            reason,
+            after_reason,
+        )
+        try:
+            return _Attempt(run(None, None))
+        except CancellationError:
+            log.info("{} cancelled during CPU fallback for {}", self.display_name, display_name)
+            return _Attempt(error="cancelled during CPU fallback", cancelled=True)
+        except (NodeUnavailableError, FileNotVisibleError) as node_exc:
+            self._give_back(node_exc, display_name)
+            return None
+        except Exception as fallback_exc:
+            return self._failed_attempt(fallback_exc, display_name, log, prefix="CPU fallback failed: ")
+
+    def _failed_attempt(self, exc: Exception, display_name: str, log: "Logger", *, prefix: str = "") -> _Attempt:
+        """Log a run that raised, with the traceback kept out of the job's own log, and describe it.
+
+        Args:
+            exc: What the run raised.
+            display_name: The file, for the job log.
+            log: The task's logger.
+            prefix: Goes in front of the reason on the file's row.
+        """
+        text = prefix + redact_secrets(str(exc) or type(exc).__name__)
+        log.error(
+            "{} failed on {}: {}. The file is marked failed. " + JOB_CONTINUES + " The app log has the traceback.",
+            self.display_name,
+            display_name,
+            text,
+        )
+        log.bind(**{JOB_LOG_SKIP: True}).error(
+            "Traceback of {} on {}:\n{}", self.display_name, display_name, redacted_traceback(exc)
+        )
+        return _Attempt(error=text)
 
     @contextmanager
     def _signals_finished(self) -> Iterator[None]:
@@ -944,7 +882,7 @@ class Worker:
         label = friendly_device_label({"name": self.gpu_name or ""}, self.gpu_device, self.gpu)
         return f"{self.node_name} {label}" if self.node_id is not None else label
 
-    def _note_stopped(self, log, display_name: str) -> str:
+    def _note_stopped(self, log: "Logger", display_name: str) -> str:
         """Log that a stop cut this file short and return the reason to record for it.
 
         The stop killed FFmpeg, so the GPU didn't fail: nothing is blamed or handed on, and the file is redone when
@@ -956,8 +894,8 @@ class Worker:
     def _hand_off_to_another_gpu(self, exc: CodecNotSupportedError, reason: str, display_name: str) -> bool:
         """Give the file back for a worker on another GPU, when this GPU couldn't run it and another runs its kind.
 
-        A disk that stalled or failed a read isn't the GPU's doing, so another GPU wouldn't help: the CPU rerun takes
-        it as before. Once every GPU that runs the kind has failed the file, the last one reruns it on its CPU.
+        After a disk fallback (``_DISK_FALLBACKS``) another GPU wouldn't help: the CPU rerun takes it. Once every GPU
+        that runs the kind has failed the file, the last one reruns it on its CPU.
 
         Args:
             exc: Why the GPU run stopped.
@@ -967,13 +905,13 @@ class Worker:
         Returns:
             True when the file was given back; the caller then records no outcome for it.
         """
-        if self.other_gpu_runs is None or getattr(exc, "kind", FALLBACK_CODEC) in (FALLBACK_IO_ERROR, FALLBACK_STALL):
+        if self.other_gpu_runs is None or exc.kind in _DISK_FALLBACKS:
             return False
         if not self.other_gpu_runs({*self.gpus_refused, self.group_resource}):
             return False
         self._blame_gpu_for(reason)
         # A fresh error without the traceback: the file can wait a long time, and the stack's frames would wait with it.
-        self.last_task_handed_off = CodecNotSupportedError(str(exc), kind=getattr(exc, "kind", FALLBACK_CODEC))
+        self.last_task_handed_off = CodecNotSupportedError(str(exc), kind=exc.kind)
         logger.warning(
             "{} couldn't process {} on the GPU and hands it to another GPU. Reason: {}",
             self.display_name,
@@ -992,7 +930,7 @@ class Worker:
             CodecNotSupportedError: This GPU couldn't run the file before.
         """
         if self.gpu_error is not None:
-            raise CodecNotSupportedError(str(self.gpu_error), kind=getattr(self.gpu_error, "kind", FALLBACK_CODEC))
+            raise CodecNotSupportedError(str(self.gpu_error), kind=self.gpu_error.kind)
 
     def _no_other_gpu_note(self) -> str:
         """The CPU rerun's note naming the other GPUs that couldn't run the file either, or ``""`` when none tried."""
@@ -1004,12 +942,12 @@ class Worker:
     def _blame_gpu_for(self, reason: str) -> None:
         """Count this file's fallback against its GPU, unless the GPU only lacks the video's format, keeps credits on
         the CPU by design or is still waiting for its Vulkan check. None of these is a fault, and "GPU keeps failing"
-        would send the user to a driver that's fine.
+        would send the user to a driver that's fine. A disk fallback never gets here (``_DISK_FALLBACKS``).
 
         Args:
             reason: Why the file, or a step of it, ran on the CPU.
         """
-        if GPU_LACKS_FORMAT in reason:
+        if any(lacks in reason for lacks in GPU_LACKS_FORMAT_REASONS):
             self.gpu_lacked_format = True
         elif not reason.startswith((CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN, CREDITS_GPU_UNSUPPORTED)):
             self.gpu_blame_reason = reason
@@ -1020,8 +958,8 @@ class Worker:
         A file whose fallback blames the GPU (``_blame_gpu_for``) counts as fallen back; one the GPU itself decoded
         counts as ok and ends a streak; any other (frames from the cache, output already there, failed outright,
         cancelled, or sent to the CPU for a format the GPU lacks) says nothing about the GPU and is not recorded. CPU
-        workers never record. Called after the file's counters and done event: nothing here may stop the worker, so a
-        tracker failure is logged and dropped.
+        workers never record. Called after the file's counters and before the task signals it finished: nothing here
+        may stop the worker, so a tracker failure is logged and dropped.
 
         Args:
             gpu_decoded: The GPU decoded this file (not the CPU rerun).
@@ -1050,7 +988,7 @@ class Worker:
         except Exception as exc:
             logger.debug("{}: the GPU fallback tracker failed: {}: {}", self.display_name, type(exc).__name__, exc)
 
-    def _log_pickup(self, item, display_name: str) -> None:
+    def _log_pickup(self, item: ProcessableItem, display_name: str) -> None:
         """Log that this worker started a non-preview item: the kind's own line, or the generic one.
 
         Args:
@@ -1062,36 +1000,35 @@ class Worker:
                 self.pickup_fn(item, self.display_name)
                 return
             except Exception as exc:  # a line describing the item mustn't stop the item
-                logger.debug("{}: the kind's pickup line failed: {}", self.display_name, type(exc).__name__)
+                log_failure("DEBUG", f"{self.display_name}: the kind's pickup line failed", exc)
         logger.info("{} picked up: {}", self.display_name, display_name)
 
-    def _process_custom_item(self, item, progress_callback) -> None:
+    def _process_custom_item(self, item: ProcessableItem, progress_callback: Callable[..., None] | None) -> None:
         """Run a non-preview kind's ``process_fn`` with the same GPU→CPU fallback previews use.
 
         Args:
             item: The :class:`ProcessableItem` to process.
             progress_callback: Worker progress callback forwarded to ``process_fn``.
         """
+        # Set by ``assign_task`` for every kind that reaches this method.
+        process_fn = cast(Callable[..., ItemOutcome], self.process_fn)
         register_job_thread(self.current_job_id or "")
         display_name = self.media_file or self.media_title or item.canonical_path
         with failure_scope(self.current_job_id), placed_on(self.placement):
             self._log_pickup(item, display_name)
 
-            cpu_rerun = False
-
             def _phase_cb(text: str) -> None:
-                # A new phase is a new step with its own FFmpeg run (or none), so the row starts it over: the progress
-                # callback shows its percent, speed and ETA again once that run reports. Plain writes, not the pool's
-                # ``_progress_lock`` (a worker has no handle on it): each is one attribute store. A reporter of the
-                # previous step is normally done by now (its reader is joined, bounded); one that outlives that join
-                # could write once over the reset, and the next report from the new step corrects it.
+                # A new phase is a new step with its own FFmpeg run (or none): its speed and ETA show once that run
+                # reports, and the file's percent stays where it is. Plain writes, not the pool's ``_progress_lock``
+                # (a worker has no handle on it): each is one attribute store. A reporter of the previous step is
+                # normally done by now (its reader is joined, bounded); one that outlives that join could write once
+                # over the reset, and the next report from the new step corrects it.
                 self.current_phase = text or ""
                 self.ffmpeg_started = False
-                self.progress_percent = 0
                 self.speed = "0.0x"
                 self.remaining_time = 0.0
                 # A step's own CPU decode ends with the step; a whole-item CPU rerun stays on the CPU throughout.
-                if not cpu_rerun:
+                if not self.rerunning_on_cpu:
                     self.decoding_on_cpu = False
 
             def _fallback_cb(reason: str) -> None:
@@ -1103,8 +1040,9 @@ class Worker:
                 self.fallback_reason = redact_secrets(reason) or "GPU processing failed"
                 self._blame_gpu_for(self.fallback_reason)
 
-            def _run(gpu, gpu_device):
-                return self.process_fn(
+            def _run(gpu: str | None, gpu_device: str | None) -> ItemOutcome:
+                self.progress_percent = 0  # a whole-item CPU rerun starts the file again
+                return process_fn(
                     item,
                     gpu=gpu,
                     gpu_device_path=gpu_device,
@@ -1119,68 +1057,16 @@ class Worker:
                     # True on a GPU worker's CPU rerun too: CPU work it does is its own, not a CPU worker's.
                     gpu_worker=self.worker_type == "GPU",
                     worker_name=self.display_name,
+                    gpu_label=self.gpu_label if gpu is not None else "",
                 )
 
-            # Exception text reaches the file's row (served by the jobs API) and the log, and can carry a server URL
-            # with its token: masked, and the traceback kept out of the job's own log.
-            def _failed(message: str, exc: Exception) -> ItemOutcome:
-                text = redact_secrets(message)
-                logger.error("{} failed on {}: {}. {}", self.display_name, display_name, text, JOB_CONTINUES)
-                logger.bind(**{JOB_LOG_SKIP: True}).error(
-                    "Traceback of {} on {}:\n{}", self.display_name, display_name, redacted_traceback(exc)
-                )
-                return ItemOutcome("failed", text)
-
-            cancelled = False
-            try:
-                self._skip_gpu_that_failed_it()
-                outcome = _run(self.gpu, self.gpu_device)
-            except CancellationError:
-                cancelled = True
-                outcome = ItemOutcome("failed", "cancelled by user")
-            except CodecNotSupportedError as exc:
-                cancelled = bool(self.cancel_check and self.cancel_check())
-                reason = redact_secrets(str(exc)) or "GPU processing failed"
-                if self.worker_type == "GPU" and not cancelled and is_shutting_down():
-                    outcome = ItemOutcome("failed", self._note_stopped(logger, display_name))
-                elif (
-                    self.worker_type == "GPU"
-                    and not cancelled
-                    and self._hand_off_to_another_gpu(exc, reason, display_name)
-                ):
-                    self._record_gpu_file(gpu_decoded=False, cancelled=False)
-                    return
-                elif self.worker_type == "GPU" and not cancelled:
-                    self.fallback_active = True
-                    self.decoding_on_cpu = True
-                    cpu_rerun = True
-                    self.fallback_reason = reason
-                    self._blame_gpu_for(self.fallback_reason)
-                    note = self._no_other_gpu_note()
-                    logger.warning(
-                        "{} couldn't process {} on the GPU and is retrying on CPU. Reason: {}{}",
-                        self.display_name,
-                        display_name,
-                        self.fallback_reason,
-                        f".{note}" if note else "",
-                    )
-                    try:
-                        outcome = _run(None, None)
-                    except CancellationError:
-                        cancelled = True
-                        outcome = ItemOutcome("failed", "cancelled during CPU fallback")
-                    except (NodeUnavailableError, FileNotVisibleError) as node_exc:
-                        self._give_back(node_exc, display_name)
-                        return
-                    except Exception as fallback_exc:
-                        outcome = _failed(f"CPU fallback failed: {fallback_exc}", fallback_exc)
-                else:
-                    outcome = ItemOutcome("failed", redact_secrets(f"codec error: {exc}"))
-            except (NodeUnavailableError, FileNotVisibleError) as exc:
-                self._give_back(exc, display_name)
+            attempt = self._run_with_gpu_fallback(_run, display_name, logger)
+            if attempt is None:
+                # Given back: nothing to record but a hand-off's blame on this GPU.
+                self._record_gpu_file(gpu_decoded=False, cancelled=self.last_task_requeue is not None)
                 return
-            except Exception as exc:
-                outcome = _failed(str(exc) or type(exc).__name__, exc)
+            outcome = attempt.value if attempt.error is None else ItemOutcome("failed", attempt.error)
+            cancelled = attempt.cancelled
 
             valid = normalize_outcome(outcome, self.outcome_keys)
             if valid is not outcome:
@@ -1189,14 +1075,10 @@ class Worker:
                 )
             outcome = valid
             # Counters first: nothing below may skip them, or the job's outcome breakdown drops this item.
-            self.outcome_counts[outcome.outcome_key] = self.outcome_counts.get(outcome.outcome_key, 0) + 1
-            if outcome.failed:
-                self.failed += 1
-            else:
-                self.completed += 1
+            self._count_outcome(outcome.outcome_key, failed=outcome.failed)
             # A kind doesn't say what the GPU decoded: a file it finished on this GPU counts as the GPU's, unless the
             # CPU reran it or decoded a step of it for a format the GPU lacks.
-            gpu_decoded = not (outcome.failed or cpu_rerun or self.gpu_lacked_format)
+            gpu_decoded = not (outcome.outcome_key == "failed" or self.rerunning_on_cpu or self.gpu_lacked_format)
             self._record_gpu_file(gpu_decoded=gpu_decoded, cancelled=cancelled)
             try:
                 raw_rows = list(outcome.publisher_rows or [])
@@ -1214,16 +1096,13 @@ class Worker:
                 )
             self.last_publishers = rows
             self.last_ms_message = outcome.message or ""
-            try:
-                _notify_file_result(
-                    item.canonical_path,
-                    cast(ProcessingResult, outcome_value(outcome.outcome_key)),
-                    outcome.message,
-                    self.display_name,
-                    servers=rows,
-                )
-            except Exception as persist_exc:
-                logger.warning("Failed to persist result for {}: {}", item.canonical_path, persist_exc)
+            notify_file_result(
+                item.canonical_path,
+                outcome.outcome_key,
+                outcome.message,
+                self.display_name,
+                servers=rows,
+            )
 
     def check_completion(self) -> bool:
         """Check if this worker has completed its current task.
@@ -1237,6 +1116,7 @@ class Worker:
 
         if self.current_thread and (self._task_finished or not self.current_thread.is_alive()):
             self.task_ended_at = time.monotonic()  # before is_busy: a poll then never sees idle with the old time
+            self.progress_percent = 0  # nor the next file's worker counted at this one's percent
             self.is_busy = False
             self.current_task = None
             self.current_phase = ""
@@ -1275,10 +1155,7 @@ class Worker:
         return {
             "progress_percent": self.progress_percent,
             "speed": self.speed,
-            "task_title": self.task_title,
             "is_busy": self.is_busy,
-            "current_duration": self.current_duration,
-            "total_duration": self.total_duration,
             "remaining_time": self.remaining_time,
             "worker_id": self.worker_id,
             "group_id": self.group_id,
@@ -1287,13 +1164,6 @@ class Worker:
             "group_resource": self.group_resource,
             "retiring": self._pending_removal,
             "worker_type": self.worker_type,
-            "library_name": self.library_name,
-            "frame": self.frame,
-            "fps": self.fps,
-            "q": self.q,
-            "size": self.size,
-            "time_str": self.time_str,
-            "bitrate": self.bitrate,
             "chapter_progress": self.chapter_progress if self.is_busy else None,
         }
 
@@ -1325,22 +1195,16 @@ def _group_display_name(group_name: str, worker: Worker) -> str:
 
 
 class WorkerPool:
-    """Manages a pool of workers for processing media items."""
+    """Manages a pool of workers for processing media items.
 
-    # Set by group_runtime / dispatcher to force the next refresh; read with a getattr default.
-    _group_refresh_at: float
+    The saved worker groups are the only thing that sizes a pool: it starts empty, and :meth:`reconcile_groups`
+    adds and removes its workers.
+    """
 
-    def __init__(
-        self,
-        gpu_workers: int,
-        cpu_workers: int,
-        selected_gpus: list[tuple[str, str, dict]],
-    ):
-        """Initialize worker pool.
+    def __init__(self, selected_gpus: list[tuple[str, str, dict]]):
+        """Initialize an empty worker pool.
 
         Args:
-            gpu_workers: Number of GPU workers to create
-            cpu_workers: Number of CPU workers to create
             selected_gpus: List of (gpu_type, gpu_device, gpu_info) tuples for GPU workers
 
         """
@@ -1348,35 +1212,28 @@ class WorkerPool:
         self._workers_lock = threading.RLock()
         self._progress_lock = threading.Lock()  # Thread-safe progress updates
         self.selected_gpus = selected_gpus
-        self._next_gpu_assignment_index = 0
         self._next_worker_id = 0
-        self._next_type_index: dict[str, int] = defaultdict(lambda: 1)
-        # Deferred scale-down requests by worker type; busy workers are retired
-        # when they finish their current task.
-        self._pending_removals: defaultdict[str, int] = defaultdict(int)
         # Optional event set by worker threads on task completion to wake
         # the dispatch loop immediately (set by JobDispatcher).
         self._worker_done_event: threading.Event | None = None
-        self._policies: dict[str, dict] | None = None
+        self._policies: dict[str, dict] = {}
         self._policy_targets: dict[str, int] = {}
         self._group_revision: int | None = None
+        # When the saved groups were last applied (monotonic); long past, so the first refresh applies them.
+        self._group_refresh_at = -10.0
         self._resource_targets: dict[str, int] = {}
         # The node registry as read at the last reconcile; capacity and snapshots use it until the next one.
         self._node_hardware: NodeHardware = EMPTY_NODE_HARDWARE
         self._node_revision: int | None = None
         # Node id -> the monotonic time its hold ends at the latest.
         self._suspect_nodes: dict[str, float] = {}
-        self.add_workers("GPU", gpu_workers)
-        self.add_workers("CPU", cpu_workers)
-        # The "Created fresh worker pool" line comes from whoever made it, once its worker groups are applied:
-        # members on nodes only get their workers then.
 
     def has_busy_workers(self) -> bool:
         """Check if any workers are currently busy."""
         with self._workers_lock:
             return any(worker.is_busy for worker in self.workers)
 
-    def _snapshot_workers(self) -> list["Worker"]:
+    def snapshot_workers(self) -> list["Worker"]:
         """Return a stable snapshot of workers for safe iteration."""
         with self._workers_lock:
             return list(self.workers)
@@ -1386,7 +1243,7 @@ class WorkerPool:
 
         The part about nodes is there only when a worker runs on one.
         """
-        workers = self._snapshot_workers()
+        workers = self.snapshot_workers()
 
         def count(worker_type: str, on_node: bool) -> int:
             return sum(1 for w in workers if w.worker_type == worker_type and (w.node_id is not None) == on_node)
@@ -1405,7 +1262,12 @@ class WorkerPool:
         )
 
     def reconcile_groups(
-        self, groups: list[dict], selected_gpus: list | None, *, now=None, revision: int | None = None
+        self,
+        groups: list[dict],
+        selected_gpus: list | None,
+        *,
+        now: datetime | None = None,
+        revision: int | None = None,
     ) -> dict:
         """Apply saved member targets, retaining exact busy slots until they finish.
 
@@ -1417,10 +1279,7 @@ class WorkerPool:
         """
         from copy import deepcopy
 
-        from ..worker_groups import group_is_available, group_resource_key, member_policies
-        from .node_members import member_detected, read_node_hardware
-
-        by_id = {p["id"]: p for p in deepcopy(member_policies(groups))}
+        by_id = {p["id"]: p for p in deepcopy(worker_groups.member_policies(groups))}
         # Read before taking the pool lock: the registry has its own lock and the dispatch loop must not wait on it.
         nodes = read_node_hardware(by_id.values())
         added = removed = 0
@@ -1434,31 +1293,32 @@ class WorkerPool:
             selected_gpus = list(self.selected_gpus if selected_gpus is None else selected_gpus)
             devices = {device: (gpu, device, info) for gpu, device, info in selected_gpus}
             targets = {
-                pid: p["count"] if group_is_available(p, now=now) and member_detected(p, devices, nodes) else 0
+                pid: p["count"]
+                if worker_groups.group_is_available(p, now=now) and member_detected(p, devices, nodes)
+                else 0
                 for pid, p in by_id.items()
             }
             resources: dict[str, int] = {}
             for pid, policy in by_id.items():
-                key = group_resource_key(policy)
+                key = worker_groups.group_resource_key(policy)
                 resources[key] = resources.get(key, 0) + targets[pid]
             self._policies = by_id
             self._policy_targets = targets
             self._resource_targets = resources
             self._node_hardware = nodes
             self.selected_gpus = list(selected_gpus)
-            self._pending_removals.clear()
-            # Legacy/unowned slots and changed resources may finish, never
+            # Unowned slots and changed resources may finish, never
             # become another member's slot while holding an assigned task.
             for worker in list(self.workers):
                 current_policy = by_id.get(worker.policy_id)
-                if current_policy is None or worker.group_resource != group_resource_key(current_policy):
+                if current_policy is None or worker.group_resource != worker_groups.group_resource_key(current_policy):
                     if worker.is_busy:
                         worker._pending_removal = True
                     else:
                         self.workers.remove(worker)
                         removed += 1
             for pid, policy in by_id.items():
-                resource = group_resource_key(policy)
+                resource = worker_groups.group_resource_key(policy)
                 owned = [w for w in self.workers if w.policy_id == pid and w.group_resource == resource]
                 # Prefer existing non-retiring slots, then revive compatible
                 # draining slots before allocating any replacements.
@@ -1492,11 +1352,8 @@ class WorkerPool:
                     if policy.get("node"):
                         worker = self._create_node_worker(policy, hardware or nodes.member(policy))
                     else:
-                        if policy["resource"] == "gpu":
-                            self._next_gpu_assignment_index = next(
-                                i for i, (_, device, _) in enumerate(self.selected_gpus) if device == policy["device"]
-                            )
-                        worker = self._create_worker("CPU" if policy["resource"] == "cpu" else "GPU")
+                        gpu = devices[policy["device"]] if policy["resource"] == "gpu" else None
+                        worker = self._create_worker(gpu)
                     worker.group_id = policy["group_id"]
                     worker.member_id = policy["member_id"]
                     worker.policy_id = pid
@@ -1526,13 +1383,10 @@ class WorkerPool:
             return False
         if worker.allowed_job_types is not None and kind not in worker.allowed_job_types:
             return False
-        if self._policies is None:
-            return True
         if not worker.policy_id or self._policy_targets.get(worker.policy_id, 0) <= 0:
             return False
-        from ..worker_groups import group_is_available
 
-        if not group_is_available(self._policies[worker.policy_id]):
+        if not worker_groups.group_is_available(self._policies[worker.policy_id]):
             return False
         if not budget:
             return True
@@ -1544,17 +1398,6 @@ class WorkerPool:
         from .group_runtime import capacity_for_groups
 
         with self._workers_lock:
-            if self._policies is None:
-                compatible = [w for w in self.workers if kind not in CPU_ONLY_KINDS or w.worker_type == "CPU"]
-                opened = len([w for w in compatible if not w._pending_removal])
-                return {
-                    "configured": opened,
-                    "open": opened,
-                    "available": sum(w.is_available() for w in compatible),
-                    "busy": sum(w.is_busy for w in compatible),
-                    "reason": "ready" if opened else "configuration",
-                    "next_opening": None,
-                }
             result = capacity_for_groups(
                 list(self._policies.values()), self.selected_gpus, kind, nodes=self._node_hardware
             )
@@ -1586,38 +1429,28 @@ class WorkerPool:
             kind: The job kind.
             exclude_nodes: Node ids that can't run the item.
         """
-        from ..worker_groups import supports_job
-        from .node_members import member_detected
 
         with self._workers_lock:
-            if self._policies is None:
-                nodes = [
-                    getattr(w, "node_id", None)
-                    for w in self.workers
-                    if not w._pending_removal
-                    and (kind not in CPU_ONLY_KINDS or w.worker_type == "CPU")
-                    and (w.allowed_job_types is None or kind in w.allowed_job_types)
-                ]
-            else:
-                devices = {device for _gpu, device, _info in self.selected_gpus}
-                configured = [
-                    policy
-                    for policy in self._policies.values()
-                    if policy.get("enabled", True) and policy.get("count", 0) > 0 and supports_job(policy, kind)
-                ]
-                if not configured:
-                    return True
-                nodes = [
-                    policy.get("node")
-                    for policy in configured
-                    if (
-                        self._node_hardware.member_can_come_back(policy)
-                        if policy.get("node")
-                        else member_detected(policy, devices, self._node_hardware)
-                    )
-                ]
-                return any(node is None or node not in exclude_nodes for node in nodes)
-            return not nodes or any(node is None or node not in exclude_nodes for node in nodes)
+            devices = {device for _gpu, device, _info in self.selected_gpus}
+            configured = [
+                policy
+                for policy in self._policies.values()
+                if policy.get("enabled", True)
+                and policy.get("count", 0) > 0
+                and worker_groups.supports_job(policy, kind)
+            ]
+            if not configured:
+                return True
+            nodes = [
+                policy.get("node")
+                for policy in configured
+                if (
+                    self._node_hardware.member_can_come_back(policy)
+                    if policy.get("node")
+                    else member_detected(policy, devices, self._node_hardware)
+                )
+            ]
+            return any(node is None or node not in exclude_nodes for node in nodes)
 
     def runs_kind_outside(self, kind: str, exclude_nodes: Collection[str]) -> bool:
         """Whether a worker outside ``exclude_nodes`` runs ``kind`` now, busy or not.
@@ -1632,7 +1465,7 @@ class WorkerPool:
         with self._workers_lock:
             return any(
                 not worker._pending_removal
-                and getattr(worker, "node_id", None) not in exclude_nodes
+                and worker.node_id not in exclude_nodes
                 and self._worker_supports_kind(worker, kind, budget=False)
                 for worker in self.workers
             )
@@ -1652,7 +1485,7 @@ class WorkerPool:
         Args:
             kind: The job kind.
             exclude_gpus: GPUs (``group_resource``) that couldn't run the file.
-            exclude_nodes: Nodes the file can't go to (``dispatcher._nodes_off``): a GPU there can't take it.
+            exclude_nodes: Nodes the file can't go to (``job_tracker.nodes_off``): a GPU there can't take it.
             frozen_jobs: Jobs whose running files are frozen until their schedule's window opens again.
         """
         with self._workers_lock:
@@ -1660,7 +1493,7 @@ class WorkerPool:
                 worker.worker_type == "GPU"
                 and not worker._pending_removal
                 and worker.group_resource not in exclude_gpus
-                and getattr(worker, "node_id", None) not in exclude_nodes
+                and worker.node_id not in exclude_nodes
                 and not (worker.is_busy and worker.current_job_id in frozen_jobs)
                 and self._worker_supports_kind(worker, kind, budget=False)
                 for worker in self.workers
@@ -1676,23 +1509,22 @@ class WorkerPool:
             kind: The job kind.
             exclude_nodes: Node ids that can't run the item.
         """
-        from ..worker_groups import supports_job
 
         with self._workers_lock:
             hardware = self._node_hardware
             stuck = [
                 f"{hardware.node_name(policy['node'])} ({hardware.member(policy).reason})"
-                for policy in (self._policies or {}).values()
+                for policy in self._policies.values()
                 if policy.get("node")
                 and policy["node"] not in exclude_nodes
                 and policy.get("enabled", True)
                 and policy.get("count", 0) > 0
-                and supports_job(policy, kind)
+                and worker_groups.supports_job(policy, kind)
                 and not hardware.member_can_come_back(policy)
             ]
         return list(dict.fromkeys(stuck))
 
-    def capacity_outside(self, kind: str, exclude_nodes: Collection[str]) -> dict | None:
+    def capacity_outside(self, kind: str, exclude_nodes: Collection[str]) -> dict:
         """The configured capacity for ``kind`` off ``exclude_nodes``, judged like a job's (``capacity_for_groups``).
 
         Worked out from the last reconcile's policies and node snapshot after the pool lock is released.
@@ -1702,14 +1534,11 @@ class WorkerPool:
             exclude_nodes: Node ids that can't run the item.
 
         Returns:
-            ``capacity_for_groups``' dict (``open`` 0 with the ``reason`` when no member left is open now), or None for
-            a pool without worker groups.
+            ``capacity_for_groups``' dict (``open`` 0 with the ``reason`` when no member left is open now).
         """
         from .group_runtime import capacity_for_groups
 
         with self._workers_lock:
-            if self._policies is None:
-                return None
             policies = [
                 policy
                 for policy in self._policies.values()
@@ -1721,13 +1550,12 @@ class WorkerPool:
 
     def has_capacity_for(self, kind: str) -> bool:
         """Whether configured slots can run this kind now, even when all are busy."""
-        from ..worker_groups import group_is_available, supports_job
 
         with self._workers_lock:
-            if self._policies is None:
-                return True  # Legacy callers retain their independent checking stage.
             return any(
-                self._policy_targets.get(pid, 0) > 0 and supports_job(policy, kind) and group_is_available(policy)
+                self._policy_targets.get(pid, 0) > 0
+                and worker_groups.supports_job(policy, kind)
+                and worker_groups.group_is_available(policy)
                 for pid, policy in self._policies.items()
             )
 
@@ -1741,11 +1569,9 @@ class WorkerPool:
         ``node_name`` (``None`` for this app) and ``next_opening``. Draining rows have ``count`` 0 and ``enabled``
         False.
         """
-        from ..worker_groups import group_resource_key, next_group_opening
-        from .node_members import MEMBER_STATE_NODE_UNAVAILABLE, worker_node_id
 
         with self._workers_lock:
-            policies = dict(self._policies or {})
+            policies = dict(self._policies)
             for worker in self.workers:
                 if worker.policy_id and worker.policy_id not in policies:
                     policies[worker.policy_id] = {
@@ -1781,8 +1607,8 @@ class WorkerPool:
                     state = "off_hours"
                 if finishing and not target:
                     state = "draining"
-                opening = next_group_opening(policy)
-                resource = group_resource_key(policy)
+                opening = worker_groups.next_group_opening(policy)
+                resource = worker_groups.group_resource_key(policy)
                 free_budget = max(
                     0,
                     self._resource_targets.get(resource, 0)
@@ -1834,327 +1660,53 @@ class WorkerPool:
         worker._done_event = self._worker_done_event
         return worker
 
-    def _create_worker(self, worker_type: str) -> "Worker":
-        """Create a worker with a unique ID and display name, wired to wake the dispatch loop when it finishes."""
+    def _create_worker(self, gpu: tuple[str, str, dict] | None) -> "Worker":
+        """Create a slot on this app, wired to wake the dispatch loop when it finishes.
+
+        Caller holds ``_workers_lock``.
+
+        Args:
+            gpu: The ``selected_gpus`` entry a GPU slot runs on; None for a CPU slot.
+        """
         worker_id = self._next_worker_id
         self._next_worker_id += 1
-        normalized_type = worker_type.upper()
-        type_idx = self._next_type_index[normalized_type]
-        self._next_type_index[normalized_type] = type_idx + 1
-
-        if normalized_type == "GPU":
-            if not self.selected_gpus:
-                raise ValueError("Cannot create GPU worker: no GPUs available")
-            gpu_index = self._next_gpu_assignment_index % len(self.selected_gpus)
-            self._next_gpu_assignment_index += 1
-            gpu_type, gpu_device, gpu_info = self.selected_gpus[gpu_index]
-            gpu_name = gpu_info.get("name", f"{gpu_type} GPU")
-            per_gpu_ffmpeg = gpu_info.get("ffmpeg_threads")
+        if gpu is None:
+            worker = Worker(worker_id, "CPU")
+        else:
+            gpu_type, gpu_device, gpu_info = gpu
             worker = Worker(
                 worker_id,
                 "GPU",
                 gpu_type,
                 gpu_device,
-                gpu_index,
-                gpu_name,
-                ffmpeg_threads=per_gpu_ffmpeg,
+                self.selected_gpus.index(gpu),
+                gpu_info.get("name", f"{gpu_type} GPU"),
+                ffmpeg_threads=gpu_info.get("ffmpeg_threads"),
             )
-            worker.display_name = f"GPU Worker {type_idx} ({gpu_name})"
-            worker._done_event = self._worker_done_event
-            return worker
-
-        if normalized_type == "CPU":
-            worker = Worker(worker_id, "CPU")
-            worker.display_name = f"CPU Worker {type_idx}"
-            worker._done_event = self._worker_done_event
-            return worker
-        raise ValueError(f"Unsupported worker type: {worker_type}")
-
-    def add_workers(self, worker_type: str, count: int) -> int:
-        """Add workers of a specific type and return added count."""
-        if self._policies is not None:
-            raise ValueError("Update a worker group's saved count instead of the shared pool")
-        if count <= 0:
-            return 0
-
-        added = 0
-        with self._workers_lock:
-            for _ in range(count):
-                self.workers.append(self._create_worker(worker_type))
-                added += 1
-        if added > 0:
-            logger.info("Added {} {} worker(s)", added, worker_type.upper())
-        return added
-
-    def remove_workers(self, worker_type: str, count: int) -> dict:
-        """Remove workers of a type.
-
-        Idle workers are removed immediately. Busy workers are scheduled for
-        deferred removal and retired when they become idle.
-
-        Returns:
-            {"removed": int, "scheduled": int, "unavailable": int}
-
-        """
-        if self._policies is not None:
-            raise ValueError("Update a worker group's saved count instead of the shared pool")
-        if count <= 0:
-            return {"removed": 0, "scheduled": 0, "unavailable": 0}
-
-        normalized_type = worker_type.upper()
-        if normalized_type not in {"GPU", "CPU"}:
-            raise ValueError(f"Unsupported worker type: {worker_type}")
-
-        removed = 0
-        scheduled = 0
-        unavailable = 0
-        with self._workers_lock:
-            matches = [w for w in self.workers if w.worker_type == normalized_type]
-            unavailable = max(0, count - len(matches))
-            idle_matches = [w for w in matches if not w.is_busy]
-            busy_matches = [w for w in matches if w.is_busy]
-
-            for worker in idle_matches:
-                if removed >= count:
-                    break
-                self.workers.remove(worker)
-                removed += 1
-
-            remaining = count - removed
-            if remaining > 0 and busy_matches:
-                scheduled = min(remaining, len(busy_matches))
-                self._pending_removals[normalized_type] += scheduled
-
-        if removed > 0:
-            logger.info("Removed {} idle {} worker(s)", removed, normalized_type)
-        if scheduled > 0:
-            logger.info("Scheduled {} busy {} worker(s) for removal when idle", scheduled, normalized_type)
-        return {"removed": removed, "scheduled": scheduled, "unavailable": unavailable}
+        worker._done_event = self._worker_done_event
+        return worker
 
     def _retire_idle_worker_if_scheduled(self, worker: "Worker") -> bool:
-        """Retire an idle worker if deferred removal was requested.
-
-        Checks both the per-worker ``_pending_removal`` flag (set by
-        reconcile_gpu_workers for device-aware deferral) and the type-level
-        ``_pending_removals`` counter (set by remove_workers).
-        """
+        """Retire an idle worker the last reconcile marked to go after its file."""
         if worker.is_busy:
             return False
 
         with self._workers_lock:
-            if worker not in self.workers:
-                return False
-
-            # Per-worker flag takes priority (device-aware reconciliation)
-            if worker._pending_removal:
-                self.workers.remove(worker)
-                logger.info("Retired {} after deferred reconciliation removal", worker.display_name)
-                return True
-
-            pending = int(self._pending_removals.get(worker.worker_type, 0))
-            if pending <= 0:
+            if worker not in self.workers or not worker._pending_removal:
                 return False
             self.workers.remove(worker)
-            self._pending_removals[worker.worker_type] = pending - 1
 
-        logger.info("Retired {} after deferred removal request", worker.display_name)
+        logger.info("Retired {} after deferred reconciliation removal", worker.display_name)
         return True
 
     def _apply_deferred_removals(self) -> int:
         """Remove currently idle workers that are pending deferred retirement."""
         retired = 0
         # Work on a snapshot to avoid mutating the list while iterating.
-        for worker in self._snapshot_workers():
+        for worker in self.snapshot_workers():
             if self._retire_idle_worker_if_scheduled(worker):
                 retired += 1
         return retired
-
-    def reconcile_gpu_workers(self, new_selected_gpus: list[tuple[str, str, dict]]) -> dict:
-        """Reconcile live GPU workers against a new GPU configuration.
-
-        Compares current GPU workers (by device path) against
-        *new_selected_gpus* and adds/removes workers so the pool matches
-        the desired state.
-
-        Idle workers are removed from the pool immediately.  Busy workers
-        are flagged with ``_pending_removal`` so the dispatcher can still
-        track their in-flight task completions; they are retired
-        automatically once they become idle.  This avoids the type-level
-        ``_pending_removals`` counter which cannot distinguish between
-        devices in a multi-GPU setup.
-
-        Flagged workers count as gone: raising a device's count first
-        clears their flags (they stay) and only then adds new workers, and
-        lowering it again flags only workers that aren't flagged yet.
-
-        GPU removals still waiting in the type-level counter (busy workers
-        removed through ``remove_workers``, i.e. the workers API) are
-        cancelled, so the pool settles at the counts passed here: an API
-        GPU change lasts only until the next reconcile.
-
-        Args:
-            new_selected_gpus: List of (gpu_type, gpu_device, gpu_info) tuples
-                for GPUs that should be active.  Each gpu_info dict must
-                contain a ``workers`` key with the desired worker count.
-
-        Returns:
-            Summary dict with keys ``added``, ``removed``, and ``deferred``.
-
-        """
-        if self._policies is not None:
-            from .group_runtime import current_group_policy
-
-            groups, revision = current_group_policy()
-            summary = self.reconcile_groups(
-                list(self._policies.values()) if groups is None else groups, new_selected_gpus
-            )
-            return {**summary, "deferred": summary["retiring"]}
-        new_by_device: dict[str, tuple] = {
-            device: (gpu_type, device, info) for gpu_type, device, info in new_selected_gpus
-        }
-
-        added = 0
-        removed = 0
-        deferred = 0
-        cancelled = 0
-
-        with self._workers_lock:
-            api_removals_cancelled = self._pending_removals["GPU"]
-            self._pending_removals["GPU"] = 0
-
-            current_by_device: dict[str, list] = defaultdict(list)
-            for w in self.workers:
-                if w.worker_type == "GPU" and w.gpu_device:
-                    current_by_device[w.gpu_device].append(w)
-
-            # Remove workers for devices no longer enabled
-            for device, workers in current_by_device.items():
-                if device not in new_by_device:
-                    for w in workers:
-                        if w.is_busy:
-                            w._pending_removal = True
-                            deferred += 1
-                        else:
-                            self.workers.remove(w)
-                            removed += 1
-
-            # Adjust worker counts for devices still enabled
-            for device, gpu_tuple in new_by_device.items():
-                _, _, info = gpu_tuple
-                desired = info.get("workers", 1)
-                current_workers = current_by_device.get(device, [])
-                staying = [w for w in current_workers if not w._pending_removal]
-                retiring = [w for w in current_workers if w._pending_removal]
-                current_count = len(staying)
-
-                if current_count > desired:
-                    excess = current_count - desired
-                    idle_first = sorted(staying, key=lambda w: w.is_busy)
-                    for w in idle_first[:excess]:
-                        if w.is_busy:
-                            w._pending_removal = True
-                            deferred += 1
-                        else:
-                            self.workers.remove(w)
-                            removed += 1
-                elif current_count < desired:
-                    kept = retiring[: desired - current_count]
-                    for w in kept:
-                        w._pending_removal = False
-                    cancelled += len(kept)
-                    deficit = desired - current_count - len(kept)
-
-                    # Put the device's new entry in selected_gpus, in its place, so
-                    # _create_worker builds from it (its ffmpeg_threads included);
-                    # the list is replaced at the end of this block.
-                    at = next((i for i, (_, d, _) in enumerate(self.selected_gpus) if d == device), None)
-                    self.selected_gpus = list(self.selected_gpus)
-                    if at is None:
-                        self.selected_gpus.append(gpu_tuple)
-                    else:
-                        self.selected_gpus[at] = gpu_tuple
-
-                    gpu_idx = next(
-                        (i for i, (_, d, _) in enumerate(self.selected_gpus) if d == device),
-                        0,
-                    )
-                    for _ in range(deficit):
-                        self._next_gpu_assignment_index = gpu_idx
-                        self.workers.append(self._create_worker("GPU"))
-                        added += 1
-
-                # A saved thread change reaches the workers already on the GPU from their next file (previews and markers
-                # alike), as a count change does; new workers got it from selected_gpus above. An entry without the key
-                # (the settings always give one) leaves their value as it was.
-                if "ffmpeg_threads" in info:
-                    for w in self.workers:
-                        if w.worker_type == "GPU" and w.gpu_device == device:
-                            w.ffmpeg_threads = info["ffmpeg_threads"]
-
-            self.selected_gpus = list(new_selected_gpus)
-            self._next_gpu_assignment_index = 0
-
-        if api_removals_cancelled:
-            logger.info(
-                "Cancelled {} pending GPU worker removal(s) from the workers API; the saved GPU counts apply",
-                api_removals_cancelled,
-            )
-        if cancelled:
-            logger.info("Kept {} busy GPU worker(s) that were due to retire", cancelled)
-        if removed or added or deferred:
-            logger.info("GPU reconciliation: added={}, removed={}, deferred={}", added, removed, deferred)
-        return {"added": added, "removed": removed, "deferred": deferred}
-
-    def reconcile_cpu_workers(self, desired: int) -> dict:
-        """Reconcile live CPU workers against the saved CPU worker count.
-
-        Busy workers already due to retire count as gone, so raising the
-        count first cancels those pending removals and only then adds new
-        workers. Lowering it removes idle workers at once; busy ones retire
-        after their current task, via the type-level ``_pending_removals``
-        counter (CPU workers have no device to tell apart).
-
-        Args:
-            desired: Number of CPU workers the pool should settle at.
-
-        Returns:
-            Summary dict with keys ``added``, ``removed``, ``deferred`` (busy
-            workers this call scheduled to retire) and ``retiring`` (every busy
-            CPU worker still due to retire, including earlier calls' ones).
-
-        """
-        if self._policies is not None:
-            from .group_runtime import current_group_policy
-
-            groups, revision = current_group_policy()
-            summary = self.reconcile_groups(
-                list(self._policies.values()) if groups is None else groups, self.selected_gpus
-            )
-            return {**summary, "deferred": summary["retiring"]}
-        desired = max(0, desired)
-        added = 0
-        removed = 0
-        deferred = 0
-        cancelled = 0
-
-        with self._workers_lock:
-            cpu_count = sum(1 for w in self.workers if w.worker_type == "CPU")
-            pending = self._pending_removals["CPU"]
-            effective = cpu_count - pending
-
-            if desired > effective:
-                cancelled = min(pending, desired - effective)
-                self._pending_removals["CPU"] = pending - cancelled
-                added = self.add_workers("CPU", desired - effective - cancelled)
-            elif desired < effective:
-                result = self.remove_workers("CPU", effective - desired)
-                removed = result["removed"]
-                deferred = result["scheduled"]
-            retiring = self._pending_removals["CPU"]
-
-        if cancelled:
-            logger.info("Kept {} busy CPU worker(s) that were due to retire", cancelled)
-        return {"added": added, "removed": removed, "deferred": deferred, "retiring": retiring}
 
     def mark_node_suspect(self, node_id: str) -> None:
         """Hold new files back from a node that just dropped one, until a check begun after the drop finds it ready.
@@ -2195,7 +1747,7 @@ class WorkerPool:
         until = self._suspect_nodes.get(node_id)
         return until is not None and now < until
 
-    def _find_available_worker(
+    def find_available_worker(
         self,
         cpu_only: bool = False,
         *,
@@ -2232,7 +1784,7 @@ class WorkerPool:
             for worker in sorted(self.workers, key=lambda w: w.worker_type != "GPU"):
                 if cpu_only and worker.worker_type != "CPU":
                     continue
-                node_id = getattr(worker, "node_id", None)
+                node_id = worker.node_id
                 if node_id is not None and (node_id in exclude_nodes or self._is_suspect(node_id, now)):
                     continue
                 if exclude_gpus and (worker.worker_type != "GPU" or worker.group_resource in exclude_gpus):
@@ -2247,26 +1799,22 @@ class WorkerPool:
 
     def _update_worker_progress(
         self,
-        worker,
-        progress_percent,
-        current_duration,
-        total_duration,
-        speed=None,
-        remaining_time=None,
-        frame=0,
-        fps=0,
-        q=0,
-        size=0,
-        time_str="00:00:00.00",
-        bitrate=0,
-        media_file=None,
-    ):
-        """Update worker progress data from callback."""
+        worker: Worker,
+        progress_percent: float,
+        current_duration: float,
+        total_duration: float,
+        speed: str | None = None,
+        remaining_time: float | None = None,
+        media_file: str | None = None,
+    ) -> None:
+        """Update worker progress data from callback.
+
+        Every progress source calls this with FFmpeg's full set of values; the durations and frame statistics
+        aren't shown anywhere, so only the percentage, speed, time left and file are kept.
+        """
         # Use thread-safe updates to prevent race conditions
         with self._progress_lock:
             worker.progress_percent = progress_percent
-            worker.current_duration = current_duration
-            worker.total_duration = total_duration
             if speed:
                 worker.speed = speed
             if remaining_time is not None:
@@ -2275,14 +1823,6 @@ class WorkerPool:
             # Store media file path if provided
             if media_file:
                 worker.media_file = media_file
-
-            # Store FFmpeg data for display
-            worker.frame = frame
-            worker.fps = fps
-            worker.q = q
-            worker.size = size
-            worker.time_str = time_str
-            worker.bitrate = bitrate
 
             # Log when FFmpeg actually starts processing (only once)
             if not worker.start_logged:
@@ -2298,7 +1838,7 @@ class WorkerPool:
             # FFmpeg "speed=N/A" lines) rather than the callback's
             # ``speed`` parameter so the throttled log doesn't print
             # "0.0x" the moment FFmpeg emits an unmeasurable line.
-            current_time = time.time()
+            current_time = time.monotonic()
             if current_time - worker.last_verbose_log_time >= 5.0:
                 worker.last_verbose_log_time = current_time
                 logger.info(
@@ -2312,6 +1852,6 @@ class WorkerPool:
     def shutdown(self) -> None:
         """Shutdown all workers gracefully."""
         logger.info("Shutting down worker pool...")
-        for worker in self._snapshot_workers():
+        for worker in self.snapshot_workers():
             worker.shutdown()
         logger.info("Worker pool shutdown complete")

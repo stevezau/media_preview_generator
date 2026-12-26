@@ -8,8 +8,16 @@ import pytest
 from markupsafe import escape
 
 from media_preview_generator.nodes import registry as reg
+from media_preview_generator.nodes.client import (
+    NodeAuthError,
+    NodeProtocolError,
+    NodeRateLimitedError,
+    NodeUnreachableError,
+)
 from media_preview_generator.web import notifications as notif
-from media_preview_generator.web.routes.api_system import _is_known_notification_id
+from tests.helpers.bell import silence_bell_sources
+from tests.helpers.waiting import wait_for
+from tests.nodes.registry_harness import GPU_BAD, GPU_OK, Harness, _info, _record, check_now
 
 
 def _view(state, *, node_id="abc123", name="old-laptop", reason="It went quiet."):
@@ -24,7 +32,6 @@ def _view(state, *, node_id="abc123", name="old-laptop", reason="It went quiet."
         roles=("worker",),
         gpus=(),
         cpu_cores=4,
-        legacy=False,
         last_seen=None,
     )
 
@@ -38,7 +45,10 @@ class StubRegistry:
 
 
 def _group_on(*node_ids):
-    members = [{"id": f"m-{n}", "resource": "cpu", "device": None, "count": 1, "node": n} for n in node_ids]
+    members = [
+        {"id": f"m-{n}", "resource": "cpu", "device": None, "count": 1, "node": n, "job_types": ["previews"]}
+        for n in node_ids
+    ]
     return [{"id": "g1", "name": "Nodes", "enabled": True, "members": members}]
 
 
@@ -56,21 +66,15 @@ def _group_off(*node_ids):
 
 @pytest.fixture(autouse=True)
 def _clean(tmp_path, monkeypatch):
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
     # The bell also builds cards from this machine's own state (its GPUs, Vulkan, mounts, time zone): on CI, with no
     # GPU, some of those fire and add cards these tests don't count. Only the node cards are under test here.
-    node_cards = notif._build_node_notifications
-    monkeypatch.setattr(notif, "_notification_sources", lambda: list(node_cards()))
+    silence_bell_sources(monkeypatch, "_build_node_notifications")
 
-    notif.reset_session()
-    reset_settings_manager()
     # The node the cards are about is in use: a worker group has a member on it.
     get_settings_manager(str(tmp_path)).apply_changes(updates={"worker_groups": _group_on("abc123")})
     yield
-    notif.reset_session()
-    reg.set_registry(None)
-    reset_settings_manager()
 
 
 def _cards(*views):
@@ -97,40 +101,97 @@ def test_each_alert_state_gets_a_plain_card_whose_action_opens_the_tab_with_the_
     assert card["id"] == f"node:abc123:{state}"
     assert card["title"] == title
     assert card["severity"] == "warning"
-    assert (card["dismissable"], card["permanent_dismissable"], card["source"]) == (True, False, "nodes")
+    assert (card["dismissable"], card["source"]) == (True, "nodes")
     assert card["action"]["href"] == href and card["action"]["label"]
     assert "It went quiet." in card["body_html"]
     assert "secret-host" not in card["body_html"]
 
 
-# What the registry says for each state: every one already ends with what to do.
-REGISTRY_REASONS = {
-    reg.STATE_OFFLINE: ("flaky-node didn't answer. Check that it is running and reachable from this app.", "running"),
-    reg.STATE_UPDATE_NEEDED: (
-        "old-node runs version 4.4.2 and this app runs 4.4.3. Update the node to 4.4.3.",
-        "update the node",
-    ),
-    reg.STATE_KEY_REFUSED: (
-        "flaky-node refused the key. Copy the key from the node's log (Docker) or node.json (Windows) into this node's key field.",
-        "copy",
-    ),
-    reg.STATE_ACCESS_PROBLEM: (
-        "flaky-node couldn't see 3 different files in 10 minutes (last: not found on the node). Its workers are "
-        "paused: run Test access and fix the folder mappings.",
-        "test access",
-    ),
-    reg.STATE_GPU_LOST: (
-        "flaky-node lost its GPU cuda:0 (not found). Its CPU workers keep running. Check the GPU driver on the node.",
-        "cpu workers keep running",
-    ),
+def _checked(answer):
+    """A registry whose one node, "nuc", answered its check with ``answer``."""
+    h = Harness()
+    h.client().default_info = answer
+    check_now(h.registry, "n1")
+    return h, "n1"
+
+
+def _ffmpeg_missing():
+    info = _info()
+    info["worker"]["ffmpeg"] = {"path": None, "version": None}
+    return _checked(info)
+
+
+def _temp_folder_unusable():
+    info = _info()
+    problem = "The node can't write to its temp folder /node-tmp (Permission denied)"
+    info["worker"]["temp"] = {"path": "/node-tmp", "free_bytes": 10**9, "problem": problem}
+    return _checked(info)
+
+
+def _restarting():
+    info = _info()
+    info["stopping"] = True
+    return _checked(info)
+
+
+def _cannot_see_media():
+    h, node_id = _checked(_info())
+    for name in ("a", "b", "c"):
+        h.registry.report_not_visible(node_id, f"/data/{name}.mkv", "missing")
+    return h, node_id
+
+
+def _gpu_lost():
+    h, node_id = _checked(_info(gpus=[GPU_OK]))
+    h.client().rescans = [{"worker": {"gpus": [GPU_BAD], "gpu_error": None}}]
+    h.registry.report_gpu_error(node_id, "cuda:0")
+    wait_for(lambda: h.registry.view(node_id).state == reg.STATE_GPU_LOST)
+    return h, node_id
+
+
+def _added_twice():
+    h = Harness(
+        nodes=[_record(node_uid="uid-1"), _record(id="n2", name="nuc-b", url="http://b:9494", node_uid="uid-b")]
+    )
+    h.client("n2").default_info = _info(uid="uid-1")
+    check_now(h.registry, "n2")
+    return h, "n2"
+
+
+# Card kind -> how the real registry gets there, and the words of its reason that say what to do.
+REGISTRY_STATES = {
+    "offline": (lambda: _checked(NodeUnreachableError("down")), "check the address"),
+    "restarting": (_restarting, "until it is back"),
+    "rate_limited": (lambda: _checked(NodeRateLimitedError("wait")), "give it the right one"),
+    "update_needed": (lambda: _checked(_info(version="9.9.8")), "update the node"),
+    "app_behind": (lambda: _checked(_info(version="9.9.10")), "update this app"),
+    "key_refused": (lambda: _checked(NodeAuthError("no")), "copy the key"),
+    "access_problem": (_cannot_see_media, "test access"),
+    "gpu_lost": (_gpu_lost, "cpu workers keep running"),
+    "no_ffmpeg": (_ffmpeg_missing, "install ffmpeg"),
+    "duplicate": (_added_twice, "remove one of them"),
+    "temp_problem": (_temp_folder_unusable, "node_temp_dir"),
 }
 
 
-@pytest.mark.parametrize("state", sorted(REGISTRY_REASONS))
-def test_the_card_says_what_to_do_once(state):
-    reason, instruction = REGISTRY_REASONS[state]
-    (card,) = _cards(_view(state, reason=reason))
-    assert card["body_html"].lower().count(instruction) == 1, card["body_html"]
+@pytest.mark.parametrize("kind", notif.NODE_CARD_KINDS)
+def test_the_card_says_what_the_registry_says_and_says_what_to_do_once(kind):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    reach_state, instruction = REGISTRY_STATES[kind]
+    get_settings_manager().apply_changes(updates={"worker_groups": _group_on("n1", "n2")})
+    h, node_id = reach_state()
+    try:
+        reg.set_registry(h.registry)
+        cards = {card["id"]: card for card in notif._build_node_notifications()}
+        reason = h.registry.view(node_id).reason
+    finally:
+        h.registry.stop()
+
+    body = cards[f"node:{node_id}:{kind}"]["body_html"]
+    # Exactly the registry's sentence: the card adds no line of its own to a reason that already ends with one.
+    assert body == f"<p class='mb-0'>{escape(reason)}</p>"
+    assert body.lower().count(instruction) == 1, body
 
 
 def test_a_restarting_node_is_called_restarting_not_offline():
@@ -191,6 +252,7 @@ def test_a_dismissed_card_for_a_node_that_answered_does_not_hide_it_going_offlin
 def test_a_dismissed_node_card_stays_dismissed_while_the_node_stays_that_way(cause):
     reg.set_registry(StubRegistry([_offline(cause)]))
     (card,) = notif.build_active_notifications([])
+    assert card["permanent_dismissable"] is False
     notif.dismiss_session(card["id"])
     for _ in range(3):
         assert notif.build_active_notifications([]) == []
@@ -205,9 +267,16 @@ def test_an_offline_node_that_stops_answering_another_way_keeps_its_dismissed_of
     assert notif.build_active_notifications([]) == []
 
 
-def test_the_node_card_kinds_are_the_alert_states_and_the_causes_with_a_card_of_their_own():
+def test_the_node_card_kinds_are_the_states_that_alert_and_the_causes_with_a_card_of_their_own():
     assert set(notif.NODE_CARD_KINDS) == {
-        *reg.ALERT_STATES,
+        reg.STATE_OFFLINE,
+        reg.STATE_UPDATE_NEEDED,
+        reg.STATE_KEY_REFUSED,
+        reg.STATE_ACCESS_PROBLEM,
+        reg.STATE_GPU_LOST,
+        reg.STATE_NO_FFMPEG,
+        reg.STATE_DUPLICATE,
+        reg.STATE_TEMP_PROBLEM,
         reg.OFFLINE_RESTARTING,
         reg.OFFLINE_RATE_LIMITED,
         reg.UPDATE_APP_BEHIND,
@@ -290,7 +359,7 @@ def test_a_permanent_dismissal_never_hides_a_node_card():
     ],
 )
 def test_the_dismiss_routes_know_node_card_ids(notification_id, known):
-    assert _is_known_notification_id(notification_id) is known
+    assert notif.is_known_notification_id(notification_id) is known
 
 
 @pytest.mark.parametrize(
@@ -345,30 +414,27 @@ def test_a_plex_database_node_with_a_new_id_gets_a_card_that_opens_its_key():
 
 
 @pytest.mark.parametrize("saved_uid", ["uid-1", None], ids=["rolled-back", "never-gave-an-id"])
-def test_a_plex_database_node_rolled_back_to_an_older_release_gets_a_card(saved_uid):
+def test_a_plex_database_node_on_the_old_helper_gets_a_card(saved_uid):
     """Lab: a node rolled back to the released helper had every Plex database request refused and markers jobs
-    skipping every file, while its card read Ready and the bell stayed quiet. One that never gave an id keeps working."""
-    from media_preview_generator.nodes.client import NodeProtocolError
+    skipping every file, while its card read Ready and the bell stayed quiet."""
     from media_preview_generator.web.settings_manager import get_settings_manager
-    from tests.nodes.test_registry import Harness, _record
 
     get_settings_manager().apply_changes(updates={"worker_groups": [], "media_servers": _plex_on("n1", enabled=True)})
     h = Harness(nodes=[_record(node_uid=saved_uid)])
     try:
+        h.legacy = ("incompatible", "1.1.2")
         h.client().default_info = NodeProtocolError("404")  # an older Plex helper doesn't know /v1/info
-        h.registry.check_now("n1")
+        check_now(h.registry, "n1")
         reg.set_registry(h.registry)
         cards = notif._build_node_notifications()
     finally:
         h.registry.stop()
 
-    if saved_uid is None:
-        assert cards == []
-        return
     (card,) = cards
     assert card["id"] == "node:n1:update_needed"
     assert card["title"] == "nuc needs an update"
-    assert card["body_html"] == f"<p class='mb-0'>{escape(reg.no_id_reason('nuc'))}</p>"
+    reason = "nuc's Plex database role is version 1.1.2; this app needs 1.3.0 or newer. Update the node."
+    assert card["body_html"] == f"<p class='mb-0'>{escape(reason)}</p>"
     assert card["action"] == {"href": "/nodes#node-n1/health", "label": "Open Nodes"}
 
 
@@ -401,12 +467,3 @@ def test_a_switched_off_group_or_server_still_counts_as_using_the_node_for_used_
         "servers": [{"id": "p1", "name": "Home"}],
     }
     assert node_users("abc123", groups, servers, switched_on_only=True) == {"groups": [], "servers": []}
-
-
-def test_the_builder_survives_a_registry_that_fails():
-    class Broken:
-        def views(self):
-            raise RuntimeError("boom")
-
-    reg.set_registry(Broken())
-    assert notif._build_node_notifications() == []

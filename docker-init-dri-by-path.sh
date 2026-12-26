@@ -19,7 +19,13 @@ set -euo pipefail
 
 [ -d /dev/dri ] || exit 0
 
-mkdir -p /dev/dri/by-path
+# A failure here must not fail this step: the GPU permission step (init-device-perms) depends on it.
+give_up() {
+    echo "Could not write /dev/dri/by-path, so Intel OpenCL may not see this GPU."
+    exit 0
+}
+
+mkdir -p /dev/dri/by-path || give_up
 
 populate() {
     local suffix="$1"    # render or card
@@ -39,7 +45,7 @@ populate() {
         if [ -e "$link" ] || [ -L "$link" ]; then
             continue
         fi
-        ln -sf "../$name" "$link"
+        ln -sf "../$name" "$link" || give_up
         echo "**** added /dev/dri/by-path/pci-${pci}-${suffix} -> ../$name ****"
     done
 }

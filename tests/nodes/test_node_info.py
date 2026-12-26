@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 import time
 import types
+from unittest.mock import create_autospec
 
 import pytest
 from loguru import logger
 
+from media_preview_generator.markers.credits import textdet_helper
 from media_preview_generator.nodes.server import info, nodelog
+from media_preview_generator.nodes.temp_problem import TempProblem
+from tests.helpers.skips import posix_not_root
+from tests.helpers.waiting import wait_for
 
-
-def _until(check, timeout: float = 10.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return
-        time.sleep(0.01)
-    raise AssertionError("timed out waiting")
+# ``block()`` asks FFmpeg for its version on first use; no test here may start the host's. The fixture stubs that, and
+# the tests of the real one call it through the name bound here.
+pytestmark = pytest.mark.usefixtures("clean_node_env")
+_REAL_FFMPEG = info._ffmpeg
 
 
 class TestDetection:
@@ -40,11 +40,11 @@ class TestDetection:
         worker = info.WorkerInfo(temp_root=str(tmp_path), recheck_s=3600, detect=lambda: calls.append(1) or [])
         worker.start()
         try:
-            _until(lambda: len(calls) == 1)
+            wait_for(lambda: len(calls) == 1)
 
             worker.note_gpu_error()
 
-            _until(lambda: len(calls) == 2)
+            wait_for(lambda: len(calls) == 2)
         finally:
             worker.stop()
 
@@ -64,7 +64,7 @@ class TestDetection:
         try:
             failed.wait(10)
             worker.note_gpu_error()
-            _until(lambda: len(calls) == 2)
+            wait_for(lambda: len(calls) == 2)
         finally:
             worker.stop()
 
@@ -76,7 +76,7 @@ class TestDetection:
 
         block = worker.block(busy=0)
 
-        assert block["gpus"] == [] and block["gpu_checked_at"] is not None
+        assert block["gpus"] == []
         assert block["gpu_error"] == "OSError: vulkaninfo: device lost"
 
     def test_a_detection_that_raises_keeps_the_last_gpu_list(self, tmp_path):
@@ -176,9 +176,9 @@ class TestDetection:
         monkeypatch.setattr(worker, "rescan", lambda quiet=False: passes.append(quiet) or [])
         worker.start()
         try:
-            _until(lambda: len(passes) == 1)
+            wait_for(lambda: len(passes) == 1)
             worker.note_gpu_error()
-            _until(lambda: len(passes) == 2)
+            wait_for(lambda: len(passes) == 2)
         finally:
             worker.stop()
 
@@ -304,10 +304,9 @@ class TestHost:
     @pytest.mark.parametrize(("cores", "shown"), [(20, True), (4, False), (1, False)])
     def test_load_is_shown_only_for_a_node_that_may_use_every_core(self, tmp_path, monkeypatch, cores, shown):
         # The host's load average (21 on a busy 20-core host) beside a node held to one core read as a 21x overload.
-        monkeypatch.setattr(info, "_cores", lambda: cores)
+        monkeypatch.setattr(info, "available_cores", lambda: cores)
         monkeypatch.setattr(info.os, "cpu_count", lambda: 20)
         monkeypatch.setattr(info.os, "getloadavg", lambda: (21.0, 20.0, 19.0))
-        monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=list)
 
         cpu = worker.block(busy=0)["cpu"]
@@ -322,23 +321,6 @@ class TestHost:
 
         assert worker.block(busy=0)["cpu"]["cores"] == 1
 
-    @pytest.mark.parametrize(
-        ("cpu_max", "cores"),
-        [("50000 100000\n", 1), ("200000 100000\n", 2), ("250000 100000\n", 3), ("max 100000\n", 8), ("junk", 8)],
-    )
-    def test_cores_are_capped_by_the_containers_cpu_limit(self, tmp_path, monkeypatch, cpu_max, cores):
-        path = tmp_path / "cpu.max"
-        path.write_text(cpu_max)
-        monkeypatch.setattr(info.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
-
-        assert info._cores(str(path)) == cores
-
-    def test_cores_without_an_affinity_call_are_the_cpu_count(self, tmp_path, monkeypatch):
-        monkeypatch.delattr(info.os, "sched_getaffinity", raising=False)  # macOS and Windows
-        monkeypatch.setattr(info.os, "cpu_count", lambda: 6)
-
-        assert info._cores(str(tmp_path / "no-cgroup")) == 6
-
     def test_load1_none_without_a_load_average(self, monkeypatch):
         def no_load():
             raise OSError("unavailable")
@@ -350,21 +332,21 @@ class TestHost:
     def test_ffmpeg_uses_the_apps_resolution(self, monkeypatch):
         import media_preview_generator.config as config
 
-        monkeypatch.setattr(config, "_resolve_ffmpeg_path", lambda: "/opt/ff/ffmpeg")
+        monkeypatch.setattr(config, "resolve_ffmpeg_path", lambda: "/opt/ff/ffmpeg")
         monkeypatch.setattr(
             info.subprocess,
             "run",
             lambda *a, **k: types.SimpleNamespace(stdout="ffmpeg version 7.1 Copyright\nbuilt with gcc\n"),
         )
 
-        assert info._ffmpeg() == {"path": "/opt/ff/ffmpeg", "version": "ffmpeg version 7.1 Copyright"}
+        assert _REAL_FFMPEG() == {"path": "/opt/ff/ffmpeg", "version": "ffmpeg version 7.1 Copyright"}
 
     def test_no_ffmpeg(self, monkeypatch):
         import media_preview_generator.config as config
 
-        monkeypatch.setattr(config, "_resolve_ffmpeg_path", lambda: None)
+        monkeypatch.setattr(config, "resolve_ffmpeg_path", lambda: None)
 
-        assert info._ffmpeg() == {"path": None, "version": None}
+        assert _REAL_FFMPEG() == {"path": None, "version": None}
 
 
 class TestTempFolderInTheNodesLog:
@@ -379,13 +361,12 @@ class TestTempFolderInTheNodesLog:
         logger.remove(sink)
 
     @staticmethod
-    def _worker(tmp_path, monkeypatch, problems: list[str | None]) -> info.WorkerInfo:
+    def _worker(tmp_path, monkeypatch, problems: list[TempProblem | None]) -> info.WorkerInfo:
         answers = iter(problems)
         monkeypatch.setattr(info, "probe_temp_folder", lambda root: next(answers))
-        monkeypatch.setattr(info, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "ffmpeg version 7.1"})
         return info.WorkerInfo(temp_root=str(tmp_path), recheck_s=3600, detect=list)
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a 0500 folder")
+    @posix_not_root
     def test_a_temp_folder_the_node_cant_write_is_named_at_start(self, tmp_path, lines):
         temp_root = tmp_path / "scratch"
         temp_root.mkdir()
@@ -413,7 +394,8 @@ class TestTempFolderInTheNodesLog:
     def test_a_problem_is_logged_once_while_it_lasts_again_when_it_changes_and_when_it_ends(
         self, tmp_path, monkeypatch, lines
     ):
-        full, read_only = f"The node's temp folder {tmp_path} is full", f"The node can't write to {tmp_path}"
+        full = TempProblem(f"The node's temp folder {tmp_path} is full", "full")
+        read_only = TempProblem(f"The node can't write to {tmp_path}", "read_only")
         worker = self._worker(tmp_path, monkeypatch, [None, full, full, full, read_only, None, None])
         worker.start()
         for _ in range(6):  # every /v1/info checks the folder; the app asks every few seconds
@@ -421,41 +403,48 @@ class TestTempFolderInTheNodesLog:
         worker.stop()
 
         assert [line for line in lines if "temp folder" in line or "can't write" in line] == [
-            f"WARNING {full}: the app sends this node no files until that's fixed",
-            f"WARNING {read_only}: the app sends this node no files until that's fixed",
+            f"WARNING {full.message}: the app sends this node no files until that's fixed",
+            f"WARNING {read_only.message}: the app sends this node no files until that's fixed",
             f"INFO The node's temp folder {tmp_path} can be used again",
         ]
 
 
 class TestCreditText:
-    def _fake_textdet(self, monkeypatch, pool):
-        fake = types.ModuleType("media_preview_generator.markers.credits.textdet_helper")
-        fake._pool_lock = threading.Lock()
-        fake._pool = pool
-        fake.device_key = lambda gpu, device: device or gpu
-        monkeypatch.setitem(sys.modules, fake.__name__, fake)
-
     def test_absent_until_text_detection_has_run(self, monkeypatch, tmp_path):
         monkeypatch.delitem(sys.modules, "media_preview_generator.markers.credits.textdet_helper", raising=False)
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: [("NVIDIA", "cuda:0", {})])
 
         assert "credit_text" not in worker.gpus()[0]
 
-    def test_reported_from_the_running_pool(self, monkeypatch, tmp_path):
-        backends = {"cuda:0": "webgpu", "/dev/dri/renderD128": "cpu", "/dev/dri/renderD129": None}
-        pool = types.SimpleNamespace(
-            backend_of=lambda gpu, device: backends[device],
-            credits_on_cpu=lambda: [{"key": "/dev/dri/renderD128", "reason": "self-test found other boxes"}],
-        )
-        self._fake_textdet(monkeypatch, pool)
-        detected = [("NVIDIA", "cuda:0", {}), ("AMD", "/dev/dri/renderD128", {}), ("INTEL", "/dev/dri/renderD129", {})]
+    def test_reported_from_the_running_pool_with_the_pools_own_reason(self, monkeypatch, tmp_path):
+        self_test = "this GPU failed its accuracy check. Previews still use the GPU."
+        back_off = "the GPU crashed (exit code 9) while reading credits. It's tried again shortly."
+        no_vulkan = "Vulkan reports no hardware GPU"
+        rows = [
+            {"key": "cuda:0", "backend": "webgpu", "reason": ""},
+            {"key": "/dev/dri/renderD128", "backend": "cpu", "reason": self_test},
+            {"key": "/dev/dri/renderD129", "backend": "cpu", "reason": back_off},
+            {"key": "/dev/dri/renderD130", "backend": "cpu", "reason": no_vulkan},
+            {"key": "/dev/dri/renderD131", "backend": "untested", "reason": ""},
+        ]
+        # Autospecced from the real pool, so a renamed or re-shaped method fails here instead of on a node.
+        pool = create_autospec(textdet_helper.TextDetectorPool, instance=True)
+        pool.device_status.return_value = rows
+        monkeypatch.setattr(textdet_helper, "_pool", pool)
+        detected = [("NVIDIA", "cuda:0", {})]
+        detected += [("AMD", f"/dev/dri/renderD{number}", {}) for number in range(128, 133)]  # 132: no request yet
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: detected)
 
-        nvidia, amd, intel = worker.gpus()
+        notes = [gpu.get("credit_text") for gpu in worker.gpus()]
 
-        assert nvidia["credit_text"] == {"on_gpu": True, "reason": ""}
-        assert amd["credit_text"] == {"on_gpu": False, "reason": "self-test found other boxes"}
-        assert "credit_text" not in intel
+        assert notes == [
+            {"on_gpu": True, "reason": ""},
+            {"on_gpu": False, "reason": self_test},
+            {"on_gpu": False, "reason": back_off},
+            {"on_gpu": False, "reason": no_vulkan},
+            None,
+            None,
+        ]
 
 
 class TestVulkanCheck:
@@ -480,7 +469,7 @@ class TestVulkanCheck:
             return [check] * len(gpus)
 
         monkeypatch.setattr(info, "_vulkan_checks", slow_checks)
-        monkeypatch.setattr(info, "log_vulkan_warnings", lambda gpus, diag=None: None)
+        monkeypatch.setattr(info, "log_vulkan_warnings", lambda gpus: None)
         worker = info.WorkerInfo(
             temp_root=str(tmp_path), recheck_s=3600, detect=lambda: [("INTEL", "/dev/dri/renderD128", {})]
         )
@@ -492,14 +481,14 @@ class TestVulkanCheck:
 
             release.set()
 
-            _until(lambda: worker.gpus()[0].get("vulkan") == check)
+            wait_for(lambda: worker.gpus()[0].get("vulkan") == check)
         finally:
             release.set()
             worker.stop()
 
     def test_the_startup_warning_is_logged_when_the_gpus_change_not_on_every_recheck(self, tmp_path, monkeypatch):
         logged = []
-        monkeypatch.setattr(info, "log_vulkan_warnings", lambda gpus, diag=None: logged.append(len(gpus)))
+        monkeypatch.setattr(info, "log_vulkan_warnings", lambda gpus: logged.append(len(gpus)))
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: [("INTEL", "/dev/dri/renderD128", {})])
 
         worker.rescan()

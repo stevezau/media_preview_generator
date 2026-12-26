@@ -5,18 +5,17 @@ The conda-forge FFmpeg the environment used to carry has no zscale, so every HDR
 
 from __future__ import annotations
 
+import plistlib
 import re
-import shutil
-import sys
 from pathlib import Path
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, function_source, run_bash
+from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
+pytestmark = needs_bash
 
 
 def _text() -> str:
@@ -101,10 +100,26 @@ def test_ffmpeg_not_ready_when_the_folder_is_empty(tmp_path):
     assert _ffmpeg_ready(tmp_path) != 0
 
 
-def test_the_login_item_puts_jellyfin_ffmpeg_first_in_path():
-    assert 'plist_env_entry PATH "$ffmpeg_dir:$env_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin"' in _text()
-    assert 'readonly ffmpeg_dir="$ffmpeg_root/$ffmpeg_version"' in _text()
-    assert 'readonly ffmpeg_root="$install_dir/ffmpeg"' in _text()
+def test_the_login_item_puts_jellyfin_ffmpeg_first_in_path(tmp_path):
+    text = _text()
+    folders = re.findall(r"^readonly ffmpeg_(?:version|root|dir)=.*\n", text, re.M)
+    block = re.search(r'^extra="    <key>EnvironmentVariables</key>\n.*?(?=^write_agent )', text, re.M | re.S)
+    write = re.search(r'^write_agent "\$src_dir/\$label\.plist" .*\n(?:    .*\n)*', text, re.M)
+    assert len(folders) == 3 and block and write
+    agent = tmp_path / "label.plist"
+    script = (
+        "set -euo pipefail\nsource ./_common.sh\n"
+        f"install_dir='{tmp_path}/install' env_dir='{tmp_path}/install/env' config_dir=c temp_dir=t port=9494\n"
+        f"git_sha= model_env=() label=label log_dir='{tmp_path}' src_dir='{tmp_path}'\n"
+        f"{''.join(folders)}{block.group(0)}{write.group(0)}"
+    )
+
+    result = run_bash(script)
+
+    assert result.returncode == 0, result.stderr
+    path = plistlib.loads(agent.read_bytes())["EnvironmentVariables"]["PATH"].split(":")
+    version = _pins()["ffmpeg_version"]
+    assert path[:2] == [f"{tmp_path}/install/ffmpeg/{version}", f"{tmp_path}/install/env/bin"]
 
 
 def test_ffmpeg_is_installed_and_checked_before_the_node_stops():
@@ -112,17 +127,11 @@ def test_ffmpeg_is_installed_and_checked_before_the_node_stops():
     stop = text.index('bootout_agent "$label" || fail "launchd didn\'t stop the running node')
     assert text.index('ffmpeg_ready "$unpacked"') < stop
     assert text.index('if ! mv "$ffmpeg_dir.new" "$ffmpeg_dir"; then') < stop
-    assert 'rm -rf "$ffmpeg_dir"\n' not in text
-    assert 'rm -rf "$ffmpeg_dir" ' not in text
 
 
 def test_other_ffmpeg_versions_go_only_once_the_new_node_answers():
     text = _text()
     assert text.index('for other_ffmpeg in "$ffmpeg_root"/*; do') > text.index("done_ok=true")
-
-
-def test_the_environment_no_longer_needs_an_ffmpeg_to_be_kept():
-    assert '"$env_dir/bin/ffmpeg"' not in _text()
 
 
 def test_the_cleanup_keeps_only_the_current_version(tmp_path):

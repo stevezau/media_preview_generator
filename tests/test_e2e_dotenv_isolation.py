@@ -26,14 +26,6 @@ pytestmark = pytest.mark.tooling
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_boot_payload_disables_dotenv() -> None:
-    """The payload must make ``dotenv.load_dotenv`` a no-op before app import."""
-    payload = app_boot_payload(1234)
-    assert "dotenv.load_dotenv = lambda" in payload
-    # The patch must precede the app import, or config binds the real one.
-    assert payload.index("dotenv.load_dotenv") < payload.index("media_preview_generator")
-
-
 def test_dotenv_is_inert_in_a_subprocess_run_from_the_repo_root(tmp_path) -> None:
     """End-to-end proof: a ``.env`` in the cwd must not reach ``os.environ``.
 

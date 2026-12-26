@@ -14,12 +14,15 @@
 #
 # All three servers see the same files, but each at a different mount
 # path — that exercises per-server path_mappings end-to-end.
+#
+# The three servers are pinned to exact versions, so what a run proves changes only when this file does.
+# setup_servers.py prints the version each one reports.
 
 name: plex-previews-test
 
 services:
   emby:
-    image: emby/embyserver:latest
+    image: emby/embyserver:4.10.3.0
     container_name: previews-test-emby
     environment:
       UID: "1000"
@@ -69,7 +72,7 @@ services:
       retries: 30
 
   plex:
-    image: plexinc/pms-docker:latest
+    image: plexinc/pms-docker:1.43.6.11212-fa660d0cd
     container_name: previews-test-plex
     environment:
       TZ: UTC

@@ -2,101 +2,25 @@
 
 from __future__ import annotations
 
-import contextlib
-import threading
 from abc import ABC, abstractmethod
-from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from enum import Enum
-from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from loguru import logger
-
-from ..models import Marker, MarkerType
+from ...marker_types import Marker, MarkerType
+from ...plex_db.errors import PublishError
+from ...utils import log_swallowed
 
 if TYPE_CHECKING:
-    from ..decide import FileLimits
+    from ...marker_types import FileLimits
+    from ...plex_db.errors import CapabilityReport
+    from ...plex_db.plan import Shown
 
+# Why nothing is read or sent while the server's switch is off: the job row, the readiness card, the Inspector and the
+# publishers' capability all say this.
+SERVER_MARKERS_OFF = "Intro & Credits is off for this server"
 # Versions of one item that decided a type within this of each other show one marker set.
 VERSION_AGREEMENT_MS = 2_000
-
-
-class Capability(str, Enum):
-    """Whether a server can receive markers right now, and if not, why."""
-
-    READY = "ready"
-    DISABLED = "disabled"
-    NEEDS_CONFIRMATION = "needs_confirmation"
-    NEEDS_PLUGIN = "needs_plugin"
-    PLUGIN_OUTDATED = "plugin_outdated"
-    NEEDS_PASS = "needs_pass"
-    NEEDS_LOCAL_DB = "needs_local_db"
-    # A Plex server whose database is on another machine and whose Plex marker agent can't be used right now: it
-    # doesn't answer, it refuses this app's key, or it speaks another version of the protocol. The database itself
-    # is fine — ``details["agent"]`` says which of the three it is (``plex_remote``).
-    AGENT_UNAVAILABLE = "agent_unavailable"
-    NEEDS_PLEX_DETECTION_ONCE = "needs_plex_detection_once"
-    UNSUPPORTED_SCHEMA = "unsupported_schema"
-    UNREACHABLE = "unreachable"
-    MISCONFIGURED = "misconfigured"
-
-
-@dataclass(frozen=True)
-class CapabilityReport:
-    """Capability plus a user-facing message and details for the Edit dialog status block."""
-
-    state: Capability
-    message: str
-    details: dict = field(default_factory=dict)
-
-    @property
-    def ready(self) -> bool:
-        """Whether writes may be attempted."""
-        return self.state is Capability.READY
-
-
-class Shown(str, Enum):
-    """What a server item shows of the markers this app last left there (``MarkerPublisher.shows``)."""
-
-    OURS = "ours"
-    MISSING = "missing"  # some of ours are gone and nothing else of that type took their place
-    REPLACED = "replaced"  # the server shows another marker of one of our types instead (its own detection)
-    # The item's versions aren't the ones our last write computed the marker set for (Plex: one marker set for every
-    # version, and a version added or removed since may change which version's decision the item shows).
-    VERSIONS_CHANGED = "versions_changed"
-    GONE = "gone"  # the server no longer has the item (deleted, or its file moved to a new item)
-
-
-def compare_shown(
-    ours: Iterable[Marker], served: Mapping[MarkerType, list[tuple[int, int]]], *, others_alongside: bool
-) -> Shown:
-    """Classify what a server shows for the types of ``ours``.
-
-    Args:
-        ours: What this app last left on the item.
-        served: Per type, ``(start_ms, end_ms)`` of every marker the server shows, in the form ``write`` returns.
-        others_alongside: Whether another provider's marker of a type is shown next to ours without replacing them
-            (Jellyfin serves every provider's segments); on Plex any other row of the type is one ours gave way to.
-
-    Returns:
-        OURS when every type shows ours; REPLACED when another marker of a type stands where ours was missing (or, on
-        Plex, next to ours); otherwise MISSING.
-    """
-    mine_by_type: dict[MarkerType, Counter] = {}
-    for marker in ours:
-        mine_by_type.setdefault(marker.type, Counter())[(marker.start_ms, marker.end_ms)] += 1
-    missing = False
-    for mtype, mine in mine_by_type.items():
-        shown = Counter(served.get(mtype, []))
-        lacking, extra = mine - shown, shown - mine
-        if not lacking and (others_alongside or not extra):
-            continue
-        if extra:
-            return Shown.REPLACED
-        missing = True
-    return Shown.MISSING if missing else Shown.OURS
 
 
 def versions_agree(mine: list[Marker], theirs: list[Marker]) -> bool:
@@ -212,65 +136,31 @@ def stopped_unreadable(items: list[ReadBackItem], answers: dict[str, Shown | Non
     return all(shown is None for shown in list(answers.values())[-UNREADABLE_IN_A_ROW:])
 
 
-class PublishError(Exception):
-    """A publisher call failed; ``state`` says which capability problem caused it (if any).
+@dataclass(frozen=True)
+class PublishResult:
+    """What one successful ``MarkerPublisher.write`` did. A server that lacks a field leaves its default."""
 
-    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write.
-    """
-
-    def __init__(self, message: str, *, state: Capability | None = None) -> None:
-        super().__init__(message)
-        self.state = state
-
-
-class ItemNotFoundError(PublishError):
-    """The server doesn't know the item (yet)."""
-
-
-class DatabaseBusyError(PublishError):
-    """The server's database stayed locked past the write's wait, by another program or another task of this app.
-
-    Nothing was written. Such a lock is usually let go within minutes, so a job tries the file again a few minutes
-    later (``outcomes.PLEX_DB_BUSY``) instead of leaving it failed until Check servers' next day. Its message ends its
-    first clause with ``NEXT_RUN``, which a job that does retry the file words as ``RETRY_SOON``.
-    """
-
-
-# What a busy database's message promises when nothing retries the file sooner (the Inspector's publish, a check), and
-# what a job that queues the file's retry says instead.
-NEXT_RUN = "trying again on the next job"
-RETRY_SOON = "this job tries again in a few minutes"
-# Plex database nodes released before this wording still send it.
-LEGACY_NEXT_RUN = "trying again on the next run"
-
-_waits = threading.local()
-
-
-@contextlib.contextmanager
-def cancellable_waits(cancel_check: Callable[[], bool] | None) -> Iterator[None]:
-    """Let a publisher's lock waits on this thread stop early once ``cancel_check`` says the job was cancelled.
-
-    Plex's publisher waits minutes for a busy database, in short slices (``plex_db.WAIT_SLICE_S``) that ask
-    ``wait_cancelled`` in between; a cancelled job's threads are then free again within a slice.
-
-    Args:
-        cancel_check: True once the job is cancelled; None: waits run to their deadline.
-    """
-    before = getattr(_waits, "cancel_check", None)
-    _waits.cancel_check = cancel_check
-    try:
-        yield
-    finally:
-        _waits.cancel_check = before
-
-
-def wait_cancelled() -> bool:
-    """Whether the job this thread's lock wait is for was cancelled (``cancellable_waits``). Never raises."""
-    check = getattr(_waits, "cancel_check", None)
-    try:
-        return bool(check and check())
-    except Exception:
-        return False
+    # The markers that are ours on the server item now, sorted by start (empty when none are). A server with one marker
+    # set per item (Plex) can return fewer types than it was sent: those its other versions haven't decided the same
+    # way, or kept as its own.
+    ours: list[Marker] = field(default_factory=list)
+    # Whether the write changed what the server shows.
+    changed: bool = False
+    # The types whose markers on the item are the server's own and stay there untouched ("Keep Plex's", "Keep Emby's").
+    # The caller records them and passes them back as ``kept_types``.
+    kept_types: frozenset[MarkerType] = frozenset()
+    # The types whose markers on the item were the server's own and were replaced anyway because the user locked them,
+    # although the server is set to keep its own. The caller says so in the server's row.
+    replaced_own: frozenset[MarkerType] = frozenset()
+    # The types whose server's own markers were made for an earlier file at the item's path and were replaced by ours
+    # although the server keeps its own (Plex). The caller says so in the row.
+    replaced_stale: frozenset[MarkerType] = frozenset()
+    # The item's version files the marker set was computed for, recorded and passed back to ``shows``. None when the
+    # item wasn't read, or where items have no shared versions (Jellyfin, Emby).
+    item_files: tuple[str, ...] | None = None
+    # Per other item holding the written item's files (Plex: the other episodes of a multi-episode file), the markers of
+    # ours it shows and the types kept as the server's own. The caller records each as that item's own record.
+    siblings: Mapping[str, tuple[list[Marker], frozenset[MarkerType]]] = field(default_factory=dict)
 
 
 class MarkerPublisher(ABC):
@@ -284,27 +174,6 @@ class MarkerPublisher(ABC):
     # True when a PublishError guarantees nothing changed on the server (one transaction). A caller may then keep
     # its record of what is ours; otherwise what is ours after a failed write is unknown.
     atomic_writes: bool = False
-    # Set by every successful ``write``: whether it changed what the server shows. A publisher is built for one file's
-    # publish to one server, so the flag always belongs to the caller's last write.
-    last_write_changed: bool = True
-    # Set by every successful ``write``: the types whose markers on the item are the server's own and stay there
-    # untouched ("Keep Plex's", "Keep Emby's"); the caller records them and passes them back as ``kept_types``. Empty
-    # elsewhere.
-    last_kept_types: frozenset[MarkerType] = frozenset()
-    # Set by every successful ``write``: the types whose markers on the item were the server's own and were replaced
-    # anyway because the user locked them, although the server is set to keep its own. The caller
-    # says so in the server's row; empty whenever nothing of the server's own was taken off it.
-    last_replaced_own_types: frozenset[MarkerType] = frozenset()
-    # Set by every successful ``write``: the types whose server's own markers were made for an earlier file at the
-    # item's path and were replaced by ours although the server keeps its own (Plex). The caller says so in the row.
-    last_replaced_stale_types: frozenset[MarkerType] = frozenset()
-    # Set by every ``write`` that read the item: the item's version files that write computed the marker set for. The
-    # caller records them and passes them back to ``shows``. None where items have no shared versions (Jellyfin, Emby).
-    last_item_files: tuple[str, ...] | None = None
-    # Set by every successful ``write``: per other item holding the written item's files (Plex: the other episodes of
-    # a multi-episode file), the markers of ours it shows and the types kept as the server's own. The caller records
-    # each as that item's own record. Empty elsewhere.
-    last_siblings: Mapping[str, tuple[list[Marker], frozenset[MarkerType]]] = MappingProxyType({})
 
     @abstractmethod
     def capability(self) -> CapabilityReport:
@@ -327,9 +196,10 @@ class MarkerPublisher(ABC):
         Args:
             item_id: Server item id.
             ours: What this app last left on the item.
-            kept_types: Types whose server markers were kept last time (``last_kept_types``); one the server no
+            kept_types: Types whose server markers were kept last time (``PublishResult.kept_types``); one the server no
                 longer shows at all is reported MISSING, so ours can go back.
-            item_files: The item's version files recorded at the last write (``last_item_files``); a server with one
+            item_files: The item's version files recorded at the last write (``PublishResult.item_files``); a server
+            with one
                 marker set per item reports ``VERSIONS_CHANGED`` when its versions differ now. None: not recorded, not
                 compared.
 
@@ -380,6 +250,19 @@ class MarkerPublisher(ABC):
         """
         return frozenset()
 
+    def items_sharing_files(self, item_id: str) -> tuple[str, ...]:
+        """The other server items a ``write`` to ``item_id`` also writes (Plex: the other episodes of a multi-episode
+        file), so the caller can hold their item locks with this one's.
+
+        Args:
+            item_id: The server's item id.
+
+        Returns:
+            Their item ids; empty when they couldn't be read or where a write covers one item (this default: Jellyfin
+            and Emby).
+        """
+        return ()
+
     def shows_many(
         self, items: list[ReadBackItem], *, cancel_check: Callable[[], bool] | None = None
     ) -> dict[str, Shown | None]:
@@ -404,16 +287,10 @@ class MarkerPublisher(ABC):
                 out[item_id] = self.shows(item_id, ours, kept_types=kept_types, item_files=item_files)
             except Exception as exc:
                 # Counted as unreadable by the caller: a transport error mustn't stop the other items' reads.
-                logger.debug("Couldn't read back item {}: {}", item_id, type(exc).__name__)
+                log_swallowed("DEBUG", "Couldn't read back item {}: {!r}", item_id, exc, exc=exc)
                 out[item_id] = None
             failed_in_a_row = failed_in_a_row + 1 if out[item_id] is None else 0
         return out
-
-    # Set by ``types_not_made_for_file``: its None meant this setup can never tell (a Plex marker agent older than the
-    # answer: its item read works but carries no ``stale_types``), not a passing problem such as a busy database. The
-    # agent reports only its version and protocols, and its version didn't change with that field, so only a read can
-    # tell; the pipeline stops asking such a server for the rest of the job.
-    stale_types_unanswerable: bool = False
 
     def types_not_made_for_file(self, item_id: str) -> frozenset[MarkerType] | None:
         """The types whose own markers the server shows for this item were made for an earlier file at its path.
@@ -441,7 +318,7 @@ class MarkerPublisher(ABC):
         own_previous: list[Marker] | None = None,
         kept_types: frozenset[MarkerType] = frozenset(),
         limits: FileLimits | None = None,
-    ) -> list[Marker]:
+    ) -> PublishResult:
         """Make the server item show the calling file's decided ``markers``, as far as the server allows.
 
         Args:
@@ -456,17 +333,16 @@ class MarkerPublisher(ABC):
             own_previous: What the calling file last published when that was to a different item (the server merged
                 or split items since). Publishers whose files carry their own copy of the markers (Plex's part
                 ``extra_data``) remove that copy where it still serves exactly these; others ignore it.
-            kept_types: The types the last write kept as the server's own (recorded ``last_kept_types``). Servers that
+            kept_types: The types the last write kept as the server's own (recorded ``PublishResult.kept_types``).
+            Servers that
                 can't tell our markers from their own (Plex) never touch those while the server is set to keep them;
                 others ignore it.
-            limits: The calling file's limits (``decide.FileLimits``). Plex never keeps its own markers of a type when
-                every one of them can't be right for the file (``decide.unusable_server_marker``); others ignore it.
+            limits: The calling file's limits (``marker_types.FileLimits``). Plex never keeps its own markers of a type
+                when every one of them can't be right for the file (``marker_types.unusable_server_marker``); others
+                ignore it.
 
         Returns:
-            The markers that are ours on the server item after the call, sorted by start (empty when none are).
-            A server with one marker set per item (Plex) can return fewer types than ``markers``: those its other
-            versions haven't decided the same way, or kept as its own. ``last_write_changed`` says whether the call
-            changed the server; ``last_kept_types`` which types are the server's own and left alone.
+            What the write did; ``PublishResult.ours`` are the markers that are ours on the item now.
 
         Raises:
             PublishError: The write failed. With ``atomic_writes`` nothing changed; otherwise the server may hold a
@@ -474,7 +350,7 @@ class MarkerPublisher(ABC):
         """
 
     def remove_server_markers(
-        self, item_id: str, types: Iterable[MarkerType], *, previous: list[Marker] | None = None
+        self, item_id: str, types: Iterable[MarkerType], *, previous: list[Marker]
     ) -> frozenset[MarkerType]:
         """Delete the server's own markers of ``types`` from one item, never this app's. Plex only.
 

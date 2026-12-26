@@ -1,18 +1,17 @@
 # Nodes
 
-A node is another machine that does work for the app. The app keeps the queue, the schedules, your server tokens
-and every write. A node runs the heavy step it is handed and sends the result back.
-
-There are two kinds:
+A node is another machine that runs part of the app's work. The app keeps the queue, the schedules, your server tokens
+and every write to your servers. There are two kinds:
 
 | Kind | Use it to | Runs on |
 |---|---|---|
-| Worker node | Lend a GPU or CPU for previews, Intro & Credits detection and loudness. | Any machine that can read your media. |
-| Plex database node | Get markers, chapter thumbnails, loudness and Library Health counts into a Plex that runs on another machine. | The machine Plex runs on. |
+| Worker node | Lend a GPU or CPU for previews, Intro & Credits detection, loudness and voice activity. | Any machine that can read your media. |
+| Plex database node | Get markers, chapter thumbnails, loudness, voice activity and Library Health counts into a Plex that runs on another machine. | The machine Plex runs on. |
 
-The Plex database node image is named `plex-marker-agent`, and its release tags are `marker-agent-v*`. An existing install keeps working.
+The Plex database node image is named `plex-marker-agent`.
 
-Overview with screenshots: [Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/).
+Overview with screenshots: [Nodes](https://mediapreviewgenerator.dev/remote-nodes/). Node states and more:
+[the nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes).
 
 ## Worker node
 
@@ -41,13 +40,12 @@ Steps:
      ("error gathering device information").
    - NVIDIA: `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` instead.
    - Prefer Compose? Use [`worker/docker-compose.yml`](worker/docker-compose.yml).
-2. Read the key from the log: `docker logs media-preview-node`. It is printed once, on first start, and kept in
-   `/config/node.json`. Keep `/config` mounted so the key and the node's id survive updates.
+2. Read the key with `docker logs media-preview-node`. It is printed once and kept in `/config/node.json`. Keep
+   `/config` mounted so the key and the node's id survive updates.
 3. In the app, open **Settings → Nodes → Add node**. Enter a name, the node's address (`http://gpu-box:9494`) and
    the key, then click **Connect**.
 4. Click **Next: where it sees your media**. Map each library folder to the folder the node sees, click
-   **Test access**, then **Save**. If the media is mounted at the same path as in the app, the mappings it fills in
-   are already right; at a different path, edit them. You can change them later on the node's **Media** tab.
+   **Test access**, then **Save**. You can change the mappings later on the node's **Media** tab.
 5. In **Settings → Workers**, add the node's GPU or CPU to a worker group.
 
 Settings:
@@ -70,13 +68,12 @@ Update the node to the app's tag whenever you update the app. Until then the nod
 2. Compose: `docker compose pull && docker compose up -d`. Plain Docker: `docker pull`, then
    `docker stop media-preview-node && docker rm media-preview-node`, then the same `docker run` again.
 
-`/config` stays, so the node keeps its id and key. Watchtower can update a node the same way it updates the app.
+`/config` stays, so the node keeps its id and key. Watchtower can update it too.
 
 ### Remove a worker node
 
 Take the node out of every worker group. Then open it under **Settings → Nodes** and click **Remove** on its
-**Settings** tab. The node keeps running until you stop it:
-`docker stop media-preview-node && docker rm media-preview-node` on its machine.
+**Settings** tab. Then stop it on its machine: `docker stop media-preview-node && docker rm media-preview-node`.
 
 ## Plex database node
 

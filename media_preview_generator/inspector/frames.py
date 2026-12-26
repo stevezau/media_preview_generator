@@ -22,8 +22,8 @@ import time
 
 from loguru import logger
 
-from ..markers.probe import ffprobe_path_for, kill_and_collect
-from ..processing.filter_chain import build_hdr10_zscale_chain
+from ..ffprobe import ffprobe_path_for, kill_and_collect
+from ..processing.filter_chain import build_fps_filter, build_hdr10_zscale_chain
 from ..utils import niced
 
 MAX_FRAMES = 14
@@ -106,8 +106,15 @@ def _read(folder: str, names: list[str], start_ms: int) -> list[tuple[int, bytes
     return out
 
 
-def _color_transfer(path: str, ffmpeg: str) -> str:
-    """The first video stream's transfer characteristic as ffprobe names it; "" when it can't tell."""
+def _log_no_color_answer(reason: str) -> None:
+    logger.info("Inspector frames: couldn't check the video's colours, so HDR isn't tone-mapped: {}", reason)
+
+
+def _color_transfer(path: str, ffmpeg: str) -> str | None:
+    """The first video stream's transfer characteristic as ffprobe names it.
+
+    "" when the video states none; None when ffprobe gave no answer (the reason is logged).
+    """
     cmd = [
         ffprobe_path_for(ffmpeg),
         "-v",
@@ -122,25 +129,35 @@ def _color_transfer(path: str, ffmpeg: str) -> str:
     ]
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except OSError:
-        return ""
+    except OSError as exc:
+        _log_no_color_answer(f"ffprobe couldn't start ({type(exc).__name__})")
+        return None
     try:
         out, _err = proc.communicate(timeout=PROBE_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         kill_and_collect(
             proc, what="ffprobe reading a video for the Inspector", reaper_name=_REAPER, wait_s=_KILL_WAIT_S
         )
-        return ""
+        _log_no_color_answer(f"ffprobe took longer than {PROBE_TIMEOUT_S:.0f} s")
+        return None
+    if proc.returncode != 0:
+        _log_no_color_answer(f"ffprobe failed with exit code {proc.returncode}")
+        return None
     try:
         streams = json.loads(out or b"{}").get("streams") or []
     except (ValueError, AttributeError):
-        return ""
+        _log_no_color_answer("ffprobe gave unreadable output")
+        return None
     return str((streams[0] if streams else {}).get("color_transfer") or "")
 
 
 def video_filter(width: int, *, hdr: bool, tonemap: str = "hable") -> str:
-    """The ``-vf`` chain: one frame a second, scaled to ``width``; HDR tone-mapped as the preview generator does."""
-    base = f"fps=1,scale={width}:-2"
+    """The ``-vf`` chain: one frame a second, scaled to ``width``; HDR tone-mapped as the preview generator does.
+
+    The previews' fps filter, so each frame is the picture at its own time: ``fps=1`` alone gives the one about half a
+    second later, and an edge is placed from these frames.
+    """
+    base = f"{build_fps_filter(1000 / STEP_MS)},scale={width}:-2"
     if not hdr:
         return f"{base},format=yuvj420p"
     return f"{base},{build_hdr10_zscale_chain(tonemap)},format=yuvj420p"
@@ -205,7 +222,7 @@ def _prune(root: str, keep: str) -> None:
                     if not entry.is_dir(follow_symlinks=False):
                         continue
                     if entry.name.startswith("."):
-                        # A read's scratch folder, left behind only when the process died mid-read.
+                        # A read's scratch folder or a pruned answer, left behind only when the process died.
                         if time.time() - entry.stat().st_mtime > _STALE_WORK_S:
                             shutil.rmtree(entry.path, ignore_errors=True)
                         continue
@@ -220,7 +237,15 @@ def _prune(root: str, keep: str) -> None:
                 break
             if folder == keep:
                 continue
-            shutil.rmtree(folder, ignore_errors=True)
+            # Renamed first, in one step: deleted in place, a reader could list the pictures still there and give them
+            # the times of the ones already gone.
+            doomed = os.path.join(root, f".pruned-{os.path.basename(folder)}")
+            try:
+                os.rename(folder, doomed)
+            except OSError as exc:
+                logger.debug("Inspector frames: couldn't drop an old answer: {}", type(exc).__name__)
+                continue
+            shutil.rmtree(doomed, ignore_errors=True)
             total -= size
 
 
@@ -303,7 +328,8 @@ def exact_frames(
         except OSError as exc:
             raise FramesError(f"Couldn't make room for the frames ({type(exc).__name__})") from exc
         started = time.monotonic()
-        hdr = _color_transfer(path, binary) in _HDR_TRANSFERS
+        transfer = _color_transfer(path, binary)
+        hdr = transfer in _HDR_TRANSFERS
         names = _extract(binary, path, start_ms, count, video_filter(width, hdr=hdr, tonemap=tonemap), work)
         if not names and hdr:
             names = _extract(binary, path, start_ms, count, video_filter(width, hdr=False), work)
@@ -311,6 +337,9 @@ def exact_frames(
             raise FramesError("ffmpeg couldn't read frames there")
         frames = _read(work, names, start_ms)
         logger.debug("Inspector frames: {} frames in {:.1f} s", len(frames), time.monotonic() - started)
+        if transfer is None:
+            # Perhaps an HDR video shown without tone mapping: not kept, so the next request checks again.
+            return frames
         try:
             os.rename(work, folder)
             work = ""

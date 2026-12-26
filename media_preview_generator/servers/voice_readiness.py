@@ -8,17 +8,21 @@ from loguru import logger
 
 from ..markers.credits.textdet import ModelError, verify_pinned
 from .base import NATIVE_MODES, MediaServer, ServerConfig
-from .plex_native_job_row import PlexNativeJob, plex_native_job_row
+from .plex_native_job_row import (
+    PlexNativeJob,
+    app_check,
+    configured_workers,
+    library_and_worker_rows,
+    plex_native_job_row,
+)
+from .plex_scheduled_jobs import PLEX_JOBS_BY_KEY
 
-DOCS_ANCHOR = "plex-voice-activity"
-_WORKERS_URL = "/settings#section-workers"
 # Plex's own server-wide "Generate voice activity data" and its per-library switch.
-PLEX_VOICE_PREF = "GenerateVADBehavior"
+PLEX_VOICE_PREF = PLEX_JOBS_BY_KEY["voice"].server_pref
 _PLEX_VOICE_JOB = PlexNativeJob(
     check_id="voice_plex_detection",
-    docs_anchor=DOCS_ANCHOR,
     pref=PLEX_VOICE_PREF,
-    library_pref="enableVoiceActivityGeneration",
+    library_pref=PLEX_JOBS_BY_KEY["voice"].library_pref,
     music_counts=False,
     never_action="set_plex_voice_never",
     library_action="set_plex_voice_library_off",
@@ -58,23 +62,6 @@ _PLEX_VOICE_JOB = PlexNativeJob(
 )
 
 
-def _check(
-    check_id: str, label: str, tooltip: str, explanation: str, ok: bool, severity: str, reason: str | None
-) -> dict:
-    return {
-        "id": check_id,
-        "label": label,
-        "docs_anchor": DOCS_ANCHOR,
-        "tooltip": tooltip,
-        "explanation": explanation,
-        "ok": ok,
-        "severity": severity if not ok else "recommended",
-        "reason": None if ok else reason,
-        "actions": {},
-        "meta": {},
-    }
-
-
 def _model_problem() -> str | None:
     """Why the voice activity model can't be used, or None when the pinned file is in place."""
     from ..voice import detector
@@ -107,7 +94,8 @@ def voice_readiness_section(
     """
     if server_config is None:
         return None
-    from ..voice.guard import VOICE_AGENT_VERSION, voice_capability
+    from ..plex_db.remote import MIN_AGENT_VERSION
+    from ..voice.guard import voice_capability
     from ..voice.settings import load_server_voice, voice_libraries
 
     if not load_server_voice(server_config).enabled:
@@ -120,61 +108,44 @@ def voice_readiness_section(
         ready = False
         reason = "Couldn't check voice activity. Check the Plex connection, then check Setup Health again."
 
-    from ..web.settings_manager import peek_settings_manager
-    from ..worker_groups import effective_worker_groups, future_capacity
-
-    settings = peek_settings_manager()
-    saved = settings.get_all() if settings is not None else {}
-    workers = future_capacity(effective_worker_groups(saved), saved.get("quiet_hours"), "voice")
+    workers = configured_workers("voice")
     libraries = voice_libraries(server_config)
     model_problem = _model_problem()
 
+    model_row = app_check(
+        "voice_model",
+        "The voice activity model is in place" if model_problem is None else "The voice activity model is missing",
+        "The speech model the Docker image includes.",
+        "<p>The Docker image includes the speech model. Without it voice activity can't run.</p>",
+        model_problem is None,
+        "critical",
+        model_problem,
+    )
+    # Libraries, workers and the model are fixed in this app, not in Plex: the UI badges them "Fix in this app".
+    model_row["fix_where"] = "app"
     checks = [
-        _check(
+        app_check(
             "voice_registration",
             "Voice activity can be stored" if ready else "Voice activity cannot be stored",
             "Checks Plex's databases and server identity without changing them.",
             "<p>Voice activity needs Plex's config folder mounted locally on the same machine, or a Plex database "
-            f"node (version {VOICE_AGENT_VERSION} or newer) beside a Plex on another machine. The databases must "
+            f"node (version {MIN_AGENT_VERSION} or newer) beside a Plex on another machine. The databases must "
             "match the connected server and a supported Plex version.</p>",
             ready,
             "critical",
             reason,
         ),
-        _check(
-            "voice_libraries",
-            "Libraries are chosen" if libraries else "No libraries are chosen",
-            "The movie and TV libraries this app maps voice activity for.",
-            "<p>Choose at least one movie or TV library in the Voice column of the server's Libraries tab.</p>",
-            bool(libraries),
-            "recommended",
-            "Choose at least one movie or TV library for voice activity.",
+        *library_and_worker_rows(
+            "voice",
+            libraries=libraries,
+            workers=workers,
+            noun="voice activity",
+            job_name="Plex voice activity",
+            column="Voice",
+            libraries_tooltip="The movie and TV libraries this app maps voice activity for.",
         ),
-        _check(
-            "voice_workers",
-            "CPU workers are available" if workers else "No CPU workers for voice activity",
-            "Voice activity runs on CPU workers, outside the Pause schedule.",
-            "<p>Voice activity runs only on CPU workers. Add a CPU worker group that takes voice activity jobs, "
-            "with hours outside the Pause schedule.</p>",
-            bool(workers),
-            "recommended",
-            "Turn on Plex voice activity for a CPU device in a worker group with hours outside the Pause schedule.",
-        ),
-        _check(
-            "voice_model",
-            "The voice activity model is in place" if model_problem is None else "The voice activity model is missing",
-            "The speech model the Docker image includes.",
-            "<p>The Docker image includes the speech model. Without it voice activity can't run.</p>",
-            model_problem is None,
-            "critical",
-            model_problem,
-        ),
+        model_row,
     ]
-    # Libraries, workers and the model are fixed in this app, not in Plex: the UI badges them "Fix in this app".
-    for check in checks[1:]:
-        check["fix_where"] = "app"
-    checks[2]["help_url"] = None if workers else _WORKERS_URL
-    checks[2]["help_label"] = None if workers else "Configure CPU workers"
     mode = (preferences or {}).get(PLEX_VOICE_PREF)
     if isinstance(mode, str) and mode in NATIVE_MODES:
         checks.append(
@@ -183,7 +154,6 @@ def voice_readiness_section(
     return {
         "id": "plex_voice",
         "title": "Plex voice activity",
-        "docs_anchor": DOCS_ANCHOR,
         "ok": all(check["ok"] for check in checks),
         "severity": "critical" if any(not c["ok"] and c["severity"] == "critical" for c in checks) else "recommended",
         "checks": checks,

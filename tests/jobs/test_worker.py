@@ -1,0 +1,1285 @@
+"""
+Tests for worker.py module.
+
+Tests Worker class, WorkerPool, threading, task assignment,
+progress tracking, and error handling.
+"""
+
+import threading
+import time
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from media_preview_generator.jobs.worker import Worker, WorkerPool
+from media_preview_generator.processing.ffmpeg_exits import CancellationError, CodecNotSupportedError
+from tests.conftest import _ms, _pi
+from tests.helpers.pools import counted_groups, counted_pool
+
+
+class TestWorker:
+    """Test Worker class functionality."""
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_chapter_progress_resets_per_task_and_idle_without_marking_gpu_ffmpeg_started(self, process):
+        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "NVIDIA")
+        expected = {"stage": "extracting", "processed": 2, "total": 5, "ready": 1, "failed": 1}
+        worker.chapter_progress = {"stage": "complete", "processed": 10, "total": 10, "ready": 10, "failed": 0}
+
+        def run(**kwargs):
+            assert worker.chapter_progress is None
+            assert kwargs["canonical_path"] == "/data/test_key.mkv"
+            callback = kwargs["chapter_progress_callback"]
+            snapshot = dict(expected)
+            callback(snapshot)
+            snapshot["processed"] = 99
+            assert worker.get_progress_data()["chapter_progress"] == expected
+            assert not worker.ffmpeg_started
+            callback(None)
+            assert worker.chapter_progress is None
+            callback(expected)
+            return _ms("generated")
+
+        process.side_effect = run
+        worker.assign_task(_pi("test_key"), MagicMock(), MagicMock())
+        worker.current_thread.join(timeout=2)
+        assert worker.last_task_succeeded()
+        assert worker.get_progress_data()["chapter_progress"] == expected
+        assert worker.check_completion()
+        assert worker.chapter_progress is None
+        assert worker.get_progress_data()["chapter_progress"] is None
+
+    def test_worker_is_available(self):
+        """Test availability check."""
+        worker = Worker(0, "CPU")
+
+        assert worker.is_available() is True
+
+        worker.is_busy = True
+        assert worker.is_available() is False
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_assign_task(self, mock_process):
+        """Test task assignment."""
+        worker = Worker(0, "CPU")
+        config = MagicMock()
+        registry = MagicMock()
+        # Mock process_item to return quickly
+        mock_process.return_value = _ms("generated")
+
+        worker.assign_task(_pi("test_key", title="Test Movie"), config, registry)
+
+        assert worker.is_busy is True
+        assert worker.current_task == "/data/test_key.mkv"
+        assert worker.media_title == "Test Movie"
+
+        # Wait for thread to complete
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+    def test_worker_assign_task_when_busy(self):
+        """Test that assigning task to a worker mid-task raises.
+
+        "Busy" with no current_task set (the pre-claimed state used by
+        find_available_worker(claim=True)) is allowed — that's how the
+        atomic-claim path threads find/assign through the pool. Only an
+        in-flight task should reject a second assign_task.
+        """
+        worker = Worker(0, "CPU")
+        worker.is_busy = True
+        worker.current_task = "/data/already-running.mkv"  # mid-task
+
+        config = MagicMock()
+        registry = MagicMock()
+        with pytest.raises(RuntimeError, match="already busy"):
+            worker.assign_task(_pi("test_key", title=""), config, registry)
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_assign_task_accepts_pre_claimed_state(self, mock_process):
+        """Pre-claim path: a worker with is_busy=True but current_task=None
+        (just reserved by find_available_worker(claim=True)) must accept
+        the immediately-following assign_task without raising. Otherwise
+        the atomic-claim race fix would self-trip its own busy check.
+        """
+        mock_process.return_value = _ms("generated")
+        worker = Worker(0, "CPU")
+        worker.is_busy = True  # pre-claimed
+        worker.current_task = None  # not yet assigned
+
+        config = MagicMock()
+        registry = MagicMock()
+        # Must not raise.
+        worker.assign_task(_pi("k", title="T"), config, registry)
+        assert worker.current_task is not None  # task now assigned
+        worker.current_thread.join(timeout=2)
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_check_completion(self, mock_process):
+        """Test completion detection."""
+        worker = Worker(0, "CPU")
+        config = MagicMock()
+        registry = MagicMock()
+        mock_process.return_value = _ms("generated")
+
+        worker.assign_task(_pi("test_key", title="Test"), config, registry)
+
+        # Should be busy initially
+        assert worker.is_busy is True
+
+        # Wait for task to complete
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        # Check completion
+        completed = worker.check_completion()
+        assert completed is True
+        assert worker.is_busy is False
+
+    def test_worker_progress_data(self):
+        """``get_progress_data`` returns the dispatcher-contract dict shape.
+
+        Reading back the values just set would be tautological, so this also
+        asserts the contract SHAPE: required keys are always present (even when
+        worker is fresh and never touched), the types are right, and
+        keys the dispatcher relies on for emit_worker_updates exist.
+        """
+        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 3080")
+        worker.progress_percent = 50
+        worker.speed = "2.5x"
+
+        data = worker.get_progress_data()
+
+        # Round-trip values
+        assert data["progress_percent"] == 50
+        assert data["speed"] == "2.5x"
+        assert data["worker_id"] == 0
+        assert data["worker_type"] == "GPU"
+
+        # Contract shape — these keys MUST always be present so the
+        # dispatcher's build_worker_statuses doesn't KeyError. A fresh
+        # worker should also produce the full shape.
+        fresh = Worker(99, "CPU", "CPU", "", 0, "CPU")
+        fresh_data = fresh.get_progress_data()
+        for required_key in ("worker_id", "worker_type", "progress_percent", "speed"):
+            assert required_key in fresh_data, (
+                f"fresh worker missing {required_key!r} — dispatcher will KeyError "
+                f"in build_worker_statuses. data={fresh_data!r}"
+            )
+        assert fresh_data["worker_id"] == 99
+        assert fresh_data["worker_type"] == "CPU"
+
+    def test_worker_shutdown_waits_for_longer_timeout(self):
+        """Worker shutdown should wait up to 60 seconds for current task."""
+        worker = Worker(0, "CPU")
+        thread = MagicMock()
+        thread.is_alive.side_effect = [True, False]
+        worker.current_thread = thread
+
+        worker.shutdown()
+
+        thread.join.assert_called_once_with(timeout=60)
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_thread_execution(self, mock_process):
+        """Test that worker executes in background thread."""
+        worker = Worker(0, "CPU")
+        started, release = threading.Event(), threading.Event()
+        ran_on = []
+
+        def mock_process_fn(*args, **kwargs):
+            ran_on.append(threading.current_thread())
+            started.set()
+            release.wait(timeout=5)
+            return _ms("generated")
+
+        mock_process.side_effect = mock_process_fn
+
+        worker.assign_task(_pi("test_key", title="Test"), MagicMock(), MagicMock())
+        try:
+            assert started.wait(timeout=5)
+            assert worker.current_thread.is_alive()
+            assert ran_on == [worker.current_thread]
+            assert ran_on[0] is not threading.current_thread()
+        finally:
+            release.set()
+            worker.current_thread.join(timeout=5)
+
+        assert worker.completed == 1
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_failed_task_counts_as_failed(self, mock_process):
+        mock_process.side_effect = RuntimeError("ffmpeg crashed")
+        worker = Worker(0, "CPU")
+
+        worker.assign_task(_pi("bad", title="Bad"), MagicMock(), MagicMock())
+        worker.current_thread.join(timeout=2)
+        worker.check_completion()
+
+        assert (worker.completed, worker.failed) == (0, 1)
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_shutdown_returns_only_after_the_running_task(self, mock_process):
+        release = threading.Event()
+        mock_process.side_effect = lambda **_kwargs: release.wait(timeout=5) and _ms("generated")
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+        for n, worker in enumerate(pool.workers):
+            worker.assign_task(_pi(f"k{n}", title=""), MagicMock(), MagicMock())
+
+        shutting_down = threading.Thread(target=pool.shutdown)
+        shutting_down.start()
+        shutting_down.join(timeout=0.2)
+        assert shutting_down.is_alive()
+        release.set()
+        shutting_down.join(timeout=5)
+
+        assert not shutting_down.is_alive()
+        assert not any(w.current_thread.is_alive() for w in pool.workers)
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_logs_picked_up_not_started_when_assigned(self, mock_process):
+        """The worker's assignment-receipt log line must say "picked up:"
+        and never "started:". The log fires when a worker thread RECEIVES
+        an item — before any ownership check, cache lookup, or FFmpeg
+        invocation. "Started" wording previously appeared here and was
+        misleading: users read it as "encoding has begun" when in fact
+        the worker hadn't done any work yet (the abe52ab7 user report —
+        "GPU Worker 1 started: ..." followed milliseconds later by
+        "<path> isn't in any enabled library, so it is skipped").
+
+        "Started" is reserved for the actual ffmpeg-encoding-starts log
+        line in multi_server.py ("<path>: starting FFmpeg on ...").
+        A regression here would re-introduce the user-confusion bug
+        without any other test catching it.
+        """
+        from loguru import logger
+
+        captured: list[str] = []
+        sink_id = logger.add(lambda msg: captured.append(str(msg)), level="INFO")
+        try:
+            worker = Worker(0, "CPU")
+            mock_process.side_effect = lambda *a, **kw: _ms("generated")
+
+            worker.assign_task(
+                _pi("k1", title="Test Movie"),
+                MagicMock(),
+                MagicMock(),
+            )
+            worker.current_thread.join(timeout=2)
+        finally:
+            logger.remove(sink_id)
+
+        # Find the assignment-receipt line — produced before any
+        # processing happens, identified by the worker's display name.
+        pickup_lines = [line for line in captured if "picked up:" in line]
+        started_lines = [
+            line for line in captured if "CPU Worker" in line and " started:" in line and "FFmpeg" not in line
+        ]
+
+        assert pickup_lines, f"Worker pickup log must say 'picked up:'; full log was:\n{chr(10).join(captured)}"
+        assert not started_lines, (
+            "Worker pickup log must NOT say 'started:' — that wording is reserved "
+            f"for FFmpeg-actually-starting (multi_server.py FFmpeg start log). "
+            f"Found offending lines:\n{chr(10).join(started_lines)}"
+        )
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_persist_swallows_notify_failure_keeps_worker_alive(self, mock_process, loguru_caplog):
+        """A Files-panel row that can't be written (disk full mid-JSONL write) is warned about, and the file still
+        counts: the worker must not die with it."""
+        from media_preview_generator.jobs.file_results import set_file_result_callback
+
+        def disk_full(*_args):
+            raise OSError("simulated: disk full during JSONL write")
+
+        worker = Worker(0, "CPU")
+        mock_process.side_effect = lambda *a, **kw: _ms("generated")
+
+        set_file_result_callback(disk_full, job_id="job-full")
+        try:
+            worker.assign_task(_pi("k1", title="Test"), MagicMock(), MagicMock(), job_id="job-full")
+            worker.current_thread.join(timeout=2)
+        finally:
+            set_file_result_callback(None, job_id="job-full")
+
+        assert not worker.current_thread.is_alive()
+        assert worker.completed == 1
+        assert worker.failed == 0
+        warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert any("simulated: disk full" in line for line in warnings), warnings
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_last_task_outcome_delta(self, mock_process):
+        """Test that last_task_outcome_delta returns correct per-task delta."""
+        worker = Worker(0, "CPU")
+        config = MagicMock()
+        registry = MagicMock()
+        mock_process.side_effect = lambda *a, **kw: _ms("generated")
+
+        worker.assign_task(_pi("key1", title="T1"), config, registry)
+        worker.current_thread.join(timeout=2)
+        worker.check_completion()
+
+        delta = worker.last_task_outcome_delta()
+        assert delta["generated"] == 1
+        assert all(v == 0 for k, v in delta.items() if k != "generated")
+
+        # Second task — delta should reflect only the second task
+        mock_process.side_effect = lambda *a, **kw: _ms("skipped_bif_exists")
+        worker.assign_task(_pi("key2", title="T2"), config, registry)
+        worker.current_thread.join(timeout=2)
+        worker.check_completion()
+
+        delta2 = worker.last_task_outcome_delta()
+        assert delta2["skipped_bif_exists"] == 1
+        assert delta2["generated"] == 0
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_gpu_codec_error_retries_on_cpu_in_place(self, mock_process):
+        """GPU worker catches CodecNotSupportedError and retries the same item on CPU itself.
+
+        The second call uses gpu=None / gpu_device=None (software path).  The
+        outcome of the CPU retry is what the worker records — no separate
+        fallback queue is involved.
+        """
+        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 2060 SUPER")
+        config = MagicMock()
+        config.cpu_threads = 2
+        registry = MagicMock()
+        calls = []
+
+        def mock_process_fn(*args, **kwargs):
+            calls.append((args, kwargs))
+            if len(calls) == 1:
+                raise CodecNotSupportedError("Codec not supported by GPU")
+            return _ms("generated")
+
+        mock_process.side_effect = mock_process_fn
+
+        worker.assign_task(_pi("test_key", title="AV1 Video"), config, registry)
+
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        # Two calls: first GPU (gpu='NVIDIA'), second CPU (gpu=None).
+        assert len(calls) == 2
+        first_kwargs = calls[0][1]
+        second_kwargs = calls[1][1]
+        assert first_kwargs.get("gpu") == "NVIDIA"
+        assert second_kwargs.get("gpu") is None
+        assert second_kwargs.get("gpu_device_path") is None
+
+        # Worker records the retry outcome + exposes fallback state.
+        assert worker.completed == 1
+        assert worker.failed == 0
+        assert worker.fallback_active is True
+        assert "Codec not supported by GPU" in (worker.fallback_reason or "")
+
+    @pytest.mark.parametrize(
+        ("kind", "advice", "not_advised"),
+        [
+            ("codec", ["your GPU may not support the codec"], None),
+            ("stall", ["disk or network share"], "codec"),
+            ("io_error", ["disk or network share", "working folder"], "codec"),
+            ("stopped_part_way", ["GPU driver"], "codec"),
+            ("hwaccel", ["GPU driver"], "codec"),
+        ],
+    )
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_gpu_fallback_warning_advises_by_the_real_cause(self, mock_process, kind, advice, not_advised):
+        from loguru import logger as loguru_logger
+
+        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 2060 SUPER")
+        config = MagicMock()
+        config.cpu_threads = 2
+        calls = []
+
+        def mock_process_fn(*args, **kwargs):
+            calls.append(kwargs.get("gpu"))
+            if len(calls) == 1:
+                raise CodecNotSupportedError("GPU processing failed (reason) for f.mkv", kind=kind)
+            return _ms("generated")
+
+        mock_process.side_effect = mock_process_fn
+        lines: list[str] = []
+        sink = loguru_logger.add(lambda m: lines.append(m.record["message"]), level="WARNING")
+        try:
+            worker.assign_task(_pi("k", title="Film"), config, MagicMock())
+            worker.current_thread.join(timeout=2)
+        finally:
+            loguru_logger.remove(sink)
+        assert calls == ["NVIDIA", None]
+        (warning,) = [line for line in lines if "retrying on CPU" in line]
+        assert all(fragment in warning for fragment in advice), warning
+        if not_advised:
+            assert not_advised not in warning
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_gpu_cpu_fallback_records_failure_when_cpu_retry_fails(self, mock_process):
+        """If the in-place CPU retry also fails, the worker counts the task as failed."""
+        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 2060 SUPER")
+        config = MagicMock()
+        config.cpu_threads = 1
+        registry = MagicMock()
+        calls = []
+
+        def mock_process_fn(*args, **kwargs):
+            calls.append((args, kwargs))
+            if len(calls) == 1:
+                raise CodecNotSupportedError("Codec not supported by GPU")
+            return _ms("failed")
+
+        mock_process.side_effect = mock_process_fn
+
+        worker.assign_task(_pi("test_key", title="AV1 Video"), config, registry)
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        assert len(calls) == 2
+        assert worker.completed == 0
+        assert worker.failed == 1
+        assert worker.fallback_active is True
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_cpu_handles_codec_error_as_failure(self, mock_process):
+        """Test that CPU worker treats CodecNotSupportedError as unexpected failure."""
+        worker = Worker(0, "CPU")
+        config = MagicMock()
+        registry = MagicMock()
+
+        # Mock process_item to raise CodecNotSupportedError
+        def mock_process_fn(*args, **kwargs):
+            raise CodecNotSupportedError("Codec not supported")
+
+        mock_process.side_effect = mock_process_fn
+
+        worker.assign_task(_pi("test_key", title="Test"), config, registry)
+
+        # Wait for thread to complete
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        # CPU worker should treat this as failure (unexpected on CPU)
+        assert worker.failed == 1
+        assert worker.completed == 0
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_fallback_state_resets_on_new_task(self, mock_process):
+        """fallback_active / fallback_reason are cleared when a new task is assigned."""
+        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 3080")
+        config = MagicMock()
+        config.cpu_threads = 1
+        registry = MagicMock()
+        calls = []
+
+        def first_fn(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise CodecNotSupportedError("Codec not supported")
+            return _ms("generated")
+
+        mock_process.side_effect = first_fn
+        worker.assign_task(_pi("key1", title="Video 1"), config, registry)
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+        worker.check_completion()
+        assert worker.fallback_active is True
+        assert worker.fallback_reason
+
+        # Second task: clean start — fallback state must reset on assign.
+        calls.clear()
+        mock_process.side_effect = None
+        mock_process.return_value = _ms("generated")
+        worker.assign_task(_pi("key2", title="Video 2"), config, registry)
+        assert worker.fallback_active is False
+        assert worker.fallback_reason is None
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+        worker.check_completion()
+
+
+class TestPerJobThreadScoping:
+    """Concurrent jobs must not see each other's worker logs.
+
+    Pre-fix, ``_job_thread_ids`` was a flat global set: every per-job log
+    handler used membership-only test ``is_job_thread(thread_id)``, so a
+    worker thread for Job A would also be "true" for Job B's handler and
+    its log lines would leak into Job B's per-job log buffer. The user
+    saw this as: cancel a slow scan, the next webhook job's log view is
+    full of the cancelled scan's tail.
+    """
+
+    def _reset_thread_table(self):
+        from media_preview_generator.jobs import worker as worker_mod
+
+        with worker_mod._job_thread_ids_lock:
+            worker_mod._job_thread_to_job_id.clear()
+
+    def test_thread_registered_to_one_job_isnt_thread_for_another(self):
+        from media_preview_generator.jobs.worker import is_job_thread_for, register_job_thread
+
+        self._reset_thread_table()
+        register_job_thread("job-A")
+        try:
+            tid = threading.get_ident()
+            assert is_job_thread_for(tid, "job-A") is True
+            assert is_job_thread_for(tid, "job-B") is False, (
+                "Sibling job's filter must not match this thread — that's the leak. "
+                "Job B's per-job log handler would otherwise capture Job A's worker logs."
+            )
+        finally:
+            self._reset_thread_table()
+
+    def test_unregister_clears_only_calling_thread(self):
+        from media_preview_generator.jobs.worker import (
+            is_job_thread_for,
+            register_job_thread,
+            unregister_job_thread,
+        )
+
+        self._reset_thread_table()
+        register_job_thread("job-A")
+        try:
+            unregister_job_thread()
+            tid = threading.get_ident()
+            assert is_job_thread_for(tid, "job-A") is False
+        finally:
+            self._reset_thread_table()
+
+    def test_concurrent_workers_each_scoped_to_own_job(self):
+        """Two threads, each registered to a different job, see only their own."""
+        from media_preview_generator.jobs.worker import (
+            is_job_thread_for,
+            register_job_thread,
+            unregister_job_thread,
+        )
+
+        self._reset_thread_table()
+        captured: dict = {}
+        ready = threading.Event()
+        proceed = threading.Event()
+
+        def thread_for_job(job_id: str, slot: str) -> None:
+            register_job_thread(job_id)
+            try:
+                captured[f"{slot}_tid"] = threading.get_ident()
+                ready.wait(timeout=2)
+                # While both threads are registered, each is filtered by
+                # job_id — the cross-checks below should be False.
+                captured[f"{slot}_self"] = is_job_thread_for(captured[f"{slot}_tid"], job_id)
+                cross_id = "job-B" if job_id == "job-A" else "job-A"
+                captured[f"{slot}_cross"] = is_job_thread_for(captured[f"{slot}_tid"], cross_id)
+                proceed.set()
+            finally:
+                unregister_job_thread()
+
+        ta = threading.Thread(target=thread_for_job, args=("job-A", "a"))
+        tb = threading.Thread(target=thread_for_job, args=("job-B", "b"))
+        try:
+            ta.start()
+            tb.start()
+            # Wait until both threads have published their tid into the dict.
+            for _ in range(50):
+                if "a_tid" in captured and "b_tid" in captured:
+                    break
+                time.sleep(0.01)
+            ready.set()
+            proceed.wait(timeout=2)
+            ta.join(timeout=2)
+            tb.join(timeout=2)
+        finally:
+            self._reset_thread_table()
+
+        assert captured.get("a_self") is True and captured.get("b_self") is True, (
+            "each thread must match its own job's filter."
+        )
+        assert captured.get("a_cross") is False and captured.get("b_cross") is False, (
+            "neither thread may match the OTHER job's filter — that's the D5 leak."
+        )
+
+    def test_unowned_registration_doesnt_match_any_real_job(self):
+        """register_job_thread('') (back-compat path) yields no match for any job_id.
+
+        Without this, a stale registration from a back-compat caller could
+        masquerade as belonging to whichever job's filter checked first.
+        """
+        from media_preview_generator.jobs.worker import is_job_thread_for, register_job_thread
+
+        self._reset_thread_table()
+        register_job_thread("")
+        try:
+            tid = threading.get_ident()
+            assert is_job_thread_for(tid, "any-real-job-id") is False
+            # And the empty-string job_id itself must never be a match —
+            # otherwise a real job that briefly defaulted job_id="" would
+            # also leak into this slot.
+            assert is_job_thread_for(tid, "") is False
+        finally:
+            self._reset_thread_table()
+
+
+class TestWorkerPool:
+    """Test WorkerPool functionality."""
+
+    def test_worker_pool_initialization(self):
+        """Test worker pool creates workers correctly."""
+        selected_gpus = [
+            ("NVIDIA", "cuda", {"name": "RTX 3080"}),
+            ("AMD", "/dev/dri/renderD128", {"name": "RX 6800 XT"}),
+        ]
+
+        pool = counted_pool(gpu_workers=4, cpu_workers=2, selected_gpus=selected_gpus)
+
+        assert len(pool.workers) == 6
+        # First 4 should be GPU workers
+        assert pool.workers[0].worker_type == "GPU"
+        assert pool.workers[1].worker_type == "GPU"
+        assert pool.workers[2].worker_type == "GPU"
+        assert pool.workers[3].worker_type == "GPU"
+        # Last 2 should be CPU workers
+        assert pool.workers[4].worker_type == "CPU"
+        assert pool.workers[5].worker_type == "CPU"
+
+    def test_each_gpu_group_runs_on_its_own_gpu(self):
+        selected_gpus = [
+            ("NVIDIA", "cuda", {"name": "RTX 3080"}),
+            ("AMD", "/dev/dri/renderD128", {"name": "RX 6800 XT"}),
+        ]
+
+        pool = counted_pool(gpu_workers=4, cpu_workers=0, selected_gpus=selected_gpus)
+
+        assert [(w.gpu_device, w.gpu_index) for w in pool.workers] == [
+            ("cuda", 0),
+            ("cuda", 0),
+            ("/dev/dri/renderD128", 1),
+            ("/dev/dri/renderD128", 1),
+        ]
+
+    def test_worker_pool_has_busy_workers(self):
+        """Test detection of busy workers."""
+        pool = counted_pool(gpu_workers=0, cpu_workers=2, selected_gpus=[])
+
+        assert pool.has_busy_workers() is False
+
+        pool.workers[0].is_busy = True
+        assert pool.has_busy_workers() is True
+
+
+class TestProgressLock:
+    def test_a_progress_update_waits_for_the_progress_lock(self):
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        worker = pool.workers[0]
+
+        def seen():
+            return (worker.progress_percent, worker.speed)
+
+        before = seen()
+        update = threading.Thread(
+            target=pool._update_worker_progress, args=(worker, 50, 30.0, 60.0), kwargs={"speed": "2.0x"}
+        )
+
+        with pool._progress_lock:
+            update.start()
+            update.join(timeout=0.2)
+            assert update.is_alive()
+            assert seen() == before
+        update.join(timeout=5)
+
+        assert seen() == (50, "2.0x")
+
+
+class TestResizeGpuWorkers:
+    """A saved GPU count reaches the running pool: idle workers go at once, busy ones after their file."""
+
+    DEVICE = "/dev/dri/renderD128"
+
+    def _gpus(self, **info) -> list:
+        return [("NVIDIA", self.DEVICE, {"name": "GPU0", **info})]
+
+    def _resize(self, pool, gpu_workers: int, **info) -> dict:
+        gpus = self._gpus(**info)
+        return pool.reconcile_groups(counted_groups(gpu_workers, 0, gpus), gpus)
+
+    def _busy_pool(self, workers: int) -> WorkerPool:
+        pool = counted_pool(gpu_workers=workers, selected_gpus=self._gpus())
+        for w in pool.workers:
+            w.is_busy = True
+        return pool
+
+    def test_idle_excess_workers_are_removed_at_once(self):
+        pool = counted_pool(gpu_workers=3, selected_gpus=self._gpus())
+
+        result = self._resize(pool, 1)
+
+        assert result == {"added": 0, "removed": 2, "retiring": 0}
+        assert len(pool.workers) == 1
+
+    def test_idle_workers_go_first_and_only_the_rest_of_the_excess_waits(self):
+        pool = counted_pool(gpu_workers=4, selected_gpus=self._gpus())
+        pool.workers[0].is_busy = True
+        pool.workers[1].is_busy = True
+
+        result = self._resize(pool, 1)
+
+        assert result == {"added": 0, "removed": 2, "retiring": 1}
+        assert len(pool.workers) == 2
+        assert all(w.is_busy for w in pool.workers)
+
+    def test_a_retiring_worker_takes_no_more_files_and_goes_once_idle(self):
+        pool = self._busy_pool(3)
+        self._resize(pool, 1)
+        retiring = [w for w in pool.workers if w._pending_removal]
+        assert len(retiring) == 2
+        for w in retiring:
+            w.is_busy = False
+            assert not w.is_available()
+
+        assert pool._retire_idle_worker_if_scheduled(retiring[0]) is True
+        assert pool._apply_deferred_removals() == 1
+        assert len(pool.workers) == 1
+
+    def test_switching_the_gpu_off_lets_the_busy_worker_finish(self):
+        pool = counted_pool(gpu_workers=2, selected_gpus=self._gpus())
+        pool.workers[0].is_busy = True
+
+        result = pool.reconcile_groups([], [])
+
+        assert result == {"added": 0, "removed": 1, "retiring": 1}
+        assert [w._pending_removal for w in pool.workers] == [True]
+
+    @pytest.mark.parametrize(("saved", "added"), [(3, 0), (4, 1)], ids=["same-as-busy", "more-than-busy"])
+    def test_raising_the_count_again_keeps_the_busy_workers_and_adds_the_rest(self, saved, added):
+        pool = self._busy_pool(3)
+        busy = list(pool.workers)
+        self._resize(pool, 1)
+
+        result = self._resize(pool, saved)
+
+        assert result == {"added": added, "removed": 0, "retiring": 0}
+        assert pool.workers[:3] == busy
+        assert len(pool.workers) == saved
+
+    def test_saving_the_same_count_again_changes_nothing(self):
+        pool = self._busy_pool(3)
+        self._resize(pool, 1)
+        flagged = [w for w in pool.workers if w._pending_removal]
+
+        assert self._resize(pool, 1) == {"added": 0, "removed": 0, "retiring": 2}
+        assert [w for w in pool.workers if w._pending_removal] == flagged
+
+    def test_a_gpus_saved_ffmpeg_threads_reach_its_live_workers_and_new_ones(self):
+        # Each GPU worker runs markers' ffmpeg with its own GPU's ffmpeg_threads: a value saved later applies to the
+        # workers already running on that GPU and to the ones a raised count adds, not only after a restart.
+        pool = counted_pool(gpu_workers=1, selected_gpus=self._gpus(ffmpeg_threads=2))
+        assert [w.ffmpeg_threads for w in pool.workers] == [2]
+        pool.workers[0].is_busy = True
+        self._resize(pool, 3, ffmpeg_threads=5)
+        assert [w.ffmpeg_threads for w in pool.workers] == [5, 5, 5]
+        self._resize(pool, 3, ffmpeg_threads=1)
+        assert [w.ffmpeg_threads for w in pool.workers] == [1, 1, 1]
+
+    def test_added_workers_wake_the_dispatch_loop_when_they_finish(self):
+        pool = counted_pool(gpu_workers=1, selected_gpus=self._gpus())
+        pool._worker_done_event = threading.Event()
+
+        result = self._resize(pool, 3)
+
+        assert result["added"] == 2
+        assert [w._done_event for w in pool.workers[1:]] == [pool._worker_done_event] * 2
+
+
+class TestResizeCpuWorkers:
+    """A saved CPU count reaches the running pool."""
+
+    def _resize(self, pool, cpu_workers: int) -> dict:
+        return pool.reconcile_groups(counted_groups(0, cpu_workers), [])
+
+    def test_raising_adds_workers(self):
+        pool = counted_pool(cpu_workers=1)
+
+        assert self._resize(pool, 3) == {"added": 2, "removed": 0, "retiring": 0}
+        assert [w.worker_type for w in pool.workers] == ["CPU"] * 3
+
+    def test_idle_workers_go_before_busy_ones_wait(self):
+        pool = counted_pool(cpu_workers=3)
+        pool.workers[0].is_busy = True
+
+        assert self._resize(pool, 0) == {"added": 0, "removed": 2, "retiring": 1}
+        pool.workers[0].is_busy = False
+        assert pool._apply_deferred_removals() == 1
+        assert pool.workers == []
+
+    def test_raising_again_takes_back_a_busy_workers_removal(self):
+        pool = counted_pool(cpu_workers=2)
+        for w in pool.workers:
+            w.is_busy = True
+        self._resize(pool, 1)
+
+        assert self._resize(pool, 3) == {"added": 1, "removed": 0, "retiring": 0}
+
+
+class TestWorkerCancellation:
+    """Test that cancellation is properly handled by workers."""
+
+    @pytest.mark.parametrize(
+        ("error", "row_reason"),
+        [
+            (CancellationError("cancelled"), "cancelled by user"),
+            (CodecNotSupportedError("unsupported on GPU"), "cancelled before CPU fallback"),
+        ],
+        ids=["cancelled", "codec-error-after-cancel"],
+    )
+    @patch("media_preview_generator.jobs.worker.notify_file_result")
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_cancellation_does_not_fallback_to_cpu(self, mock_process, mock_notify, error, row_reason):
+        """A cancelled GPU file is never rerun on the CPU, even when FFmpeg reported a codec error."""
+        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "RTX 3080")
+        config = MagicMock()
+        config.cpu_threads = 2
+        registry = MagicMock()
+        mock_process.side_effect = error
+
+        worker.assign_task(_pi("test_key", title="Cancelled Movie"), config, registry, cancel_check=lambda: True)
+
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        assert worker.failed == 1
+        assert worker.completed == 0
+        assert worker.fallback_active is False
+        mock_process.assert_called_once()
+        assert mock_process.call_args.kwargs["gpu"] == "NVIDIA"
+        assert mock_notify.call_args.args[2] == row_reason
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_worker_passes_cancel_check_to_process_item(self, mock_process):
+        """Test that cancel_check is forwarded from assign_task to process_item."""
+        mock_process.return_value = _ms("generated")
+
+        def cancel_fn():
+            return False
+
+        worker = Worker(0, "CPU", None, None, 0, None)
+        config = MagicMock()
+        registry = MagicMock()
+        worker.assign_task(_pi("test_key", title="Test"), config, registry, cancel_check=cancel_fn)
+
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        mock_process.assert_called_once()
+        call_kwargs = mock_process.call_args[1]
+        assert call_kwargs.get("cancel_check") is cancel_fn
+
+
+class TestWorkerForwardsServerIdFilter:
+    """Pin the contract that the Worker forwards ``server_id_filter`` to
+    ``process_canonical_path``. The Worker dispatch path silently dropped this kwarg, so every pinned
+    vendor webhook fanned out to every owning server. The retry path
+    (via retry_queue) correctly forwarded it, so the user observed
+    "first attempt fans out, retries scoped" — the exact pattern that
+    hides the bug.
+
+    Mirrors the kwargs-matrix style of ``test_dispatcher_kwargs_matrix.py``
+    — boundary-call assertions on the SUT-controlled values, not just
+    call-count. Per CLAUDE.md: "if removing a parameter from the SUT
+    wouldn't break the test, the test isn't covering that parameter."
+    """
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_explicit_config_pin_overrides_item_originator(self, mock_process):
+        """``Config.server_id_filter`` is the user's explicit pin —
+        always wins over the item's originator. A Plex-pinned job whose
+        webhook items came in with originator=jellyfin must publish
+        only to Plex, not fan out.
+        """
+        mock_process.return_value = _ms("generated")
+        worker = Worker(0, "CPU")
+        config = MagicMock(server_id_filter="plex-default", regenerate_thumbnails=False)
+        registry = MagicMock()
+        registry.get_config.return_value = MagicMock()  # any cfg — pin precedes lookup
+        item = _pi("k1", title="T", server_id="jellyfin-spare")
+
+        worker.assign_task(item, config, registry)
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        kwargs = mock_process.call_args.kwargs
+        assert kwargs["server_id_filter"] == "plex-default", (
+            f"Explicit Config.server_id_filter pin must reach process_canonical_path; "
+            f"got {kwargs.get('server_id_filter')!r}. A regression here lets a "
+            "Plex-pinned webhook silently publish to the originating Jellyfin too."
+        )
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_no_pin_with_non_plex_originator_scopes_to_originator(self, mock_process):
+        """No explicit pin + Emby-originated webhook → publish only to
+        the originating Emby. Falling out to "fan out to all" leaks
+        publishes to other vendors who didn't ask for them.
+        """
+        from media_preview_generator.servers.base import ServerType
+
+        mock_process.return_value = _ms("generated")
+        worker = Worker(0, "CPU")
+        config = MagicMock(server_id_filter=None, regenerate_thumbnails=False)
+        emby_cfg = MagicMock()
+        emby_cfg.type = ServerType.EMBY
+        registry = MagicMock()
+        registry.get_config.return_value = emby_cfg
+        item = _pi("k1", title="T", server_id="emby-1")
+
+        worker.assign_task(item, config, registry)
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        kwargs = mock_process.call_args.kwargs
+        assert kwargs["server_id_filter"] == "emby-1", (
+            f"Emby-originated webhook with no explicit pin must scope to emby-1; "
+            f"got {kwargs.get('server_id_filter')!r}. Without this pin a "
+            "Sonarr → Emby webhook fans out to Plex+Jellyfin too."
+        )
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_no_pin_with_plex_originator_fans_out(self, mock_process):
+        """No explicit pin + Plex-originated webhook → fan out (None).
+        This is the one case where unscoped publishing is intended:
+        the user wired up a Plex webhook expecting cross-vendor fan-out.
+        """
+        from media_preview_generator.servers.base import ServerType
+
+        mock_process.return_value = _ms("generated")
+        worker = Worker(0, "CPU")
+        config = MagicMock(server_id_filter=None, regenerate_thumbnails=False)
+        plex_cfg = MagicMock()
+        plex_cfg.type = ServerType.PLEX
+        registry = MagicMock()
+        registry.get_config.return_value = plex_cfg
+        item = _pi("k1", title="T", server_id="plex-1")
+
+        worker.assign_task(item, config, registry)
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        kwargs = mock_process.call_args.kwargs
+        assert kwargs["server_id_filter"] is None, (
+            f"Plex-originated webhook with no explicit pin must fan out (None); "
+            f"got {kwargs.get('server_id_filter')!r}. Pinning to plex-1 here would "
+            "break the cross-vendor publish path users have come to expect."
+        )
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_no_pin_no_originator_fans_out(self, mock_process):
+        """No pin + no originator (full-scan-style ProcessableItem) →
+        fan out. Full library scans dispatch items without a server_id;
+        the Worker shouldn't invent a pin from thin air.
+        """
+        mock_process.return_value = _ms("generated")
+        worker = Worker(0, "CPU")
+        config = MagicMock(server_id_filter=None, regenerate_thumbnails=False)
+        registry = MagicMock()
+        item = _pi("k1", title="T", server_id="")
+
+        worker.assign_task(item, config, registry)
+        if worker.current_thread:
+            worker.current_thread.join(timeout=2)
+
+        kwargs = mock_process.call_args.kwargs
+        assert kwargs["server_id_filter"] is None
+
+
+class TestBuildSelectedGpus:
+    """Test build_selected_gpus() — the worker groups and gpu_config over the detected GPU cache."""
+
+    @pytest.fixture(autouse=True)
+    def _stub_gpu_cache(self, monkeypatch):
+        """Control the GPU cache directly and bypass live detection."""
+        from media_preview_generator.gpu import cache
+
+        cache._gpu_cache["result"] = []
+        monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: cache._gpu_cache["result"])
+        yield
+        cache._gpu_cache["result"] = None
+
+    def _set_cache(self, gpus):
+        from media_preview_generator.gpu import cache
+
+        cache._gpu_cache["result"] = gpus
+
+    def _make_settings(self, gpu_config):
+        from media_preview_generator.worker_groups import groups_from_legacy
+
+        sm = MagicMock()
+        sm.gpu_config = gpu_config
+        sm.worker_groups = groups_from_legacy({"gpu_config": gpu_config})
+        return sm
+
+    def test_enabled_gpu_returned_with_config_values(self):
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
+
+        self._set_cache([{"type": "NVIDIA", "device": "cuda:0", "name": "RTX 3080"}])
+        settings = self._make_settings([{"device": "cuda:0", "enabled": True, "workers": 3, "ffmpeg_threads": 4}])
+
+        result = build_selected_gpus(settings)
+
+        assert len(result) == 1
+        gpu_type, device, info = result[0]
+        assert gpu_type == "NVIDIA"
+        assert device == "cuda:0"
+        assert info["ffmpeg_threads"] == 4
+
+    def test_disabled_gpu_is_skipped(self):
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
+
+        self._set_cache([{"type": "AMD", "device": "vaapi:/dev/dri/renderD128", "name": "RX 6800"}])
+        settings = self._make_settings([{"device": "vaapi:/dev/dri/renderD128", "enabled": False, "workers": 2}])
+
+        assert build_selected_gpus(settings) == []
+
+    def test_zero_workers_is_skipped(self):
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
+
+        self._set_cache([{"type": "NVIDIA", "device": "cuda:0", "name": "RTX"}])
+        settings = self._make_settings([{"device": "cuda:0", "enabled": True, "workers": 0}])
+
+        assert build_selected_gpus(settings) == []
+
+    def test_failed_gpu_is_skipped(self):
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
+
+        self._set_cache(
+            [
+                {"type": "NVIDIA", "device": "cuda:0", "name": "Working", "status": "ok"},
+                {"type": "NVIDIA", "device": "cuda:1", "name": "Broken", "status": "failed"},
+            ]
+        )
+        settings = self._make_settings(
+            [
+                {"device": "cuda:0", "enabled": True, "workers": 1},
+                {"device": "cuda:1", "enabled": True, "workers": 1},
+            ]
+        )
+
+        result = build_selected_gpus(settings)
+        devices = [r[1] for r in result]
+        assert "cuda:0" in devices
+        assert "cuda:1" not in devices
+
+    def test_empty_cache_returns_empty_list(self):
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
+
+        self._set_cache([])
+        settings = self._make_settings([])
+
+        assert build_selected_gpus(settings) == []
+
+    def test_mixed_enabled_and_disabled(self):
+        from media_preview_generator.jobs.group_runtime import build_selected_gpus
+
+        self._set_cache(
+            [
+                {"type": "NVIDIA", "device": "cuda:0", "name": "A"},
+                {"type": "NVIDIA", "device": "cuda:1", "name": "B"},
+                {"type": "AMD", "device": "vaapi:/dev/dri/renderD128", "name": "C"},
+            ]
+        )
+        settings = self._make_settings(
+            [
+                {"device": "cuda:0", "enabled": True, "workers": 2, "ffmpeg_threads": 3},
+                {"device": "cuda:1", "enabled": False, "workers": 2},
+                {"device": "vaapi:/dev/dri/renderD128", "enabled": True, "workers": 1},
+            ]
+        )
+
+        result = build_selected_gpus(settings)
+        devices = [r[1] for r in result]
+        assert set(devices) == {"cuda:0", "vaapi:/dev/dri/renderD128"}
+
+
+class TestCustomKindPhaseResetsTheRow:
+    def test_a_new_phase_resets_the_steps_speed_and_keeps_the_files_percent(self):
+        from media_preview_generator.job_kinds import ItemOutcome
+        from media_preview_generator.jobs.worker import Worker
+        from media_preview_generator.processing.types import ProcessableItem
+
+        worker = Worker(0, "CPU")
+        seen: list[tuple] = []
+
+        def progress(percent, _done, _total, speed, remaining):
+            # What WorkerPool._update_worker_progress stores for the row.
+            worker.progress_percent, worker.speed, worker.remaining_time = percent, speed, remaining
+            worker.ffmpeg_started = True
+
+        def process_fn(item, *, progress_callback, phase_callback, **_kwargs):
+            phase_callback("Fingerprinting audio…")
+            progress_callback(45.0, 10.0, 20.0, "3.2x", 4.0)
+            seen.append((worker.ffmpeg_started, worker.progress_percent, worker.speed))
+            phase_callback("Matching season audio…")
+            seen.append((worker.ffmpeg_started, worker.progress_percent, worker.speed, worker.remaining_time))
+            return ItemOutcome("markers_published")
+
+        with patch("media_preview_generator.jobs.worker.notify_file_result"):
+            worker.assign_task(
+                ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                MagicMock(cpu_threads=0),
+                MagicMock(),
+                progress_callback=progress,
+                job_id="j",
+                process_fn=process_fn,
+                outcome_keys=("markers_published", "failed"),
+            )
+            worker.current_thread.join(timeout=5)
+        assert seen == [(True, 45.0, "3.2x"), (False, 45.0, "0.0x", 0.0)]
+
+    def test_a_cpu_rerun_starts_the_files_percent_again(self):
+        from media_preview_generator.job_kinds import ItemOutcome
+        from media_preview_generator.jobs.worker import Worker
+        from media_preview_generator.processing.types import ProcessableItem
+
+        worker = Worker(0, "GPU", gpu="NVIDIA", gpu_device="cuda:0", gpu_name="Test GPU")
+        at_start: list[float] = []
+
+        def process_fn(_item, *, gpu, **_kwargs):
+            at_start.append(worker.progress_percent)
+            if gpu is not None:
+                worker.progress_percent = 60.0
+                raise CodecNotSupportedError("GPU processing failed", kind="hwaccel")
+            return ItemOutcome("markers_published")
+
+        with patch("media_preview_generator.jobs.worker.notify_file_result"):
+            worker.assign_task(
+                ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                MagicMock(cpu_threads=0),
+                MagicMock(),
+                job_id="j",
+                process_fn=process_fn,
+                outcome_keys=("markers_published", "failed"),
+            )
+            worker.current_thread.join(timeout=5)
+        assert at_start == [0, 0]
+        worker.progress_percent = 100.0
+        assert worker.check_completion() is True
+        assert worker.progress_percent == 0  # a worker claimed for the next file doesn't count at this one's percent
+
+    def test_started_processing_is_logged_once_though_a_file_has_several_steps(self):
+        from loguru import logger
+
+        from media_preview_generator.job_kinds import ItemOutcome
+        from media_preview_generator.jobs.worker import Worker
+        from media_preview_generator.processing.types import ProcessableItem
+
+        pool = counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])
+        worker = Worker(0, "CPU")
+
+        def progress(percent, done, total, speed, remaining):
+            pool._update_worker_progress(worker, percent, done, total, speed, remaining)
+
+        def process_fn(item, *, progress_callback, phase_callback, **_kwargs):
+            phase_callback("Fingerprinting audio…")
+            progress_callback(45.0, 10.0, 20.0, "3.2x", 4.0)
+            phase_callback("Matching season audio…")
+            progress_callback(10.0, 2.0, 20.0, "1.0x", 18.0)
+            return ItemOutcome("markers_published")
+
+        lines: list[str] = []
+        sink_id = logger.add(lambda message: lines.append(message.record["message"]), level="INFO")
+        try:
+            with patch("media_preview_generator.jobs.worker.notify_file_result"):
+                worker.assign_task(
+                    ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                    MagicMock(cpu_threads=0),
+                    MagicMock(),
+                    progress_callback=progress,
+                    job_id="j",
+                    process_fn=process_fn,
+                    outcome_keys=("markers_published", "failed"),
+                )
+                worker.current_thread.join(timeout=5)
+        finally:
+            logger.remove(sink_id)
+        assert [line for line in lines if "Started processing" in line] == ["[CPU]: Started processing /m/t.mkv"]
+
+
+class TestTaskFinishedSignal:
+    """The dispatch loop wakes on a worker's done event and reaps it in that same pass, though the thread lives on."""
+
+    @staticmethod
+    def _lingering_event(order: list[str], gate: threading.Event, fired: threading.Event):
+        class _Event(threading.Event):
+            def set(self):
+                order.append("signalled")
+                super().set()
+                fired.set()
+                gate.wait(10)  # the thread stays alive after its signal, as when the OS hasn't scheduled its exit yet
+
+        return _Event()
+
+    @pytest.mark.parametrize("kind", ["previews", "other job type"])
+    def test_finished_task_is_reaped_when_its_thread_is_still_alive(self, kind):
+        from media_preview_generator.job_kinds import ItemOutcome
+        from media_preview_generator.processing.types import ProcessableItem
+
+        order: list[str] = []
+        gate, fired = threading.Event(), threading.Event()
+        worker = Worker(0, "CPU")
+        worker._done_event = self._lingering_event(order, gate, fired)
+        process_fn = None
+        if kind == "other job type":
+
+            def process_fn(item, **_kwargs):
+                return ItemOutcome("loudness_analysed")
+
+        with (
+            patch("media_preview_generator.processing.multi_server.process_canonical_path", return_value=_ms()),
+            patch("media_preview_generator.jobs.worker.notify_file_result"),
+            patch.object(Worker, "_record_gpu_file", lambda self, **_kw: order.append("gpu tally")),
+        ):
+            worker.assign_task(
+                ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                MagicMock(cpu_threads=0),
+                MagicMock(),
+                job_id="j",
+                process_fn=process_fn,
+                outcome_keys=("loudness_analysed", "failed"),
+            )
+            try:
+                assert fired.wait(5)
+                assert worker.current_thread.is_alive()
+
+                assert worker.check_completion() is True
+                assert worker.is_busy is False
+            finally:
+                gate.set()
+                worker.current_thread.join(timeout=5)
+
+        assert order[-1] == "signalled", "the done signal must be the thread's last step"
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_done_signal_is_sent_when_the_preview_task_raises(self):
+        from media_preview_generator.processing.types import ProcessableItem
+
+        done = threading.Event()
+        worker = Worker(0, "CPU")
+        worker._done_event = done
+        with patch("media_preview_generator.jobs.worker.resolve_per_item_pin", side_effect=RuntimeError("boom")):
+            worker.assign_task(
+                ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                MagicMock(cpu_threads=0),
+                MagicMock(),
+                job_id="j",
+            )
+            worker.current_thread.join(timeout=5)
+
+        assert done.is_set()
+        assert worker._task_finished
+
+    def test_running_a_task_is_false_when_the_thread_is_only_returning(self):
+        gate = threading.Event()
+        worker = Worker(0, "CPU")
+        worker.current_thread = threading.Thread(target=gate.wait, args=(10,), daemon=True)
+        worker.current_thread.start()
+        try:
+            assert worker.running_a_task()
+            worker._task_finished = True
+            assert not worker.running_a_task()
+        finally:
+            gate.set()
+            worker.current_thread.join(timeout=5)

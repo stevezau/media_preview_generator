@@ -1,10 +1,10 @@
 """TheIntroDB v4 client. The user key is optional; failures must degrade gracefully.
 
 ``GET /v4/media?tmdb_id|tvdb_id|imdb_id&season&episode&duration_ms``: answers are keyed by ``tvdb_id`` (no ``tmdb_id``
-in the body); each segment type is an array (several entries are normal); ``start_ms: null`` means the start of the file and ``end_ms: null`` the end of the file. The API returns
-its closest stored version for ``duration_ms`` and never rejects a different cut (measured: the same body
-for 1444574 ms and 2400000 ms), so its answers only count as agreement, never alone. A lookup
-without the file's duration is still never sent.
+in the body); each segment type is an array (several entries are normal); ``start_ms: null`` means the start of the file
+and ``end_ms: null`` the end of the file. The API returns its closest stored version for ``duration_ms`` and never
+rejects a different cut (measured: the same body for 1444574 ms and 2400000 ms), so its answers only count as agreement,
+never alone. A lookup without the file's duration is still never sent.
 """
 
 from __future__ import annotations
@@ -17,13 +17,13 @@ from typing import Any
 import requests
 from loguru import logger
 
-from ..models import Candidate, MarkerType, MediaIds, Source
-from .online import LookupResult, confidence_value, http_session, ms_value, paced_get_json, result_from
+from ...marker_types import SOURCE_LABELS, Candidate, MarkerType, MediaIds, Source
+from .online import LookupResult, Refusal, confidence_value, http_session, ms_value, paced_get_json, result_from
 from .ratelimit import SourceLimiter, get_limiter
 
 API_ROOT = "https://api.theintrodb.org/v4"
 BASE_URL = f"{API_ROOT}/media"
-_LABEL = "TheIntroDB"
+_LABEL = SOURCE_LABELS[Source.THEINTRODB]
 # Bump when parsing changes what a stored answer would hold, so files are asked again.
 PARSER_VERSION = 2
 _SEGMENT_KEYS = (
@@ -39,8 +39,8 @@ _OWN_TOLERANCE_MS = 1000
 # TheIntroDB reads a credits or preview that starts at 0 as "no segment".
 _START_ZERO_IS_NONE = frozenset({MarkerType.CREDITS, MarkerType.PREVIEW})
 _API_TYPES = {"movie": "movie", "episode": "tv"}
-# How a lookup's ``unavailable`` detail starts when TheIntroDB refused the key (or its lack of one) or the key can't be
-# sent: every lookup of the job then fails the same way (``is_key_refusal``). ``paced_get_json`` appends " (HTTP n)".
+# What a lookup's ``unavailable`` detail says when TheIntroDB refused the key (or its lack of one) or the key can't be
+# sent. ``paced_get_json`` appends " (HTTP n)".
 _KEY_REJECTED = f"{_LABEL} rejected the API key"
 _KEY_REQUIRED = f"{_LABEL} requires an API key"
 _KEY_INVALID = f"{_LABEL} API key contains invalid characters"
@@ -60,34 +60,6 @@ def sendable_api_key(key: str) -> bool:
         True when the client would send it.
     """
     return key.isascii() and key.isprintable() and not any(ch.isspace() for ch in key)
-
-
-def is_key_refusal(detail: str) -> bool:
-    """Whether an ``unavailable`` lookup's detail says TheIntroDB refused the API key, requires one, or the key can't
-    be sent, so every lookup of the job fails the same way until the key is changed in Settings.
-
-    Args:
-        detail: A ``LookupResult.detail``.
-
-    Returns:
-        True for a key refusal.
-    """
-    return detail.startswith((_KEY_REJECTED, _KEY_REQUIRED, _KEY_INVALID))
-
-
-def is_forbidden(detail: str) -> bool:
-    """Whether a key refusal was HTTP 403, which for TheIntroDB means the account is locked."""
-    return is_key_refusal(detail) and detail.endswith("(HTTP 403)")
-
-
-def is_rate_limited(detail: str) -> bool:
-    """Whether an ``unavailable`` lookup's detail says TheIntroDB answered 429 (a rate limit, not an outage)."""
-    return detail == f"{_LABEL} HTTP 429"
-
-
-def is_different_item(detail: str) -> bool:
-    """Whether an ``unavailable`` lookup's detail says TheIntroDB answered for another title than the one asked."""
-    return detail == _DIFFERENT_ITEM
 
 
 class TheIntroDbClient:
@@ -153,11 +125,11 @@ class TheIntroDbClient:
             details: Ask for the full segment records (``details=true``).
             mapping: The episode order the season and episode numbers follow; sent only for an episode asked by its
                 tvdb id.
-            tvdb_episode_id: TheTVDB's id for the episode; TheIntroDB then judges that exact episode, whatever the
-                numbers say. The answer's own numbers
-                then decide: only its type, series id and episode id are compared with the request's.
             reject_bad_requests: Answer a 400 or 422 as ``not_applicable`` with TheIntroDB's error text, so the
                 caller can treat it as permanent.
+            tvdb_episode_id: TheTVDB's id for the episode; TheIntroDB then judges that exact episode, whatever the
+                numbers say. The answer's own numbers then decide: only its type, series id and episode id are
+                compared with the request's.
 
         Returns:
             The lookup outcome; ``not_applicable`` without a usable id, season/episode or duration.
@@ -166,7 +138,7 @@ class TheIntroDbClient:
         if isinstance(params, LookupResult):
             return params
         if self._key_invalid:
-            refused = LookupResult("unavailable", detail=_KEY_INVALID)
+            refused = LookupResult("unavailable", detail=_KEY_INVALID, reason=Refusal.KEY_REFUSED)
             self._warn_key(refused.detail)
             return refused
         if details:
@@ -190,17 +162,17 @@ class TheIntroDbClient:
             rejects=(400, 422) if reject_bad_requests else (),
         )
         if isinstance(body, LookupResult):
-            if body.detail.startswith(auth_refused):
+            if body.reason in (Refusal.KEY_REFUSED, Refusal.ACCOUNT_LOCKED):
                 self._warn_key(body.detail)
             return body
-        if _is_episode_list(body):
+        if _is_episode_list(body) and body.get("type") is not None:
             if not _answer_matches(body, ids, params, numbered=False):
-                return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
+                return LookupResult("unavailable", detail=_DIFFERENT_ITEM, reason=Refusal.DIFFERENT_ITEM)
             return LookupResult("no_data")
         if not _has_echo_fields(body, ids):
             return LookupResult("unavailable", detail=f"{_LABEL} returned an unexpected response")
         if not _answer_matches(body, ids, params, numbered="tvdb_episode_id" not in params):
-            return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
+            return LookupResult("unavailable", detail=_DIFFERENT_ITEM, reason=Refusal.DIFFERENT_ITEM)
         return result_from(self._candidates(body, ids, params), _present(body), _marked_none(body))
 
     def _candidates(self, body: dict[str, Any], ids: MediaIds, params: dict[str, object]) -> list[Candidate]:
@@ -211,7 +183,7 @@ class TheIntroDbClient:
         if ids.is_episode:
             if "tvdb_episode_id" in params:
                 sent = self._own_sent(episode_tvdb=str(params["tvdb_episode_id"]))
-            elif "tvdb_id" not in params:
+            elif body.get("tvdb_id") is None:
                 return found
             else:
                 # The numbers TheIntroDB echoed (equal to the ones sent), under the series id it answered with.
@@ -351,9 +323,9 @@ def _candidates(body: dict[str, Any]) -> list[Candidate]:
         for seg in segments:
             if not isinstance(seg, dict):
                 continue
+            if _is_no_segment(seg, mtype):
+                continue
             raw_start, raw_end = seg.get("start_ms"), seg.get("end_ms")
-            if raw_start is None and raw_end is None:
-                continue  # "the whole file" is never a skip marker
             start = 0 if raw_start is None else ms_value(raw_start)
             end = None if raw_end is None else ms_value(raw_end)
             if start is None or (raw_end is not None and end is None):
@@ -367,12 +339,14 @@ def _candidates(body: dict[str, Any]) -> list[Candidate]:
 
 
 def _is_no_segment(segment: Any, mtype: MarkerType) -> bool:
-    """A row that is TheIntroDB's "no segment" verdict: 0/0, both null, or credits/preview starting at 0."""
+    """A row that is TheIntroDB's "no segment" verdict: 0/0, both null (the whole file is never a skip marker), or
+    credits/preview starting at 0. A null start with an end is the start of the file, so it reads as 0."""
     if not isinstance(segment, dict):
         return False
     start, end = segment.get("start_ms"), segment.get("end_ms")
     if start is None and end is None:
         return True
+    start = 0 if start is None else start
     if start == 0 and end == 0:
         return True
     return mtype in _START_ZERO_IS_NONE and start == 0 and not isinstance(start, bool)

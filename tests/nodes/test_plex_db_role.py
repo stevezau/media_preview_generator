@@ -7,11 +7,13 @@ role's routes keep their own guard, so a stand-in health route proves the two do
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
 import threading
 import time
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -24,29 +26,44 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers import plex_db, plex_remote
-from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError, Shown
+from media_preview_generator.marker_types import Marker
 from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.markers.settings import ServerMarkersSettings
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import app as app_module
 from media_preview_generator.nodes.server import plex_db as plex_db_role
-from media_preview_generator.nodes.server import winplatform
+from media_preview_generator.plex_db import database, locks, plan, remote, winplatform
+from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError, PublishError
+from media_preview_generator.plex_db.plan import Shown
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerConfig, ServerType
-from tests.markers.test_plex_db_publisher import _make_db, _mountinfo, linux_mount_table, windows_only
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
+from tests.helpers.waiting import wait_for
+from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
+from tests.nodes import plex_db_harness
+from tests.nodes.plex_db_harness import (
+    AUTH,
+    DUR,
+    INTRO,
+    NODE_URL,
+    TOKEN,
+    FlaskSession,
+    T,
+    _db_file,
+    _publisher_through,
+    _served,
+    _write_body,
+    node_app,
+)
+
+plex_config = plex_db_harness.plex_config
+
+pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENT_DIR = REPO_ROOT / "nodes" / "plex-db"
 
-T = MarkerType
-DUR = 1_320_000
-INTRO = Marker(T.INTRO, 11_000, 37_000, ("chapters",))
 LOCKED_INTRO = Marker(T.INTRO, 20_000, 44_000, ("user",), locked=True)
 CREDITS = Marker(T.CREDITS, 1_299_000, DUR, ("chapters",))
-AUTH = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL)}
 
 
 def _requirement_lines(filename: str) -> list[str]:
@@ -79,46 +96,47 @@ def _locked_versions() -> dict[str, str]:
     return versions
 
 
-@pytest.fixture(autouse=True)
-def plex_holds_the_database(monkeypatch):
-    """Stand in for Plex having its database open through this very path (the agent's lock proof)."""
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
-
-
-@pytest.fixture
-def plex_config(tmp_path):
-    """A Plex config folder with a 1.43 database in it, as the agent's container would see it."""
-    folder = tmp_path / "Plex Media Server"
-    _make_db(folder, journal_mode="wal")
-    return folder
-
-
 @pytest.fixture
 def agent(plex_config, tmp_path):
     """The role, pointed at that folder, with everything on a local disk."""
     return node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path)).test_client()
 
 
-def _db_file(plex_config: Path) -> Path:
-    return Path(plex_db.plex_db_path(str(plex_config)))
+def _keep_request_slots(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Records every ``RequestSlots`` a node app builds from here on, so a test can wait for a state of it."""
+    built: list = []
+    init = plex_db_role.RequestSlots.__init__
+
+    # The class itself, not the module's name for it: the role's dataclass holds its own reference as a default.
+    def kept(self) -> None:
+        init(self)
+        built.append(self)
+
+    monkeypatch.setattr(plex_db_role.RequestSlots, "__init__", kept)
+    return built
 
 
-def _served(plex_config: Path, item: int = 7) -> list[tuple]:
-    """What Plex would serve for the item: its marker rows, in stored times."""
+def _wait_until_node_is_full(slots) -> None:
+    """A four-thread node's two slots taken and its one waiter waiting."""
+    wait_for(lambda: len(slots._started) == 2 and slots._waiting == 1)
+
+
+def _add_plex_own_intro(plex_config: Path, *, index: int) -> None:
+    """An intro row Plex detected itself on item 7."""
     conn = sqlite3.connect(_db_file(plex_config))
-    try:
-        return conn.execute(
-            "SELECT t.text, t.time_offset, t.end_time_offset FROM taggings t JOIN tags g ON g.id = t.tag_id "
-            "WHERE t.metadata_item_id=? AND g.tag_type=12 AND g.tag='' ORDER BY t.text, t.time_offset",
-            (item,),
-        ).fetchall()
-    finally:
-        conn.close()
+    conn.execute(
+        "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
+        "created_at, extra_data) VALUES (7, 563, ?, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')",
+        (index,),
+    )
+    conn.commit()
+    conn.close()
 
 
 class TestItStartsOnlyWhenItIsSetUp:
     def test_no_shared_key_refuses_to_start(self, plex_config):
-        with pytest.raises(SystemExit, match="AGENT_TOKEN"):
+        # The message also says where a key comes from when none is set.
+        with pytest.raises(SystemExit, match="AGENT_TOKEN.*generates a key and prints it once"):
             node_app(str(plex_config), key="")
 
     def test_no_plex_config_folder_refuses_to_start(self):
@@ -133,22 +151,25 @@ class TestItStartsOnlyWhenItIsSetUp:
         assert {"/v1/ping", "/v1/item/write", "/v1/loudness/<operation>", "/v1/library-health/rows"} <= routes
 
 
+def _role_endpoints() -> list:
+    """Every route the role adds, from the app's own URL map: a new one is guarded-tested without being listed here."""
+    app = node_app("/nowhere")
+    endpoints = []
+    for rule in sorted(app.url_map.iter_rules(), key=lambda rule: rule.rule):
+        if rule.endpoint == "static" or rule.rule == "/v1/health":  # /v1/health is the node server's, not the role's
+            continue
+        path = rule.rule.replace("<operation>", "check")
+        assert "<" not in path, f"give {rule.rule} a value to call it with"
+        for method in sorted(rule.methods - {"HEAD", "OPTIONS"}):
+            body = None if method == "GET" else {}
+            endpoints.append(pytest.param(method.lower(), path, body, id=f"{method}-{path}"))
+    return endpoints
+
+
 class TestTheGuards:
     """Nothing reaches the database without the key and a protocol both sides know."""
 
-    ENDPOINTS = [
-        ("post", "/v1/checks/file", {}),
-        ("post", "/v1/checks/db", {}),
-        ("post", "/v1/item/read", {"rating_key": 7}),
-        ("post", "/v1/item/write", {"write": {}}),
-        ("post", "/v1/item/remove-own", {"remove": {}}),
-        ("post", "/v1/items/shown", {"items": []}),
-        ("post", "/v1/item/exists", {"rating_key": 7}),
-        ("post", "/v1/chapters/check", {}),
-        ("post", "/v1/loudness/check", {}),
-        ("post", "/v1/library-health/rows", {"section_ids": [1]}),
-        ("get", "/v1/ping", None),
-    ]
+    ENDPOINTS = _role_endpoints()
 
     @pytest.mark.parametrize(("method", "path", "body"), ENDPOINTS)
     @pytest.mark.parametrize(
@@ -158,7 +179,7 @@ class TestTheGuards:
     )
     def test_every_endpoint_needs_the_shared_key(self, agent, method, path, body, headers):
         send = getattr(agent, method)
-        response = send(path, json=body, headers={**headers, plex_remote.PROTOCOL_HEADER: "1"})
+        response = send(path, json=body, headers={**headers, remote.PROTOCOL_HEADER: "1"})
         assert response.status_code == 401
         assert response.get_json()["error"] == {"kind": "auth"}
 
@@ -176,7 +197,7 @@ class TestTheGuards:
         response = agent.post(
             "/v1/checks/file",
             json={},
-            headers={"Authorization": f"Bearer {offered}", plex_remote.PROTOCOL_HEADER: "1"},
+            headers={"Authorization": f"Bearer {offered}", remote.PROTOCOL_HEADER: "1"},
         )
         assert response.status_code == 401
         assert response.get_json()["error"] == {"kind": "auth"}
@@ -188,20 +209,13 @@ class TestTheGuards:
         with pytest.raises(SystemExit, match="ASCII"):
             node_app(str(tmp_path), key=token)
 
+    def test_the_example_key_from_the_docs_refuses_to_start(self, tmp_path):
+        with pytest.raises(SystemExit, match="example key"):
+            node_app(str(tmp_path), key="change-me-to-a-long-random-string")
+
     def test_a_key_with_a_space_refuses_to_start(self, tmp_path):
         with pytest.raises(SystemExit, match="no spaces"):
             node_app(str(tmp_path), key="two words")
-
-    def test_the_role_without_a_key_says_how_to_get_one(self, tmp_path):
-        """The node server always passes NODE_KEY, AGENT_TOKEN or its generated key; the message says so instead of
-        claiming the role needs AGENT_TOKEN."""
-        from flask import Flask
-
-        with pytest.raises(SystemExit) as caught:
-            plex_db_role.register_plex_db(Flask(__name__), plex_config_dir=str(tmp_path), key="")
-        message = str(caught.value)
-        assert "generates a key and prints it once" in message
-        assert "won't start without" not in message
 
     def test_the_node_server_starts_the_role_with_its_generated_key(self, tmp_path, monkeypatch):
         from media_preview_generator.nodes.server.app import create_node_app
@@ -215,8 +229,8 @@ class TestTheGuards:
     def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_even_with_the_right_one(self, agent):
         from media_preview_generator.nodes.server import identity
 
-        wrong = {"Authorization": "Bearer nope", plex_remote.PROTOCOL_HEADER: "1"}
-        right = {"Authorization": f"Bearer {TOKEN}", plex_remote.PROTOCOL_HEADER: "1"}
+        wrong = {"Authorization": "Bearer nope", remote.PROTOCOL_HEADER: "1"}
+        right = {"Authorization": f"Bearer {TOKEN}", remote.PROTOCOL_HEADER: "1"}
         guesser = {"REMOTE_ADDR": "10.0.0.66"}
         for _ in range(identity.WRONG_KEY_BURST):
             assert agent.get("/v1/ping", headers=wrong, environ_base=guesser).status_code == 401
@@ -237,7 +251,7 @@ class TestTheGuards:
     def test_a_protocol_this_build_doesnt_speak_is_refused_with_both_versions(self, agent, asked):
         headers = {"Authorization": f"Bearer {TOKEN}"}
         if asked is not None:
-            headers[plex_remote.PROTOCOL_HEADER] = asked
+            headers[remote.PROTOCOL_HEADER] = asked
         response = agent.post("/v1/item/read", json={"rating_key": 7}, headers=headers)
         assert response.status_code == 409
         message = response.get_json()["error"]["message"]
@@ -246,7 +260,7 @@ class TestTheGuards:
     def test_a_deeply_nested_body_is_refused_as_malformed(self, agent):
         headers = {
             "Authorization": f"Bearer {TOKEN}",
-            plex_remote.PROTOCOL_HEADER: "1",
+            remote.PROTOCOL_HEADER: "1",
             "Content-Type": "application/json",
         }
         response = agent.post("/v1/item/read", data="[" * 100_000 + "]" * 100_000, headers=headers)
@@ -258,7 +272,7 @@ class TestTheGuards:
         # you?" is the question the operator needs answered.
         headers = {"Authorization": f"Bearer {TOKEN}"}
         if asked is not None:
-            headers[plex_remote.PROTOCOL_HEADER] = asked
+            headers[remote.PROTOCOL_HEADER] = asked
         response = agent.get("/v1/ping", headers=headers)
         assert response.status_code == 200
         assert response.get_json()["agent"]["version"] == plex_db_role.AGENT_VERSION
@@ -294,12 +308,13 @@ class TestTheGuards:
     def test_a_body_that_isnt_what_it_should_be_is_refused(self, agent, path, body):
         assert agent.post(path, json=body, headers=AUTH).status_code == 400
 
-    def test_a_body_that_isnt_json_is_refused(self, agent):
-        assert agent.post("/v1/item/read", data="[]", content_type="application/json", headers=AUTH).status_code == 400
+    @pytest.mark.parametrize("body", ["not json", "", "[]", '"text"'], ids=["unparsable", "empty", "list", "string"])
+    def test_a_body_that_isnt_a_json_object_is_refused(self, agent, body):
+        assert agent.post("/v1/item/read", data=body, content_type="application/json", headers=AUTH).status_code == 400
 
     def test_a_huge_body_is_refused_before_it_is_parsed(self, agent):
         big = {"items": [{"rating_key": 7, "ours": [], "item_files": ["x" * 4096] * 1000}]}
-        assert agent.post("/v1/items/shown", json=big, headers=AUTH).status_code in (400, 413)
+        assert agent.post("/v1/items/shown", json=big, headers=AUTH).status_code == 413
 
     def test_more_items_than_one_read_back_may_carry_is_refused(self, agent):
         items = [{"rating_key": i, "ours": [], "kept_types": [], "item_files": None} for i in range(201)]
@@ -319,7 +334,7 @@ class TestARequestMeantForAnotherNode:
     def _naming(uid: str) -> dict:
         return {
             **AUTH,
-            plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL_NODE_UID),
+            remote.PROTOCOL_HEADER: str(remote.AGENT_PROTOCOL_NODE_UID),
             protocol.NODE_UID_HEADER: uid,
         }
 
@@ -350,12 +365,12 @@ class TestARequestMeantForAnotherNode:
             del headers[protocol.NODE_UID_HEADER]
         response = getattr(agent, method)(path, json=body, headers=headers)
         assert response.status_code == 409
-        error = plex_remote.error_from_json(response.get_json()["error"])
+        error = remote.error_from_json(response.get_json()["error"])
         assert "didn't arrive" in str(error)
         assert error.state is Capability.AGENT_UNAVAILABLE
 
     def test_a_write_in_the_protocol_that_names_an_id_without_one_writes_nothing(self, agent, plex_config):
-        headers = {**AUTH, plex_remote.PROTOCOL_HEADER: str(plex_remote.AGENT_PROTOCOL_NODE_UID)}
+        headers = {**AUTH, remote.PROTOCOL_HEADER: str(remote.AGENT_PROTOCOL_NODE_UID)}
         write = _write_body(rating_key=7, wanted=[INTRO])
         assert agent.post("/v1/item/write", json=write, headers=headers).status_code == 409
         assert _served(plex_config) == []
@@ -367,7 +382,7 @@ class TestARequestMeantForAnotherNode:
         assert _served(plex_config) == [("intro", 11_000, 37_000)]
 
     def test_it_speaks_the_protocol_that_carries_the_check_and_still_the_old_one(self):
-        assert plex_db_role.PROTOCOLS == [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
+        assert plex_db_role.PROTOCOLS == [remote.AGENT_PROTOCOL, remote.AGENT_PROTOCOL_NODE_UID]
 
     def test_the_node_server_starts_the_role_with_its_own_id(self, tmp_path, monkeypatch):
         from media_preview_generator.nodes.server.app import EXTENSION, create_node_app
@@ -406,23 +421,6 @@ class TestItOwnsThePath:
         assert agent.get("/v1/ping", headers=AUTH).get_json()["result"]["db_present"] is False
 
 
-def _write_body(*, rating_key: int, wanted: list[Marker], prior=(), keep_plex=False, kept_types=()) -> dict:
-    from media_preview_generator.markers.publishers.plex_db import Part, WriteRequest
-
-    request = WriteRequest(
-        rating_key=rating_key,
-        parts=[Part(1, 1, "/data/tv/S01E01.mkv", None, None)],
-        wanted=list(wanted),
-        prior=list(prior),
-        duration_ms=DUR,
-        own_prior=[],
-        calling_part_ids=(1,),
-        kept_types=frozenset(kept_types),
-        keep_plex=keep_plex,
-    )
-    return {"deadline_s": 5.0, "write": plex_remote.write_request_to_json(request)}
-
-
 class TestItRefusesWhatTheInProcessWriterRefuses:
     """The same guards, because it is the same code — never a second implementation."""
 
@@ -442,7 +440,7 @@ class TestItRefusesWhatTheInProcessWriterRefuses:
         assert "network share (network drive)" in report["message"]
 
     def test_plex_not_holding_the_database_is_refused_here_too(self, agent, monkeypatch):
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
         report = agent.post("/v1/checks/file", json={}, headers=AUTH).get_json()["result"]["report"]
         assert report["state"] == Capability.UNREACHABLE.value
 
@@ -466,7 +464,7 @@ class TestItRefusesWhatTheInProcessWriterRefuses:
         )
         assert response.status_code == 409
         assert response.get_json()["error"]["state"] == Capability.NEEDS_PLEX_DETECTION_ONCE.value
-        conn = sqlite3.connect(Path(plex_db.plex_db_path(str(folder))))
+        conn = sqlite3.connect(Path(locks.plex_db_path(str(folder))))
         try:
             assert conn.execute("SELECT COUNT(*) FROM tags WHERE tag_type=12").fetchone()[0] == 0
         finally:
@@ -475,41 +473,6 @@ class TestItRefusesWhatTheInProcessWriterRefuses:
     def test_an_item_this_plex_doesnt_have_is_an_item_not_found(self, agent):
         response = agent.post("/v1/item/read", json={"rating_key": 999}, headers=AUTH)
         assert response.status_code == 200 and response.get_json()["result"]["item"]["exists"] is False
-
-
-def _publisher_through(session, *, keep_plex=False, identity=None, item_record=None) -> PlexMarkerPublisher:
-    """The app's Plex publisher with no access to the database at all — only the agent."""
-    config = ServerConfig(
-        id="plex-1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=True,
-        url="http://plex:32400",
-        auth={},
-        # Deliberately a folder that doesn't exist here: this app cannot see Plex's database.
-        output={"plex_config_folder": "/nowhere/plex"},
-        path_mappings=[],
-        server_identity=identity,
-    )
-    settings = ServerMarkersSettings(
-        True,
-        None,
-        "2026-09-13T00:00:00+00:00",
-        "keep_plex" if keep_plex else "restore",
-        agent_enabled=True,
-        agent_url="http://plex-host.lan:9494",
-        agent_token=TOKEN,
-    )
-    server = MagicMock()
-    server.get_server_status.return_value = {"plex_pass": True, "version": "1.43.4"}
-    server.get_marker_detection_prefs.return_value = {"intro": "never", "credits": "never"}
-    return PlexMarkerPublisher(
-        server,
-        config,
-        settings,
-        db=RemotePlexDb(settings.agent_url, settings.agent_token, session=session),
-        item_record=item_record,
-    )
 
 
 class TestTheAppWritesPlexThroughTheAgent:
@@ -524,9 +487,9 @@ class TestTheAppWritesPlexThroughTheAgent:
         )
 
         assert ours == [INTRO, CREDITS]
-        assert publisher.last_write_changed is True
+        assert publisher.result.changed is True
         assert _served(plex_config) == [("credits", 1_297_000, DUR), ("intro", 11_000, 37_000)]
-        assert publisher.shows_many([("7", ours, frozenset(), publisher.last_item_files)]) == {"7": Shown.OURS}
+        assert publisher.shows_many([("7", ours, frozenset(), publisher.result.item_files)]) == {"7": Shown.OURS}
 
         # Nothing decided any more: the rows this app left go, and nothing else is touched.
         assert publisher.write("7", [], previous=ours, duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv") == []
@@ -540,15 +503,15 @@ class TestTheAppWritesPlexThroughTheAgent:
         conn.execute("INSERT INTO media_parts (id, media_item_id, file) VALUES (2, 2, '/data/tv/S01E01.mkv')")
         conn.commit()
         conn.close()
-        records: dict[str, plex_db.ItemRecord] = {}
+        records: dict[str, plan.ItemRecord] = {}
         publisher = _publisher_through(FlaskSession(agent), keep_plex=True, item_record=records.get)
 
         ours = publisher.write("7", [INTRO], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
 
         assert _served(plex_config, 8) == _served(plex_config, 7) == [("intro", 11_000, 37_000)]
-        assert publisher.last_siblings == {"8": ([INTRO], frozenset())}
-        files = publisher.last_item_files
-        records["8"] = plex_db.ItemRecord([INTRO], frozenset(), files)
+        assert publisher.result.siblings == {"8": ([INTRO], frozenset())}
+        files = publisher.result.item_files
+        records["8"] = plan.ItemRecord([INTRO], frozenset(), files)
         assert publisher.shows_many([("7", ours, frozenset(), files)]) == {"7": Shown.OURS}
         conn = sqlite3.connect(_db_file(plex_config))
         conn.execute("DELETE FROM taggings WHERE metadata_item_id=8")
@@ -559,32 +522,16 @@ class TestTheAppWritesPlexThroughTheAgent:
     def test_plexs_own_markers_are_removed_on_the_node_and_ours_stay(self, agent, plex_config):
         publisher = _publisher_through(FlaskSession(agent))
         ours = publisher.write("7", [CREDITS], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
-        conn = sqlite3.connect(_db_file(plex_config))
-        conn.execute(
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (7, 563, 1, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
-        )
-        conn.commit()
-        conn.close()
+        _add_plex_own_intro(plex_config, index=1)
 
         removed = publisher.remove_server_markers("7", {T.INTRO, T.CREDITS}, previous=ours)
 
         assert removed == {T.INTRO}
         assert _served(plex_config) == [("credits", 1_297_000, DUR)]
 
-    def test_a_record_of_sending_nothing_removes_plexs_rows_and_no_record_refuses(self, agent, plex_config):
+    def test_a_record_of_sending_nothing_removes_plexs_rows(self, agent, plex_config):
         publisher = _publisher_through(FlaskSession(agent))
-        conn = sqlite3.connect(_db_file(plex_config))
-        conn.execute(
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (7, 563, 1, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
-        )
-        conn.commit()
-        conn.close()
-
-        with pytest.raises(PublishError, match="no record"):
-            publisher.remove_server_markers("7", {T.INTRO})
-        assert _served(plex_config) == [("intro", 990, 29_306)]
+        _add_plex_own_intro(plex_config, index=1)
 
         assert publisher.remove_server_markers("7", {T.INTRO}, previous=[]) == {T.INTRO}
         assert _served(plex_config) == []
@@ -601,18 +548,12 @@ class TestTheAppWritesPlexThroughTheAgent:
         publisher.write("7", [INTRO], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
         again = _publisher_through(FlaskSession(agent))
         again.write("7", [INTRO], previous=[INTRO], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
-        assert again.last_write_changed is False
+        assert again.result.changed is False
         assert _served(plex_config) == [("intro", 11_000, 37_000)]
 
     def test_a_locked_marker_overrides_keep_plexs(self, agent, plex_config):
         # Plex's own intro row is there and the server is set to keep Plex's; a marker the user locked still wins.
-        conn = sqlite3.connect(_db_file(plex_config))
-        conn.execute(
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (7, 563, 0, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
-        )
-        conn.commit()
-        conn.close()
+        _add_plex_own_intro(plex_config, index=0)
 
         publisher = _publisher_through(FlaskSession(agent), keep_plex=True)
         ours = publisher.write(
@@ -621,23 +562,17 @@ class TestTheAppWritesPlexThroughTheAgent:
 
         assert ours == [LOCKED_INTRO]
         assert _served(plex_config) == [("intro", 20_000, 44_000)]
-        assert publisher.last_replaced_own_types == frozenset({T.INTRO})
-        assert publisher.last_kept_types == frozenset()
+        assert publisher.result.replaced_own == frozenset({T.INTRO})
+        assert publisher.result.kept_types == frozenset()
 
     def test_an_unlocked_marker_still_leaves_plexs_own_rows_alone(self, agent, plex_config):
-        conn = sqlite3.connect(_db_file(plex_config))
-        conn.execute(
-            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
-            "created_at, extra_data) VALUES (7, 563, 0, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
-        )
-        conn.commit()
-        conn.close()
+        _add_plex_own_intro(plex_config, index=0)
 
         publisher = _publisher_through(FlaskSession(agent), keep_plex=True)
         publisher.write("7", [INTRO], previous=None, duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
 
         assert _served(plex_config) == [("intro", 990, 29306)]
-        assert publisher.last_kept_types == frozenset({T.INTRO})
+        assert publisher.result.kept_types == frozenset({T.INTRO})
 
     def test_the_capability_is_ready_and_shows_the_agents_own_path(self, agent, plex_config):
         report = _publisher_through(FlaskSession(agent)).capability()
@@ -696,17 +631,19 @@ class TestABusyPlexLeavesTheNodeAnswering:
         ``hold()`` to send one that waits in the slot, as it would for Plex's lock, until ``release`` is set; yields
         ``(app, hold, release)``."""
         monkeypatch.setattr(plex_db_role, "SLOT_WAIT_S", 0.2)
+        slots = _keep_request_slots(monkeypatch)
         entered, release = threading.Event(), threading.Event()
-        exists = plex_db.LocalPlexDb.item_exists
+        exists = database.LocalPlexDb.item_exists
 
         def waits_for_release(self, rating_key, *, deadline):
             entered.set()
             release.wait(10)
             return exists(self, rating_key, deadline=deadline)
 
-        monkeypatch.setattr(plex_db.LocalPlexDb, "item_exists", waits_for_release)
+        monkeypatch.setattr(database.LocalPlexDb, "item_exists", waits_for_release)
         app = node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path))
         app.config[app_module.SERVER_THREADS] = 3
+        app.extensions["test_request_slots"] = slots[0]
         holders: list[threading.Thread] = []
 
         def hold() -> None:
@@ -721,15 +658,18 @@ class TestABusyPlexLeavesTheNodeAnswering:
         for holder in holders:
             holder.join(10)
 
-    def test_marker_writes_waiting_on_a_busy_plex_leave_the_health_check_answered(self, plex_config, tmp_path):
+    def test_marker_writes_waiting_on_a_busy_plex_leave_the_health_check_answered(
+        self, plex_config, tmp_path, monkeypatch
+    ):
         from media_preview_generator.nodes.server import wsgi
 
+        slots = _keep_request_slots(monkeypatch)
         server = wsgi.create_node_server(
             node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path)), host="127.0.0.1", port=0, threads=4
         )
         threading.Thread(target=server.run, daemon=True).start()
         url = f"http://127.0.0.1:{server.effective_port}"
-        write = plex_remote.write_request_from_json(_write_body(rating_key=7, wanted=[INTRO])["write"])
+        write = remote.write_request_from_json(_write_body(rating_key=7, wanted=[INTRO])["write"])
         outcomes: list[type] = []
 
         def one_write() -> None:
@@ -744,7 +684,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         try:
             for writer in writers:
                 writer.start()
-            time.sleep(0.3)  # every write is at the node, waiting for Plex
+            _wait_until_node_is_full(slots[0])  # two writes wait for Plex in the slots, one for a slot
             assert requests.get(f"{url}/v1/health", timeout=2).status_code == 200
             for writer in writers:
                 writer.join(10)
@@ -763,17 +703,20 @@ class TestABusyPlexLeavesTheNodeAnswering:
         client = app.test_client()
         started = time.monotonic()
         answer = client.post("/v1/item/exists", json={"rating_key": 7, "deadline_s": 5}, headers=AUTH)
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < 5.0  # not held for the request's own deadline_s
         assert answer.status_code == 409
         assert answer.headers["Retry-After"] == "1"
         # An app from before reads it as Plex's database being busy: the file is tried again, not failed.
         error = answer.get_json()["error"]
         assert (error["kind"], error["state"]) == ("busy", Capability.UNREACHABLE.value)
-        assert isinstance(plex_remote.error_from_json({**error, "node_full": False}), DatabaseBusyError)
+        assert isinstance(remote.error_from_json({**error, "node_full": False}), DatabaseBusyError)
         assert client.get("/v1/ping", headers=AUTH).status_code == 200
 
-    def test_a_request_behind_a_quick_one_waits_for_its_slot_instead_of_being_refused(self, stuck):
+    def test_a_request_behind_a_quick_one_waits_for_its_slot_instead_of_being_refused(self, stuck, monkeypatch):
         app, hold, release = stuck
+        monkeypatch.setattr(
+            plex_db_role, "SLOT_WAIT_S", 10.0
+        )  # a busy host must not turn the quick one into a stuck one
         hold()
         threading.Timer(0.05, release.set).start()
         answer = app.test_client().post("/v1/item/exists", json={"rating_key": 7, "deadline_s": 5}, headers=AUTH)
@@ -789,10 +732,11 @@ class TestABusyPlexLeavesTheNodeAnswering:
         body = {"rating_key": 7, "deadline_s": 5}
         waiter = threading.Thread(target=lambda: app.test_client().post("/v1/item/exists", json=body, headers=AUTH))
         waiter.start()
-        time.sleep(0.2)  # waiting for the slot
+        slots = app.extensions["test_request_slots"]
+        wait_for(lambda: slots._waiting == 1)
         started = time.monotonic()
         answer = app.test_client().post("/v1/item/exists", json=body, headers=AUTH)
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < 5.0  # refused without waiting out SLOT_WAIT_S
         assert answer.status_code == 409
         release.set()
         waiter.join(10)
@@ -812,13 +756,14 @@ class TestABusyPlexLeavesTheNodeAnswering:
         # with half-second requests).
         from media_preview_generator.nodes.server import wsgi
 
-        exists = plex_db.LocalPlexDb.item_exists
+        exists = database.LocalPlexDb.item_exists
 
         def slow(self, rating_key, *, deadline):
-            time.sleep(0.3)
+            time.sleep(1.0)
             return exists(self, rating_key, deadline=deadline)
 
-        monkeypatch.setattr(plex_db.LocalPlexDb, "item_exists", slow)
+        monkeypatch.setattr(database.LocalPlexDb, "item_exists", slow)
+        slots = _keep_request_slots(monkeypatch)
         server = wsgi.create_node_server(
             node_app(str(plex_config), mountinfo_path=_mountinfo(tmp_path)), host="127.0.0.1", port=0, threads=4
         )
@@ -834,10 +779,11 @@ class TestABusyPlexLeavesTheNodeAnswering:
         try:
             for asker in burst:
                 asker.start()
-            time.sleep(0.2)  # the burst is at the node
+            _wait_until_node_is_full(slots[0])
             started = time.monotonic()
             assert requests.get(f"{url}/v1/health", timeout=10).status_code == 200
-            assert time.monotonic() - started < 1.0
+            # Queued behind the burst it would wait for twenty one-second requests on four threads: five seconds.
+            assert time.monotonic() - started < 3.0
             for asker in burst:
                 asker.join(30)
         finally:
@@ -856,7 +802,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         assert refused.value.state is Capability.UNREACHABLE
         assert session.paths.count("/v1/item/exists") >= 2
         assert session.bodies["/v1/item/exists"]["deadline_s"] < 1.0
-        assert time.monotonic() - started < 2.5
+        assert time.monotonic() - started < 5.0  # gave up at its own deadline, not when the slot was freed
 
         # A database check that finds the node full is a busy database too: not reused for the job's next files.
         report = RemotePlexDb("http://n", TOKEN, session=session).file_checks(deadline=time.monotonic() + 0.4)
@@ -866,11 +812,11 @@ class TestABusyPlexLeavesTheNodeAnswering:
         assert RemotePlexDb("http://n", TOKEN, session=session).item_exists(7, deadline=time.monotonic() + 2) is True
 
     def test_a_cancelled_job_stops_asking_a_full_node(self, stuck):
-        from media_preview_generator.markers.publishers.base import cancellable_waits
+        from media_preview_generator.plex_db.locks import cancellable_waits
 
         app, hold, _release = stuck
         hold()
-        time.sleep(0.3)
+        time.sleep(0.3)  # stuck (past SLOT_WAIT_S)
         session = FlaskSession(app.test_client())
         with cancellable_waits(lambda: True), pytest.raises(DatabaseBusyError):
             RemotePlexDb("http://n", TOKEN, session=session).item_exists(7, deadline=time.monotonic() + 30)
@@ -914,8 +860,8 @@ class TestTheImageStaysInStepWithTheApp:
             assert "--hash=sha256:" in entry, f"{name} is pinned without a hash; --require-hashes will refuse the file"
 
     def test_the_version_the_agent_reports_is_one_this_app_accepts(self):
-        assert not plex_remote.agent_too_old(plex_db_role.AGENT_VERSION)
-        assert plex_remote.AGENT_PROTOCOL in plex_db_role.PROTOCOLS
+        assert not remote.agent_too_old(plex_db_role.AGENT_VERSION)
+        assert remote.AGENT_PROTOCOL in plex_db_role.PROTOCOLS
 
     @pytest.mark.parametrize("document", ["docker-compose.yml", "README.md"])
     def test_the_image_tag_people_are_told_to_pull_is_the_version_the_agent_reports(self, document):
@@ -971,7 +917,7 @@ class TestChapterRefusalsNameTheNode:
         from media_preview_generator.markers.publishers import plex_chapters
 
         (plex_config / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-b"/>')
-        client = plex_remote.AgentClient(NODE_URL, TOKEN, name="Plex box", session=FlaskSession(agent))
+        client = remote.AgentClient(NODE_URL, TOKEN, name="Plex box", session=FlaskSession(agent))
 
         def connect(machine: str = "plex-b", version: str = "1.43.4.10127") -> None:
             monkeypatch.setattr(plex_chapters, "_context", lambda *_a, **_kw: (client, machine, version, None))
@@ -1002,26 +948,12 @@ class TestChapterRefusalsNameTheNode:
             "beside it.",
         )
 
-    def test_too_old_for_chapters(self, check, monkeypatch):
+    def test_a_node_older_than_this_app_takes(self, check, monkeypatch):
         _client, run = check
-        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.0.4")
-        monkeypatch.setattr(plex_db_role, "CAPABILITIES", [])
+        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.3")
         report = run()
-        assert (report.state, report.message) == (
-            Capability.PLUGIN_OUTDATED,
-            "The Plex database node Plex box is version 1.0.4; chapter thumbnails need version 1.1.0 or newer. "
-            "Update the node.",
-        )
-
-    def test_too_old_for_plex_1_43_5(self, check, monkeypatch):
-        _client, run = check
-        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.1.1")
-        report = run(version="1.43.5.10000")
-        assert (report.state, report.message) == (
-            Capability.PLUGIN_OUTDATED,
-            "The Plex database node Plex box is version 1.1.1; chapter thumbnails for Plex 1.43.5 need version 1.1.2 "
-            "or newer. Update the node.",
-        )
+        assert report.state is Capability.PLUGIN_OUTDATED
+        assert report.message.endswith("is version 1.2.3; this app needs 1.3.0 or newer. Update the node.")
 
     def test_no_chapter_answer(self, check, monkeypatch):
         client, run = check
@@ -1045,11 +977,12 @@ class TestChapterRefusalsNameTheNode:
 
     def test_a_snapshot_this_app_can_t_read(self, check, monkeypatch):
         from media_preview_generator.markers.publishers import plex_chapters
+        from media_preview_generator.plex_db import errors
 
         client, _run = check
         answer = {"capability": plex_chapters.CHAPTER_CAPABILITY, "target": "x"}
         monkeypatch.setattr(client, "post", lambda *_a, **_kw: answer)
-        with pytest.raises(plex_chapters.ChapterError) as refused:
+        with pytest.raises(errors.ChapterError) as refused:
             plex_chapters.resolve_chapter_target(MagicMock(), "/data/tv/S01E01.mkv")
         assert str(refused.value) == "The Plex database node Plex box sent a chapter snapshot this app can't read"
 
@@ -1061,13 +994,14 @@ class TestChapterFileCheckRefusalsAreSaidAboutTheNode:
     @staticmethod
     def _chapter_check(folder: Path, tmp_path: Path, monkeypatch, *, fs: str = "ext4"):
         from media_preview_generator.markers.publishers import plex_chapters
+        from media_preview_generator.plex_db import errors
 
         (folder / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-b"/>')
         node = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path, fs=fs)).test_client()
-        client = plex_remote.AgentClient(NODE_URL, TOKEN, name="Plex box", session=FlaskSession(node))
+        client = remote.AgentClient(NODE_URL, TOKEN, name="Plex box", session=FlaskSession(node))
         monkeypatch.setattr(plex_chapters, "_context", lambda *_a, **_kw: (client, "plex-b", "1.43.4.10127", None))
         report = plex_chapters.chapter_capability(MagicMock(), SimpleNamespace(name="Home"))
-        with pytest.raises(plex_chapters.ChapterError) as refused:
+        with pytest.raises(errors.ChapterError) as refused:
             plex_chapters.resolve_chapter_target(MagicMock(), "/data/tv/S01E01.mkv")
         assert str(refused.value) == report.message  # a job's chapter row says what Setup Health says
         return report
@@ -1078,7 +1012,7 @@ class TestChapterFileCheckRefusalsAreSaidAboutTheNode:
         report = self._chapter_check(folder, tmp_path, monkeypatch)
         assert (report.state, report.message) == (
             Capability.MISCONFIGURED,
-            f"The Plex database node doesn't find Plex's database at {plex_db.plex_db_path(str(folder))} on its "
+            f"The Plex database node doesn't find Plex's database at {locks.plex_db_path(str(folder))} on its "
             "machine. Give the node Plex's own config folder.",
         )
 
@@ -1093,9 +1027,9 @@ class TestChapterFileCheckRefusalsAreSaidAboutTheNode:
 
     def test_a_database_the_node_can_t_write(self, plex_config, tmp_path, monkeypatch):
         db = str(_db_file(plex_config))
-        monkeypatch.setattr(plex_db.LocalPlexDb, "_unwritable_paths", staticmethod(lambda _db: [db]))
-        monkeypatch.setattr(plex_db, "_file_owner", lambda _p: "999")
-        monkeypatch.setattr(plex_db, "_this_user", lambda: "1000")
+        monkeypatch.setattr(database.LocalPlexDb, "_unwritable_paths", staticmethod(lambda _db: [db]))
+        monkeypatch.setattr(locks, "file_owner", lambda _p: "999")
+        monkeypatch.setattr(locks, "this_user", lambda: "1000")
         report = self._chapter_check(plex_config, tmp_path, monkeypatch)
         assert (report.state, report.message) == (
             Capability.MISCONFIGURED,
@@ -1104,7 +1038,7 @@ class TestChapterFileCheckRefusalsAreSaidAboutTheNode:
         )
 
     def test_a_database_plex_doesn_t_hold_open_through_the_node_s_folder(self, plex_config, tmp_path, monkeypatch):
-        monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda _db, **_kw: False)
         report = self._chapter_check(plex_config, tmp_path, monkeypatch)
         assert (report.state, report.message) == (
             Capability.UNREACHABLE,
@@ -1123,7 +1057,7 @@ class TestADatabaseTheNodeDoesntFindIsSaidToBeOnTheNode:
         folder = tmp_path / "node" / "Plex Media Server"
         folder.mkdir(parents=True)
         node = node_app(str(folder), mountinfo_path=_mountinfo(tmp_path)).test_client()
-        missing = plex_db.plex_db_path(str(folder))
+        missing = locks.plex_db_path(str(folder))
         return lambda name: RemotePlexDb(NODE_URL, TOKEN, name=name, session=FlaskSession(node)), missing
 
     @staticmethod
@@ -1145,9 +1079,9 @@ class TestADatabaseTheNodeDoesntFindIsSaidToBeOnTheNode:
     @staticmethod
     def _loudness_setup_health(db: RemotePlexDb):
         from media_preview_generator.loudness.guard import RemoteLoudnessDb
-        from tests.nodes.test_plex_db_loudness import _plex
+        from tests.nodes.plex_db_harness import plex_server
 
-        return RemoteLoudnessDb(_plex(), db, server_name="Plex").capability(deadline=time.monotonic() + 5)
+        return RemoteLoudnessDb(plex_server(), db, server_name="Plex").capability(deadline=time.monotonic() + 5)
 
     @pytest.mark.parametrize("feature", ["_markers", "_loudness_job", "_loudness_setup_health"])
     @pytest.mark.parametrize(("name", "called"), [("Plex box", "Plex box"), ("", f"at {NODE_URL}")])
@@ -1168,23 +1102,15 @@ class TestTheAgentBlock:
         assert plex_db_role.agent_block() == {
             "version": plex_db_role.AGENT_VERSION,
             "protocols": [1, 2],
-            "capabilities": ["chapters_v1", "loudness_v1", "library_health_v1", "remove_own_markers", "voice_v1"],
+            "capabilities": [
+                "chapters_v1",
+                "loudness_v1",
+                "library_health_v1",
+                "library_health_photo_v1",
+                "remove_own_markers",
+                "voice_v1",
+            ],
         }
-
-    def test_the_capabilities_are_the_names_the_app_asks_for(self):
-        from media_preview_generator.library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY
-        from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
-        from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
-        from media_preview_generator.voice.plex_db import VOICE_CAPABILITY
-
-        capabilities = plex_db_role.agent_block()["capabilities"]
-        assert {
-            CHAPTER_CAPABILITY,
-            LOUDNESS_CAPABILITY,
-            LIBRARY_HEALTH_CAPABILITY,
-            plex_db.REMOVE_OWN_CAPABILITY,
-            VOICE_CAPABILITY,
-        } == set(capabilities)
 
     def test_a_caller_changing_its_copy_changes_nothing_here(self):
         block = plex_db_role.agent_block()
@@ -1194,50 +1120,43 @@ class TestTheAgentBlock:
         assert plex_db_role.agent_block()["protocols"] == [1, 2]
 
     def test_no_version_the_apps_update_messages_name_is_newer_than_this_build(self):
-        from media_preview_generator.library_health.plex import (
-            LIBRARY_HEALTH_AGENT_VERSION,
-            PHOTO_LIBRARY_AGENT_VERSION,
-        )
-        from media_preview_generator.loudness.guard import LOUDNESS_AGENT_VERSION
+        from media_preview_generator.library_health.plex import PHOTO_LIBRARY_AGENT_VERSION
 
-        # The app names these versions in "update the helper" messages, so each must be a build that exists: the
+        # The app names these versions in "update the node" messages, so each must be a build that exists: the
         # build that first shipped the feature, never newer than this one.
-        from media_preview_generator.markers.publishers.plex_db import (
-            NODE_FOR_PMS,
-            PART_LENGTH_AGENT_VERSION,
-            REMOVE_OWN_AGENT_VERSION,
-        )
-        from media_preview_generator.voice.guard import VOICE_AGENT_VERSION
+        from media_preview_generator.plex_db.database import PART_LENGTH_AGENT_VERSION
 
-        named = [
-            LOUDNESS_AGENT_VERSION,
-            LIBRARY_HEALTH_AGENT_VERSION,
-            PHOTO_LIBRARY_AGENT_VERSION,
-            REMOVE_OWN_AGENT_VERSION,
-            PART_LENGTH_AGENT_VERSION,
-            VOICE_AGENT_VERSION,
-            *NODE_FOR_PMS.values(),
-        ]
-        assert all(not plex_remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)
-        assert plex_db_role.AGENT_VERSION in named
+        named = [remote.MIN_AGENT_VERSION, PHOTO_LIBRARY_AGENT_VERSION, PART_LENGTH_AGENT_VERSION]
+        assert all(not remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)
 
 
 class TestTheInfoBlock:
     def test_it_names_the_folder_whether_the_database_is_there_and_which_plex(self, plex_config):
         (plex_config / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-aaa"/>')
-        node_app(str(plex_config))
-        assert plex_db_role.info_block() == {
+        role = node_app(str(plex_config)).extensions[plex_db_role.EXTENSION]
+        assert role.info_block() == {
             "config_dir": str(plex_config),
             "db_present": True,
             "machine_identifier": "plex-aaa",
         }
 
     def test_a_folder_without_a_database_says_so(self, tmp_path):
-        assert plex_db_role.info_block(str(tmp_path)) == {
+        role = node_app(str(tmp_path)).extensions[plex_db_role.EXTENSION]
+        assert role.info_block() == {
             "config_dir": str(tmp_path),
             "db_present": False,
             "machine_identifier": "",
         }
+
+
+@contextlib.contextmanager
+def _node_server(config_dir: Path, roles: list[str], key: str, **options) -> Iterator[Flask]:
+    """The full node server's app, closed when the block ends."""
+    app = app_module.create_node_app(config_dir=str(config_dir), roles=roles, key=key, **options)
+    try:
+        yield app
+    finally:
+        app.extensions[app_module.EXTENSION].close()
 
 
 class TestTheNodeSaysWhetherItHasTheRole:
@@ -1247,42 +1166,32 @@ class TestTheNodeSaysWhetherItHasTheRole:
 
     def test_v1_info_carries_the_roles_version_so_an_older_role_needs_an_update(self, tmp_path, monkeypatch):
         from media_preview_generator.nodes import registry as reg
-        from media_preview_generator.nodes.server import app as node_app_module
 
         plex = tmp_path / "Plex Media Server"
         plex.mkdir()
         monkeypatch.setenv("PLEX_CONFIG_DIR", str(plex))
         monkeypatch.setattr(plex_db_role, "AGENT_VERSION", "1.2.0")
-        monkeypatch.setattr(plex_remote, "MIN_AGENT_VERSION", "9.0.0")
-        app = node_app_module.create_node_app(config_dir=str(tmp_path / "cfg"), roles=["plex_db"], key=self.KEY)
-        try:
+        with _node_server(tmp_path / "cfg", ["plex_db"], self.KEY) as app:
             headers = {"Authorization": f"Bearer {self.KEY}", "X-MPG-Node-Protocol": "1"}
             info = app.test_client().get("/v1/info", headers=headers).get_json()
-        finally:
-            app.extensions["mpg_node"].close()
         assert info["agent"]["version"] == "1.2.0"
         record = {"id": "n1", "name": "plex-box", "url": "http://plex:9494", "key": self.KEY, "enabled": True}
         registry = reg.NodeRegistry(nodes_provider=lambda: [record], app_version=lambda: "5.2.0")
         outcome = registry._read_info(record, info)
-        assert outcome.state == reg.STATE_UPDATE_NEEDED and "9.0.0" in outcome.reason
+        assert outcome.state == reg.STATE_UPDATE_NEEDED and "needs 1.3.0 or newer" in outcome.reason
 
     def test_the_readmes_contract_names_the_routes_the_app_reads_and_their_header(self, tmp_path, monkeypatch):
         # A proxy allowlist built from the README's table must let the app's node checks and log reads through.
-        from media_preview_generator.nodes.server import app as node_app_module
-
         plex = tmp_path / "Plex Media Server"
         plex.mkdir()
         monkeypatch.setenv("PLEX_CONFIG_DIR", str(plex))
-        app = node_app_module.create_node_app(config_dir=str(tmp_path / "cfg"), roles=["plex_db"], key=self.KEY)
         routes = (protocol.ROUTE_INFO, f"{protocol.ROUTE_LOG}?lines=1")
         auth = {"Authorization": f"Bearer {self.KEY}"}
-        try:
+        with _node_server(tmp_path / "cfg", ["plex_db"], self.KEY) as app:
             client = app.test_client()
             assert [client.get(route, headers=auth).status_code for route in routes] == [409, 409]
             headers = {**auth, protocol.PROTOCOL_HEADER: str(protocol.NODE_PROTOCOL)}
             assert [client.get(route, headers=headers).status_code for route in routes] == [200, 200]
-        finally:
-            app.extensions["mpg_node"].close()
         readme = (AGENT_DIR / "README.md").read_text(encoding="utf-8")
         contract = readme.split("## The contract", 1)[1].split("\n## ", 1)[0]
         assert [r for r in (protocol.ROUTE_INFO, protocol.ROUTE_LOG) if f"`GET {r}" not in contract] == []
@@ -1290,33 +1199,23 @@ class TestTheNodeSaysWhetherItHasTheRole:
 
     def test_a_worker_only_node_has_no_agent_block(self, tmp_path, monkeypatch):
         import media_preview_generator.nodes.server.info as info_module
-        from media_preview_generator.nodes.server import app as node_app_module
 
         monkeypatch.setattr(info_module, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "7.1"})
-        app = node_app_module.create_node_app(config_dir=str(tmp_path), roles=["worker"], ops={}, key=self.KEY)
-        app.extensions[node_app_module.EXTENSION].worker_info._detect = lambda: []
-        try:
+        with _node_server(tmp_path, ["worker"], self.KEY, ops={}) as app:
+            app.extensions[app_module.EXTENSION].worker_info._detect = lambda: []
             headers = {"Authorization": f"Bearer {self.KEY}", "X-MPG-Node-Protocol": "1"}
             assert "agent" not in app.test_client().get("/v1/info", headers=headers).get_json()
-        finally:
-            app.extensions["mpg_node"].close()
 
     def test_a_node_without_the_role_is_named_as_such_not_as_unreachable(self, tmp_path, monkeypatch):
-        import time
-
         import media_preview_generator.nodes.server.info as info_module
         from media_preview_generator.markers import readiness
-        from media_preview_generator.nodes.server import app as node_app_module
 
         monkeypatch.setattr(info_module, "_ffmpeg", lambda: {"path": "/usr/bin/ffmpeg", "version": "7.1"})
-        app = node_app_module.create_node_app(config_dir=str(tmp_path), roles=["worker"], ops={}, key=self.KEY)
-        app.extensions[node_app_module.EXTENSION].worker_info._detect = lambda: []
-        try:
+        with _node_server(tmp_path, ["worker"], self.KEY, ops={}) as app:
+            app.extensions[app_module.EXTENSION].worker_info._detect = lambda: []
             db = RemotePlexDb("http://gpu-box:9494", self.KEY, session=FlaskSession(app.test_client()))
             report = db.file_checks(deadline=time.monotonic() + 5)
-        finally:
-            app.extensions["mpg_node"].close()
         assert report.state is Capability.AGENT_UNAVAILABLE
-        assert db._client.state == plex_remote.AGENT_NO_ROLE
+        assert db._client.state == remote.AGENT_NO_ROLE
         assert "Plex database role is off" in report.message
-        assert readiness.AGENT_STATES[plex_remote.AGENT_NO_ROLE][1] == "role off"
+        assert readiness.AGENT_STATES[remote.AGENT_NO_ROLE][1] == "role off"

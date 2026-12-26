@@ -47,7 +47,11 @@ NEEDS_REPLY = "needs reply"
 WAITING = "waiting response"
 STALE = "stale"
 MAX_LABELS = 2
+# The kind always takes one label.
+MAX_TOPICS = MAX_LABELS - 1
 MAX_DUPLICATES = 2
+# Asked for and looked up: more than the reply links, because one the owner took no part in is dropped.
+MAX_DUPLICATE_CANDIDATES = 3
 MAX_FILES = 2
 MAX_PAGES = 2
 
@@ -167,10 +171,9 @@ def valid_duplicates(value: object, *, number: int, vetted: set[int]) -> list[in
 
 
 def valid_labels(kind: object, topics: object) -> list[str]:
-    """The kind's label first, then topic labels, at most MAX_LABELS."""
+    """The kind's label first, then topic labels in the model's order, at most MAX_LABELS."""
     labels = [KIND_LABELS[kind]] if isinstance(kind, str) and kind in KIND_LABELS else []
-    named = set(_strings(topics))
-    labels += [topic for topic in TOPICS if topic in named]
+    labels += [topic for topic in _unique(_strings(topics)) if topic in TOPICS]
     return labels[:MAX_LABELS]
 
 
@@ -371,7 +374,7 @@ def _vetted_issues(repo: str, number: int, result: dict) -> set[int]:
     candidates = result.get("duplicates")
     if not isinstance(candidates, list):
         return set()
-    wanted = _unique([n for n in candidates if type(n) is int and n != number and n > 0])[: MAX_DUPLICATES + 2]
+    wanted = _unique([n for n in candidates if type(n) is int and n != number and n > 0])[:MAX_DUPLICATE_CANDIDATES]
     return {n for n in wanted if _owner_took_part(repo, n)}
 
 

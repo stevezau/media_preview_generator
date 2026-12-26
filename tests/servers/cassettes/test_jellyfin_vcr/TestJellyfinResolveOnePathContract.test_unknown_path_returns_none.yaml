@@ -1,0 +1,40 @@
+interactions:
+- request:
+    body: null
+    headers:
+      Accept:
+      - application/json
+      Accept-Encoding:
+      - gzip, deflate
+      Authorization:
+      - FAKE_AUTH
+      Connection:
+      - keep-alive
+      User-Agent:
+      - python-requests/2.34.2
+      X-Emby-Token:
+      - FAKE_EMBY_TOKEN
+    method: GET
+    uri: http://fake-server/MediaPreviewBridge/ResolvePath?path=%2Fdata%2FMovies%2FMPG_Cassette_Sentinel_DoesNotExist_99999.mkv
+  response:
+    body:
+      string: '{"error":"no item with path /data/Movies/MPG_Cassette_Sentinel_DoesNotExist_99999.mkv"}'
+    headers:
+      Content-Type:
+      - application/json; charset=utf-8
+      Date:
+      - Fri, 25 Dec 2026 15:25:50 GMT
+      Server:
+      - Kestrel
+      Transfer-Encoding:
+      - chunked
+      Vary:
+      - Accept-Encoding
+      X-Response-Time-ms:
+      - '8.8352'
+      content-length:
+      - '87'
+    status:
+      code: 404
+      message: Not Found
+version: 1

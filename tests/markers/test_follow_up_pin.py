@@ -18,17 +18,8 @@ from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
-from tests.markers import pipeline_helpers, test_job_runner, test_triggers
-from tests.markers.fakes import ready_publisher
+from tests.markers.fakes import NOT_IN_LIBRARY_ROW, job_item, ready_publisher, server_entry, server_row
 from tests.markers.pipeline_helpers import CHAPTERS_BOTH, _ctx, _probe, _registry, _run
-from tests.markers.test_job_runner import NOT_IN_LIBRARY_ROW, _row
-from tests.markers.test_job_runner import _item as _job_item
-from tests.markers.test_triggers import _server
-
-# Fixtures shared with the job runner, pipeline and trigger tests.
-env = test_job_runner.env
-media = pipeline_helpers.media
-settings = test_triggers.settings
 
 
 class TestPipelinePublishesWhereTheJobIsPinned:
@@ -83,9 +74,9 @@ class TestPipelinePublishesWhereTheJobIsPinned:
         assert not any(pub.write.called for pub in publishers.values())
         probe.assert_not_called()
 
-    @pytest.mark.parametrize("config", [None, MagicMock(), SimpleNamespace(server_id_filter="")])
+    @pytest.mark.parametrize("config", [None, SimpleNamespace(server_id_filter="")])
     def test_no_usable_pin_publishes_to_every_owner(self, store, media, config):
-        # publish_now passes no Config, and most tests pass a MagicMock: neither is a pin.
+        # publish_now passes no Config.
         ctx = _ctx(store, _registry(media, *self.SERVERS))
         ctx.config = config
         out, _ = _run(ctx, media, self._publishers(), probe=_probe(CHAPTERS_BOTH))
@@ -109,9 +100,9 @@ class TestSubmitWithAPin:
     @pytest.fixture
     def create(self, settings, monkeypatch):
         settings["media_servers"] = [
-            _server("plex-1", "plex", markers={"enabled": False}),
-            _server("jf-1", "jellyfin"),
-            _server("emby-1", "emby"),
+            server_entry("plex-1", "plex", markers={"enabled": False}),
+            server_entry("jf-1", "jellyfin"),
+            server_entry("emby-1", "emby"),
         ]
         jm = MagicMock()
         jm.get_job.return_value = MagicMock(library_name="S01E01", priority=2)
@@ -156,9 +147,9 @@ class TestFollowUpsForItems:
     @pytest.fixture
     def submit(self, settings, monkeypatch):
         settings["media_servers"] = [
-            _server("plex-1", "plex"),
-            _server("jf-1", "jellyfin"),
-            _server("emby-1", "emby"),
+            server_entry("plex-1", "plex"),
+            server_entry("jf-1", "jellyfin"),
+            server_entry("emby-1", "emby"),
         ]
         calls = []
 
@@ -225,7 +216,7 @@ class TestWaitingFollowUpsCoverOnlyWhatTheyPublish:
     def jm(self, settings, tmp_path, monkeypatch):
         from media_preview_generator.web.jobs import JobManager
 
-        settings["media_servers"] = [_server("jf-1", "jellyfin"), _server("emby-1", "emby")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin"), server_entry("emby-1", "emby")]
         manager = JobManager(config_dir=str(tmp_path))
         monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
@@ -284,7 +275,7 @@ class TestWaitingFollowUpsCoverOnlyWhatTheyPublish:
 class TestJobRunnerKeepsThePin:
     def test_the_jobs_pin_is_the_pipelines_publish_scope(self, env):
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": "emby", "server_id": "emby-1"}
-        with patch.object(job_runner, "build_items", return_value=([_job_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert env.build_context.call_args.kwargs["config"] is env.config
         assert env.config.server_id_filter == "emby-1"
@@ -292,42 +283,27 @@ class TestJobRunnerKeepsThePin:
     def test_an_unpinned_job_has_no_scope(self, env):
         env.config.server_id_filter = "left-over"
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": "sonarr"}
-        with patch.object(job_runner, "build_items", return_value=([_job_item()], [], {})):
+        with patch.object(job_runner, "build_items", return_value=([job_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert env.config.server_id_filter is None
-
-    @pytest.fixture
-    def later(self, env, monkeypatch):
-        saved = {"log_level": "INFO", "webhook_retry_count": 3, "webhook_retry_delay": 30}
-        env.sm.get.side_effect = lambda key, default=None: saved.get(key, default)
-        env.job.library_name = "S01E01"
-        create = MagicMock(side_effect=lambda **kw: MagicMock(id="later-1", config={}))
-        monkeypatch.setattr(triggers, "create_intro_credits_job", create)
-        set_cb = MagicMock()
-        monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-        rows = []
-
-        def during_wait(timeout=None):
-            for row in rows:
-                set_cb.call_args_list[0].args[0]("/m/a.mkv", row["status"], "", "Lookup", servers=[row])
-            return True
-
-        env.tracker.wait.side_effect = during_wait
-        return SimpleNamespace(create=create, rows=rows)
 
     @pytest.mark.parametrize("pin", ["emby-1", None])
     @pytest.mark.parametrize(
         ("row", "name"),
-        [(NOT_IN_LIBRARY_ROW, "Retry: "), (_row("markers_written", "2 marker(s)", verify_later=True), "Verify: ")],
+        [
+            (NOT_IN_LIBRARY_ROW, "Retry: "),
+            (server_row("markers_written", "2 marker(s)", verify_later=True), "Verify: "),
+        ],
         ids=["retry", "verify"],
     )
-    def test_its_retry_and_verify_jobs_publish_where_it_does(self, env, later, pin, row, name):
+    def test_its_retry_and_verify_jobs_publish_where_it_does(self, env, follow_ups, pin, row, name):
+        env.job.library_name = "S01E01"
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": "emby"}
         if pin:
             env.job.config["server_id"] = pin
-        later.rows.append(row)
-        with patch.object(job_runner, "build_items", return_value=([_job_item("/m/a.mkv")], [], {})):
+        follow_ups.results.append(("/m/a.mkv", row["status"], [row]))
+        with patch.object(job_runner, "build_items", return_value=([job_item("/m/a.mkv")], [], {})):
             job_runner.run_intro_credits_job("j1")
-        (call,) = later.create.call_args_list
+        (call,) = follow_ups.create.call_args_list
         assert call.kwargs["library_name"].startswith(name)
         assert call.kwargs.get("server_id") == pin

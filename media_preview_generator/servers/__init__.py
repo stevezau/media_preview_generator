@@ -7,7 +7,6 @@ Each supported server type (Plex, Emby, Jellyfin) implements the
 from .base import (
     ConnectionResult,
     Library,
-    LibraryNotYetIndexedError,
     MediaItem,
     MediaServer,
     MediaSuggestion,
@@ -31,7 +30,6 @@ __all__ = [
     "EmbyServer",
     "JellyfinServer",
     "Library",
-    "LibraryNotYetIndexedError",
     "MediaItem",
     "MediaServer",
     "MediaSuggestion",

@@ -26,8 +26,8 @@ from typing import Any
 
 from loguru import logger
 
-from ..processing.generator import read_media_info
 from ..processing.hdr_detection import track_dynamic_range
+from ..processing.media_details import read_media_info
 
 NEEDS = "needs"
 PREFERS = "prefers"
@@ -164,12 +164,12 @@ def file_requirement(path: str, config: Any) -> Requirement | None:
     Returns:
         The reasons of every rule that matched, needed if any ``NEEDS`` rule matched; None when none did.
     """
-    states = rule_states(getattr(config, "routing_rules", None))
+    states = rule_states(config.routing_rules)
     enabled = [rule for rule in RULES if states[rule.id]]
     if not enabled:
         return None
     try:
-        media_info = read_media_info(path, parse_speed=0)
+        media_info = read_media_info(path, ffmpeg_path=config.ffmpeg_path, parse_speed=0)
     except Exception as exc:
         logger.debug("MediaInfo couldn't open {} for the routing rules ({}: {})", path, type(exc).__name__, exc)
         media_info = None

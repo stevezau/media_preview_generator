@@ -30,7 +30,7 @@ def get_current_version() -> str:
 
         return importlib.metadata.version("media-preview-generator")
     except Exception:
-        logger.debug("importlib.metadata version lookup failed", exc_info=True)
+        logger.opt(exception=True).debug("importlib.metadata version lookup failed")
 
     logger.debug("Could not determine current version, using fallback")
     return "0.0.0"
@@ -66,6 +66,67 @@ def parse_version(version_str: str) -> tuple[int, int, int]:
     return (int(major), int(minor), int(patch))
 
 
+_GITHUB_API = "https://api.github.com/repos/stevezau/media_preview_generator"
+
+
+def _is_rate_limit(response: requests.Response) -> bool:
+    # GitHub answers 403 as well as 429 at its rate limits, telling them apart from a refusal by these headers.
+    if response.status_code == 429:
+        return True
+    headers = response.headers
+    return response.status_code == 403 and (headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers)
+
+
+def _github_json(path: str, what: str) -> dict | None:
+    """GET one resource of this project's GitHub repository.
+
+    Args:
+        path: Path below the repository, e.g. "releases/latest".
+        what: Name of the lookup, for the log.
+
+    Returns:
+        The answer's JSON object, or None if the lookup failed.
+
+    """
+    try:
+        headers = {"User-Agent": "media-preview-generator-version-check"}
+        response = requests.get(f"{_GITHUB_API}/{path}", headers=headers, timeout=3)
+        response.raise_for_status()
+        data = response.json()
+    except requests.exceptions.Timeout:
+        logger.debug("{} timed out - no internet connection or slow response", what)
+        return None
+    except requests.exceptions.ConnectionError:
+        logger.debug("{} failed - no internet connection", what)
+        return None
+    except requests.exceptions.HTTPError as e:
+        status = e.response.status_code if e.response is not None else None
+        if e.response is not None and _is_rate_limit(e.response):
+            logger.debug("{} failed: GitHub API rate limit exceeded", what)
+        elif status == 404:
+            logger.debug("{} failed: not found on GitHub", what)
+        else:
+            logger.debug("{} failed: GitHub API error {}", what, status)
+        return None
+    except requests.exceptions.RequestException as e:
+        logger.debug("{} request failed: {}", what, e)
+        return None
+    except ValueError as e:
+        logger.debug("{} got an invalid response from GitHub: {}", what, e)
+        return None
+    except Exception:
+        logger.opt(exception=True).warning(
+            "{} against GitHub failed unexpectedly. "
+            "The dashboard's 'New release available' badge will be silent until the next check succeeds.",
+            what,
+        )
+        return None
+    if not isinstance(data, dict):
+        logger.debug("{} got an invalid response from GitHub: not a JSON object", what)
+        return None
+    return data
+
+
 def get_latest_github_release() -> str | None:
     """Query GitHub API for the latest release version.
 
@@ -73,53 +134,14 @@ def get_latest_github_release() -> str | None:
         str: Latest release version string, or None if failed
 
     """
-    try:
-        # GitHub API endpoint for latest release
-        url = "https://api.github.com/repos/stevezau/media_preview_generator/releases/latest"
-
-        # Set timeout and user agent
-        headers = {"User-Agent": "media-preview-generator-version-check"}
-
-        response = requests.get(url, headers=headers, timeout=3)
-        response.raise_for_status()
-
-        data = response.json()
-        latest_version = data.get("tag_name", "")
-
-        if not latest_version:
-            logger.debug("GitHub API returned empty tag_name")
-            return None
-
-        return latest_version
-
-    except requests.exceptions.Timeout:
-        logger.debug("Version check timed out - no internet connection or slow response")
+    data = _github_json("releases/latest", "Update check")
+    if data is None:
         return None
-    except requests.exceptions.ConnectionError:
-        logger.debug("Version check failed - no internet connection")
+    latest_version = data.get("tag_name")
+    if not latest_version:
+        logger.debug("GitHub API returned empty tag_name")
         return None
-    except requests.exceptions.HTTPError as e:
-        status = e.response.status_code if e.response is not None else None
-        if status == 404:
-            logger.debug("Repository or releases not found on GitHub")
-        elif status == 429:
-            logger.debug("GitHub API rate limit exceeded")
-        else:
-            logger.debug("GitHub API error: {}", status)
-        return None
-    except requests.exceptions.RequestException as e:
-        logger.debug("Version check request failed: {}", e)
-        return None
-    except (KeyError, ValueError) as e:
-        logger.debug("Invalid response from GitHub API: {}", e)
-        return None
-    except Exception:
-        logger.warning(
-            "Update-check against GitHub failed unexpectedly. "
-            "The dashboard's 'New release available' badge will be silent until the next check succeeds.",
-            exc_info=True,
-        )
-        return None
+    return latest_version
 
 
 def get_branch_head_sha(branch: str) -> str | None:
@@ -132,30 +154,12 @@ def get_branch_head_sha(branch: str) -> str | None:
         str: Full 40-char SHA of branch head, or None if failed
 
     """
-    try:
-        url = f"https://api.github.com/repos/stevezau/media_preview_generator/branches/{branch}"
-        headers = {"User-Agent": "media-preview-generator-version-check"}
-        response = requests.get(url, headers=headers, timeout=3)
-        response.raise_for_status()
-        data = response.json()
-        commit = data.get("commit", {})
-        sha = commit.get("sha", "")
-        if not sha:
-            logger.debug("GitHub API returned empty branch sha")
-            return None
-        return sha
-    except requests.exceptions.Timeout:
-        logger.debug("Branch head check timed out - no internet connection or slow response")
+    data = _github_json(f"branches/{branch}", "Branch head check")
+    if data is None:
         return None
-    except requests.exceptions.ConnectionError:
-        logger.debug("Branch head check failed - no internet connection")
+    commit = data.get("commit")
+    sha = commit.get("sha") if isinstance(commit, dict) else None
+    if not sha:
+        logger.debug("GitHub API returned empty branch sha")
         return None
-    except requests.exceptions.HTTPError as e:
-        logger.debug("GitHub branch API error: {}", getattr(e.response, "status_code", "unknown"))
-        return None
-    except requests.exceptions.RequestException as e:
-        logger.debug("Branch head request failed: {}", e)
-        return None
-    except Exception as e:
-        logger.debug("Unexpected error during branch head check: {}", e)
-        return None
+    return sha

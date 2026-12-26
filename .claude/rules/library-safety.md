@@ -4,8 +4,21 @@ paths:
   - "media_preview_generator/processing/**"
   - "media_preview_generator/servers/**"
   - "media_preview_generator/markers/publishers/**"
+  - "media_preview_generator/loudness/**"
+  - "media_preview_generator/voice/**"
+  - "media_preview_generator/audio_jobs/**"
+  - "media_preview_generator/plex_db/**"
+  - "media_preview_generator/nodes/**"
   - "media_preview_generator/web/webhooks.py"
+  - "media_preview_generator/web/webhook_*.py"
+  - "media_preview_generator/web/plex_webhook_registration.py"
+  - "media_preview_generator/web/plex_libraries.py"
+  - "media_preview_generator/web/server_entry.py"
+  - "media_preview_generator/web/settings_backups.py"
+  - "media_preview_generator/web/system_info.py"
   - "media_preview_generator/web/routes/**"
+  - "media_preview_generator/allowed_paths.py"
+  - "media_preview_generator/path_mapping.py"
   - "media_preview_generator/utils.py"
   - "tests/**"
 ---
@@ -20,14 +33,20 @@ that break them.
 1. **Write only preview outputs, only at these paths.** Nothing else under media paths, ever.
    - Plex: `{plex_config_folder}/Media/localhost/<h0>/<h[1:]>.bundle/Contents/Indexes/index-sd.bif`
      (`PlexBundleAdapter.bundle_bif_path`). `<h0>` is the first character of the bundle hash.
+   - Plex chapter thumbnails: `Contents/Chapters/` in the same bundle, holding `chapter<N>.jpg`, the app's manifest
+     `chapter-thumbnails.mpg.json` and short-lived `.mpg-chapter*` temp files and folders. Only
+     `processing/chapters.py` writes or removes anything there.
    - Emby: `<video folder>/<video name>-<width>-<interval>.bif` beside the video (`EmbyBifAdapter`), plus its
      `.bif.meta` journal.
    - Jellyfin, default layout: `<video folder>/<video name>.trickplay/<width> - <w>x<h>/` beside the video.
    - Jellyfin, off-media layout: `<jellyfin_config_folder>/<trickplay root>/<id[:2]>/<id>/<width> - <w>x<h>/`
      (`JellyfinTrickplayAdapter.offmedia_sheet_dir`). It needs the item GUID and the configured config folder, and
      raises `ValueError` without either rather than guessing a path.
-   - Intro & Credits markers and chapter thumbnails go through a server's own publisher (`markers/publishers/`),
-     never to a file under the media folder.
+   - Jellyfin, both layouts: the `0.jpg.meta` journal inside the `<width> - <w>x<h>/` folder.
+   - Intro & Credits markers, and the rows that show chapter thumbnails in Plex, go through a server's own publisher
+     (`markers/publishers/`), never to a file under the media folder.
+   - Loudness: the `ln:*` fields in Plex's `media_streams.extra_data` and `ln:loudnessAnalysisVersion` in
+     `metadata_items.extra_data`, written only by `loudness/plex_db.py` and put back only by `loudness/undo.py`.
    - Voice activity: rows of `blob_type` 8 / `media_part` in Plex's `blobs.db`, the mark in `media_parts.extra_data`,
      and removal of `at:autoOffset*` from `media_stream_settings`, written only by `voice/plex_db.py`.
    - A new output location is a new rule here first. Ask the owner.
@@ -40,15 +59,23 @@ that break them.
      used only when it is exactly 40 hex digits (`_BUNDLE_HASH_RE` in `output/plex_bundle.py`); otherwise the app
      hashes the file itself.
    - Paths from users, webhooks and server responses go through `utils.sanitize_path()`. A user-supplied path that
-     must stay inside a root goes through `_safe_resolve_within()` (`web/routes/_helpers.py`), which returns `None`
+     must stay inside a root goes through `safe_resolve_within()` (`allowed_paths.py`), which returns `None`
      for a null byte or an escape from the root. Never call `os.path.join` on a user path and write to it directly.
 
 4. **Delete only what this app made.**
-   - Superseded Emby sidecars (an earlier width or interval) are removed only when this app's `.meta` journal sits
+   - Superseded Emby sidecars (an earlier interval) are removed only when this app's `.meta` journal sits
      beside them. A `.bif` without one is Emby's own or older and stays.
-   - Orphan sweeps list `<name>.trickplay` folders and `.bif` sidecars whose video is gone. Hidden staging and
-     temp names (`.<name>.trickplay.staging`, `.<name>.trickplay.old`, `*.bif-tmp`) belong to a write in flight;
-     only temp files untouched for an hour are swept.
+   - Orphan sweeps delete, for a video that is gone, only what carries this app's note: a `.bif` with its `.meta`
+     beside it, and the sheet folders of `<name>.trickplay` with a `0.jpg.meta` inside (the folder itself once empty).
+     Everything else stays: it may be the server's own preview, or one from before the notes. Hidden staging and
+     temp names (`.<name>.trickplay.staging`, `.<name>.trickplay.old`, `*.bif-tmp`, a sidecar's `<name>.bif.meta.tmp`)
+     belong to a write in flight. The media folder clean-up removes them by their exact names, and only once untouched
+     for an hour. An off-media publish does the same to the `.<id>.staging` and `.<id>.old` folders beside the one it
+     writes. A sheet folder's `0.jpg.meta.tmp` stays until the next note written there replaces it.
+   - A BIF write also removes its own target's leftover temps: the fixed `<stem>.bif-tmp` name whatever its age, and a
+     `<stem>.<32 hex digits>.bif-tmp` once untouched for an hour or since before the app started.
+   - A chapter run removes, under the folder's lock, the `.mpg-chapter-<8 characters>` folders and
+     `.mpg-chapters-<8 characters>.json` files in the bundle's `Contents/Chapters/` once untouched for an hour.
    - Never delete anything under `/data*` that isn't one of the outputs above.
 
 5. **Write atomically and re-check the source.** A BIF is packed to a temp file beside the target and renamed over
@@ -58,8 +85,10 @@ that break them.
 
 6. **Route a file only to the servers that own it.** `find_owning_servers` (`servers/ownership.py`) matches a path to
    the servers whose enabled libraries contain it. `resolve_per_item_pin` (`jobs/worker.py`) narrows that: a job's
-   `server_id_filter` always wins, and a webhook from Emby or Jellyfin publishes only to the server that sent it.
-   Test every server type (Plex, Emby, Jellyfin) for new routing, not one.
+   `server_id_filter` always wins, and a notification from a server publishes only to that server (Plex, Emby or
+   Jellyfin). The exception is a Plex event sent to the shared `/api/webhooks/incoming` URL, which publishes to every
+   owning server, as do Sonarr, Radarr and path-only bodies sent there. Test new routing with every server type (Plex,
+   Emby, Jellyfin), not one.
 
 7. **Never log tokens.** Plex tokens, access tokens and webhook secrets stay out of log lines, error text and URLs
    that reach a log.

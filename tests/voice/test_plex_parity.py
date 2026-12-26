@@ -1,4 +1,5 @@
-"""The app's speech map of a real clip equals Plex Media Server's own, second for second (needs the model and ffmpeg)."""
+"""The app's speech map of a real clip equals Plex Media Server's own, second for second (needs the model and
+ffmpeg)."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator.voice import analyze, detector
-from media_preview_generator.voice import blob as voice_blob
+from tests.voice.conftest import skip_without_prerequisite
 
 pytestmark = pytest.mark.integration
 
@@ -35,10 +36,10 @@ def _plex_bits() -> list[bool]:
 def ffmpeg() -> str:
     path = detector.model_path()
     if not os.path.isfile(path):
-        pytest.skip(f"no voice activity model at {path}")
+        skip_without_prerequisite(f"no voice activity model at {path}")
     found = shutil.which("ffmpeg")
     if not found:
-        pytest.skip("ffmpeg not installed")
+        skip_without_prerequisite("ffmpeg not installed")
     return found
 
 
@@ -47,8 +48,3 @@ def test_speech_map_equals_plex_for_every_second(ffmpeg):
     expected = _plex_bits()
     assert any(expected) and not all(expected)
     assert bits == expected, [second for second in range(SECONDS) if bits[second] != expected[second]]
-
-
-def test_blob_of_the_map_decodes_back_to_it(ffmpeg):
-    bits = analyze.run(ffmpeg, str(CLIP), 0, SECONDS, nice_level=0)
-    assert voice_blob.decode(voice_blob.encode(bits)) == bits == _plex_bits()

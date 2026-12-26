@@ -11,45 +11,23 @@ from xml.etree.ElementTree import Element, SubElement
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, PublishError
-from media_preview_generator.markers.publishers.plex_db import (
-    LocalPlexDb,
-    plex_blobs_db_path,
-    plex_db_path,
-)
-from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
+from media_preview_generator.plex_db.database import LocalPlexDb
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
+from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.voice import plex_db
 from media_preview_generator.voice.guard import GuardedVoiceDb, RemoteVoiceDb, create_voice_db, voice_capability
-from tests.voice.conftest import FILE, FIXTURES, make_blob
+from tests.voice.conftest import FILE, build_plex_folder, execute, make_blob, query
 
 READY = CapabilityReport(Capability.READY, "")
 
 
 @pytest.fixture
 def guarded(tmp_path):
-    folder = tmp_path / "Plex Media Server"
-    for path, scripts in (
-        (plex_db_path(str(folder)), ["markers/plex_schema_1_43.sql", "voice/plex_voice_schema_1_43_6.sql"]),
-        (plex_blobs_db_path(str(folder)), ["voice/plex_blobs_schema_1_43_6.sql"]),
-    ):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(path) as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            for script in scripts:
-                conn.executescript((FIXTURES / script).read_text())
-        conn.close()
-    with sqlite3.connect(plex_db_path(str(folder))) as conn:
-        conn.execute("INSERT INTO metadata_items (id, metadata_type, title) VALUES (1, 1, 'Film')")
-        conn.execute("INSERT INTO media_items (id, metadata_item_id, duration) VALUES (1, 1, 10000)")
-        conn.execute("INSERT INTO media_parts (id, media_item_id, file, hash) VALUES (1, 1, ?, 'h')", (FILE,))
-    conn.close()
-    (folder / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="plex-a"/>')
+    folder = build_plex_folder(tmp_path / "Plex Media Server")
     cfg = SimpleNamespace(type=ServerType.PLEX, markers={}, output={"plex_config_folder": str(folder)}, name="Plex A")
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier="plex-a", version="1.43.6.11212-abc123"
-    )
+    server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.6.11212-abc123")
     return create_voice_db(cfg, server), cfg, server
 
 
@@ -58,28 +36,37 @@ def _ready(monkeypatch, db):
 
 
 def _write(db):
-    parts, _ = plex_db.read_parts(db, [FILE], deadline=1e12)
+    parts = plex_db.read_parts(db, [FILE], deadline=1e12)
     return plex_db.write_part(db, 1, make_blob(seconds=10, speech=(1,)), deadline=1e12, expected=parts[0])
 
 
 def test_identity_mismatch_refused(guarded, monkeypatch):
     db, _, server = guarded
     _ready(monkeypatch, db)
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier="plex-b", version="1.43.6.11212-abc123"
-    )
+    server.query.return_value = Element("MediaContainer", machineIdentifier="plex-b", version="1.43.6.11212-abc123")
     with pytest.raises(PublishError, match="belongs to the connected Plex") as caught:
         plex_db.read_parts(db, [FILE], deadline=1e12)
     assert caught.value.state is Capability.MISCONFIGURED
     assert db.capability(deadline=1e12).state is Capability.MISCONFIGURED
 
 
+def test_a_write_proves_again_which_plex_the_files_belong_to(guarded, monkeypatch):
+    db, _, server = guarded
+    _ready(monkeypatch, db)
+    parts = plex_db.read_parts(db, [FILE], deadline=1e12)
+    # Re-pointed seconds after the read proved the identity: a read would still trust that proof, a write must not.
+    server.query.return_value = Element("MediaContainer", machineIdentifier="plex-b", version="1.43.6.11212-abc123")
+    with pytest.raises(PublishError, match="belongs to the connected Plex") as caught:
+        plex_db.write_part(db, 1, make_blob(seconds=10, speech=(1,)), deadline=1e12, expected=parts[0])
+    assert caught.value.state is Capability.MISCONFIGURED
+    assert query(Path(db.blobs._path()), "SELECT COUNT(*) FROM blobs") == [(0,)]
+    assert query(Path(db._path()), "SELECT extra_data FROM media_parts") == [(None,)]
+
+
 def test_old_plex_refused_with_voice_wording(guarded, monkeypatch):
     db, _, server = guarded
     _ready(monkeypatch, db)
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier="plex-a", version="1.43.3.10000-abc"
-    )
+    server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.3.10000-abc")
     with pytest.raises(PublishError) as caught:
         plex_db.read_parts(db, [FILE], deadline=1e12)
     assert str(caught.value) == "Voice activity needs Plex 1.43.4 or newer. Update Plex."
@@ -104,34 +91,57 @@ def test_blobs_file_not_ready_blocks_write(guarded, monkeypatch):
     conn.close()
 
 
-def test_file_checks_use_voice_wording(guarded):
+def test_a_stopped_plex_is_named_without_another_features_wording(guarded):
     db, _, _ = guarded
     report = db.file_checks(deadline=1e12)
     assert not report.ready
-    assert "arkers" not in report.message
+    assert report.message.endswith("Plex's database is only written while Plex is running.")
 
 
-def test_non_wal_refused(guarded, monkeypatch):
+def _out_of_wal(db, which):
+    path = Path(db.blobs._path() if which == "blobs" else db._path())
+    execute(path, "PRAGMA journal_mode=DELETE")
+
+
+def _contents(db):
+    return (
+        query(Path(db._path()), "SELECT extra_data FROM media_parts"),
+        query(Path(db.blobs._path()), "SELECT COUNT(*) FROM blobs"),
+    )
+
+
+@pytest.mark.parametrize("which", ["library", "blobs"])
+def test_a_database_out_of_wal_mode_is_never_written(guarded, monkeypatch, which):
     db, _, _ = guarded
     _ready(monkeypatch, db)
-    with sqlite3.connect(db.blobs._path()) as conn:
-        conn.execute("PRAGMA journal_mode=DELETE")
-    conn.close()
+    parts = plex_db.read_parts(db, [FILE], deadline=1e12)
+    _out_of_wal(db, which)
+    before = _contents(db)
     with pytest.raises(PublishError, match="Voice activity writes require") as caught:
-        with db._blobs_database(read_only=False, deadline=1e12):
-            pass
+        plex_db.write_part(db, 1, make_blob(seconds=10, speech=(1,)), deadline=1e12, expected=parts[0])
+    assert caught.value.state is Capability.NEEDS_LOCAL_DB
+    assert _contents(db) == before
+
+
+@pytest.mark.parametrize("which", ["library", "blobs"])
+def test_write_connections_refuse_a_database_out_of_wal_mode(guarded, monkeypatch, which):
+    db, _, _ = guarded
+    _ready(monkeypatch, db)
+    _out_of_wal(db, which)
+    with pytest.raises(PublishError, match="Voice activity writes require") as caught:
+        with db.write_connections(deadline=1e12):
+            pytest.fail("a database out of WAL mode was opened for writing")
     assert caught.value.state is Capability.NEEDS_LOCAL_DB
 
 
-def test_non_wal_library_refused(guarded, monkeypatch):
+def test_a_schema_proof_another_thread_clears_is_read_only_once(guarded, monkeypatch):
     db, _, _ = guarded
-    _ready(monkeypatch, db)
-    with sqlite3.connect(db._path()) as conn:
-        conn.execute("PRAGMA journal_mode=DELETE")
-    conn.close()
-    with pytest.raises(PublishError, match="Voice activity writes require"):
-        with db._database(read_only=False, deadline=1e12):
-            pass
+    reads = iter([time.monotonic(), None])  # cleared right after the first look
+    monkeypatch.setattr(
+        type(db), "_schema_proven_at", property(lambda _: next(reads), lambda _, value: None), raising=False
+    )
+
+    db.check_schema_for_read(MagicMock())
 
 
 def test_capability_checks_both_schemas(guarded, monkeypatch):
@@ -149,7 +159,7 @@ def _plex_shows(server, *, flag, part_id="1"):
     root = Element("MediaContainer")
     media = SubElement(SubElement(root, "Video"), "Media", hasVoiceActivity=flag)
     SubElement(media, "Part", id=part_id, file=FILE)
-    server._connect.return_value.query.return_value = root
+    server.query.return_value = root
 
 
 def test_verify_parts_shown_and_not_shown(guarded, monkeypatch):
@@ -166,7 +176,7 @@ def test_verify_parts_shown_and_not_shown(guarded, monkeypatch):
     _plex_shows(server, flag="1", part_id="2")
     with pytest.raises(PublishError, match="doesn't show it"):
         db.verify_parts([part])
-    server._connect.return_value.query.side_effect = ConnectionError("token=secret")
+    server.query.side_effect = ConnectionError("token=secret")
     with pytest.raises(PublishError, match="didn't answer") as caught:
         db.verify_parts([part])
     assert "secret" not in str(caught.value)
@@ -198,15 +208,6 @@ def test_a_node_switched_on_never_falls_back_to_the_local_folder(guarded):
     assert report.state is Capability.AGENT_UNAVAILABLE and "no Plex database node" in report.message
 
 
-def test_a_node_with_an_address_is_used_instead_of_the_local_folder(guarded, monkeypatch):
-    _, cfg, server = guarded
-    monkeypatch.setattr(
-        "media_preview_generator.nodes.settings.node_address", lambda node_id: ("http://node:9494", "k", "node")
-    )
-    cfg.markers = {"plex": {"agent": {"enabled": True, "node_id": "n1"}}}
-    assert isinstance(create_voice_db(cfg, server), RemoteVoiceDb)
-
-
 class _Session:
     """A ``requests.Session`` for a node that is down, or one that answers from a script."""
 
@@ -226,26 +227,11 @@ class _Session:
 
 def _remote(session, *, capabilities=(), version=None):
     server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier="plex-a", version="1.43.6.11212-abc123"
-    )
+    server.query.return_value = Element("MediaContainer", machineIdentifier="plex-a", version="1.43.6.11212-abc123")
     remote = RemotePlexDb("http://node:9494", "k" * 32, session=session)
     remote._client.capabilities = list(capabilities)
     remote._client.version = version or ""
     return RemoteVoiceDb(server, remote, server_name="Plex A"), session
-
-
-def test_remote_old_node_says_update_to_1_3_0():
-    ping = MagicMock(side_effect=lambda **_: None)
-    db, session = _remote(_Session(), version="1.2.3")
-    db._remote._client.ping = ping
-    report = db.file_checks(deadline=time.monotonic() + 5)
-    assert report.state is Capability.PLUGIN_OUTDATED
-    assert "voice activity needs version 1.3.0 or newer. Update the node." in report.message
-    with pytest.raises(PublishError, match="voice activity needs version 1.3.0 or newer") as caught:
-        db.read_parts([FILE], deadline=time.monotonic() + 5)
-    assert caught.value.state is Capability.PLUGIN_OUTDATED
-    assert session.posted == []
 
 
 def test_remote_unreachable_is_waiting():
@@ -260,13 +246,3 @@ def test_remote_unreachable_is_waiting():
         db.blob_part_ids(deadline=time.monotonic() + 5)
     assert caught.value.state is Capability.UNREACHABLE
     assert "Loudness" not in str(caught.value)
-
-
-def test_remote_beside_another_plex():
-    db, _ = _remote(_Session(), capabilities=["voice_v1"])
-    db._remote.node_machine_identifier = lambda **_: "plex-b"
-    db._remote.agent_details = lambda: {"url": "http://node:9494", "name": "node"}
-    message = db._beside_another_plex("plex-a", Capability.MISCONFIGURED)
-    assert "voice activity" in message and "Plex A" in message and "node" in message
-    assert db._beside_another_plex("plex-b", Capability.MISCONFIGURED) == ""
-    assert db._beside_another_plex("plex-a", Capability.UNREACHABLE) == ""

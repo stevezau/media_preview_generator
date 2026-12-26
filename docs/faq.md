@@ -34,7 +34,7 @@ Not with Plex itself. This app does it with FFmpeg on an NVIDIA, Intel or AMD GP
 
 ### How do I make Jellyfin trickplay generation faster?
 
-Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the tiles on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](jellyfin-trickplay-gpu.md)
+Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction and more FFmpeg threads. If it still falls behind, this app can make the previews on a GPU, including one in another machine. [More: Faster Jellyfin trickplay](jellyfin-trickplay-gpu.md)
 
 ### Does Emby's thumbnail extraction use the GPU?
 
@@ -46,7 +46,7 @@ Yes. Add a webhook in Sonarr or Radarr for import and upgrade. The app waits for
 
 ### Why are my HDR or Dolby Vision preview thumbnails washed out or green?
 
-Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](hdr-dolby-vision-thumbnails.md)
+Frames grabbed without tone mapping carry HDR colours. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](hdr-dolby-vision-thumbnails.md)
 
 ---
 
@@ -54,31 +54,31 @@ Frames grabbed without tone mapping carry HDR colours into an ordinary picture. 
 
 ### What does Media Preview Generator do?<a id="what-does-this-tool-do"></a>
 
-It makes the scrubbing previews for Plex, Emby and Jellyfin, alone or together, on a machine you choose, using every GPU it finds. A file on several servers is processed once and written to each server in its own format (see [Multiple servers](multi-server.md#per-vendor-output-formats)). It can also add Skip Intro and Skip Credits buttons: see [Intro & Credits](#intro--credits).
+It makes scrubbing previews for Plex, Emby and Jellyfin on your GPUs or CPU. A file on several servers is processed once and written to each in its own format (see [Multiple servers](multi-server.md#per-vendor-output-formats)). It can also add Skip Intro and Skip Credits buttons: see [Intro & Credits](#intro--credits).
 
 ### Which Plex, Emby and Jellyfin settings should I change?<a id="what-plexembyjellyfin-settings-should-i-use"></a>
 
-Turn off each server's own preview generation. In Plex, set **Generate video preview thumbnails** to **Never**. For Emby and Jellyfin, the settings per library are in [Recommended media-server settings](getting-started.md#recommended-media-server-settings). The **Setup Health** tab of **Servers → Edit** checks them and can change them for you. See [Setup Health](guides/previews-readiness.md).
+Turn off each server's own preview generation. In Plex, set **Generate video preview thumbnails** to **Never**. For Emby and Jellyfin, see [Recommended media-server settings](getting-started.md#recommended-media-server-settings). [Setup Health](guides/previews-readiness.md) checks them and can change them.
 
 ### Does it run on Windows or Unraid?<a id="does-this-work-on-windows"></a>
 
-Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](remote-nodes.md) beside it for Intro & Credits. See [Windows](getting-started.md#windows) and [Unraid](getting-started.md#unraid).
+Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there run on the CPU, and so does Docker on macOS. A [worker node](remote-nodes.md) installed natively on a Mac with Apple silicon uses its GPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](remote-nodes.md) beside it for Intro & Credits. See [Windows](getting-started.md#windows) and [Unraid](getting-started.md#unraid).
 
 ### Can it make Plex's Auto-Sync Subtitles work on every file?<a id="does-it-find-voice-activity"></a>
 
-Yes, for Plex, if you turn on voice activity. Auto-Sync Subtitles is a Plex Pass feature that needs each video analysed first, and Plex's own analysis can fail on some files for good. This app analyses those files on its CPU workers and stores the result in Plex. See [Plex voice activity](plex-subtitle-auto-sync.md).
+Yes, if you turn on voice activity. Auto-Sync Subtitles is a Plex Pass feature that needs each video analysed first. This app analyses files on its CPU workers, including ones Plex fails on, and stores the result in Plex. See [Plex voice activity](plex-subtitle-auto-sync.md).
 
 ### Does it make chapter thumbnails too?<a id="does-this-generate-chapter-thumbnails"></a>
 
-Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. It needs one media version and one part per item. See [Plex chapter thumbnails](guides.md#plex-chapter-thumbnails).
+Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. A version split into several files is skipped. See [Plex chapter thumbnails](guides.md#plex-chapter-thumbnails).
 
 ### Do I need a GPU to use Media Preview Generator?<a id="can-i-use-this-without-a-gpu"></a>
 
-No. Without one it runs on CPU workers; set how many in **Settings → Workers**. Remove the GPU devices from your worker groups, or turn off the groups that use them. With a GPU, decoding moves off the CPU. A file one GPU can't decode goes to your other GPUs first, then the CPU.
+No. Without one it runs on CPU workers; set how many in **Settings → Workers**, and remove or turn off any GPU groups. A file one GPU can't decode goes to your other GPUs, then the CPU.
 
 ### Is there a Windows .exe, or do I need Docker?<a id="is-docker-required-is-there-a-standalone-exe"></a>
 
-Docker is required. There is no standalone executable. It runs anywhere Docker runs: Linux, Windows (Docker Desktop, WSL2 backend), macOS, Unraid and Synology. See [Getting Started](getting-started.md).
+Docker is required. It runs on Linux, Windows (Docker Desktop, WSL2 backend), macOS, Unraid and Synology. See [Getting Started](getting-started.md).
 
 ### Does my media server need to run in Docker too?
 
@@ -102,17 +102,17 @@ Yes, on Plex, Emby and Jellyfin, once you turn it on for each server. What each 
 
 - **Plex**: Plex Pass on the server, and for viewers (or their Plex Home). The app runs on the same machine as Plex, or a Plex database node runs there for it.
 - **Jellyfin** 10.11 or 12.0: the Media Preview Bridge plugin.
-- **Emby** 4.9 or 4.10: the Media Preview Bridge for Emby plugin. Skip Intro also needs Emby Premiere. Skip Credits doesn't.
+- **Emby** 4.9, 4.10 or 4.11: the Media Preview Bridge for Emby plugin. Skip Intro also needs Emby Premiere. Skip Credits doesn't.
 
 [More: Skip Intro and Skip Credits](skip-intro-credits.md)
 
 ### How does it find intros and credits?
 
-From the file's chapters, online skip databases, the theme song a season's episodes share, or the credit roll itself. It does this once per file and sends the result to every server that has the file. If the sources can't settle an intro or credits, it writes nothing. You can still add or adjust one in the Inspector.
+From the file's chapters, online skip databases, the theme song a season's episodes share, or the credit roll, once per file for every server. If the sources can't settle it, it writes nothing. You can add or adjust markers in the Inspector.
 
 ### Will it overwrite Plex's or Emby's own markers?
 
-Only with **Use this app's markers**, which is the default. Choose **Keep Plex's** or **Keep Emby's** in the server's Intro & Credits settings and it leaves them alone.
+Yes with **Use this app's markers**, the default. Choose **Keep Plex's** or **Keep Emby's** in the server's Intro & Credits settings and it leaves them alone.
 
 ---
 
@@ -130,11 +130,11 @@ Yes. In **Settings → Workers**, add each GPU as a device in a worker group and
 
 ### Which GPU is best for preview thumbnails?<a id="which-gpu-should-i-use"></a>
 
-The one you already have. Any GPU the container can reach decodes the video. With none, the CPU does it, more slowly. See [Supported GPUs](getting-started.md#supported-gpus).
+The one you already have. With none, the CPU does the work, more slowly. See [Supported GPUs](getting-started.md#supported-gpus).
 
 ### Does it handle HDR and Dolby Vision?<a id="hdr--dolby-vision-support"></a>
 
-Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. Without one, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md).
+Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver. Without one, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md).
 
 ---
 
@@ -146,7 +146,7 @@ Set each device's worker count in **Settings → Workers** (1 to 64). Start low 
 
 ### Why is CPU usage high when I have a GPU configured?
 
-GPU workers still use the CPU for frame selection and JPEG encoding. HDR content, especially Dolby Vision, uses more because frames move between CPU and GPU memory for colour conversion. If several GPU workers compete for the CPU, lower **FFmpeg threads per worker** (**Settings → Processing options → GPU device tuning**, one value per GPU). The default is 2, and 0 means no cap.
+GPU workers still use the CPU for frame selection and JPEG encoding, more on HDR and Dolby Vision. If several GPU workers compete for the CPU, lower **FFmpeg threads per worker** (**Settings → Processing options → GPU device tuning**, one value per GPU). The default is 2, and 0 means no cap.
 
 ### How much RAM does each worker use?
 
@@ -168,7 +168,7 @@ Lower numbers give higher quality and larger files.
 
 ### Why is generation slow on my Unraid or mergerfs array?<a id="generation-feels-disk-bound-on-my-multi-disk-setup-unraidmergerfsjbod--how-do-i-speed-it-up"></a>
 
-When one share is backed by several disks (Unraid's `shfs`, mergerfs, JBOD), workers that process files in alphabetical order pile onto one disk at a time. Open **Start new job** (or edit a full-library schedule) and set **Processing order** to **Random**. Workers then read from different disks in parallel. Webhook jobs and Recently added scans don't have this setting, because they handle only a few files.
+On a share backed by several disks, processing in alphabetical order piles onto one disk at a time. Open **Start new job** (or edit a full-library schedule) and set **Processing order** to **Random**. Workers then read from different disks in parallel.
 
 ---
 
@@ -176,7 +176,7 @@ When one share is backed by several disks (Unraid's `shfs`, mergerfs, JBOD), wor
 
 ### Why does my container fail to start?
 
-The usual cause is `init: true` in your Docker Compose file. Remove it. If that isn't it, run `docker logs media-preview-generator` and read the last lines.
+The usual cause is `init: true` in your Docker Compose file, or `--init` on `docker run`. Run `docker logs media-preview-generator`: the line `s6-overlay-suexec: fatal: can only run as pid 1` means one of them is set. Remove it. Otherwise read the last lines of the log.
 
 ### Why can't the container find my files?
 
@@ -206,15 +206,19 @@ Phone videos are often short: at the default 10 seconds, a 15-second video gets 
 If Library Health shows **No files** for a Photo library that has videos, update your
 [Plex database node](remote-nodes.md).
 
+### Why does an Emby or Jellyfin home video library find nothing?<a id="emby-jellyfin-home-videos"></a>
+
+Home video, music video and photo libraries on Emby and Jellyfin aren't supported yet. Only movies and episodes are scanned.
+
 ### How do I redo previews that already exist?<a id="how-do-i-regenerate-existing-thumbnails"></a>
 
 When you start a job, choose **Regenerate all** instead of **Missing only**.
 
 ### After an upgrade, will files be redone?<a id="after-an-upgrade-will-files-be-redone"></a>
 
-No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** starts a job for only the older results. **Keep** leaves them as they are, and the choice is final until a later upgrade improves results again.
+No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** redoes only the older results. **Keep** leaves them, until a later upgrade improves results again.
 
-The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and beside the loudness settings. A line appears only while older results exist and the feature is on.
+The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on, until a redo finishes without errors.
 
 **Regenerate preview** and **Re-detect Intro & Credits** in the Inspector always use the newest version. Locked markers, Plex's own chapter images and Plex's own loudness analysis are never redone.
 
@@ -231,7 +235,7 @@ The ETA stays "-" until FFmpeg reports its progress. Before that, for example wh
 
 ### What is the webhook / Sonarr / Radarr path column for?
 
-It matters only if you use [webhooks](guides.md#webhook-integration). When Sonarr, Radarr or Tdarr send a webhook, the file path is the one inside their own container, which may differ from the path your media server and this app use. The webhook column in each server's path mapping row translates between them. For example:
+It matters only for [webhooks](guides.md#webhook-integration). Sonarr, Radarr and Tdarr send the path as their own container sees it. The webhook column in a path mapping row translates it. For example:
 
 | Container | Sees the file as |
 |-----------|----------------------|

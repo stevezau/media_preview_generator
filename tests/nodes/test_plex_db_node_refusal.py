@@ -11,20 +11,25 @@ import json
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-from xml.etree.ElementTree import Element
 
 import pytest
+import requests
 
 from media_preview_generator.library_health import plex as health_plex
 from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import RemoteLoudnessDb, create_loudness_db, loudness_capability
 from media_preview_generator.loudness.job import LoudnessContext
-from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
-from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.publishers import plex_chapters, plex_db
-from media_preview_generator.markers.publishers.base import Capability, PublishError
-from media_preview_generator.markers.publishers.plex_db import PlexMarkerPublisher
-from media_preview_generator.markers.publishers.plex_remote import (
+from media_preview_generator.markers import pipeline_facts
+from media_preview_generator.markers.publishers import plex_chapters
+from media_preview_generator.markers.settings import load_server
+from media_preview_generator.nodes import registry as reg
+from media_preview_generator.nodes.client import NodeProtocolError, NodeUnreachableError
+from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, ROLE_PLEX_DB
+from media_preview_generator.nodes.registry import get_registry
+from media_preview_generator.plex_db import errors
+from media_preview_generator.plex_db.database import LOUDNESS_CAPABILITY
+from media_preview_generator.plex_db.errors import Capability, PublishError
+from media_preview_generator.plex_db.remote import (
     AGENT_DISABLED,
     AGENT_NO_NODE,
     AGENT_UNCONFIRMED_NODE,
@@ -35,83 +40,16 @@ from media_preview_generator.markers.publishers.plex_remote import (
     RemotePlexDb,
     plex_database,
 )
-from media_preview_generator.markers.settings import load_server
-from media_preview_generator.nodes import registry as reg
-from media_preview_generator.nodes.client import NodeProtocolError, NodeUnreachableError
-from media_preview_generator.nodes.protocol import KIND_WRONG_NODE, NODE_UID_HEADER, ROLE_PLEX_DB
-from media_preview_generator.nodes.registry import PlexDbHold, get_registry, set_registry
-from media_preview_generator.servers.base import ServerConfig, ServerType
-from tests.loudness.test_plex_db import FIELDS
+from tests.loudness.plex_fixture import FIELDS
 from tests.markers.pipeline_helpers import _ctx
-from tests.markers.test_plex_db_publisher import _make_db, _mountinfo
-from tests.nodes.plex_db_harness import NODE_URL, TOKEN, FlaskSession, node_app
-from tests.nodes.test_registry import Harness, _info, _record
+from tests.nodes import plex_db_refusal_harness
+from tests.nodes.fake_answers import fake_answer
+from tests.nodes.plex_db_harness import plex_server
+from tests.nodes.plex_db_refusal_harness import CELLS, MARKERS, MESSAGES, NODE, OTHER_NODE, REPOINTED, _cfg
+from tests.nodes.registry_harness import Harness, _info, check_now
 
-NODE = {
-    "id": "n1",
-    "node_uid": "uid-1",
-    "name": "Plex box",
-    "url": "http://plex-host.lan:9494",
-    "key": "node-key",
-    "enabled": True,
-    "path_mappings": [],
-    "added_at": "2026-10-15T00:00:00+00:00",
-}
-MARKERS = {
-    "enabled": True,
-    "library_ids": None,
-    "plex": {
-        "db_write_confirmed_at": "2026-01-01",
-        "on_plex_redetect": "restore",
-        "agent": {"enabled": True, "node_id": "n1"},
-    },
-}
-
-
-@pytest.fixture
-def node(tmp_path):
-    """Store the node record; ``node(enabled=...)`` sets the one cell under test."""
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
-
-    reset_settings_manager()
-    sm = get_settings_manager(str(tmp_path))
-
-    def configure(*, enabled: bool, held: str | None = None) -> None:
-        sm.set("nodes", [{**NODE, "enabled": enabled}])
-        # The registry's word: a new id it couldn't tie to the server's Plex, or an id no check has heard yet.
-        hold = PlexDbHold(MESSAGES[held], waits=held == AGENT_UNREACHABLE) if held else None
-        registry.plex_db_hold = lambda node_id: hold
-
-    registry = MagicMock()
-    set_registry(registry)
-    yield configure
-    set_registry(None)
-    reset_settings_manager()
-
-
-# (enabled, the registry's hold) -> the refusal's badge state, or None when the node is used.
-CELLS = [
-    pytest.param((True, None), None, id="enabled"),
-    pytest.param((False, None), AGENT_DISABLED, id="disabled"),
-    pytest.param((True, AGENT_UNCONFIRMED_NODE), AGENT_UNCONFIRMED_NODE, id="new-id-unconfirmed"),
-    pytest.param((True, AGENT_UNREACHABLE), AGENT_UNREACHABLE, id="id-not-checked-yet"),
-]
-MESSAGES = {
-    AGENT_DISABLED: "Plex box is turned off on the Nodes page",
-    AGENT_UNCONFIRMED_NODE: "Plex box reports a new id and this app can't confirm it is the same Plex.",
-    AGENT_UNREACHABLE: "Checking Plex box before sending it Plex database work.",
-}
-
-
-def _cfg(tmp_path) -> SimpleNamespace:
-    return SimpleNamespace(
-        id="p1",
-        type=ServerType.PLEX,
-        name="Home",
-        markers=MARKERS,
-        output={"plex_config_folder": str(tmp_path / "plex")},
-        server_identity="plex-a",
-    )
+held = plex_db_refusal_harness.held
+node = plex_db_refusal_harness.node
 
 
 @pytest.mark.parametrize(("enabled", "refused"), CELLS)
@@ -140,7 +78,7 @@ def test_chapters(node, monkeypatch, enabled, refused):
         backend, *_ = plex_chapters._context(MagicMock(), config)
         assert isinstance(backend, AgentClient) and backend.url == NODE["url"]
         return
-    with pytest.raises(plex_chapters.ChapterError) as caught:
+    with pytest.raises(errors.ChapterError) as caught:
         plex_chapters._context(MagicMock(), config)
     assert str(caught.value).startswith(MESSAGES[refused])
     assert caught.value.state is Capability.AGENT_UNAVAILABLE
@@ -152,10 +90,7 @@ def test_loudness(node, tmp_path, monkeypatch, enabled, refused):
     sent = MagicMock(side_effect=AssertionError("nothing may be sent"))
     monkeypatch.setattr("requests.Session.post", sent)
     monkeypatch.setattr("requests.Session.get", sent)
-    server = MagicMock()
-    server._connect.return_value.query.return_value = Element(
-        "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-    )
+    server = plex_server()
     cfg = _cfg(tmp_path)
     db = create_loudness_db(cfg, server)
     assert isinstance(db, RemoteLoudnessDb)
@@ -215,10 +150,7 @@ class TestLoudnessWithoutANode:
 
         node(enabled=True)
         get_settings_manager().set("nodes", [])
-        server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
+        server = plex_server()
         report = loudness_capability(server, _cfg(tmp_path))
         assert report.state is Capability.AGENT_UNAVAILABLE
         assert report.message.startswith("This server has no Plex database node on the Nodes page.")
@@ -235,50 +167,41 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
         monkeypatch.setattr("requests.Session.get", sent)
         return sent
 
-    TURNED = [pytest.param({"enabled": False}, AGENT_DISABLED, id="turned-off")]
-
-    @pytest.mark.parametrize(("change", "refused"), TURNED)
-    def test_markers(self, node, nothing_sent, change, refused):
+    def test_markers(self, node, nothing_sent):
         node(enabled=True)
         db = plex_database(load_server(MARKERS, "plex"), path_provider=lambda: "/local/db", label="Home")
-        node(**change)
+        node(enabled=False)
         report = db.file_checks(deadline=1e12)
-        assert report.state is Capability.AGENT_UNAVAILABLE and report.message.startswith(MESSAGES[refused])
-        assert report.details["agent"]["state"] == refused
+        assert report.state is Capability.AGENT_UNAVAILABLE and report.message.startswith(MESSAGES[AGENT_DISABLED])
+        assert report.details["agent"]["state"] == AGENT_DISABLED
         nothing_sent.assert_not_called()
 
-    @pytest.mark.parametrize(("change", "refused"), TURNED)
-    def test_chapters(self, node, nothing_sent, monkeypatch, change, refused):
+    def test_chapters(self, node, nothing_sent, monkeypatch):
         node(enabled=True)
         monkeypatch.setattr(plex_chapters, "_server_identity", lambda server, plex, reuse_recent: ("machine", "1.43"))
         backend, *_ = plex_chapters._context(MagicMock(), SimpleNamespace(markers=MARKERS, output={}))
-        node(**change)
+        node(enabled=False)
         with pytest.raises(AgentError) as caught:
             backend.post("/v1/chapters/write", {}, timeout=1)
-        assert str(caught.value).startswith(MESSAGES[refused])
+        assert str(caught.value).startswith(MESSAGES[AGENT_DISABLED])
         nothing_sent.assert_not_called()
 
-    @pytest.mark.parametrize(("change", "refused"), TURNED)
-    def test_loudness(self, node, nothing_sent, tmp_path, change, refused):
+    def test_loudness(self, node, nothing_sent, tmp_path):
         node(enabled=True)
-        server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
+        server = plex_server()
         db = create_loudness_db(_cfg(tmp_path), server)
-        node(**change)
+        node(enabled=False)
         with pytest.raises(PublishError) as caught:
             loudness_db.write_stream(db, 11, FIELDS, deadline=time.monotonic() + 5)
-        assert str(caught.value).startswith(MESSAGES[refused])
+        assert str(caught.value).startswith(MESSAGES[AGENT_DISABLED])
         assert caught.value.state is Capability.AGENT_UNAVAILABLE
         nothing_sent.assert_not_called()
 
-    @pytest.mark.parametrize(("change", "refused"), TURNED)
-    def test_library_health(self, node, nothing_sent, tmp_path, change, refused):
+    def test_library_health(self, node, nothing_sent, tmp_path):
         node(enabled=True)
         db = health_plex._open_db(_cfg(tmp_path))
-        node(**change)
-        assert health_plex._node_refusal(db).startswith(MESSAGES[refused])
+        node(enabled=False)
+        assert health_plex._node_refusal(db).startswith(MESSAGES[AGENT_DISABLED])
         nothing_sent.assert_not_called()
 
     def test_turned_back_on_it_is_used_again(self, node, nothing_sent):
@@ -289,12 +212,10 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
         assert db._client.refusal() is None
 
 
-def _ok_answer(capabilities: tuple[str, ...] = ()) -> MagicMock:
-    answer = MagicMock(status_code=200, headers={})
-    agent = {"version": "1.2.0", "protocols": [1, 2], "capabilities": list(capabilities)}
+def _ok_answer(capabilities: tuple[str, ...] = ()) -> requests.Response:
+    agent = {"version": "1.3.0", "protocols": [1, 2], "capabilities": list(capabilities)}
     body = {"ok": True, "agent": agent, "result": {}}
-    answer.iter_content.return_value = [json.dumps(body).encode()]
-    return answer
+    return fake_answer(200, json.dumps(body).encode())
 
 
 class TestNodeEditedAfterTheDatabaseWasOpened:
@@ -320,6 +241,7 @@ class TestNodeEditedAfterTheDatabaseWasOpened:
         node(enabled=True)
         session = MagicMock()
         session.post.return_value = _ok_answer()
+        session.get.return_value = _ok_answer()
         db = plex_database(
             load_server(MARKERS, "plex"), path_provider=lambda: "/local/db", label="Home", session=session
         )
@@ -333,21 +255,11 @@ class TestNodeEditedAfterTheDatabaseWasOpened:
         backend, *_ = plex_chapters._context(MagicMock(), SimpleNamespace(markers=MARKERS, output={}))
         session = MagicMock()
         session.post.return_value = _ok_answer()
+        session.get.return_value = _ok_answer()
         backend._session = session
         self._edit()
         backend.post("/v1/chapters/check", {}, timeout=1)
         self._assert_sent_to_the_edited_node(session)
-
-
-OTHER_NODE = {
-    **NODE,
-    "id": "n2",
-    "node_uid": "uid-2",
-    "name": "Other box",
-    "url": "http://other-host.lan:9494",
-    "key": "other-key",
-}
-REPOINTED = "This server's Plex database node was changed in Edit → Connection after this job started"
 
 
 class TestServerRepointedAfterTheDatabaseWasOpened:
@@ -382,14 +294,6 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
 
         return load_server(get_settings_manager().get("media_servers")[0]["markers"], "plex")
 
-    @staticmethod
-    def _loudness_server() -> MagicMock:
-        server = MagicMock()
-        server._connect.return_value.query.return_value = Element(
-            "MediaContainer", machineIdentifier="plex-a", version="1.43.4.12345-abc123"
-        )
-        return server
-
     @pytest.mark.parametrize("agent", CHOICES)
     def test_markers(self, repoint, tmp_path, agent):
         from media_preview_generator.markers.publishers.factory import publisher_for
@@ -397,6 +301,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
         publisher = publisher_for(MagicMock(), _cfg(tmp_path), settings_provider=self._saved_settings)
         session = MagicMock()
         session.post.return_value = _ok_answer()
+        session.get.return_value = _ok_answer()
         publisher._db._client._session = session
         publisher._db._client.post("/v1/item/read", {}, timeout=1)
         assert session.post.call_args.args[0].startswith(NODE["url"])
@@ -411,10 +316,11 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
     def test_chapters(self, repoint, monkeypatch, agent):
         monkeypatch.setattr(plex_chapters, "_server_identity", lambda server, plex, reuse_recent: ("machine", "1.43"))
         server = MagicMock()
-        server._server_config = SimpleNamespace(id="p1", markers=MARKERS, output={})
+        server.server_config = SimpleNamespace(id="p1", markers=MARKERS, output={})
         backend, *_ = plex_chapters._context(server)
         session = MagicMock()
         session.post.return_value = _ok_answer()
+        session.get.return_value = _ok_answer()
         backend._session = session
         backend.post("/v1/chapters/check", {}, timeout=1)
         assert session.post.call_args.args[0].startswith(NODE["url"])
@@ -425,7 +331,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
         assert str(caught.value).startswith(REPOINTED)
         assert session.post.call_count == 1
         # The job's next file opens through the same (old) settings: refused before anything is sent.
-        with pytest.raises(plex_chapters.ChapterError) as caught:
+        with pytest.raises(errors.ChapterError) as caught:
             plex_chapters._context(server)
         assert str(caught.value).startswith(REPOINTED)
 
@@ -437,7 +343,7 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
         monkeypatch.setattr("requests.Session.post", sent)
         monkeypatch.setattr("requests.Session.get", sent)
         registry = MagicMock()
-        registry.get.return_value = self._loudness_server()
+        registry.get.return_value = plex_server()
         db, _why = LoudnessContext(registry=registry, ffmpeg="ffmpeg").db(_cfg(tmp_path))
         assert sent.call_args.args[0].startswith(NODE["url"])
         before = sent.call_count
@@ -477,17 +383,16 @@ def test_a_node_still_to_be_checked_is_refused_as_not_answering_so_the_work_wait
     session.post.assert_not_called()
 
 
-def _wrong_node_answer() -> MagicMock:
-    answer = MagicMock(status_code=409, headers={})
-    body = {"ok": False, "agent": {"version": "1.2.0", "protocols": [1, 2]}, "error": {"kind": KIND_WRONG_NODE}}
-    answer.iter_content.return_value = [json.dumps(body).encode()]
-    return answer
+def _wrong_node_answer() -> requests.Response:
+    body = {"ok": False, "agent": {"version": "1.3.0", "protocols": [1, 2]}, "error": {"kind": KIND_WRONG_NODE}}
+    return fake_answer(409, json.dumps(body).encode())
 
 
 def test_markers_name_the_saved_id_and_another_machine_there_has_the_node_checked_again(node):
     node(enabled=True)
     session = MagicMock()
     session.post.return_value = _wrong_node_answer()
+    session.get.return_value = _ok_answer()
     db = plex_database(load_server(MARKERS, "plex"), path_provider=lambda: "/local/db", label="Home", session=session)
 
     with pytest.raises(AgentUnreachableError):
@@ -503,6 +408,7 @@ def test_chapters_name_the_saved_id_and_another_machine_there_has_the_node_check
     backend, *_ = plex_chapters._context(MagicMock(), SimpleNamespace(markers=MARKERS, output={}))
     session = MagicMock()
     session.post.return_value = _wrong_node_answer()
+    session.get.return_value = _ok_answer()
     backend._session = session
 
     with pytest.raises(AgentUnreachableError):
@@ -510,43 +416,6 @@ def test_chapters_name_the_saved_id_and_another_machine_there_has_the_node_check
 
     assert session.post.call_args.kwargs["headers"][NODE_UID_HEADER] == NODE["node_uid"]
     get_registry().report_unavailable.assert_called_once_with(NODE["id"])
-
-
-@pytest.fixture
-def held(tmp_path, monkeypatch):
-    from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
-
-    monkeypatch.setattr(plex_db, "shm_lock_held_elsewhere", lambda _db, **_kw: True)
-    folder = tmp_path / "Plex Media Server"
-    _make_db(folder, journal_mode="wal")
-    node_client = node_app(str(folder), node_uid="uid-1", mountinfo_path=_mountinfo(tmp_path)).test_client()
-    record = _record(node_uid="uid-1", url=NODE_URL, key=TOKEN, name="Plex box", path_mappings=[])
-    reset_settings_manager()
-    sm = get_settings_manager(str(tmp_path / "app"))
-    sm.set("nodes", [record])
-    sm.set("media_servers", [{"id": "plex-1", "type": "plex", "server_identity": "plex-a", "markers": MARKERS}])
-    harness = Harness(nodes=[record])
-    reg.set_registry(harness.registry)
-    config = ServerConfig(
-        id="plex-1",
-        type=ServerType.PLEX,
-        name="Plex",
-        enabled=True,
-        url="http://plex:32400",
-        auth={},
-        output={"plex_config_folder": "/nowhere/plex"},
-        path_mappings=[],
-    )
-    settings = load_server(MARKERS, "plex")
-    server = MagicMock()
-    server.get_server_status.return_value = {"plex_pass": True, "version": "1.43.4"}
-    session = FlaskSession(node_client)
-    db = plex_database(settings, path_provider=lambda: None, label="Plex", session=session)
-    publisher = PlexMarkerPublisher(server, config, settings, db=db, ui_details=False)
-    yield harness, config, publisher, session
-    reg.set_registry(None)
-    harness.registry.stop()
-    reset_settings_manager()
 
 
 class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
@@ -559,39 +428,39 @@ class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
         harness, config, publisher, _session = held
         client = harness.client()
         client.default_info = NodeUnreachableError("down")
-        harness.registry.check_now("n1")  # the Plex host rebooted: no answer, the node's next check is backed off
+        check_now(harness.registry, "n1")  # the Plex host rebooted: no answer, the node's next check is backed off
         back = _info(uid="uid-1", roles=(ROLE_PLEX_DB,))
         back["plex_db"] = {"machine_identifier": ""}
         client.default_info = back  # it answers again, with the saved id
 
         ctx = _ctx(MagicMock(), MagicMock())
-        first = pipeline.cached_capability(ctx, config, publisher)  # the job's first file, before that check
+        first = pipeline_facts.cached_capability(ctx, config, publisher)  # the job's first file, before that check
         assert first.state is Capability.AGENT_UNAVAILABLE
         assert "nothing is lost" in first.message
 
         harness.clock.now += reg.WAITING_RECHECK_S
-        harness.registry.check_now("n1")  # the check the hold brought forward hears the saved id
+        check_now(harness.registry, "n1")  # the check the hold brought forward hears the saved id
         assert harness.registry.plex_db_hold("n1") is None
 
-        again = pipeline.cached_capability(ctx, config, publisher)  # the job's next file
+        again = pipeline_facts.cached_capability(ctx, config, publisher)  # the job's next file
         assert again.ready, f"still the held answer: {again.state.value}: {again.message}"
 
     def test_a_node_that_did_not_answer_is_asked_again_for_the_job_s_next_file(self, held):
         harness, config, publisher, session = held
-        harness.registry.check_now("n1")  # heard with its saved id: nothing held
+        check_now(harness.registry, "n1")  # heard with its saved id: nothing held
         session.stopped = True  # the node's host is unplugged
         ctx = _ctx(MagicMock(), MagicMock())
-        down = pipeline.cached_capability(ctx, config, publisher)
+        down = pipeline_facts.cached_capability(ctx, config, publisher)
         assert down.state is Capability.AGENT_UNAVAILABLE and "nothing is lost" in down.message
 
         session.stopped = False  # back before the registry's next check
-        assert pipeline.cached_capability(ctx, config, publisher).ready
+        assert pipeline_facts.cached_capability(ctx, config, publisher).ready
 
 
 def _plex_db_info(uid: str, machine: str) -> dict:
     info = _info(uid=uid, roles=(ROLE_PLEX_DB,))
     info["plex_db"] = {"machine_identifier": machine}
-    info["agent"] = {"version": "1.2.0", "protocols": [1, 2], "capabilities": []}
+    info["agent"] = {"version": "1.3.0", "protocols": [1, 2], "capabilities": []}
     return info
 
 
@@ -624,7 +493,7 @@ def _refuse(harness: Harness, refusal: str) -> None:
         harness.legacy = ("connected", "1.1.2")
     else:  # another machine took the address with the same key, or the node lost its /config: a new id
         client.default_info = _plex_db_info("uid-2", "plex-b")
-    harness.registry.check_now("n1")
+    check_now(harness.registry, "n1")
 
 
 def _lift(harness: Harness, refusal: str) -> None:
@@ -636,7 +505,7 @@ def _lift(harness: Harness, refusal: str) -> None:
     else:
         client.default_info = _plex_db_info("uid-1", "plex-a")  # the saved machine answers there again
         harness.clock.now += reg.WAITING_RECHECK_S
-    harness.registry.check_now("n1")
+    check_now(harness.registry, "n1")
 
 
 class TestARefusalLiftedWhileAJobRunsReachesItsNextFile:
@@ -648,7 +517,7 @@ class TestARefusalLiftedWhileAJobRunsReachesItsNextFile:
     def refused(self, held, request):
         harness, config, publisher, _session = held
         harness.client().default_info = _plex_db_info("uid-1", "plex-a")
-        harness.registry.check_now("n1")
+        check_now(harness.registry, "n1")
         assert harness.registry.plex_db_hold("n1") is None
         _refuse(harness, request.param)
         return harness, config, publisher, request.param
@@ -657,14 +526,14 @@ class TestARefusalLiftedWhileAJobRunsReachesItsNextFile:
     def test_a_markers_job_writes_the_next_file(self, refused):
         harness, config, publisher, refusal = refused
         ctx = _ctx(MagicMock(), MagicMock())
-        first = pipeline.cached_capability(ctx, config, publisher)
+        first = pipeline_facts.cached_capability(ctx, config, publisher)
         assert first.state is Capability.AGENT_UNAVAILABLE
         assert first.details["agent"]["state"] == REFUSALS[refusal]
 
         _lift(harness, refusal)
         assert harness.registry.plex_db_hold("n1") is None
 
-        again = pipeline.cached_capability(ctx, config, publisher)
+        again = pipeline_facts.cached_capability(ctx, config, publisher)
         assert again.ready, f"still the lifted refusal: {again.state.value}: {again.message}"
 
     @pytest.mark.parametrize("refused", list(REFUSALS), indirect=True)

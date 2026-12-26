@@ -7,14 +7,14 @@
 {% endblock %}
 
 {% block content %}
-{# One page for a file's previews, Intro & Credits and loudness. Everything below the search is drawn by
+{# One page for a file's previews, Intro & Credits, loudness and voice activity. Everything below the search is drawn by
    static/js/inspector.js from GET /api/inspector/file and GET /api/markers/item. #}
 <div class="insp" id="inspector">
     <header class="insp-page-header">
         <div class="insp-page-title">
             <div class="insp-crumb">Tools › Inspector</div>
             <h1 class="insp-search-title" id="inspSearchTitle">Inspector</h1>
-            <p class="insp-lead">Previews, Intro &amp; Credits and loudness for one file.</p>
+            <p class="insp-lead">Previews, Intro &amp; Credits, loudness and voice activity for one file.</p>
         </div>
     </header>
 
@@ -37,7 +37,7 @@
             <div class="insp-hint" id="inspHint">Results appear as you type. A path starting with / opens that file directly.</div>
         </div>
 
-        <div id="inspResults" class="insp-results" hidden aria-live="polite"></div>
+        <div id="inspResults" class="insp-results" hidden></div>
 
         <div id="inspEmpty" class="insp-card insp-empty">
             <div class="insp-empty-tile"><i class="bi bi-film" aria-hidden="true"></i></div>
@@ -61,7 +61,7 @@
     </div>
 
     <nav id="inspSectionNav" class="insp-section-nav" aria-label="Inspector sections" hidden>
-        <div class="insp-section-seg">
+        <div class="seg insp-section-seg">
             <a href="#inspTimeline">Timeline</a>
             <a href="#inspLoudness">Loudness</a>
             <a href="#inspEvidence">Evidence</a>
@@ -69,7 +69,8 @@
         </div>
     </nav>
 
-    <section id="inspFile" class="insp-file" hidden aria-live="polite"></section>
+    <section id="inspFile" class="insp-file" hidden></section>
+    <div id="inspStatus" class="visually-hidden" role="status"></div>
 </div>
 {% endblock %}
 

@@ -13,7 +13,7 @@ User journey:
      "last fired ages ago, next fires never").
 
 Mocks ONLY at the orchestrator boundary (``run_processing``). All
-schedule wiring, JobManager creation, and ``_start_job_async`` runs for
+schedule wiring, JobManager creation, and ``start_job_async`` runs for
 real.
 """
 
@@ -25,95 +25,30 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
-from media_preview_generator.web.settings_manager import reset_settings_manager
+from media_preview_generator.jobs.run_result import RunResult
 
 pytestmark = pytest.mark.journey
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-    import media_preview_generator.web.scheduler as sched_mod
-    import media_preview_generator.web.webhooks as wh_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-        sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    wh_mod._recent_dispatches.clear()
-    wh_mod._pending_batches.clear()
-    for t in list(wh_mod._pending_timers.values()):
-        try:
-            t.cancel()
-        except Exception:
-            pass
-    wh_mod._pending_timers.clear()
-
-
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    # See test_journey_cancel_running_job.app for why plex_config_folder
-    # must be set + the path must contain Media/. CI lacks the dev .env
-    # that masks this locally.
-    plex_cfg = tmp_path / "plex_cfg"
-    (plex_cfg / "Media" / "localhost").mkdir(parents=True, exist_ok=True)
-    settings_path = config_dir / "settings.json"
-    settings_path.write_text(
-        json.dumps(
-            {
-                "setup_complete": True,
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex Main",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "lib-1", "name": "Movies", "enabled": True}],
-                        "output": {"adapter": "plex_bundle", "plex_config_folder": str(plex_cfg)},
-                    }
-                ],
-            }
-        )
+def app(make_journey_app, plex_config_folder):
+    return make_journey_app(
+        {
+            "setup_complete": True,
+            "media_servers": [
+                {
+                    "id": "plex-1",
+                    "type": "plex",
+                    "name": "Plex Main",
+                    "enabled": True,
+                    "url": "http://plex:32400",
+                    "auth": {"token": "tok"},
+                    "libraries": [{"id": "lib-1", "name": "Movies", "enabled": True}],
+                    "output": {"adapter": "plex_bundle", "plex_config_folder": plex_config_folder},
+                }
+            ],
+        }
     )
-    auth_path = config_dir / "auth.json"
-    auth_path.write_text(json.dumps({"token": "test-token-12345678"}))
-    # CONFIG_DIR is pointed at this folder only once its settings.json exists: a thread still finishing the
-    # previous test can create the settings singleton at any moment, and one created for an empty folder
-    # would be kept by create_app (same config dir) with none of these settings.
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    reset_settings_manager()
-    return create_app(config_dir=str(config_dir))
 
 
 def _auth_headers():
@@ -138,8 +73,8 @@ class TestScheduleRunNow:
         run_calls: list[dict] = []
 
         def fake_run_processing(config, selected_gpus, **kwargs):
-            run_calls.append({"job_id": kwargs.get("job_id")})
-            return {"outcome": {"generated": 0}}
+            run_calls.append({"job_id": kwargs.get("job_id"), "server_id_filter": config.server_id_filter})
+            return RunResult(outcome={"generated": 0})
 
         client = app.test_client()
         with (
@@ -224,6 +159,8 @@ class TestScheduleRunNow:
         assert any(c["job_id"] == job.id for c in run_calls), (
             f"run_processing must be invoked with the spawned job_id={job.id!r}; got run_calls={run_calls!r}"
         )
+        # The label on the job row scopes nothing: dispatch reads the pin from the built config.
+        assert [c["server_id_filter"] for c in run_calls] == ["plex-1"]
 
         # last_run advanced past t_before_run.
         schedules_after = get_schedule_manager().get_all_schedules()

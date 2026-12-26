@@ -8,11 +8,12 @@ rules don't skip. The preview opt-in (``Library.enabled``) plays no part: Intro 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 
 from ..config.paths import is_path_excluded
-from ..servers.base import PHOTO_LIBRARY_KIND, Library, ServerConfig
-from ..servers.ownership import OwnershipMatch, find_library_matches
+from ..servers.base import Library, ServerConfig
+from ..servers.ownership import OwnershipMatch, find_library_matches, paths_in_libraries
 from .settings import library_allowed, load_server
 
 
@@ -42,22 +43,6 @@ def owning_servers(canonical_path: str, registry: Any) -> list[tuple[ServerConfi
         if server is not None:
             owners.append((cfg, server, matches))
     return owners
-
-
-def only_in_photo_libraries(owners: Iterable[tuple[ServerConfig, Any, list[OwnershipMatch]]]) -> bool:
-    """Whether every library holding a file is a Plex Photo library, which makes the file a clip, not a film.
-
-    Args:
-        owners: The file's :func:`owning_servers`.
-
-    Returns:
-        False when a film or TV library holds it too, or none does.
-    """
-    kinds = set()
-    for cfg, _server, matches in owners:
-        by_id = {lib.id: lib.kind for lib in cfg.libraries}
-        kinds |= {by_id.get(match.library_id) for match in matches}
-    return kinds == {PHOTO_LIBRARY_KIND}
 
 
 def allowed_matches(cfg: ServerConfig, matches: Iterable[OwnershipMatch]) -> list[OwnershipMatch]:
@@ -119,3 +104,22 @@ def marker_matches(canonical_path: str, configs: list[ServerConfig]) -> dict[str
         if allowed_matches(cfg, [match]):
             kept.setdefault(match.server_id, []).append(match)
     return kept
+
+
+def paths_with_markers(paths: Iterable[str], configs: list[ServerConfig]) -> set[str]:
+    """Those of many files that :func:`marker_matches` finds a server for.
+
+    Args:
+        paths: Local paths of the files.
+        configs: The configured servers.
+
+    Returns:
+        The paths Intro & Credits goes to on at least one server.
+    """
+    left = set(paths)
+    found: set[str] = set()
+    for cfg in configs:
+        held = paths_in_libraries(left, replace(cfg, libraries=marker_libraries(cfg)))
+        found |= {path for path in held if not is_path_excluded(path, cfg.exclude_paths)}
+        left -= found
+    return found

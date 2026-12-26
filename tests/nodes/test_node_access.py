@@ -9,6 +9,7 @@ import pytest
 from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.protocol import PathMapping
 from media_preview_generator.nodes.server import access
+from tests.helpers.skips import posix_not_root
 
 
 @pytest.fixture
@@ -122,7 +123,7 @@ class TestResolve:
 
         assert got == os.path.realpath(movie)
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+    @posix_not_root
     def test_unreadable(self, media):
         movie = media / "Movies" / "a.mkv"
         movie.chmod(0)
@@ -134,7 +135,7 @@ class TestResolve:
 
         assert caught.value.reason == protocol.NOT_VISIBLE_UNREADABLE
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+    @posix_not_root
     def test_untraversable_folder_is_unreadable(self, media):
         (media / "Movies").chmod(0)
         try:

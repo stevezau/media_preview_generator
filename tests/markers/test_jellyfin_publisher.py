@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
 import requests
 
-from media_preview_generator.markers.models import Marker, MarkerType
-from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError, PublishError
+from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers.publishers.jellyfin import (
     JellyfinMarkerPublisher,
     bridge_key,
@@ -16,8 +16,10 @@ from media_preview_generator.markers.publishers.jellyfin import (
     segment_times,
 )
 from media_preview_generator.markers.settings import ServerMarkersSettings
+from media_preview_generator.plex_db.errors import Capability, ItemNotFoundError, PublishError
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.servers.jellyfin import JellyfinServer
+from tests.nodes.recording import recording
 
 T = MarkerType
 CFG = ServerConfig(id="jf-1", type=ServerType.JELLYFIN, name="JF", enabled=True, url="http://j", auth={})
@@ -39,7 +41,7 @@ def _server():
 
 
 def _pub(server, enabled=True):
-    return JellyfinMarkerPublisher(server, CFG, ServerMarkersSettings(enabled, None, None, "restore"))
+    return recording(JellyfinMarkerPublisher(server, CFG, ServerMarkersSettings(enabled, None, None, "restore")))
 
 
 def _resp(status, body=None, *, json_error=False):
@@ -67,34 +69,59 @@ def _media(tmp_path, size=4321):
 
 
 @pytest.mark.parametrize(
-    ("enabled", "info", "access", "state"),
+    ("enabled", "info", "access", "state", "message_part"),
     [
-        pytest.param(False, READY_INFO, "ok", Capability.DISABLED, id="disabled"),
-        pytest.param(True, None, "ok", Capability.UNREACHABLE, id="unreachable"),
+        pytest.param(False, READY_INFO, "ok", Capability.DISABLED, "", id="disabled"),
+        pytest.param(True, None, "ok", Capability.UNREACHABLE, "Can't reach this Jellyfin server", id="unreachable"),
         pytest.param(
-            True, {"installed": False, "version": None, "features": []}, "ok", Capability.NEEDS_PLUGIN, id="no-plugin"
+            True,
+            {"installed": False, "version": None, "features": []},
+            "ok",
+            Capability.NEEDS_PLUGIN,
+            "Install the Media Preview Bridge",
+            id="no-plugin",
         ),
         pytest.param(
             True,
             {"installed": True, "version": "10.11.0.3", "features": []},
             "ok",
             Capability.PLUGIN_OUTDATED,
+            "installed 10.11.0.3",
             id="no-markers-feature",
         ),
-        pytest.param(True, READY_INFO, "ok", Capability.READY, id="ready-10.11"),
-        pytest.param(True, {**READY_INFO, "version": "12.0.1.0"}, "ok", Capability.READY, id="ready-12.0"),
-        pytest.param(True, READY_INFO, "forbidden", Capability.MISCONFIGURED, id="not-admin"),
-        pytest.param(True, READY_INFO, "unauthorized", Capability.MISCONFIGURED, id="credentials-rejected"),
-        pytest.param(True, READY_INFO, None, Capability.UNREACHABLE, id="access-unknown"),
-        pytest.param(True, READY_INFO, "teapot", Capability.UNREACHABLE, id="access-unexpected-value"),
+        pytest.param(True, READY_INFO, "ok", Capability.READY, "Media Preview Bridge plugin", id="ready-10.11"),
+        pytest.param(
+            True,
+            {**READY_INFO, "version": "12.0.1.0"},
+            "ok",
+            Capability.READY,
+            "Media Preview Bridge plugin",
+            id="ready-12.0",
+        ),
+        pytest.param(
+            True, READY_INFO, "forbidden", Capability.MISCONFIGURED, "needs administrator rights", id="not-admin"
+        ),
+        pytest.param(
+            True,
+            READY_INFO,
+            "unauthorized",
+            Capability.MISCONFIGURED,
+            "rejected this server's credentials",
+            id="credentials-rejected",
+        ),
+        pytest.param(True, READY_INFO, None, Capability.UNREACHABLE, "markers endpoint", id="access-unknown"),
+        pytest.param(
+            True, READY_INFO, "teapot", Capability.UNREACHABLE, "markers endpoint", id="access-unexpected-value"
+        ),
     ],
 )
-def test_capability_matrix(enabled, info, access, state):
+def test_capability_matrix(enabled, info, access, state, message_part):
     server = _server()
     server.get_bridge_info.return_value = info
     server.get_bridge_markers_access.return_value = access
     report = _pub(server, enabled).capability()
     assert report.state is state
+    assert message_part in report.message
     if state is Capability.READY:
         assert report.details == {
             "plugin_version": info["version"],
@@ -220,7 +247,7 @@ def test_same_markers_are_sent_again_unless_the_plugin_holds_this_files_size(tmp
 
     ours = pub.write("abc", [INTRO_MARKER], previous=[INTRO_MARKER], duration_ms=1_321_472, canonical_path=path)
 
-    assert (ours, pub.last_write_changed) == ([INTRO_MARKER], posts)
+    assert (ours, pub.result.changed) == ([INTRO_MARKER], posts)
     server.get_bridge_marker_state.assert_called_once_with("abc")
     if posts:
         server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=4321)
@@ -246,15 +273,21 @@ def test_write_omits_file_size_when_file_cannot_be_statted():
     server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=None)
 
 
-def test_write_accepts_other_providers_segments_next_to_ours():
+@pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked"])
+def test_write_accepts_other_providers_segments_next_to_ours(locked):
+    # Core /MediaSegments serves every provider side by side: there is nothing to keep, and a lock overrides nothing.
     server = _server()
     server.put_bridge_markers.return_value = _resp(200, {"stored": 1})
     server.get_media_segments.return_value = _core(
         INTRO, other_provider=[{"type": "Intro", "startTicks": 1, "endTicks": 900_000_000}]
     )
-    ours = _pub(server).write("abc", [INTRO_MARKER], previous=[], duration_ms=1_321_472, canonical_path=MISSING)
-    assert ours == [INTRO_MARKER]
+    publisher = _pub(server)
+    marker = replace(INTRO_MARKER, locked=locked)
+    ours = publisher.write("abc", [marker], previous=[], duration_ms=1_321_472, canonical_path=MISSING)
+    assert ours == [marker]
+    server.put_bridge_markers.assert_called_once_with("abc", [INTRO], file_size=None)
     server.get_media_segments.assert_called_once_with("abc")
+    assert (publisher.result.kept_types, publisher.result.replaced_own) == (frozenset(), frozenset())
 
 
 def test_write_replaces_even_when_previous_had_other_types(tmp_path):
@@ -390,16 +423,16 @@ def test_write_empty_without_previous_does_nothing():
     [
         pytest.param(_resp(404, {"error": "item not found"}), ItemNotFoundError, None, "abc", id="404-item"),
         pytest.param(
-            _resp(404, None, json_error=True), PublishError, Capability.NEEDS_PLUGIN, "update", id="404-route"
+            _resp(404, None, json_error=True), PublishError, Capability.PLUGIN_OUTDATED, "update", id="404-route"
         ),
         pytest.param(
-            _resp(404, {"title": "Not Found"}), PublishError, Capability.NEEDS_PLUGIN, "update", id="404-other"
+            _resp(404, {"title": "Not Found"}), PublishError, Capability.PLUGIN_OUTDATED, "update", id="404-other"
         ),
         # Only the plugin's exact "item not found" means "retry once Jellyfin knows the item".
         pytest.param(
             _resp(404, {"error": "no such thing"}),
             PublishError,
-            Capability.NEEDS_PLUGIN,
+            Capability.PLUGIN_OUTDATED,
             "update",
             id="404-other-error",
         ),
@@ -411,9 +444,19 @@ def test_write_empty_without_previous_does_nothing():
         pytest.param(_resp(502, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="502"),
         pytest.param(_resp(503, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="503"),
         pytest.param(_resp(504, None, json_error=True), PublishError, Capability.UNREACHABLE, "unavailable", id="504"),
-        pytest.param(_resp(403, None, json_error=True), PublishError, None, "administrator rights", id="403"),
         pytest.param(
-            _resp(401, None, json_error=True), PublishError, None, "rejected this server's credentials", id="401"
+            _resp(403, None, json_error=True),
+            PublishError,
+            Capability.MISCONFIGURED,
+            "administrator rights",
+            id="403",
+        ),
+        pytest.param(
+            _resp(401, None, json_error=True),
+            PublishError,
+            Capability.MISCONFIGURED,
+            "rejected this server's credentials",
+            id="401",
         ),
     ],
 )

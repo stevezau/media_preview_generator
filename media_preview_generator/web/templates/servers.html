@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Servers · Media Preview Generator{% endblock %}
+{% block title %}Servers - Media Preview Generator{% endblock %}
 
 {% block head %}
 <link href="{{ url_for('static', filename='css/processing_jobs.css') }}" rel="stylesheet">
@@ -48,12 +48,12 @@
                 <span class="sm-logo" id="editServerLogoTile"><img id="editServerVendorLogo" src="" alt="" width="22" height="22" class="d-none"></span>
                 <div class="sm-title">
                     <h5 class="modal-title sm-name" id="editServerNameWrap"><span class="visually-hidden">Edit </span><span class="text-truncate" id="editServerName"></span>
-                        <span class="pill d-none" id="editServerStatusPill" role="status"><span class="sm-dot"></span><span class="sm-pill-text"></span></span>
+                        <span class="pill d-none" id="editServerStatusPill" role="status"><span class="dot sm-dot"></span><span class="sm-pill-text"></span></span>
                     </h5>
                     <div class="sm-host" id="editServerHostLine"></div>
                 </div>
                 <div class="sm-enabled form-check form-switch mb-0">
-                    <span class="sm-paused" id="editServerPausedNote">Off: no webhooks, scans or jobs</span>
+                    <span id="editServerPausedNote">Off: no webhooks, scans or jobs</span>
                     <label class="form-check-label sm-enabled-label" for="editServerEnabled">Enabled</label>
                     <input type="checkbox" role="switch" id="editServerEnabled" class="form-check-input">
                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Turn off to pause this server without deleting it." aria-label="About server enabled"><i class="bi bi-info-circle"></i></button>
@@ -63,21 +63,6 @@
             <div class="modal-body sm-body">
                 <input type="hidden" id="editServerId">
                 <input type="hidden" id="editServerType">
-
-                <!-- The select is no longer shown (the rail is a scroll strip on phones). It stays in step with the
-                     tabs so anything driving it keeps working; activateSection() backs both. -->
-                <div class="server-edit-mobile-nav visually-hidden" aria-hidden="true">
-                    <label class="form-label" for="editServerSectionSelect">Edit section</label>
-                    <select class="form-select" id="editServerSectionSelect" tabindex="-1">
-                        <option value="edit-tab-general">Connection</option>
-                        <option value="edit-tab-health">Setup Health</option>
-                        <option value="edit-tab-processing">Processing</option>
-                        <option value="edit-tab-libraries">Libraries</option>
-                        <option value="edit-tab-paths">Path mappings</option>
-                        <option value="edit-tab-excludes">Exclude paths</option>
-                        <option value="edit-tab-automation">Webhook &amp; Scanner</option>
-                    </select>
-                </div>
 
                 <ul class="nav nav-tabs sm-rail" role="tablist" aria-label="Edit section">
                     <li class="nav-item">
@@ -116,9 +101,7 @@
                             <span class="sm-nb d-none" id="editExcludesTabBadge" aria-hidden="true"></span>
                         </button>
                     </li>
-                    <!-- Starts hidden; openEditModal un-hides it for every server type
-                         once the server's vendor is known. -->
-                    <li class="nav-item d-none" id="editTabAutomationLi">
+                    <li class="nav-item">
                         <button class="nav-link" data-bs-toggle="tab" data-bs-target="#edit-tab-automation" type="button">
                             <i class="bi bi-lightning-charge"></i><span class="sm-rail-lbl">Webhook &amp; Scanner</span>
                             <span class="sm-nb sm-nb-dot d-none" id="editAutomationTabDot" aria-hidden="true"></span>
@@ -219,7 +202,7 @@
                                     <div class="valid-feedback small">Valid Jellyfin config folder</div>
                                 </div>
                                 <div class="sm-warnline" id="editJellyfinOffMediaWarning">
-                                    <i class="bi bi-exclamation-triangle-fill"></i><span>Previews are written to Jellyfin's config folder. This needs the Media Preview Bridge plugin, and the folder mounted read-write (:rw). In Jellyfin, "Save trickplay with media" must be off. The <strong>Setup Health</strong> tab checks all three.</span>
+                                    <i class="bi bi-exclamation-triangle-fill"></i><span>Previews are written to Jellyfin's config folder. This needs the Media Preview Bridge plugin, and the folder mounted read-write (:rw). In Jellyfin, "Save trickplay images next to media" must be off. The <strong>Setup Health</strong> tab checks all three.</span>
                                 </div>
                             </div>
                         </section>
@@ -234,15 +217,11 @@
                                     <label class="sm-lab" for="markersPlexDatabase">Plex database
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                                                 title="Whether this app or a node opens Plex's database." data-explain-title="Plex database" data-explain-template="infoEditPlexDatabaseTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditPlexDatabaseTpl">
-    <p>Intro &amp; Credits, chapter thumbnails, loudness analysis, voice activity and Library Health read or write Plex's own database. It has to be on a local disk of the machine Plex runs on.</p>
-    <p>Choose <strong>Open it from this app</strong> when this app runs on the same machine as Plex. Choose a <strong>Plex database node</strong> when Plex runs on another machine or on Windows. Add one on the <a href="/nodes">Nodes</a> page.</p>
-</template>
                                     </label>
                                     <select class="form-select" id="markersPlexDatabase">
                                         <option value="">Open it from this app</option>
                                     </select>
-                                    <div class="sm-hint">Choose a node when Plex runs on another machine or on Windows.
+                                    <div class="sm-hint">Choose a node when Plex runs on another machine, on Windows or on a Mac.
                                         <a href="/nodes#add" target="_blank" rel="noopener" id="markersAddPlexDbNode">Add a Plex database node</a></div>
                                 </div>
                                 <div id="markersAgentState" class="sm-hint d-none" role="status"></div>
@@ -270,10 +249,7 @@
                                          to switch accounts, delete the server and re-add it. -->
                                     <div id="editReauthPlex" class="sm-fld d-none">
                                         <label class="sm-lab" for="editReauthPlexToken">Plex token
-                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="To switch Plex accounts, delete this server and add it again with Sign in with Plex." data-explain-title="Plex token" data-explain-template="infoEditPlexTokenTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditPlexTokenTpl">
-    <p>Open any item in the Plex web app and copy <code>X-Plex-Token</code> from the page URL. See the <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank">Plex support article</a>. To switch Plex accounts, delete this server and add it again with Sign in with Plex.</p>
-</template>
+                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where to find a Plex token, and how to switch Plex accounts." data-explain-title="Plex token" data-explain-template="infoEditPlexTokenTpl"><i class="bi bi-info-circle"></i></button>
                                         </label>
                                         <input type="password" id="editReauthPlexToken" class="form-control" placeholder="Paste a new Plex token" autocomplete="off">
                                     </div>
@@ -281,7 +257,7 @@
                                     <!-- Jellyfin re-auth: Quick Connect / Password / API key -->
                                     <div id="editReauthJellyfin" class="sm-fld d-none">
                                         <span class="sm-lab">Method</span>
-                                        <div class="btn-group sm-mseg" role="group" aria-label="Method">
+                                        <div class="btn-group seg sm-mseg" role="group" aria-label="Method">
                                             <input type="radio" class="btn-check" name="editReauthJfMethod" id="editReauthJfQc" value="quick_connect" autocomplete="off" checked>
                                             <label class="btn" for="editReauthJfQc">Quick Connect</label>
                                             <input type="radio" class="btn-check" name="editReauthJfMethod" id="editReauthJfPw" value="password" autocomplete="off">
@@ -316,7 +292,7 @@
                                     <!-- Emby re-auth: Password / API Key -->
                                     <div id="editReauthEmby" class="sm-fld d-none">
                                         <span class="sm-lab">Method</span>
-                                        <div class="btn-group sm-mseg" role="group" aria-label="Method">
+                                        <div class="btn-group seg sm-mseg" role="group" aria-label="Method">
                                             <input type="radio" class="btn-check" name="editReauthEmbyMethod" id="editReauthEmbyPw" value="password" autocomplete="off" checked>
                                             <label class="btn" for="editReauthEmbyPw">Username and password</label>
                                             <input type="radio" class="btn-check" name="editReauthEmbyMethod" id="editReauthEmbyKey" value="api_key" autocomplete="off">
@@ -349,7 +325,7 @@
                             </div></div>
                         </section>
 
-                        <!-- Same DELETE as the card's trash button (a native confirm there, appConfirm here). -->
+                        <!-- Same DELETE as the card's trash button. -->
                         <div class="sm-dz">
                             <div class="sm-dz-text">
                                 <b>Delete this server</b>
@@ -413,7 +389,7 @@
                     <div class="tab-pane fade" id="edit-tab-libraries">
                         <div class="sm-line">
                             <p class="sm-hint mb-0">
-                                Webhooks, schedules and the Recently added scan use these libraries. Untick Previews to skip. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="To run one job on other libraries, use Start new job on the Dashboard."><i class="bi bi-info-circle"></i></button>
+                                Each switch says whether that job type runs on the library. Webhooks, schedules and the Recently added scan follow them.
                             </p>
                             <button type="button" class="btn btn-sm btn-outline-secondary" id="editRefreshLibrariesBtn">
                                 <i class="bi bi-arrow-clockwise me-1"></i>Refresh libraries
@@ -463,7 +439,7 @@
                                     <li><strong>Path in this app:</strong> <code>/mnt/plex/movies</code></li>
                                 </ul>
                                 <p class="mb-1">
-                                    <strong>Path on Apps</strong> (third column) is for Sonarr, Radarr or Tdarr webhooks when those apps see your media at a different path than your server reports. For example, Sonarr sends <code>/tv/Show/S01E01.mkv</code> but Plex reports <code>/mnt/Media/TV/Show/S01E01.mkv</code>. Enter the app's path here and this app maps it to your local mount. Leave it blank when the webhooks send the same paths as the server, as the Plex, Emby and Jellyfin <code>library.new</code> webhooks do.
+                                    Leave <strong>Path on Apps</strong> blank for Plex, Emby and Jellyfin webhooks: they send the same paths as the server.
                                 </p>
                             </div>
                         </details>
@@ -493,7 +469,7 @@
                             <button type="button" class="btn btn-sm btn-outline-secondary" id="editAddPathMapping">
                                 <i class="bi bi-plus-lg me-1"></i>Add row
                             </button>
-                            <button type="button" class="btn btn-sm btn-outline-secondary" id="editApplyPathMappingsAll" title="Copy these mappings to every other configured server">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="editApplyPathMappingsAll" title="Replace these mappings on every other server">
                                 <i class="bi bi-arrow-left-right me-1"></i>Apply to all servers
                             </button>
                         </div>
@@ -506,8 +482,8 @@
                         </p>
                         <table class="table table-sm sm-tbl sm-tbl-stack" id="editExcludePathsTable">
                             <thead><tr>
-                                <th>Value</th>
-                                <th class="sm-col-type">Type
+                                <th>Path or pattern</th>
+                                <th class="sm-col-type">Match type
                                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="A path prefix skips everything under a folder. A regex matches the full file path." data-explain-title="Exclude paths" data-explain-template="infoExcludeTypeTpl"><i class="bi bi-info-circle"></i></button>
                                 </th>
                                 <th class="sm-col-x"><span class="visually-hidden">Remove</span></th>
@@ -518,7 +494,7 @@
                             <button type="button" class="btn btn-sm btn-outline-secondary" id="editAddExcludePath">
                                 <i class="bi bi-plus-lg me-1"></i>Add row
                             </button>
-                            <button type="button" class="btn btn-sm btn-outline-secondary" id="editApplyExcludePathsAll" title="Copy these rules to every other configured server">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="editApplyExcludePathsAll" title="Replace these rules on every other server">
                                 <i class="bi bi-arrow-left-right me-1"></i>Apply to all servers
                             </button>
                         </div>
@@ -560,11 +536,6 @@
                                     <i class="bi bi-shield-lock-fill"></i>
                                     <span><strong>Auth header (required).</strong> Add header <code id="editVendorWebhookHeaderName">X-Auth-Token</code> with value <code id="editVendorWebhookHeaderValuePlaceholder">[YOUR WEBHOOK SECRET]</code>. No header option in your server? Add <code>?token=[YOUR WEBHOOK SECRET]</code> to the URL instead.</span>
                                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where to find the webhook secret." data-explain-title="Webhook auth header" data-explain-template="infoEditWebhookTokenTpl" aria-label="About the auth header"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditWebhookTokenTpl">
-    <p>In your plugin's <strong>Headers</strong> or <strong>Request Headers</strong> section, add a custom header named <code>X-Auth-Token</code> with your webhook secret as the value.</p>
-    <p>Emby before 4.9 has no header option. Add <code>?token=</code> followed by your webhook secret to the end of the webhook URL instead.</p>
-    <p>Set or generate the webhook secret under <a href="/automation#section-webhooks-settings">Automation → Triggers → Settings</a>. A header keeps the secret out of access logs.</p>
-</template>
                                 </div>
                                 <div id="editVendorWebhookPluginHint" class="sm-hint"></div>
                                 <details class="sm-ex">
@@ -580,7 +551,7 @@
                                 <h3><i class="bi bi-lightning-charge"></i>Plex Direct webhook</h3>
                                 <span class="pill warn">Plex Pass required</span>
                                 <span class="sm-sp"></span>
-                                <span class="badge badge-status bg-secondary" id="plexWebhookStatusBadge">Checking…</span>
+                                <span class="badge badge-status bg-secondary" id="plexWebhookStatusBadge" data-state="checking">Checking…</span>
                             </div>
                             <div class="sm-card-b">
                                 <div class="sm-hint">Plex calls this app as soon as it adds a library item.</div>
@@ -605,10 +576,6 @@
                                 <div class="sm-fld">
                                     <label class="sm-lab" for="plexWebhookPublicUrl">Webhook URL Plex calls
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Plex must be able to reach this URL." data-explain-title="Webhook URL Plex calls" data-explain-template="infoEditPlexWebhookUrlTpl" aria-label="About the webhook URL"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditPlexWebhookUrlTpl">
-    <p>The default is the URL you're using now, which works when Plex and this app are on the same host. Change it if Plex is on another machine or behind a proxy. Your Plex server must be able to reach it, not just your browser.</p>
-    <p>Click <strong>Register with Plex</strong>. The webhook secret (set under <a href="/automation#section-webhooks-settings">Triggers &rarr; Settings</a>) is part of the registered URL. After you change the secret, click Register with Plex again.</p>
-</template>
                                     </label>
                                     <div class="input-group">
                                         <input type="text" class="form-control font-monospace" id="plexWebhookPublicUrl" placeholder="http://your-host:8080/api/webhooks/server/&lt;this-server-id&gt;">
@@ -630,13 +597,13 @@
                         </div>
 
                         <!-- Recently added scan — universal across vendors, but the full config (intervals,
-                             lookback windows, per-server libraries) lives on the dedicated Schedules page. This card
+                             lookback windows, per-server libraries) lives in Automation > Schedules. This card
                              surfaces the status + a deep-link. -->
                         <div class="sm-card" id="editRecentlyAddedCard">
                             <div class="sm-card-h">
                                 <h3><i class="bi bi-arrow-repeat"></i>Recently added scan</h3>
                                 <span class="sm-sp"></span>
-                                <span class="badge badge-status bg-secondary" id="recentlyAddedStatusBadge">Loading…</span>
+                                <span class="badge badge-status bg-secondary" id="recentlyAddedStatusBadge" data-state="checking">Loading…</span>
                             </div>
                             <div class="sm-card-b">
                                 <div class="sm-hint" id="editRecentlyAddedBlurb">
@@ -660,7 +627,7 @@
                     </div>
 
                     <!-- Processing: what this server receives. Intro & Credits and Loudness fill from
-                         markers_server_tab.js / loudness_server_tab.js. -->
+                         server_feature_tabs.js. -->
                     <div class="tab-pane fade" id="edit-tab-processing">
                         <nav class="processing-feature-nav sm-jump" aria-label="Processing features">
                             <a href="#processingPreviewsTitle" data-feature-jump>Previews</a>
@@ -683,11 +650,7 @@
                                 <div class="sm-line">
                                     <div>
                                         <label class="sm-lab" for="editPlexChapterThumbnails">Generate chapter thumbnails
-                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off by default. Needs Plex 1.43.4 or newer." data-explain-title="Chapter thumbnails" data-explain-template="infoEditChaptersNoteTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditChaptersNoteTpl">
-    <p>Off by default. Runs as part of preview jobs for the libraries chosen for previews. Writes chapter images into Plex's database. Plex may keep showing older cached images.</p>
-    <p>Needs Plex 1.43.4 or newer and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
-</template>
+                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off by default. Needs Plex {{ plex_min_version }} or newer." data-explain-title="Chapter thumbnails" data-explain-template="infoEditChaptersNoteTpl"><i class="bi bi-info-circle"></i></button>
                                         </label>
                                         <div class="sm-hint" id="editPlexChapterThumbnailsHelp">Pictures in Plex's chapter menu.</div>
                                     </div>
@@ -727,11 +690,11 @@
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                                                 title="Which markers win when Plex has intro or credits markers of its own." data-explain-title="When Plex has its own markers" data-explain-template="infoPlexOwnMarkersTpl"><i class="bi bi-info-circle"></i></button>
                                     </span>
-                                    <div class="btn-group btn-group-sm sm-mseg" role="group" aria-label="When Plex has its own markers">
+                                    <div class="btn-group btn-group-sm seg sm-mseg" role="group" aria-label="When Plex has its own markers">
                                         <input type="radio" class="btn-check" name="markersPlexRedetect" id="markersRedetectRestore" value="restore" autocomplete="off">
                                         <label class="btn" for="markersRedetectRestore">Use this app's markers</label>
                                         <input type="radio" class="btn-check" name="markersPlexRedetect" id="markersRedetectKeep" value="keep_plex" autocomplete="off">
-                                        <label class="btn" for="markersRedetectKeep">Keep Plex's markers</label>
+                                        <label class="btn" for="markersRedetectKeep">Keep Plex's</label>
                                     </div>
                                 </div>
 
@@ -740,28 +703,25 @@
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                                                 title="Which markers win when Emby has intro or credits markers of its own." data-explain-title="When Emby has its own markers" data-explain-template="infoEmbyOwnMarkersTpl"><i class="bi bi-info-circle"></i></button>
                                     </span>
-                                    <div class="btn-group btn-group-sm sm-mseg" role="group" aria-label="When Emby has its own markers">
+                                    <div class="btn-group btn-group-sm seg sm-mseg" role="group" aria-label="When Emby has its own markers">
                                         <input type="radio" class="btn-check" name="markersEmbyRedetect" id="markersEmbyRedetectRestore" value="restore" autocomplete="off">
                                         <label class="btn" for="markersEmbyRedetectRestore">Use this app's markers</label>
                                         <input type="radio" class="btn-check" name="markersEmbyRedetect" id="markersEmbyRedetectKeep" value="keep_emby" autocomplete="off">
-                                        <label class="btn" for="markersEmbyRedetectKeep">Keep Emby's markers</label>
+                                        <label class="btn" for="markersEmbyRedetectKeep">Keep Emby's</label>
                                     </div>
                                 </div>
                             </div></div>
                         </section>
 
-                        <!-- Loudness (Plex only): this server's switch. Filled by loudness_server_tab.js; its library choice is
+                        <!-- Loudness (Plex only): this server's switch. Filled by server_feature_tabs.js; its library choice is
                              the Libraries tab's Loudness column. -->
                         <section class="processing-feature sm-sec d-none" id="edit-tab-loudness" aria-labelledby="processingLoudnessTitle">
                             <h3 id="processingLoudnessTitle" class="sm-ph" tabindex="-1">Loudness <small>Plex only · CPU</small></h3>
                             <div class="sm-card"><div class="sm-card-b">
                                 <div class="sm-line markers-opt">
                                     <div>
-                                        <label class="sm-lab" for="loudnessEnabled">Analyze loudness for this server</label>
+                                        <label class="sm-lab" for="loudnessEnabled">Analyse loudness for this server</label>
                                         <div class="sm-hint">Measures each audio track so Plex can normalize loudness during playback. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Requirements." data-explain-title="Loudness requirements" data-explain-template="infoEditLoudnessReqTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditLoudnessReqTpl">
-    <p>Needs Plex 1.43.4 or newer, with Plex's config folder mounted locally or a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
-</template>
                                         </div>
                                     </div>
                                     <div class="form-check form-switch markers-switch mb-0">
@@ -769,18 +729,15 @@
                                     </div>
                                 </div>
                                 <div class="sm-hint d-none" id="loudnessHelperHint">
-                                    <i class="bi bi-info-circle"></i> <span>Loudness needs Plex database node 1.2.0 or newer (1.2.1 for Plex 1.43.6 and later).</span>
+                                    <i class="bi bi-info-circle"></i> <span>Loudness needs Plex database node {{ plex_db_node_version }} or newer.</span>
                                 </div>
                                 <div class="sm-hint" id="loudnessLibrariesPointer">
                                     Once this is on, choose movie or TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Normalize Loudness playback" data-explain-template="infoEditLoudnessPlaybackTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditLoudnessPlaybackTpl">
-    <p>Playing with Normalize Loudness needs Plex Pass or Plex Home and Plex audio transcoding.</p>
-</template>
                                 </div>
                             </div></div>
                         </section>
 
-                        <!-- Voice activity (Plex only): this server's switch. Filled by voice_server_tab.js; its library choice is
+                        <!-- Voice activity (Plex only): this server's switch. Filled by server_feature_tabs.js; its library choice is
                              the Libraries tab's Voice column. -->
                         <section class="processing-feature sm-sec d-none" id="edit-tab-voice" aria-labelledby="processingVoiceTitle">
                             <h3 id="processingVoiceTitle" class="sm-ph" tabindex="-1">Voice activity <small>Plex only · CPU</small></h3>
@@ -789,9 +746,6 @@
                                     <div>
                                         <label class="sm-lab" for="voiceEnabled">Find voice activity for this server</label>
                                         <div class="sm-hint">Finds where people speak in each file, so Plex can sync subtitles to the audio. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Requirements." data-explain-title="Voice activity requirements" data-explain-template="infoEditVoiceReqTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditVoiceReqTpl">
-    <p>Needs Plex's config folder mounted locally or a Plex database node (version 1.3.0 or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex voice activity, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes voice activity to Plex's database. Intro &amp; Credits can stay off.</p>
-</template>
                                         </div>
                                     </div>
                                     <div class="form-check form-switch markers-switch mb-0">
@@ -799,13 +753,10 @@
                                     </div>
                                 </div>
                                 <div class="sm-hint d-none" id="voiceHelperHint">
-                                    <i class="bi bi-info-circle"></i> <span>Voice activity needs Plex database node 1.3.0 or newer.</span>
+                                    <i class="bi bi-info-circle"></i> <span>Voice activity needs Plex database node {{ plex_db_node_version }} or newer.</span>
                                 </div>
                                 <div class="sm-hint" id="voiceLibrariesPointer">
                                     Once this is on, choose movie or TV libraries on the <a href="#" class="voice-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Auto-Sync Subtitles" data-explain-template="infoEditVoiceSyncTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditVoiceSyncTpl">
-    <p>Auto-Sync Subtitles is a Plex Pass feature. <a href="https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/" target="_blank" rel="noopener noreferrer">Plex voice activity</a></p>
-</template>
                                 </div>
                             </div></div>
                         </section>
@@ -847,7 +798,7 @@
                     <li><span id="markersPlexConfirmSameMachineText">This app must run on the same machine as Plex.</span> <span id="markersPlexConfirmLocal"></span>
                         <div class="text-muted" id="markersPlexConfirmSameMachineHint">Map Plex's config folder into both containers from the identical host path (on unRAID, don't mix /mnt/user and /mnt/cache).</div>
                     </li>
-                    <li>If Plex detects markers on an item itself, it can replace this app's. The next job that checks the file writes them again, unless you choose Keep Plex's markers.</li>
+                    <li>If Plex detects markers on an item itself, it can replace this app's. The next job that checks the file writes them again, unless you choose Keep Plex's.</li>
                     <li>Viewers need Plex Pass (or Plex Home) to see skip buttons.</li>
                 </ul>
             </div>
@@ -862,7 +813,7 @@
 <!-- Readiness-card destructive-toggle confirm modal. Driven by the
      server-side ``confirm`` payload on check actions — `kind` decides
      whether plain confirm or type-to-confirm is required. -->
-<div class="modal fade" id="readinessConfirmModal" tabindex="-1" aria-hidden="true">
+<div class="modal fade" id="readinessConfirmModal" tabindex="-1" aria-hidden="true" aria-labelledby="readinessConfirmTitle">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <div class="modal-header">
@@ -875,7 +826,7 @@
             <div class="modal-body">
                 <p id="readinessConfirmBody" class="mb-3"></p>
                 <div id="readinessConfirmTypeWrap" class="d-none">
-                    <label class="form-label small">
+                    <label class="form-label small" for="readinessConfirmInput">
                         To confirm, type <code id="readinessConfirmPhrase"></code>:
                     </label>
                     <input type="text" class="form-control" id="readinessConfirmInput" autocomplete="off">
@@ -891,11 +842,9 @@
     </div>
 </div>
 
-<!-- Bulk fix-plan preview modal: opens before "Fix all" / "Fix must-fix items"
-     run so the user can see the exact list of changes ABOUT to be
-     applied. Pre-existing UX shipped a single one-click button that
-     silently flipped everything; users had no way to scan-and-cancel. -->
-<div class="modal fade" id="readinessFixPlanModal" tabindex="-1" aria-hidden="true">
+<!-- Bulk fix-plan preview modal: opens before "Fix all" / "Fix must-fix items" run so the user can see the
+     exact list of changes about to be applied, and cancel. -->
+<div class="modal fade" id="readinessFixPlanModal" tabindex="-1" aria-hidden="true" aria-labelledby="readinessFixPlanTitle">
     <div class="modal-dialog modal-dialog-centered modal-lg">
         <div class="modal-content">
             <div class="modal-header">
@@ -920,22 +869,56 @@
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='js/plex-auth.js') }}"></script>
-<script src="{{ url_for('static', filename='js/plex_webhook_panel.js') }}"></script>
-<script src="{{ url_for('static', filename='js/servers.js') }}"></script>
-<script src="{{ url_for('static', filename='js/markers_server_tab.js') }}"></script>
-<script src="{{ url_for('static', filename='js/loudness_server_tab.js') }}"></script>
-<script src="{{ url_for('static', filename='js/voice_server_tab.js') }}"></script>
-
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
 <template id="infoPlexOwnMarkersTpl">
     <p>Plex can have intro and credits markers of its own, from its detection (for example Analyze on an item).</p>
     <p><strong>Use this app's markers</strong> writes this app's markers over Plex's. If Plex's detection replaces them later, the next Intro &amp; Credits job that checks the file writes them again.</p>
-    <p><strong>Keep Plex's markers</strong> leaves Plex's markers alone and writes this app's only for types Plex has none of. Plex's stay until you switch to Use this app's markers or Plex removes them.</p>
+    <p><strong>Keep Plex's</strong> leaves Plex's markers alone and writes this app's only for types Plex has none of. Plex's stay until you switch to Use this app's markers or Plex removes them.</p>
 </template>
 <template id="infoEmbyOwnMarkersTpl">
     <p>Emby can have intro and credits markers of its own, from its intro detection (Emby Premiere) or another plugin.</p>
     <p><strong>Use this app's markers</strong> writes this app's markers over Emby's. If Emby's detection replaces them later, the next Intro &amp; Credits job that checks the file writes them again.</p>
-    <p><strong>Keep Emby's markers</strong> leaves Emby's markers alone and writes this app's only for types Emby has none of. Emby's stay until you switch to Use this app's markers or Emby removes them.</p>
+    <p><strong>Keep Emby's</strong> leaves Emby's markers alone and writes this app's only for types Emby has none of. Emby's stay until you switch to Use this app's markers or Emby removes them.</p>
 </template>
+<template id="infoEditPlexDatabaseTpl">
+    <p>Intro &amp; Credits, chapter thumbnails, loudness analysis, voice activity and Library Health read or write Plex's own database. It has to be on a local disk of the machine Plex runs on.</p>
+    <p>Choose <strong>Open it from this app</strong> when this app runs on the same machine as Plex.</p>
+</template>
+<template id="infoEditPlexTokenTpl">
+    <p>Open any item in the Plex web app and copy <code>X-Plex-Token</code> from the page URL. See the <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank">Plex support article</a>. To switch Plex accounts, delete this server and add it again with Sign in with Plex.</p>
+</template>
+<template id="infoEditWebhookTokenTpl">
+    <p>In your plugin's <strong>Headers</strong> or <strong>Request Headers</strong> section, add a custom header named <code>X-Auth-Token</code> with your webhook secret as the value.</p>
+    <p>Emby before 4.9 has no header option. Add <code>?token=</code> followed by your webhook secret to the end of the webhook URL instead.</p>
+    <p>Set or generate the webhook secret under <a href="/automation#section-webhooks-settings">Automation → Triggers → Settings</a>. A header keeps the secret out of access logs.</p>
+</template>
+<template id="infoEditPlexWebhookUrlTpl">
+    <p>The default is the URL you're using now, which works when Plex and this app are on the same host. Change it if Plex is on another machine or behind a proxy. Your Plex server must be able to reach it, not just your browser.</p>
+    <p>Click <strong>Register with Plex</strong>. The webhook secret (see <a href="/automation#section-webhooks-settings">Triggers &rarr; Settings</a>) is part of the registered URL, and registering makes one if you have none. Saving a new secret updates the registered webhook by itself. Click <strong>Re-register with Plex</strong> if that failed.</p>
+</template>
+<template id="infoEditChaptersNoteTpl">
+    <p>Off by default. Runs as part of preview jobs for the libraries chosen for previews. Writes chapter images into Plex's database. Plex may keep showing older cached images.</p>
+    <p>Needs Plex {{ plex_min_version }} or newer and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
+</template>
+<template id="infoEditLoudnessReqTpl">
+    <p>Needs Plex {{ plex_min_version }} or newer, with Plex's config folder mounted locally or a Plex database node (version {{ plex_db_node_version }} or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
+</template>
+<template id="infoEditLoudnessPlaybackTpl">
+    <p>Playing with Normalize Loudness needs Plex Pass or Plex Home and Plex audio transcoding.</p>
+</template>
+<template id="infoEditVoiceReqTpl">
+    <p>Needs Plex's config folder mounted locally or a Plex database node (version {{ plex_db_node_version }} or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex voice activity, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes voice activity to Plex's database. Intro &amp; Credits can stay off.</p>
+</template>
+<template id="infoEditVoiceSyncTpl">
+    <p>Auto-Sync Subtitles is a Plex Pass feature. <a href="https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/" target="_blank" rel="noopener noreferrer">Plex voice activity</a></p>
+</template>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/plex-auth.js') }}"></script>
+<script src="{{ url_for('static', filename='js/plex_webhook_panel.js') }}"></script>
+<script src="{{ url_for('static', filename='js/path_rows.js') }}"></script>
+<script src="{{ url_for('static', filename='js/servers.js') }}"></script>
+<script src="{{ url_for('static', filename='js/server_feature_tabs.js') }}"></script>
+<script src="{{ url_for('static', filename='js/markers_server_tab.js') }}"></script>
 {% endblock %}

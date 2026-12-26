@@ -1,36 +1,22 @@
-"""Positively identify Plex's database before loudness reads or writes, here or through its Plex database node.
+"""Loudness's database: the proven Plex database (``plex_db.guarded``) with loudness's tables and undo record, on this
+machine or through a Plex database node, and the read-back through Plex's API.
 
-A Plex database node (the Plex helper) imports this module for :class:`LoudnessPlexDb`, so everything at module
+A Plex database node imports this module for :class:`LoudnessPlexDb`, so everything at module
 scope stays as light as ``markers/publishers``: the app's server and settings layers are imported where used.
 """
 
 from __future__ import annotations
 
 import sqlite3
-import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
-from loguru import logger
-
-from ..markers.publishers.base import Capability, CapabilityReport, DatabaseBusyError, PublishError
-from ..markers.publishers.plex_db import (
-    BUSY_TIMEOUT_S,
-    PLEX_BUSY_PREFIX,
-    WAIT_SLICE_S,
-    LocalPlexDb,
-    beside_another_plex,
-    decode_extra_data,
-    is_supported_pms_version,
-    node_wording,
-    plex_busy_error,
-    plex_db_path,
-    plex_machine_identifier,
-    pms_version_refusal,
-    publish_error_from_sqlite,
-)
+from ..audio_jobs.db_factory import audio_capability, create_audio_db
+from ..filesystem import PROC_MOUNTINFO
+from ..plex_db.codec import decode_extra_data
+from ..plex_db.errors import Capability, CapabilityReport, PublishError
+from ..plex_db.guarded import ProvenPlexDb, ask_for_item, configured_plex_folder, plex_identity, unconfirmed
+from ..plex_db.node_feature import RemoteNodeDb, flag
 from .analyze import ANALYSIS_VERSION
 from .plex_db import (
     check_schema,
@@ -41,44 +27,19 @@ from .plex_db import (
 )
 
 if TYPE_CHECKING:
-    from ..markers.publishers.plex_remote import RemotePlexDb
+    from xml.etree.ElementTree import Element
+
+    from ..audio_jobs.fingerprint import SourceFingerprint
     from ..servers.base import ServerConfig
-    from .plex_db import AudioStream, SourceFingerprint
-
-# How long a read-only check trusts the Plex identity and database schema it just proved. Writes always prove them
-# again. Checks run on several threads: each stamp is one assignment, so two threads meeting an expired stamp both
-# prove it again, which is harmless.
-TRUST_S = 60.0
-# How long a node write waits after a busy slice before sending the next, so Plex can take the library lock between them.
-BUSY_SLICE_PAUSE_S = 0.4
-# The Plex helper build that first runs loudness on Plex's machine; named in the "update the helper" message.
-LOUDNESS_AGENT_VERSION = "1.2.0"
+    from .plex_db import AudioStream
 
 
-def plex_identity(server: Any) -> tuple[object, object]:
-    """The connected Plex's ``(machineIdentifier, version)`` from its API.
+class LoudnessPlexDb(ProvenPlexDb):
+    """Loudness's proven database, which also refuses writes while its undo record would be lost."""
 
-    Raises:
-        PublishError: UNREACHABLE when Plex didn't answer.
-    """
-    try:
-        identity = server._connect().query("/identity")
-        return identity.get("machineIdentifier"), identity.get("version")
-    except Exception as exc:
-        raise PublishError("Cannot verify the connected Plex server identity", state=Capability.UNREACHABLE) from exc
-
-
-class LoudnessPlexDb(LocalPlexDb):
-    """The shared SQLite writer, proven before each use to belong to the Plex ``identity()`` names.
-
-    It runs in the app for a Plex on this machine, and on Plex's machine for a Plex database node, which is handed
-    the identity the app just read from Plex's API: either way Plex's own preferences beside the database
-    (``plex_machine_identifier``) must name the same server, and the server must be Plex ``MIN_PMS_LABEL`` or newer.
-    """
-
-    # What a refusal calls the feature, and what a database that isn't in WAL mode is told; a subclass names its own.
     FEATURE_NAME = "Loudness analysis"
     WAL_REFUSAL = "Loudness writes require Plex's live WAL database"
+    READY_MESSAGE = "Plex loudness analysis is ready"
 
     def __init__(
         self,
@@ -86,7 +47,7 @@ class LoudnessPlexDb(LocalPlexDb):
         *,
         label: str,
         identity: Callable[[], tuple[object, object]],
-        mountinfo_path: str = "/proc/self/mountinfo",
+        mountinfo_path: str = PROC_MOUNTINFO,
         undo_problem: str = "",
     ) -> None:
         """Create the database.
@@ -94,85 +55,61 @@ class LoudnessPlexDb(LocalPlexDb):
         Args:
             folder: Plex's config folder as this process sees it.
             label: The server's name, for log lines.
-            identity: Returns the connected Plex's ``(machineIdentifier, version)``; raises ``PublishError`` when it
-                can't be read.
+            identity: As for ``ProvenPlexDb``.
             mountinfo_path: For tests.
             undo_problem: Why the undo record wouldn't survive an update (a Plex database node's
                 ``undo_record_problem``), or "": while set, the file checks are MISCONFIGURED, so nothing is written.
         """
-        self.folder = Path(folder)
         self._undo_problem = undo_problem
-        self.machine_identifier = ""
-        self._read_identity = identity
-        self._identity_proven_at: float | None = None
-        self._schema_proven_at: float | None = None
-        super().__init__(lambda: plex_db_path(folder), label=label, mountinfo_path=mountinfo_path)
+        super().__init__(folder, label=label, identity=identity, mountinfo_path=mountinfo_path)
 
-    def _identity(self, *, trust_recent: bool = False) -> None:
-        if (
-            trust_recent
-            and self._identity_proven_at is not None
-            and time.monotonic() - self._identity_proven_at < TRUST_S
-        ):
-            return
-        self._identity_proven_at = None
-        machine, version = self._read_identity()
-        actual = plex_machine_identifier(str(self.folder))
-        if not isinstance(machine, str) or not machine or not actual or actual != machine:
-            raise PublishError(
-                "Cannot prove this database belongs to the connected Plex server", state=Capability.MISCONFIGURED
-            )
-        if not is_supported_pms_version(version):
-            raise PublishError(pms_version_refusal(self.FEATURE_NAME, version), state=Capability.UNSUPPORTED_SCHEMA)
-        self.machine_identifier = machine
-        self._identity_proven_at = time.monotonic()
-
-    def check_schema_for_read(self, conn: sqlite3.Connection) -> None:
-        """``check_schema`` for a read, skipped when it passed in the last ``TRUST_S``."""
-        if self._schema_proven_at is not None and time.monotonic() - self._schema_proven_at < TRUST_S:
-            return
-        self._schema_proven_at = None
+    def _check_tables(self, conn: sqlite3.Connection) -> None:
         check_schema(conn)
-        self._schema_proven_at = time.monotonic()
-
-    @contextmanager
-    def _database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
-        self._identity(trust_recent=read_only)
-        if not read_only:
-            report = self.file_checks(deadline=deadline)
-            if not report.ready:
-                # A lock probe that gave up on a busy database stays busy, so a node's caller waits it out in slices
-                # (RemoteLoudnessDb._write_in_slices) instead of giving up after the first one.
-                failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
-                raise failure(report.message, state=report.state)
-        with super()._database(read_only=read_only, deadline=deadline) as conn:
-            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-                raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
-            yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
-        """Retain the shared readiness states with loudness-specific wording; MISCONFIGURED while the undo record
-        has nowhere lasting to go."""
+        """The shared file checks; MISCONFIGURED while the undo record has nowhere lasting to go."""
         report = super().file_checks(deadline=deadline)
         if report.ready and self._undo_problem:
             return CapabilityReport(Capability.MISCONFIGURED, self._undo_problem)
-        message = report.message.replace("markers", "loudness metadata").replace("Markers", "Loudness metadata")
-        return CapabilityReport(report.state, message, report.details)
+        return report
 
-    def capability(self, *, deadline: float) -> CapabilityReport:
-        """The file checks, then the identity and the loudness tables: ready to read and write, or why not."""
-        try:
-            report = self.file_checks(deadline=deadline)
-            if not report.ready:
-                return report
-            with self._database(read_only=True, deadline=deadline) as conn:
-                check_schema(conn)
-        except PublishError as exc:
-            return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
-        except sqlite3.Error as exc:
-            error = publish_error_from_sqlite(exc)
-            return CapabilityReport(error.state or Capability.UNREACHABLE, str(error))
-        return CapabilityReport(Capability.READY, "Plex loudness analysis is ready")
+
+def _same_number(shown: str | None, written: str | None) -> bool:
+    try:
+        return shown is not None and written is not None and float(shown) == float(written)
+    except ValueError:
+        return False
+
+
+def _difference(metadata: Element, stream: AudioStream) -> str | None:
+    """What Plex's API shows of a stream that isn't what its database holds, or None when they agree."""
+    matches = [
+        audio
+        for part in metadata.findall(".//Part")
+        if part.get("id") == str(stream.part_id) and part.get("file") == stream.file
+        for audio in part.findall("Stream")
+        if audio.get("id") == str(stream.id)
+        and audio.get("index") == str(stream.index)
+        and audio.get("streamType") == "2"
+    ]
+    track = f"audio track {stream.index}"
+    if len(matches) != 1:
+        return f"Plex doesn't list {track} yet"
+    audio = matches[0]
+    fields = decode_extra_data(stream.extra_data)[0]
+    if (
+        audio.get("loudnessAnalysisVersion") != ANALYSIS_VERSION
+        or fields.get("ln:loudnessAnalysisVersion") != ANALYSIS_VERSION
+    ):
+        return f"Plex shows another loudness analysis version for {track}"
+    # Plex can't level a silent track (-inf loudness), so it reports canNormalizeLoudness="0" for one.
+    silent = fields.get("ln:loudness") == "-inf"
+    if audio.get("canNormalizeLoudness") not in (("0", "1") if silent else ("1",)):
+        return f"Plex hasn't turned on loudness for {track}"
+    for key in ("loudness", "peak", "lra", "threshold", "gainOffset"):
+        if not _same_number(audio.get(key), fields.get(f"ln:{key}")):
+            return f"Plex shows a different {key} for {track}"
+    return None
 
 
 def _verify_streams(server: Any, streams: list[AudioStream]) -> None:
@@ -180,68 +117,17 @@ def _verify_streams(server: Any, streams: list[AudioStream]) -> None:
     for stream in streams:
         by_item.setdefault(stream.metadata_item_id, []).append(stream)
     for item_id, expected in by_item.items():
-        try:
-            metadata = server._connect().query(f"/library/metadata/{item_id}")
-            for stream in expected:
-                parts = [
-                    part
-                    for part in metadata.findall(".//Part")
-                    if part.get("id") == str(stream.part_id) and part.get("file") == stream.file
-                ]
-                matches = [
-                    audio
-                    for part in parts
-                    for audio in part.findall("Stream")
-                    if audio.get("id") == str(stream.id)
-                    and audio.get("index") == str(stream.index)
-                    and audio.get("streamType") == "2"
-                ]
-                track = f"audio track {stream.index}"
-                if len(matches) != 1:
-                    raise ValueError(f"Plex doesn't list {track} yet")
-                audio = matches[0]
-                fields = decode_extra_data(stream.extra_data)[0]
-                if (
-                    audio.get("loudnessAnalysisVersion") != ANALYSIS_VERSION
-                    or fields.get("ln:loudnessAnalysisVersion") != ANALYSIS_VERSION
-                ):
-                    raise ValueError(f"Plex shows another loudness analysis version for {track}")
-                # Plex can't level a silent track (-inf loudness), so it reports canNormalizeLoudness="0" for one.
-                silent = fields.get("ln:loudness") == "-inf"
-                if audio.get("canNormalizeLoudness") not in (("0", "1") if silent else ("1",)):
-                    raise ValueError(f"Plex hasn't turned on loudness for {track}")
-                for key in ("loudness", "peak", "lra", "threshold", "gainOffset"):
-                    shown, written = audio.get(key), fields.get(f"ln:{key}")
-                    try:
-                        same = shown is not None and written is not None and float(shown) == float(written)
-                    except ValueError:
-                        same = False
-                    if not same:
-                        raise ValueError(f"Plex shows a different {key} for {track}")
-        except ValueError as exc:
-            raise PublishError(
-                f"Couldn't confirm the loudness in Plex: {exc}. It is checked again on the next job.",
-                state=Capability.UNREACHABLE,
-            ) from exc
-        except Exception as exc:
-            raise PublishError(
-                f"Couldn't confirm the loudness in Plex: Plex didn't answer ({type(exc).__name__}). "
-                "It is checked again on the next job.",
-                state=Capability.UNREACHABLE,
-            ) from exc
+        metadata = ask_for_item(server, item_id, "loudness")
+        for stream in expected:
+            if difference := _difference(metadata, stream):
+                raise unconfirmed("loudness", difference)
 
 
 class GuardedLoudnessDb(LoudnessPlexDb):
-    """The shared SQLite writer with loudness-specific identity and version gates, for a Plex on this machine."""
+    """:class:`LoudnessPlexDb` for a configured Plex server on this machine."""
 
     def __init__(self, cfg: ServerConfig, server: Any) -> None:
-        from ..servers.base import ServerType
-
-        if cfg.type is not ServerType.PLEX:
-            raise PublishError("Loudness analysis requires a Plex server", state=Capability.MISCONFIGURED)
-        folder = str((cfg.output or {}).get("plex_config_folder") or "").strip()
-        if not folder:
-            raise PublishError("Set the local Plex config folder for loudness analysis", state=Capability.MISCONFIGURED)
+        folder = configured_plex_folder(cfg, self.FEATURE_NAME)
         self.server = server
         super().__init__(folder, label=cfg.name, identity=lambda: plex_identity(server))
 
@@ -258,185 +144,8 @@ class GuardedLoudnessDb(LoudnessPlexDb):
         _verify_streams(self.server, streams)
 
 
-def flag(
-    result: dict, key: str, unreadable: str = "The Plex database node sent a loudness answer this app can't read"
-) -> bool:
-    value = result.get(key)
-    if not isinstance(value, bool):
-        raise PublishError(unreadable, state=Capability.AGENT_UNAVAILABLE)
-    return value
-
-
-def _pause_after_busy_slice(deadline: float) -> None:
-    """Let go of Plex's library lock between slices: a node write holds it while waiting on another file, so retrying
-    at once would keep it taken ``WAIT_SLICE_S`` at a time."""
-    time.sleep(max(0.0, min(BUSY_SLICE_PAUSE_S, deadline - time.monotonic())))
-
-
-class RemoteNodeDb:
-    """What a Plex database node needs on the app's side for any feature: the Plex identity read from Plex's API, the
-    node call that turns a node that doesn't answer into an UNREACHABLE wait, the "next to another Plex" refusal and
-    the file and schema checks. A feature's subclass says which route its operations take (``_node``) and how it
-    words them (``WHAT``, ``UNREADABLE``).
-    """
-
-    # What the feature writes, for the refusal of a node beside another Plex.
-    WHAT = "loudness measurements"
-    # What the app says when an answer's fields aren't what this app expects.
-    UNREADABLE = "The Plex database node sent a loudness answer this app can't read"
-
-    def __init__(self, server: Any, remote: RemotePlexDb, *, server_name: str = "") -> None:
-        """Create the transport.
-
-        Args:
-            server: The connected Plex.
-            remote: That server's Plex database node, as ``plex_database`` resolves it.
-            server_name: The server's name, for the refusal of a node beside a different Plex.
-        """
-        self.server = server
-        self.server_name = server_name
-        self.machine_identifier = ""
-        self._remote = remote
-        self._identity_read_at: float | None = None
-        self._read: tuple[object, object] = (None, None)
-
-    def _identity(self, *, trust_recent: bool = False) -> tuple[object, object]:
-        if trust_recent and self._identity_read_at is not None and time.monotonic() - self._identity_read_at < TRUST_S:
-            return self._read
-        self._identity_read_at = None
-        self._read = plex_identity(self.server)
-        self._identity_read_at = time.monotonic()
-        return self._read
-
-    def _node(self, operation: str, body: dict, *, deadline: float) -> dict:
-        """One operation on the node, through the feature's route of ``RemotePlexDb``."""
-        raise NotImplementedError
-
-    def _send(self, operation: str, body: dict, *, deadline: float) -> dict:
-        """One operation on the node; a node that doesn't answer is a database this app can't reach now.
-
-        That is what a Plex this app can't reach in-process is (UNREACHABLE): the file waits and is tried again,
-        instead of failing as a refusal does.
-        """
-        from ..markers.publishers.plex_remote import AgentUnreachableError
-
-        try:
-            return self._node(operation, body, deadline=deadline)
-        except AgentUnreachableError as exc:
-            raise PublishError(str(exc), state=Capability.UNREACHABLE) from exc
-        except PublishError as exc:
-            another = self._beside_another_plex(body.get("machine_identifier"), exc.state)
-            if another:
-                raise PublishError(another, state=Capability.MISCONFIGURED) from exc
-            raise
-
-    def _beside_another_plex(self, ours: object, state: Capability | None) -> str:
-        """The refusal of a node beside a Plex other than ``ours`` (this server's), or "" when it isn't (or can't
-        tell).
-
-        The node only says it can't prove its database is this Plex's (MISCONFIGURED); when it names another Plex
-        (a mistyped address), this says so the way Intro & Credits does, naming the node and the server.
-        """
-        if state is not Capability.MISCONFIGURED or not isinstance(ours, str) or not ours:
-            return ""
-        try:
-            theirs = self._remote.node_machine_identifier()
-        except PublishError:
-            return ""
-        if not theirs or theirs == ours:
-            return ""
-        agent = self._remote.agent_details()
-        return beside_another_plex(agent.get("url", ""), self.server_name, self.WHAT, agent.get("name", ""))
-
-    def _call(self, operation: str, body: dict, *, deadline: float, trust_recent: bool = True) -> dict:
-        machine, version = self._identity(trust_recent=trust_recent)
-        result = self._send(
-            operation, {"machine_identifier": machine, "pms_version": version, **body}, deadline=deadline
-        )
-        if isinstance(machine, str):
-            self.machine_identifier = machine
-        return result
-
-    def _report(self, operation: str, body: dict, *, deadline: float, identity: bool) -> CapabilityReport:
-        from ..markers.publishers.plex_remote import NodeRefusedError, report_from_json
-
-        try:
-            if identity:
-                result = self._call(operation, body, deadline=deadline)
-            else:
-                result = self._send(operation, body, deadline=deadline)
-            report = report_from_json(result.get("report"))
-            another = self._beside_another_plex(self._read[0], report.state) if identity else ""
-            if another:
-                report = CapabilityReport(Capability.MISCONFIGURED, another, report.details)
-        except PublishError as exc:
-            refused = {"node_refused": True} if isinstance(exc, NodeRefusedError) else {}
-            report = CapabilityReport(exc.state or Capability.AGENT_UNAVAILABLE, str(exc), refused)
-        except ValueError as exc:
-            logger.debug("Plex helper: unreadable {} report: {}", self.WHAT, exc)
-            report = CapabilityReport(Capability.AGENT_UNAVAILABLE, self.UNREADABLE)
-        # The file checks ran on the node: a refusal of theirs is about the node, not this app (and names it).
-        return node_wording(
-            CapabilityReport(report.state, report.message, {**report.details, "agent": self._remote.agent_details()})
-        )
-
-    def file_checks(self, *, deadline: float) -> CapabilityReport:
-        """The database file's checks, run on the node (found, local disk there, writable, held open by Plex)."""
-        return self._report("file_checks", {}, deadline=deadline, identity=False)
-
-    def capability(self, *, deadline: float) -> CapabilityReport:
-        """The node's full loudness readiness: file checks, identity and tables."""
-        return self._report("check", {}, deadline=deadline, identity=True)
-
-    def _write_in_slices(
-        self,
-        operation: str,
-        body: dict,
-        *,
-        deadline: float,
-        source: SourceFingerprint | None,
-        cancel_check: Callable[[], bool] | None,
-        cancelled: str,
-    ) -> dict:
-        """Send one write with a deadline of at most ``WAIT_SLICE_S``, again while the database is busy.
-
-        Args:
-            operation: ``write`` or ``mark``.
-            body: The operation's fields.
-            deadline: When the write as a whole stops waiting for the database.
-            source: Checked before each attempt; a changed file stops the write.
-            cancel_check: Checked before each attempt; a cancel stops the write.
-            cancelled: The message of a cancelled write.
-
-        Returns:
-            The answer's ``result``.
-
-        Raises:
-            PublishError: Cancelled, the source changed, or the node refused; ``DatabaseBusyError`` once the
-                database stayed busy past ``deadline``.
-        """
-        started = time.monotonic()
-        trust_recent = False
-        while True:
-            if cancel_check and cancel_check():
-                raise PublishError(cancelled)
-            if source is not None:
-                source.verify()
-            attempt_deadline = min(deadline, time.monotonic() + WAIT_SLICE_S)
-            try:
-                # The identity is proven on the first attempt; a retry a second later may reuse that proof.
-                return self._call(operation, body, deadline=attempt_deadline, trust_recent=trust_recent)
-            except DatabaseBusyError as exc:
-                if time.monotonic() >= deadline:
-                    if str(exc).startswith(PLEX_BUSY_PREFIX):
-                        raise plex_busy_error(time.monotonic() - started) from exc
-                    raise
-            trust_recent = True
-            _pause_after_busy_slice(deadline)
-
-
 class RemoteLoudnessDb(RemoteNodeDb):
-    """Plex's database through its Plex database node (the Plex helper), for a Plex on another machine.
+    """Plex's database through its Plex database node, for a Plex on another machine.
 
     The node runs the very functions a local database runs (``plex_db.read_streams`` … ``mark_item``) on a
     :class:`LoudnessPlexDb` there, proving its database against the identity this app reads from Plex's API on every
@@ -452,8 +161,11 @@ class RemoteLoudnessDb(RemoteNodeDb):
     lock-wait slices.
     """
 
+    WHAT = "loudness measurements"
+    UNREADABLE = "The Plex database node sent a loudness answer this app can't read"
+
     def _node(self, operation: str, body: dict, *, deadline: float) -> dict:
-        return self._remote.loudness(operation, body, deadline=deadline, needs=LOUDNESS_AGENT_VERSION)
+        return self._remote.loudness(operation, body, deadline=deadline)
 
     def read_streams(self, plex_paths: list[str], *, deadline: float) -> tuple[list[AudioStream], bool]:
         """``plex_db.read_streams``, run on the node."""
@@ -462,11 +174,9 @@ class RemoteLoudnessDb(RemoteNodeDb):
             raw = result["streams"]
             if not isinstance(raw, list):
                 raise ValueError("streams must be a list")
-            return [stream_from_json(stream) for stream in raw], flag(result, "in_plex")
+            return [stream_from_json(stream) for stream in raw], flag(result, "in_plex", self.UNREADABLE)
         except (KeyError, ValueError) as exc:
-            raise PublishError(
-                "The Plex database node sent a loudness answer this app can't read", state=Capability.AGENT_UNAVAILABLE
-            ) from exc
+            raise PublishError(self.UNREADABLE, state=Capability.AGENT_UNAVAILABLE) from exc
 
     def read_item_snapshot(self, metadata_item_id: int, *, deadline: float) -> tuple:
         """``plex_db.read_item_snapshot``, run on the node."""
@@ -474,9 +184,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
         try:
             return snapshot_from_json(result.get("snapshot"))
         except ValueError as exc:
-            raise PublishError(
-                "The Plex database node sent a loudness answer this app can't read", state=Capability.AGENT_UNAVAILABLE
-            ) from exc
+            raise PublishError(self.UNREADABLE, state=Capability.AGENT_UNAVAILABLE) from exc
 
     def write_stream(
         self,
@@ -503,7 +211,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
             cancel_check=cancel_check,
             cancelled="Loudness analysis cancelled before publication",
         )
-        return flag(result, "written")
+        return flag(result, "written", self.UNREADABLE)
 
     def mark_item(
         self,
@@ -530,7 +238,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
             cancel_check=cancel_check,
             cancelled="Loudness analysis cancelled before marking the item",
         )
-        return flag(result, "marked")
+        return flag(result, "marked", self.UNREADABLE)
 
     def verify_streams(self, streams: list[AudioStream]) -> None:
         """Require Plex's API to serve the streams just written (see :meth:`GuardedLoudnessDb.verify_streams`)."""
@@ -541,43 +249,17 @@ class RemoteLoudnessDb(RemoteNodeDb):
 def create_loudness_db(
     cfg: ServerConfig, server: Any, *, live_node_id: Callable[[], str | None] | None = None
 ) -> GuardedLoudnessDb | RemoteLoudnessDb:
-    """The server's loudness database, independently of Intro & Credits consent: through its Plex database node
-    when one is set up, else the guarded local file.
-
-    Args:
-        cfg: The server's config.
-        server: The live Plex client.
-        live_node_id: A job's: the node the saved server uses now (``plex_remote.node_refusal``).
-    """
-    from ..markers.publishers.plex_db import PlexMarkerPublisher
-    from ..markers.publishers.plex_remote import NO_NODE_REFUSAL, plex_database
-    from ..markers.settings import load_server
-    from ..servers.base import ServerType
-
-    if cfg.type is not ServerType.PLEX:
-        raise PublishError("Loudness analysis requires a Plex server", state=Capability.MISCONFIGURED)
-    settings = load_server(cfg.markers, "plex")
-    if settings.agent_enabled:
-        db = plex_database(
-            settings,
-            path_provider=lambda: PlexMarkerPublisher.db_path_for(cfg),
-            label=cfg.name or "",
-            live_node_id=live_node_id,
-        )
-        return RemoteLoudnessDb(server, cast("RemotePlexDb", db), server_name=cfg.name or "")
-    plex = (cfg.markers or {}).get("plex") or {}
-    agent = plex.get("agent") if isinstance(plex, dict) else None
-    if isinstance(agent, dict) and agent.get("enabled"):
-        # Switched on in a block that doesn't load (no node chosen): never fall back to a local folder the user
-        # meant not to use.
-        raise PublishError(NO_NODE_REFUSAL.message, state=Capability.MISCONFIGURED)
-    return GuardedLoudnessDb(cfg, server)
+    """The server's loudness database (``create_audio_db``)."""
+    return create_audio_db(
+        cfg,
+        server,
+        feature_name=GuardedLoudnessDb.FEATURE_NAME,
+        local=GuardedLoudnessDb,
+        remote=RemoteLoudnessDb,
+        live_node_id=live_node_id,
+    )
 
 
 def loudness_capability(server: Any, cfg: ServerConfig) -> CapabilityReport:
-    """Check the loudness backend without changing Plex or requiring marker consent."""
-    try:
-        db = create_loudness_db(cfg, server)
-    except PublishError as exc:
-        return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
-    return db.capability(deadline=time.monotonic() + BUSY_TIMEOUT_S)
+    """Whether loudness can be read and written for the server, or why not."""
+    return audio_capability(create_loudness_db, server, cfg)

@@ -1,13 +1,14 @@
 # =============================================================================
-# Build stages: `toolchain` (compiler + Python, shared), `model` (the credit
-# text detection model) and `builder` (dependency and app wheels)
+# Build stages: `toolchain` (compiler + Python, shared), `ffmpeg-loudness-builder`
+# (the patched analyser), `model` and `voice-model` (the credit text and voice
+# activity models) and `builder` (dependency and app wheels)
 # =============================================================================
-FROM linuxserver/ffmpeg:8.1.2-cli-ls73 AS toolchain
+FROM linuxserver/ffmpeg:8.1.2-cli-ls76 AS toolchain
 
 # Build-time only: compiler toolchain + Python + git (for setuptools-scm)
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    gcc musl-dev python3 python3-pip git && \
+    gcc python3 python3-pip git && \
     rm -rf /var/lib/apt/lists/*
 
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
@@ -31,6 +32,7 @@ RUN chmod +x /tmp/ffmpeg-loudness/build.sh && \
 # verified by sha256 (scripts/fetch_textdet_model.py). A stage of its own, so an edit to the fetch script never
 # invalidates the dependency wheel cache (Layer A), and BuildKit fetches it while the wheels build.
 FROM toolchain AS model
+COPY scripts/model_fetch.py /tmp/model_fetch.py
 COPY scripts/fetch_textdet_model.py /tmp/fetch_textdet_model.py
 RUN python3 /tmp/fetch_textdet_model.py --out /models
 
@@ -38,6 +40,7 @@ RUN python3 /tmp/fetch_textdet_model.py --out /models
 # by sha256 (scripts/fetch_voice_model.py). A stage of its own, like `model`, so neither fetch script invalidates the
 # other's cache or the dependency wheels.
 FROM toolchain AS voice-model
+COPY scripts/model_fetch.py /tmp/model_fetch.py
 COPY scripts/fetch_voice_model.py /tmp/fetch_voice_model.py
 RUN python3 /tmp/fetch_voice_model.py --out /models
 
@@ -45,25 +48,21 @@ FROM toolchain AS builder
 WORKDIR /build
 
 # ---------------------------------------------------------------------------
-# Layer A: pre-cache DEPENDENCY wheels via a stub package.
+# Layer A: pre-cache the DEPENDENCY wheels, at the versions and hashes in uv.lock.
 #
-# This layer is keyed only on pyproject.toml. Without the split, every
-# Python source change at the next layer would invalidate the wheel cache
+# This layer is keyed only on pyproject.toml and uv.lock. Without the split,
+# every Python source change at the next layer would invalidate the wheel cache
 # and force pip to rebuild ~50 dep wheels (Flask, plexapi, APScheduler,
 # gunicorn, transitive deps) from scratch — adding 30-60s per build job
-# (×4 parallel jobs in CI = ~30-60s wall-clock per push).
+# (one build job per platform in CI).
 #
-# The stub uses setuptools-scm's fallback_version so no git history is
-# needed for this layer; the real version gets stamped at Layer B below.
+# uv only turns the lock into a requirements file for this platform and the others (--locked fails the build when the
+# lock no longer matches pyproject.toml). Its version is the uv==x pin in the dev extras.
 # ---------------------------------------------------------------------------
-COPY pyproject.toml ./
-RUN mkdir -p media_preview_generator && \
-    touch media_preview_generator/__init__.py && \
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_MEDIA_PREVIEW_GENERATOR=0.0.0 \
-      pip3 wheel --wheel-dir=/wheels --no-cache-dir . && \
-    # Drop the stub app wheel — Layer B builds the real one.
-    rm -f /wheels/media_preview_generator-*.whl && \
-    rm -rf media_preview_generator
+COPY pyproject.toml uv.lock ./
+RUN pip3 install --no-cache-dir "$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' pyproject.toml)" && \
+    uv export --locked --no-emit-project --quiet -o requirements.txt && \
+    pip3 wheel --wheel-dir=/wheels --no-cache-dir --require-hashes -r requirements.txt
 
 # ---------------------------------------------------------------------------
 # Layer B: build the APP wheel only, reusing the cached deps above.
@@ -88,7 +87,7 @@ RUN if [ -n "$SETUPTOOLS_SCM_PRETEND_VERSION" ]; then \
 # =============================================================================
 # Runtime stage — lean production image (no compiler toolchain)
 # =============================================================================
-FROM linuxserver/ffmpeg:8.1.2-cli-ls73
+FROM linuxserver/ffmpeg:8.1.2-cli-ls76
 
 # Runtime dependencies.  Split into two apt passes because we add two
 # third-party repos before pulling jellyfin-ffmpeg + newer Intel drivers.
@@ -101,7 +100,8 @@ FROM linuxserver/ffmpeg:8.1.2-cli-ls73
 # - AMD: mesa-va-drivers (AMD GPUs via VAAPI)
 # - ARM/VideoCore: mesa-va-drivers (Mali GPUs, Raspberry Pi)
 # - mesa-vulkan-drivers: Mesa's Vulkan ICDs (Intel ANV, AMD RADV, llvmpipe).
-#   Used by libplacebo DV5 tone mapping on NVIDIA and AMD.  (Intel DV5 uses
+#   Serves AMD's libplacebo DV5 tone mapping; NVIDIA's Vulkan driver comes from
+#   its container toolkit.  (Intel DV5 uses
 #   tonemap_opencl via intel-opencl-icd instead — libplacebo+Vulkan+Intel
 #   VAAPI has an upstream interop bug that returns VK_ERROR_OUT_OF_DEVICE_MEMORY
 #   on both iGPU and Arc discrete inside containers.  See issue #212.)
@@ -111,11 +111,10 @@ FROM linuxserver/ffmpeg:8.1.2-cli-ls73
 # - libva2, libva-drm2: VA-API libraries
 # - vainfo: Tool to test/verify VA-API functionality
 # - pciutils: Provides lspci for better GPU naming
-# - git: For version detection (version_check.get_git_commit_sha) when /app is a git checkout
 # - mediainfo: For media file metadata
 #
-# ffmpeg: we ship jellyfin-ffmpeg (8.1.2) as /usr/lib/jellyfin-ffmpeg/ffmpeg.
-# The base image also has an 8.1.2 build at /usr/local/bin/ffmpeg which we
+# ffmpeg: we ship jellyfin-ffmpeg as /usr/lib/jellyfin-ffmpeg/ffmpeg.
+# The base image also has a build at /usr/local/bin/ffmpeg which we
 # leave in place as a fallback (our code defaults to the Jellyfin binary
 # because it carries the DV RPU-aware tonemap_opencl patches upstream lacks).
 #
@@ -123,9 +122,17 @@ FROM linuxserver/ffmpeg:8.1.2-cli-ls73
 # ("PixelSmash"), a heap OOB write in the MagicYUV decoder reachable from
 # ordinary preview generation on an untrusted library file.  jellyfin-ffmpeg7
 # is NOT an option -- it stopped at 7.1.4-3 (2026-06-06), before the fix.
-RUN apt-get update && \
+#
+# The FFmpeg version is pinned, so every build of a commit ships the same one. CI installs this version too, and the
+# macOS worker (nodes/macos/install-worker.sh) pins the same one. Dependabot can't raise an apt pin: raise it by hand.
+ARG JELLYFIN_FFMPEG_VERSION=8.1.3-2
+# The other packages aren't pinned, and CI caches this layer by its text: without a change here they stay as old as
+# the cached layer. The release skill sets the date, which rebuilds the layer with current packages.
+ARG APT_PACKAGES_DATE=2026-12-25
+RUN echo "apt packages as of ${APT_PACKAGES_DATE}" && \
+    apt-get update && \
     apt-get install -y --no-install-recommends \
-      mediainfo python3 python3-pip gosu pciutils git curl gnupg ca-certificates \
+      mediainfo python3 python3-pip gosu pciutils curl gnupg ca-certificates \
       mesa-va-drivers mesa-vulkan-drivers libva2 libva-drm2 vainfo \
       zlib1g libbz2-1.0 liblzma5 && \
     if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
@@ -145,7 +152,7 @@ RUN apt-get update && \
         > /etc/apt/sources.list.d/intel-graphics.list && \
       apt-get update && \
       apt-get install -y --no-install-recommends \
-        jellyfin-ffmpeg8 \
+        "jellyfin-ffmpeg8=${JELLYFIN_FFMPEG_VERSION}-noble" \
         intel-media-va-driver-non-free \
         i965-va-driver \
         libmfx-gen1 \
@@ -201,19 +208,10 @@ ARG GIT_BRANCH=unknown
 ARG GIT_SHA=unknown
 ARG BUILD_DATE=unknown
 
-# Published image name baked in at build time. CI passes one of:
-#   - stevezzau/plex_generate_vid_previews  (deprecated mirror; banner fires)
-#   - stevezzau/media_preview_generator     (canonical name; no banner)
-#   - local                                  (dev / unset; no banner)
-# The runtime reads $DOCKER_IMAGE_NAME and surfaces an in-app deprecation
-# notification when it matches the deprecated name.
-ARG DOCKER_IMAGE_NAME=local
-
 # Expose build metadata to the app (non-secret)
 ENV GIT_BRANCH=${GIT_BRANCH} \
     GIT_SHA=${GIT_SHA} \
-    BUILD_DATE=${BUILD_DATE} \
-    DOCKER_IMAGE_NAME=${DOCKER_IMAGE_NAME}
+    BUILD_DATE=${BUILD_DATE}
 
 # Copy application source (needed for Flask templates and static files)
 COPY pyproject.toml ./
@@ -236,6 +234,9 @@ ENV PUID=1000 \
     PGID=1000 \
     ATTACHED_DEVICES_PERMS="/dev/dri -type c"
 
+# utils.is_docker_environment reads it where an engine leaves no marker file.
+ENV DOCKER_CONTAINER=true
+
 # Tell s6-overlay to preserve environment variables
 ENV S6_KEEP_ENV=1
 
@@ -243,16 +244,11 @@ ENV S6_KEEP_ENV=1
 # proxies that route to a container's only exposed port (nginx-proxy given just VIRTUAL_HOST) pick port 80 -> 502.
 EXPOSE 8080
 
-# Health check for the web UI (WEB_PORT), or for a node's /v1/health (NODE_PORT) when MODE=node
-# Uses python3 stdlib instead of curl (one fewer binary dependency).
+# Health check for the web UI (WEB_PORT), or for a node's /v1/health when MODE=node, asked where the node's settings
+# make it listen (nodes/server/healthcheck.py). No curl: one fewer binary dependency.
 # exec replaces the shell so Docker kills the Python process on timeout (no orphans).
-# timeout=5 ensures the process exits if the server is unresponsive.
-# `or`, not get()'s default: an empty NODE_PORT/WEB_PORT is the default port. A node reads its port and host as the
-# node's server does (nodes/server/wsgi.py): FILE__NODE_PORT's file, else NODE_PORT, else FILE__AGENT_PORT's file,
-# else AGENT_PORT; FILE__NODE_HOST's file, else NODE_HOST. It is asked where it listens: with --network host,
-# NODE_HOST may be one address only. Waitress takes :: as IPv6 only, so that one is asked on ::1.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD exec python3 -c "import urllib.request, os; e = os.environ; node = (e.get('MODE') or '').strip().lower() == 'node'; read = lambda n: (open(e['FILE__' + n], encoding='utf-8-sig').read().strip() if node and e.get('FILE__' + n) else '') or e.get(n, '').strip(); port = read('NODE_PORT') or read('AGENT_PORT') or '9494'; host = read('NODE_HOST') if node else 'localhost'; host = {'': '127.0.0.1', '0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host); urllib.request.urlopen('http://' + ('[' + host + ']' if ':' in host else host) + ':' + (port + '/v1/health' if node else (e.get('WEB_PORT') or '8080') + '/api/health'), timeout=5)"
+    CMD exec python3 -m media_preview_generator.nodes.server.healthcheck
 
 # Our own labels: without these the image shows linuxserver/ffmpeg's, inherited from the base (#428). Last, because
 # GIT_SHA changes every commit and a changed LABEL rebuilds every layer after it.

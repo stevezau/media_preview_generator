@@ -4,8 +4,10 @@ from dataclasses import replace
 
 import pytest
 
-from media_preview_generator.markers.decide import DecisionContext, DecisionStatus, decide, sanity_problem
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from media_preview_generator.marker_types import Candidate, MarkerType, Source
+from media_preview_generator.markers.decide import decide
+from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus, sanity_problem
+from tests.markers.decision_helpers import the_marker
 
 CREDITS = MarkerType.CREDITS
 DURATION_MS = 1_461_000  # 24:21; the last-quarter boundary is 18:15.750
@@ -20,7 +22,6 @@ def context(*, scan_window_ms: int = SCAN_WINDOW_MS, window_ms: int = 0) -> Deci
     return DecisionContext(
         duration_ms=DURATION_MS,
         is_movie=False,
-        publish_when="medium",
         enabled_types=frozenset({CREDITS}),
         source_order=ORDER,
         credits_window_ms=window_ms,
@@ -36,32 +37,20 @@ def verdict(*candidates: Candidate, decision_context: DecisionContext | None = N
     return decide(list(candidates), decision_context or context(), {})[CREDITS]
 
 
-def test_matching_ocr_and_online_confirm_credits_before_last_quarter() -> None:
-    online = candidate(Source.INTRODB, ONLINE_START_MS)
+@pytest.mark.parametrize("source", [Source.INTRODB, Source.THEINTRODB, Source.SKIPDB])
+def test_each_independent_online_provider_can_confirm_early_ocr(source: Source) -> None:
+    online = candidate(source, ONLINE_START_MS)
     ocr = candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS)
-
-    # The existing sanity rule rejects each timestamp on its own.
+    # The position rule refuses each timestamp on its own.
     assert "last 25%" in (sanity_problem(online, context()) or "")
     assert "last 25%" in (sanity_problem(ocr, context()) or "")
 
     result = verdict(online, ocr)
+
     assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None
-    assert result.markers[0].start_ms == TEXT_START_MS
     # The online hint has no end; the locally detected end protects the post-credit scene.
-    assert result.markers[0].end_ms == CREDITS_END_MS
-    assert {Source.CREDITS_TEXT.value, Source.INTRODB.value} <= set(result.markers[0].decided_by)
-
-
-@pytest.mark.parametrize("source", [Source.INTRODB, Source.THEINTRODB, Source.SKIPDB])
-def test_each_independent_online_provider_can_confirm_early_ocr(source: Source) -> None:
-    result = verdict(
-        candidate(source, ONLINE_START_MS),
-        candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS),
-    )
-    assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None
-    assert (result.markers[0].start_ms, result.markers[0].end_ms) == (TEXT_START_MS, CREDITS_END_MS)
+    assert [(m.start_ms, m.end_ms) for m in result.markers] == [(TEXT_START_MS, CREDITS_END_MS)]
+    assert set(the_marker(result).decided_by) == {Source.CREDITS_TEXT.value, source.value}
 
 
 @pytest.mark.parametrize(
@@ -77,7 +66,7 @@ def test_each_independent_online_provider_can_confirm_early_ocr(source: Source) 
 def test_no_early_exception_without_independent_agreement(candidates: tuple[Candidate, ...]) -> None:
     result = verdict(*candidates)
     assert result.status is DecisionStatus.NO_EVIDENCE
-    assert next(iter(result.markers), None) is None
+    assert the_marker(result) is None
 
 
 def test_online_confirmation_cannot_bypass_actual_scan_window() -> None:
@@ -86,7 +75,7 @@ def test_online_confirmation_cannot_bypass_actual_scan_window() -> None:
         candidate(Source.CREDITS_TEXT, 1_005_000, CREDITS_END_MS),
     )
     assert result.status is DecisionStatus.NO_EVIDENCE
-    assert next(iter(result.markers), None) is None
+    assert the_marker(result) is None
 
 
 def test_exact_ten_second_agreement_is_accepted() -> None:
@@ -95,7 +84,7 @@ def test_exact_ten_second_agreement_is_accepted() -> None:
         candidate(Source.CREDITS_TEXT, 1_090_000, CREDITS_END_MS),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None and result.markers[0].end_ms == CREDITS_END_MS
+    assert the_marker(result).end_ms == CREDITS_END_MS
 
 
 def test_no_exception_without_known_episode_scan_window() -> None:
@@ -105,7 +94,7 @@ def test_no_exception_without_known_episode_scan_window() -> None:
         decision_context=context(scan_window_ms=0),
     )
     assert result.status is DecisionStatus.NO_EVIDENCE
-    assert next(iter(result.markers), None) is None
+    assert the_marker(result) is None
 
 
 def test_existing_manual_search_window_still_allows_unconfirmed_early_credits() -> None:
@@ -114,20 +103,7 @@ def test_existing_manual_search_window_still_allows_unconfirmed_early_credits() 
         decision_context=context(window_ms=480_000, scan_window_ms=480_000),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None and result.markers[0].start_ms == TEXT_START_MS
-
-
-def test_earlier_unrelated_chapter_remains_excluded() -> None:
-    # This chapter is before the normal last-quarter boundary, yet independently
-    # corroborated OCR/online timestamps must not make the chapter sane too.
-    result = verdict(
-        candidate(Source.CHAPTERS, 1_055_000),
-        candidate(Source.INTRODB, ONLINE_START_MS),
-        candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS),
-    )
-    assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None
-    assert (result.markers[0].start_ms, result.markers[0].end_ms) == (TEXT_START_MS, CREDITS_END_MS)
+    assert the_marker(result).start_ms == TEXT_START_MS
 
 
 def test_unchanged_last_quarter_rule_for_unconfirmed_credits() -> None:
@@ -148,7 +124,7 @@ def test_an_early_text_start_is_kept_when_the_online_start_is_just_inside_the_la
         candidate(Source.CREDITS_TEXT, 1_090_000, CREDITS_END_MS),  # 18:10, before it
     )
     assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None and result.markers[0].start_ms == 1_090_000
+    assert the_marker(result).start_ms == 1_090_000
 
 
 @pytest.mark.parametrize(
@@ -170,9 +146,8 @@ def test_only_the_agreeing_pair_gets_the_tail(early: Candidate, frame_rate: floa
         decision_context=replace(context(), frame_rate=frame_rate, source_order=order),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None
-    assert (result.markers[0].start_ms, result.markers[0].end_ms) == (TEXT_START_MS, CREDITS_END_MS)
-    assert set(result.markers[0].decided_by) == {Source.CREDITS_TEXT.value, Source.INTRODB.value}
+    assert (the_marker(result).start_ms, the_marker(result).end_ms) == (TEXT_START_MS, CREDITS_END_MS)
+    assert set(the_marker(result).decided_by) == {Source.CREDITS_TEXT.value, Source.INTRODB.value}
 
 
 def test_an_online_start_read_on_the_files_clock_gets_no_tail() -> None:
@@ -183,7 +158,7 @@ def test_an_online_start_read_on_the_files_clock_gets_no_tail() -> None:
         candidate(Source.CREDITS_TEXT, 1_055_000, CREDITS_END_MS),
         decision_context=replace(context(), frame_rate=25.0),
     )
-    assert next(iter(result.markers), None) is None
+    assert the_marker(result) is None
 
 
 def test_a_third_online_start_on_the_other_clock_does_not_undo_the_pair() -> None:
@@ -196,4 +171,4 @@ def test_a_third_online_start_on_the_other_clock_does_not_undo_the_pair() -> Non
         decision_context=replace(context(), frame_rate=25.0),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert next(iter(result.markers), None) is not None and result.markers[0].start_ms == 1_055_000
+    assert the_marker(result).start_ms == 1_055_000

@@ -7,13 +7,11 @@ import gzip
 import io
 import os
 import re
-import socket
 import tarfile
 import threading
 import time
 
 import pytest
-import requests
 from loguru import logger
 
 from media_preview_generator.jobs.worker import is_job_thread_for, job_thread
@@ -30,11 +28,13 @@ from media_preview_generator.nodes.client import (
     NodeCantStartError,
     NodeClient,
     NodeRateLimitedError,
+    NodeRequestError,
     NodeStoppingError,
     NodeTaskDeletedError,
     NodeTimeoutError,
     NodeUnknownTaskError,
     NodeUnreachableError,
+    NodeVersionError,
 )
 from media_preview_generator.nodes.executor import (
     FileNotVisibleError,
@@ -48,9 +48,12 @@ from media_preview_generator.nodes.executor import (
     run_on_node,
 )
 from media_preview_generator.nodes.registry import set_registry
-from media_preview_generator.processing.generator import FALLBACK_HWACCEL, FALLBACK_STALL, CodecNotSupportedError
+from media_preview_generator.processing.ffmpeg_exits import FALLBACK_HWACCEL, FALLBACK_STALL, CodecNotSupportedError
+from tests.helpers.waiting import wait_for
 
+from .broken_answers import broken_answer_server
 from .executor_fakes import NODE_ID, NODE_NAME, FakeRegistry, ScriptedClient, finished, running, unreachable
+from .node_http import direct_session
 
 PLACEMENT = Placement(NODE_ID, NODE_NAME)
 
@@ -67,8 +70,6 @@ def _fast_polls(monkeypatch):
     # Polls take no time here, so the node counts as gone on the failed-poll count alone.
     monkeypatch.setattr(executor, "NODE_GONE_AFTER_S", 0.0)
     monkeypatch.setattr(executor, "_pending_deletes", {})
-    yield
-    set_registry(None)
 
 
 @pytest.fixture
@@ -105,13 +106,13 @@ class _FakeTime:
         self.now += max(0.0, seconds)
 
 
-def _wait_until(check, timeout: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return True
-        time.sleep(0.01)
-    return False
+def _join_delete_threads() -> None:
+    """Wait out the executor's DELETE threads (started before the run returns), so a "no DELETE was sent" assertion
+    comes after any would have been."""
+    for thread in threading.enumerate():
+        if thread.name == "node-task-delete":
+            thread.join(timeout=10)
+            assert not thread.is_alive()
 
 
 def test_frames_are_unpacked_from_the_downloaded_buffer_without_copying_it(tmp_path):
@@ -190,7 +191,7 @@ class TestStartAndResult:
             "gpu": {"type": "NVIDIA", "device": "cuda:0"},
             "params": {"duration_ms": 1000},
         }
-        assert _wait_until(lambda: client.named("delete") == [("delete",)])
+        wait_for(lambda: client.named("delete") == [("delete",)])
 
     def test_cpu_task_sends_no_gpu(self, media):
         client = ScriptedClient([finished(protocol.STATUS_DONE, result={})])
@@ -205,10 +206,11 @@ class TestStartAndResult:
             _run(str(tmp_path / "gone.mkv"))
         assert client.calls == []
 
-    def test_a_removed_node_is_unavailable(self, media):
+    def test_a_removed_node_is_unavailable_and_never_ran_the_task(self, media):
         set_registry(FakeRegistry({}))
-        with pytest.raises(NodeUnavailableError, match="no longer configured"):
+        with pytest.raises(NodeUnavailableError, match="no longer configured") as raised:
             _run(media)
+        assert raised.value.started is False
 
     def test_log_from_follows_next_log(self, media):
         client = ScriptedClient(
@@ -232,7 +234,7 @@ class TestArtifact:
         assert sorted(os.listdir(dest)) == ["0000000000.jpg", "0000000005.jpg"]
         assert (dest / "0000000005.jpg").read_bytes() == b"b"
         assert client.named("artifact")
-        assert _wait_until(lambda: client.named("delete") == [("delete",)])
+        wait_for(lambda: client.named("delete") == [("delete",)])
 
     @pytest.mark.parametrize(
         ("entries", "symlink"),
@@ -419,77 +421,31 @@ class TestArtifact:
         assert fetched == ["t1"]
 
 
-@pytest.fixture
-def stalling_node():
-    """``(start, gets)``: ``start(stall_at)`` runs a listener whose every GET stalls (held open, nothing more sent)
-    before its answer's headers, or after the headers and the first 64 KB of a 10 MB tar (a cable pulled, the node
-    machine asleep), and returns its URL; ``gets`` holds when each GET came."""
-    stop = threading.Event()
-    servers: list[socket.socket] = []
-    gets: list[float] = []
-
-    def handle(conn: socket.socket, stall_at: str) -> None:
-        with conn:
-            received = b""
-            while b"\r\n\r\n" not in received:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    return
-                received += chunk
-            gets.append(time.monotonic())
-            if stall_at == "mid-body":
-                head = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10000000\r\n\r\n"
-                conn.sendall(head + b"\0" * 65536)
-            stop.wait(30)
-
-    def start(stall_at: str) -> str:
-        server = socket.create_server(("127.0.0.1", 0))
-        servers.append(server)
-
-        def serve() -> None:
-            while not stop.is_set():
-                try:
-                    conn, _ = server.accept()
-                except OSError:
-                    return
-                threading.Thread(target=handle, args=(conn, stall_at), daemon=True).start()
-
-        threading.Thread(target=serve, daemon=True).start()
-        return f"http://127.0.0.1:{server.getsockname()[1]}"
-
-    yield start, gets
-    stop.set()
-    for server in servers:
-        server.close()
-
-
 class TestAStalledFramesDownload:
     """The task finished on the node and the frames' download then stalls. Each fetch waited 300 s for the next byte;
     one that stalled after its headers was taken for a passing error and fetched three times (15 minutes), and a cancel
     let go of the worker only after the whole wait."""
 
     @pytest.mark.parametrize("cancelled", [False, True], ids=["running", "cancelled"])
-    @pytest.mark.parametrize("stall_at", ["before-headers", "mid-body"])
+    @pytest.mark.parametrize("sends", ["nothing", "part"], ids=["before-headers", "mid-body"])
     def test_is_given_up_after_one_read_timeout_and_not_fetched_again(
-        self, media, tmp_path, monkeypatch, stalling_node, stall_at, cancelled
+        self, media, tmp_path, monkeypatch, sends, cancelled
     ):
         monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 1.0)  # only how long each wait is
         monkeypatch.setattr(client_mod, "ARTIFACT_HEADERS_TIMEOUT_S", 1.0)
-        start, gets = stalling_node
-        session = requests.Session()
-        session.trust_env = False  # a proxy from the environment must not sit between the test and 127.0.0.1
-        real = NodeClient(NodeAddress(start(stall_at), "k" * 24), session=session)
-        client = ScriptedClient([finished(protocol.STATUS_DONE, result={})])
-        client.fetch_artifact = real.fetch_artifact
-        _install(client)
-        expected = NodeTaskCancelledError if cancelled else NodeUnavailableError
+        with broken_answer_server(sends=sends, then="stall") as (url, gets):
+            real = NodeClient(NodeAddress(url, "k" * 24), session=direct_session())
+            client = ScriptedClient([finished(protocol.STATUS_DONE, result={})])
+            client.fetch_artifact = real.fetch_artifact
+            _install(client)
+            expected = NodeTaskCancelledError if cancelled else NodeUnavailableError
 
-        with pytest.raises(expected, match="didn't send the frames"):
-            _run(media, artifact_to=str(tmp_path / "frames"), cancel_check=lambda: cancelled and bool(gets))
-        ended = time.monotonic()
+            with pytest.raises(expected, match="didn't send the frames"):
+                _run(media, artifact_to=str(tmp_path / "frames"), cancel_check=lambda: cancelled and bool(gets))
+            ended = time.monotonic()
 
-        assert len(gets) == 1
-        assert ended - gets[0] < client_mod.ARTIFACT_TIMEOUT_S + 2.0
+            assert len(gets) == 1
+            assert ended - gets[0] < client_mod.ARTIFACT_TIMEOUT_S + 2.0
 
 
 class TestNodeDrops:
@@ -505,7 +461,7 @@ class TestNodeDrops:
         assert len(client.named("poll")) == 4
         assert registry.reports == [("unavailable", NODE_ID)]
         # Still asked to drop it: a node back from a blip stops the task now, not beside the file's next try.
-        assert _wait_until(lambda: client.named("delete") == [("delete",)])
+        wait_for(lambda: client.named("delete") == [("delete",)])
 
     def test_a_blip_shorter_than_the_give_up_time_does_not_drop_a_task_the_node_still_runs(self, media, monkeypatch):
         # Refused connections fail at once: four failed polls in a row take a fraction of the give-up time.
@@ -532,7 +488,7 @@ class TestNodeDrops:
 
         assert time.monotonic() - started >= 0.3
         assert len(client.named("poll")) > executor.MAX_FAILED_POLLS + 1
-        assert _wait_until(lambda: client.named("delete") == [("delete",)])
+        wait_for(lambda: client.named("delete") == [("delete",)])
 
     def test_a_node_that_stopped_answering_doesnt_hold_the_requeue_for_its_delete(self, media, monkeypatch):
         monkeypatch.setattr(executor, "POLL_INTERVAL_S", 0.02)
@@ -556,17 +512,10 @@ class TestNodeDrops:
 
         try:
             assert given_up_after < 2.0
-            assert _wait_until(lambda: timeouts == [executor.GONE_DELETE_TIMEOUT_S])
+            wait_for(lambda: timeouts == [executor.GONE_DELETE_TIMEOUT_S])
         finally:
             release.set()
-        assert _wait_until(lambda: client.deleted == ["t1"])
-
-    def test_a_node_that_forgot_the_task_is_not_asked_to_delete_it(self, media):
-        client = ScriptedClient([running(), NodeUnknownTaskError("unknown_task")])
-        _install(client)
-        with pytest.raises(NodeUnavailableError):
-            _run(media)
-        assert client.named("delete") == []
+        wait_for(lambda: client.deleted == ["t1"])
 
     def test_polls_held_back_by_the_wrong_key_limit_keep_waiting_for_a_task_the_node_runs(self, media):
         # Something else at this app's address with an old key: the node answers 429 to every request from here for
@@ -625,6 +574,7 @@ class TestNodeDrops:
 
         assert raised.value.started is False
         assert registry.reports == [("unavailable", NODE_ID)]
+        _join_delete_threads()
         assert client.named("delete") == []
 
     def test_a_task_forgotten_after_a_long_gap_with_no_held_back_poll_is_read_as_a_restart(self, media, monkeypatch):
@@ -700,6 +650,8 @@ class TestNodeDrops:
         with pytest.raises(NodeUnavailableError, match="no longer knows"):
             _run(media)
         assert registry.reports == [("unavailable", NODE_ID)]
+        _join_delete_threads()
+        assert client.named("delete") == []
 
     @pytest.mark.parametrize(
         "error",
@@ -721,6 +673,20 @@ class TestNodeDrops:
         assert raised.value.started is False
         assert executor.requeue_for(raised.value).reason == executor.REQUEUE_NODE_NOT_STARTED
         assert registry.reports == [("unavailable", NODE_ID)]
+
+    def test_a_task_the_node_refuses_as_a_bad_request_fails_the_file_without_a_requeue(self, media):
+        """Queued again it would only be refused again, under "node unavailable" with no advice to update the node."""
+        client = ScriptedClient([running()], start_error=NodeRequestError("unknown op"))
+        registry = _install(client)
+
+        with pytest.raises(NodeTaskError, match=f"^{NODE_NAME} refused the task: unknown op$") as raised:
+            _run(media)
+
+        assert raised.value.kind == protocol.KIND_REQUEST
+        assert executor.requeue_for(raised.value) is None
+        assert registry.reports == []
+        _join_delete_threads()
+        assert client.named("delete") == []
 
     @pytest.mark.parametrize(
         "error",
@@ -746,7 +712,7 @@ class TestNodeDrops:
         with pytest.raises(NodeUnavailableError, match="couldn't start") as raised:
             _run(media)
         assert raised.value.started is False
-        assert _wait_until(lambda: client.deleted == [client.started_with["client_task_id"]])
+        wait_for(lambda: client.deleted == [client.started_with["client_task_id"]])
         assert timeouts == [executor.GONE_DELETE_TIMEOUT_S]
         assert client.named("poll") == []
         assert registry.reports == [("unavailable", NODE_ID)]
@@ -771,7 +737,7 @@ class TestNodeDrops:
             release.set()
 
         assert given_up_after < 2.0
-        assert _wait_until(lambda: client.deleted == [client.started_with["client_task_id"]])
+        wait_for(lambda: client.deleted == [client.started_with["client_task_id"]])
 
     def test_a_start_the_node_refuses_as_already_deleted_never_ran(self, media):
         client = ScriptedClient(
@@ -782,7 +748,24 @@ class TestNodeDrops:
             _run(media)
         assert raised.value.started is False
         assert executor.requeue_for(raised.value).reason == executor.REQUEUE_NODE_NOT_STARTED
+        _join_delete_threads()
         assert client.deleted == [] and client.named("poll") == []
+
+    def test_a_start_a_node_of_another_version_took_is_freed_and_the_node_checked_now(self, media):
+        client = ScriptedClient(
+            [finished(protocol.STATUS_DONE, result={"from": "other code"})],
+            start_error=NodeVersionError("http://n runs version 5.2.0 and this app runs 5.7.0"),
+        )
+        registry = _install(client)
+
+        with pytest.raises(NodeUnavailableError, match="runs version 5.2.0 and this app runs 5.7.0") as raised:
+            _run(media)
+
+        # Back in the queue with no drop counted; the check this starts then holds the node.
+        assert executor.requeue_for(raised.value).reason == executor.REQUEUE_NODE_NOT_STARTED
+        assert registry.reports == [("unavailable", NODE_ID)]
+        assert client.named("poll") == []
+        wait_for(lambda: client.deleted == [client.started_with["client_task_id"]])
 
     def test_each_task_gets_its_own_client_id(self, media):
         ids = []
@@ -815,14 +798,8 @@ class TestNodeDrops:
         _install(client)
         with pytest.raises(NodeUnavailableError):
             _run(media)
-        time.sleep(0.1)  # a DELETE would be sent from a thread of its own
+        _join_delete_threads()
         assert client.named("delete") == []
-
-    def test_a_removed_node_never_ran_the_task(self, media):
-        set_registry(FakeRegistry({}))
-        with pytest.raises(NodeUnavailableError) as raised:
-            _run(media)
-        assert raised.value.started is False
 
     @pytest.mark.parametrize(
         "script",
@@ -860,38 +837,51 @@ class TestFreeingTheTask:
     DONE = [finished(protocol.STATUS_DONE, result={"ok": 1})]
 
     def test_a_delete_lost_to_a_passing_error_is_sent_again_without_holding_the_file(self, media, monkeypatch):
-        monkeypatch.setattr(executor, "DELETE_RETRY_DELAYS_S", (0.5,))
+        monkeypatch.setattr(executor, "DELETE_RETRY_DELAYS_S", (0.0,))
+        release = threading.Event()
+
+        class RetryBlocks(_DeleteAnswers):
+            def delete_task(self, task_id: str, *, read_timeout: float | None = None) -> None:
+                if ("delete",) in self.calls:
+                    release.wait(10)
+                super().delete_task(task_id, read_timeout=read_timeout)
+
         lost = NodeUnreachableError("http://n didn't answer (connection refused)", reason=UNREACHABLE_REFUSED)
-        client = _DeleteAnswers(self.DONE, [lost])
+        client = RetryBlocks(self.DONE, [lost])
         _install(client)
 
-        started = time.monotonic()
-        assert _run(media) == {"ok": 1}
-        assert time.monotonic() - started < 0.4
-        assert client.deleted == []
+        try:
+            assert _run(media) == {"ok": 1}
+            assert client.deleted == []  # the run returned with the second DELETE still blocked
+        finally:
+            release.set()
 
-        assert _wait_until(lambda: client.deleted == ["t1"])
+        wait_for(lambda: client.deleted == ["t1"])
         assert client.timeouts == [executor.GONE_DELETE_TIMEOUT_S] * 2
 
     def test_a_finished_file_is_not_held_by_the_delete_of_a_node_that_stopped_answering(self, media, monkeypatch):
         """A node that freezes right after it sent the result (or a link that drops after a 1 GB artifact): each DELETE
         waits out its read timeout, while the file's publish and its worker slot wait for none of them."""
         monkeypatch.setattr(executor, "DELETE_RETRY_DELAYS_S", (0.0,))
-        monkeypatch.setattr(executor, "GONE_DELETE_TIMEOUT_S", 0.6)  # two of them outlast the 1 s the file may take
+        release = threading.Event()
         waits: list[float] = []
+        timed_out: list[str] = []
 
         class HangsAfterResult(ScriptedClient):
             def delete_task(self, task_id: str, *, read_timeout: float = READ_TIMEOUT_S) -> None:
                 waits.append(read_timeout)
-                time.sleep(read_timeout)
+                release.wait(10)
+                timed_out.append(task_id)
                 raise NodeTimeoutError("http://n didn't answer in time")
 
         _install(HangsAfterResult(self.DONE))
 
-        started = time.monotonic()
-        assert _run(media) == {"ok": 1}
-        assert time.monotonic() - started < 1.0
-        assert _wait_until(lambda: waits == [executor.GONE_DELETE_TIMEOUT_S] * 2, timeout=10)
+        try:
+            assert _run(media) == {"ok": 1}
+            assert timed_out == []  # the run returned with the DELETE still waiting
+        finally:
+            release.set()
+        wait_for(lambda: waits == [executor.GONE_DELETE_TIMEOUT_S] * 2)
 
     @pytest.mark.parametrize("node_gone", [False, True], ids=["after-a-finished-task", "after-the-node-went-away"])
     def test_a_delete_nothing_answers_is_given_up_after_its_retries(self, media, monkeypatch, node_gone):
@@ -906,8 +896,8 @@ class TestFreeingTheTask:
         else:
             _run(media)
 
-        assert _wait_until(lambda: len(client.named("delete")) == 3)
-        time.sleep(0.1)
+        wait_for(lambda: len(client.named("delete")) == 3)
+        _join_delete_threads()
         assert len(client.named("delete")) == 3 and client.deleted == []
 
     @pytest.mark.parametrize("node_gone", [False, True], ids=["after-a-finished-task", "after-the-node-went-away"])
@@ -926,14 +916,14 @@ class TestFreeingTheTask:
         else:
             _run(media)
 
-        assert _wait_until(lambda: executor._pending_deletes == {NODE_ID: {"t1": None}})
+        wait_for(lambda: executor._pending_deletes == {NODE_ID: {"t1": None}})
         assert client.deleted == []
         executor.send_pending_deletes("another-node", client)
         executor.send_pending_deletes(NODE_ID, client)  # it answers a check, but the DELETE is lost again
-        assert _wait_until(lambda: len(client.named("delete")) == 4 and executor._pending_deletes)
+        wait_for(lambda: len(client.named("delete")) == 4 and executor._pending_deletes)
         assert executor._pending_deletes == {NODE_ID: {"t1": None}}
         executor.send_pending_deletes(NODE_ID, client)
-        assert _wait_until(lambda: client.deleted == ["t1"])
+        wait_for(lambda: client.deleted == ["t1"])
         assert executor._pending_deletes == {} and client.timeouts == [executor.GONE_DELETE_TIMEOUT_S] * 5
 
     def test_a_node_away_for_long_keeps_only_its_latest_lost_deletes(self, monkeypatch):
@@ -956,9 +946,89 @@ class TestFreeingTheTask:
 
         _run(media)
 
-        assert _wait_until(lambda: len(client.named("delete")) == 1)
-        time.sleep(0.1)
+        wait_for(lambda: len(client.named("delete")) == 1)
+        _join_delete_threads()
         assert len(client.named("delete")) == 1
+
+
+class TestNoThreadToSpare:
+    """A container at its process limit: ``Thread.start`` raises, and in the cleanup that error replaced the file's own
+    end, so a file whose result was in hand counted as failed."""
+
+    @pytest.fixture
+    def refused(self, monkeypatch) -> list[str]:
+        """The names of the executor's threads that couldn't start; empty it to let them start again."""
+        names: list[str] = []
+        real_start = threading.Thread.start
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name.startswith("node-task") and not limit["lifted"]:
+                names.append(thread.name)
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        limit = {"lifted": False}
+        monkeypatch.setattr(threading.Thread, "start", start)
+        self.lift = lambda: limit.update(lifted=True)
+        return names
+
+    def test_a_finished_file_keeps_its_result_and_its_task_is_freed_at_the_nodes_next_check(self, media, refused):
+        client = ScriptedClient([finished(protocol.STATUS_DONE, result={"ok": 1})])
+        _install(client)
+
+        assert _run(media) == {"ok": 1}
+
+        assert refused == ["node-task-delete"] and client.deleted == []
+        assert executor._pending_deletes == {NODE_ID: {"t1": None}}
+        self.lift()
+        executor.send_pending_deletes(NODE_ID, client)
+        wait_for(lambda: client.deleted == ["t1"])
+        assert executor._pending_deletes == {}
+
+    def test_a_lost_start_still_goes_back_in_the_queue(self, media, refused):
+        client = ScriptedClient([running()], start_error=NodeTimeoutError("http://n didn't answer in time"))
+        _install(client)
+
+        with pytest.raises(NodeUnavailableError, match="couldn't start") as raised:
+            _run(media)
+
+        assert executor.requeue_for(raised.value).reason == executor.REQUEUE_NODE_NOT_STARTED
+        assert refused == ["node-task-delete"]
+        assert executor._pending_deletes == {NODE_ID: {client.started_with["client_task_id"]: None}}
+
+    def test_deletes_waiting_for_the_node_wait_for_its_next_check(self, refused):
+        for task_id in ("t1", "t2"):
+            executor._keep_pending(NODE_ID, task_id)
+
+        executor.send_pending_deletes(NODE_ID, ScriptedClient([running()]))
+
+        assert refused == ["node-task-delete"]
+        assert executor._pending_deletes == {NODE_ID: {"t1": None, "t2": None}}
+
+    def test_a_stopping_app_still_frees_the_tasks_it_has_threads_for(self, monkeypatch):
+        real_start = threading.Thread.start
+        refused: list[str] = []
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name == "node-task-stop" and not refused:
+                refused.append(thread.name)
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+        clients = [ScriptedClient([running()]) for _ in range(3)]
+        runs = {
+            executor._TaskRun(
+                FakeRegistry({NODE_ID: client}), client, PLACEMENT,
+                gpu=None, cancel_check=None, pause_check=None, progress_callback=None, start_id="asked-for",
+            )
+            for client in clients
+        }  # fmt: skip
+        monkeypatch.setattr(executor, "_running", runs)
+
+        assert executor.cancel_running_tasks(budget_s=2.0) == 2
+        assert refused == ["node-task-stop"]
+        assert sorted(client.deleted for client in clients) == [[], ["asked-for"], ["asked-for"]]
 
 
 class _KeyChanged(ScriptedClient):
@@ -990,6 +1060,10 @@ class _KeyChanged(ScriptedClient):
         self._gate("pause")
         super().pause_task(task_id)
 
+    def resume_task(self, task_id: str) -> None:
+        self._gate("resume")
+        super().resume_task(task_id)
+
     def fetch_artifact(self, task_id: str, cancel_check=None) -> bytes:
         self._gate("artifact")
         return super().fetch_artifact(task_id)
@@ -1010,6 +1084,7 @@ class TestARefusedKeyMidTask:
             pytest.param("start", [running()], NodeUnavailableError, "couldn't start the task", id="start"),
             pytest.param("poll", [running()], NodeUnavailableError, "NAS refused the key", id="poll"),
             pytest.param("pause", [running()], NodeUnavailableError, "NAS refused the key", id="pause"),
+            pytest.param("resume", [running()], NodeUnavailableError, "NAS refused the key", id="resume"),
             # The job's cancel was refused: the file ends as cancelled, as the job asked.
             pytest.param("cancel", [running()], NodeTaskCancelledError, "NAS refused the key", id="cancel"),
             pytest.param(
@@ -1024,16 +1099,20 @@ class TestARefusedKeyMidTask:
         client = _KeyChanged(script, refused_from)
         registry = _install(client)
         polled = lambda: bool(client.named("poll"))  # noqa: E731 - the job's cancel or pause comes after one poll
+        pause_checks = {
+            "pause": polled,
+            "resume": lambda: polled() and not client.named("pause"),  # paused once, then resumed
+        }
 
         with pytest.raises(ends_with, match=says) as raised:
             _run(
                 media,
                 artifact_to=str(tmp_path),
                 cancel_check=polled if refused_from == "cancel" else None,
-                pause_check=polled if refused_from == "pause" else None,
+                pause_check=pause_checks.get(refused_from),
             )
 
-        time.sleep(0.1)  # a DELETE would be sent from a thread of its own
+        _join_delete_threads()
         assert client.refused == [refused_from]
         # The check this starts reads the refused key for the node's card.
         assert registry.reports == [("unavailable", NODE_ID)]
@@ -1073,15 +1152,6 @@ class TestErrors:
 
         assert raised.value.reason == protocol.NOT_VISIBLE_UNMAPPED
         assert client.spec is None
-        assert registry.reports == []
-
-    def test_a_node_saying_unmapped_does_not_count_against_it(self, media):
-        error = {"kind": protocol.KIND_FILE_NOT_VISIBLE, "message": "x", "reason": protocol.NOT_VISIBLE_UNMAPPED}
-        registry = _install(ScriptedClient([finished(protocol.STATUS_FILE_NOT_VISIBLE, error=error)]))
-
-        with pytest.raises(FileNotVisibleError):
-            _run(media)
-
         assert registry.reports == []
 
     @pytest.mark.parametrize(
@@ -1226,7 +1296,7 @@ class TestCancelAndPause:
             _run(media, cancel_check=cancel.is_set)
 
         assert len(client.named("cancel")) == 1
-        assert _wait_until(lambda: client.named("delete") == [("delete",)])
+        wait_for(lambda: client.named("delete") == [("delete",)])
 
     def test_a_cancel_lost_to_one_transient_error_is_sent_again(self, media, monkeypatch):
         monkeypatch.setattr(executor, "CANCEL_WAIT_S", 0.3)
@@ -1297,7 +1367,7 @@ class TestCancelAndPause:
         assert controls == ["pause", "resume"]
 
     def test_time_paused_on_the_node_counts_on_a_shared_freeze(self, media):
-        from media_preview_generator.markers.freeze import Freeze
+        from media_preview_generator.freeze import Freeze
 
         paused = {"now": True}
         polls = {"n": 0}
@@ -1400,15 +1470,16 @@ class TestLogsAndProgress:
         with placed_on(PLACEMENT):
             assert executor.placement_label(("NVIDIA", "cuda:0")) == "NAS/GPU0"
             assert executor.placement_label(None) == "NAS/CPU"
+            assert executor.placement_label(("NVIDIA", "cuda:7")) == "NAS/GPU"  # not in the node's list
 
     def test_the_markers_reading_line_names_the_node_it_reads_on(self):
-        from media_preview_generator.markers.pipeline import _node_label
+        from media_preview_generator.markers.pipeline_log import node_label
 
         _install(ScriptedClient([finished(protocol.STATUS_DONE)]))
-        assert _node_label("NVIDIA", "cuda:0") == ""  # this app's own worker: "on the GPU (...)" as before
+        assert node_label("NVIDIA", "cuda:0") == ""  # this app's own worker: "on the GPU (...)" as before
         with placed_on(PLACEMENT):
-            assert _node_label("NVIDIA", "cuda:0") == "NAS/GPU0"
-            assert _node_label(None, None) == "NAS/CPU"
+            assert node_label("NVIDIA", "cuda:0") == "NAS/GPU0"
+            assert node_label(None, None) == "NAS/CPU"
 
     def test_cpu_tasks_are_prefixed_cpu_and_unknown_levels_log_at_info(self, media):
         lines = []
@@ -1520,7 +1591,7 @@ class TestAppStop:
             def delete_task(self, task_id: str, *, read_timeout: float | None = None) -> None:
                 self.timeouts.append(read_timeout)
                 if self.hangs:
-                    release.wait(5)
+                    release.wait(10)
                 super().delete_task(task_id, read_timeout=read_timeout)
 
         asleep, awake, done = Node(hangs=True), Node(hangs=False), ScriptedClient([finished(protocol.STATUS_DONE)])
@@ -1530,15 +1601,13 @@ class TestAppStop:
         for worker in workers:
             worker.start()
         try:
-            assert _wait_until(lambda: asleep.named("poll") and awake.named("poll"))
+            wait_for(lambda: asleep.named("poll") and awake.named("poll"))
 
-            began = time.monotonic()
             freed = executor.cancel_running_tasks(budget_s=0.3)
-            took = time.monotonic() - began
 
-            assert freed == 2 and took < 1.0
+            assert freed == 2
             assert awake.deleted == ["t1"] and awake.timeouts == [0.3]
-            assert asleep.timeouts == [0.3] and asleep.deleted == []
+            assert asleep.timeouts == [0.3] and asleep.deleted == []  # returned with that DELETE still blocked
             assert done.deleted == ["t1"]  # its own delete when it finished; nothing more
         finally:
             release.set()
@@ -1579,7 +1648,7 @@ class TestAppStop:
         def work() -> None:
             try:
                 _run(media)
-            except Exception as exc:  # noqa: BLE001 - the test reads how the file ended
+            except Exception as exc:  # the test reads how the file ended
                 ended.append(type(exc))
 
         worker = threading.Thread(target=work, daemon=True)
@@ -1600,5 +1669,5 @@ def _run_on(node_id: str, media: str) -> None:
     try:
         with placed_on(Placement(node_id, node_id)):
             run_on_node(protocol.OP_INTRO_FINGERPRINT, media, {"duration_ms": 1000}, gpu=None, cancel_check=None)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass

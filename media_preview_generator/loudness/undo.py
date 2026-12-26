@@ -18,9 +18,11 @@ import json
 import sqlite3
 import sys
 import urllib.parse
+from typing import BinaryIO, NamedTuple
 
-from ..markers.publishers.base import PublishError
-from ..markers.publishers.plex_db import decode_extra_data, encode_extra_data, shm_lock_held_elsewhere
+from ..plex_db.codec import decode_extra_data, encode_extra_data
+from ..plex_db.errors import PublishError
+from ..plex_db.locks import shm_lock_held_elsewhere
 from .plex_db import check_schema, database_identity, undo_target
 
 
@@ -48,6 +50,70 @@ def restored(before: str | None, after: str, current: str | None) -> str | None 
     return encode_extra_data(updated, url_form=url_form)
 
 
+class _Scan(NamedTuple):
+    """What the first pass over the undo record keeps: line positions and counts, never the lines themselves."""
+
+    offsets: list[int]  # this database's confirmed intents, oldest first
+    other_database: int
+    unconfirmed: int
+    unreadable: int
+
+
+def _valid_record(record: object) -> bool:
+    if not (
+        isinstance(record, dict)
+        and record.get("format") == 2
+        and isinstance(record.get("database"), dict)
+        and isinstance(record.get("transaction_id"), str)
+        and record.get("kind") in ("intent", "commit")
+    ):
+        return False
+    return record["kind"] == "commit" or (
+        isinstance(record.get("target"), list)
+        and all(key in record for key in ("before", "after"))
+        and ("stream_id" in record) != ("metadata_item_id" in record)
+    )
+
+
+def _scan(log: BinaryIO, identity: dict) -> _Scan | str:
+    """Check every line of the record and find the writes to undo.
+
+    Args:
+        log: The undo record, read from its start.
+        identity: ``database_identity`` of the database being restored.
+
+    Returns:
+        The scan, or why nothing may be restored from this record.
+    """
+    intents: list[tuple[int, str]] = []
+    committed: set[str] = set()
+    records = matching = other_database = unreadable = 0
+    offset = 0
+    for line in log:
+        start, offset = offset, offset + len(line)
+        try:
+            record = json.loads(line)
+        except ValueError:
+            # A line cut short (the app stopped mid-write) or blank: the rest still undoes.
+            unreadable += line.strip() != b""
+            continue
+        if not _valid_record(record):
+            return "Unscoped or malformed undo records: refusing to guess which Plex database they belong to."
+        records += 1
+        if record["database"] != identity:
+            other_database += record["kind"] == "intent"
+            continue
+        matching += 1
+        if record["kind"] == "commit":
+            committed.add(record["transaction_id"])
+        else:
+            intents.append((start, record["transaction_id"]))
+    if records and not matching:
+        return "No undo records belong to this exact Plex database file; nothing changed."
+    offsets = [start for start, transaction in intents if transaction in committed]
+    return _Scan(offsets, other_database, len(intents) - len(offsets), unreadable)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--db", required=True, help="Plex's com.plexapp.plugins.library.db")
@@ -58,63 +124,40 @@ def main(argv: list[str] | None = None) -> int:
     if shm_lock_held_elsewhere(args.db):
         print("Plex has the database open; stop Plex first.", file=sys.stderr)
         return 2
-    records, unreadable = [], 0
     try:
-        with open(args.log, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    records.append(json.loads(line))
-                except ValueError:
-                    # A line cut short (the app stopped mid-write) or blank: the rest still undoes.
-                    unreadable += line.strip() != ""
+        log = open(args.log, "rb")
     except OSError as exc:
         print(f"Can't read the undo record {args.log} ({exc.strerror or exc}); nothing changed.", file=sys.stderr)
         return 2
+    with log:
+        return _restore(args.db, log, dry_run=args.dry_run)
+
+
+def _restore(db_path: str, log: BinaryIO, *, dry_run: bool) -> int:
     # mode=rw: a mistyped path fails instead of creating an empty database next to Plex's.
-    uri = f"file:{urllib.parse.quote(args.db)}?mode=rw"
+    uri = f"file:{urllib.parse.quote(db_path)}?mode=rw"
     try:
         conn = sqlite3.connect(uri, uri=True, isolation_level=None)
     except sqlite3.Error as exc:
-        print(f"Can't open the Plex database {args.db} ({exc}); nothing changed.", file=sys.stderr)
+        print(f"Can't open the Plex database {db_path} ({exc}); nothing changed.", file=sys.stderr)
         return 2
-    count = skipped = 0
+    restored_count = changed = 0
     try:
-        identity = database_identity(args.db)
-        if any(
-            not isinstance(record, dict)
-            or record.get("format") != 2
-            or not isinstance(record.get("database"), dict)
-            or not isinstance(record.get("transaction_id"), str)
-            or record.get("kind") not in ("intent", "commit")
-            or (
-                record.get("kind") == "intent"
-                and (
-                    not isinstance(record.get("target"), list)
-                    or not all(key in record for key in ("before", "after"))
-                    or (("stream_id" in record) == ("metadata_item_id" in record))
-                )
-            )
-            for record in records
-        ):
-            print(
-                "Unscoped or malformed undo records: refusing to guess which Plex database they belong to.",
-                file=sys.stderr,
-            )
+        identity = database_identity(db_path)
+        try:
+            scan = _scan(log, identity)
+        except OSError as exc:
+            print(f"Can't read the undo record {log.name} ({exc.strerror or exc}); nothing changed.", file=sys.stderr)
             return 2
-        matching = [record for record in records if record["database"] == identity]
-        if records and not matching:
-            print("No undo records belong to this exact Plex database file; nothing changed.", file=sys.stderr)
+        if isinstance(scan, str):
+            print(scan, file=sys.stderr)
             return 2
-        committed = {record["transaction_id"] for record in matching if record["kind"] == "commit"}
-        intents = [record for record in matching if record["kind"] == "intent"]
-        skipped = sum(record["kind"] == "intent" and record["database"] != identity for record in records)
-        unconfirmed = sum(record["transaction_id"] not in committed for record in intents)
-        skipped += unconfirmed
         conn.execute("BEGIN IMMEDIATE")
         check_schema(conn)
-        for record in reversed(intents):
-            if record["transaction_id"] not in committed:
-                continue
+        # Newest first, so a row written twice ends at its oldest value.
+        for offset in reversed(scan.offsets):
+            log.seek(offset)
+            record = json.loads(log.readline())
             # Only extra_data is set, so Plex's title-search triggers on metadata_items don't fire.
             table, row_id = (
                 ("metadata_items", record["metadata_item_id"])
@@ -122,16 +165,16 @@ def main(argv: list[str] | None = None) -> int:
                 else ("media_streams", record["stream_id"])
             )
             if undo_target(conn, record) != record["target"]:
-                skipped += 1
+                changed += 1
                 continue
-            row = conn.execute(f"SELECT extra_data FROM {table} WHERE id = ?", (row_id,)).fetchone()  # noqa: S608
+            row = conn.execute(f"SELECT extra_data FROM {table} WHERE id = ?", (row_id,)).fetchone()
             back = restored(record["before"], record["after"], row[0]) if row is not None else False
             if back is False:
-                skipped += 1
+                changed += 1
                 continue
-            conn.execute(f"UPDATE {table} SET extra_data = ? WHERE id = ?", (back, row_id))  # noqa: S608 - fixed names
-            count += 1
-        conn.execute("ROLLBACK" if args.dry_run else "COMMIT")
+            conn.execute(f"UPDATE {table} SET extra_data = ? WHERE id = ?", (back, row_id))  # fixed names
+            restored_count += 1
+        conn.execute("ROLLBACK" if dry_run else "COMMIT")
     except (sqlite3.Error, OSError, PublishError) as exc:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -139,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(exc, PublishError):
             print(exc, file=sys.stderr)
         else:
-            print(f"Can't use the Plex database {args.db} ({exc}); nothing changed.", file=sys.stderr)
+            print(f"Can't use the Plex database {db_path} ({exc}); nothing changed.", file=sys.stderr)
         return 2
     except BaseException:
         if conn.in_transaction:
@@ -147,15 +190,18 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         conn.close()
-    verb = "Would restore" if args.dry_run else "Restored"
-    print(f"{verb} {count} track(s) and item mark(s); left {skipped} that changed since or were already restored.")
-    if unconfirmed:
+    verb = "Would restore" if dry_run else "Restored"
+    left = f"; left {changed} that changed since or were already restored" if changed else ""
+    print(f"{verb} {restored_count} track(s) and item mark(s){left}.")
+    if scan.other_database:
+        print(f"Left {scan.other_database} write(s) to other Plex databases unchanged.")
+    if scan.unconfirmed:
         print(
-            f"Left {unconfirmed} unconfirmed write intent(s) unchanged; preserve the journal for recovery.",
+            f"Left {scan.unconfirmed} unconfirmed write intent(s) unchanged; preserve the journal for recovery.",
             file=sys.stderr,
         )
-    if unreadable:
-        print(f"Skipped {unreadable} unreadable line(s) in {args.log}.", file=sys.stderr)
+    if scan.unreadable:
+        print(f"Skipped {scan.unreadable} unreadable line(s) in {log.name}.", file=sys.stderr)
     return 0
 
 

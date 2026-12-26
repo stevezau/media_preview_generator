@@ -18,7 +18,11 @@ from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KINDS
+from loguru import logger
+
+from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_SENTENCE_NAMES, JOB_KIND_VOICE, JOB_KINDS
+from .setting_values import whole_number_setting
+from .time_of_day import parse_hhmm
 
 MAX_CPU_WORKERS = 64
 MAX_GPU_WORKERS = 64
@@ -27,12 +31,11 @@ LEGACY_MEMBER_ID = "m1"
 WEEK_MINUTES = 7 * 24 * 60
 _ALL_WEEK = (1 << WEEK_MINUTES) - 1
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
-_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 # What each of ``CPU_ONLY_KINDS`` is called when a GPU device is refused it; the first one found is the one named.
-_CPU_ONLY_WHY = {
-    JOB_KIND_LOUDNESS: "loudness analysis on Plex",
-    JOB_KIND_VOICE: "voice activity on Plex",
-}
+_CPU_ONLY_WHY = {kind: f"{JOB_KIND_SENTENCE_NAMES[kind]} on Plex" for kind in (JOB_KIND_LOUDNESS, JOB_KIND_VOICE)}
+
+# The Settings section where worker groups are edited.
+WORKERS_URL = "/settings#section-workers"
 
 
 def application_timezone() -> tzinfo:
@@ -42,18 +45,24 @@ def application_timezone() -> tzinfo:
 
 @lru_cache(maxsize=8)
 def _timezone_for_name(name: str) -> tzinfo:
-    if name:
+    # Linux also takes TZ as the path of a zone file, which ZoneInfo() refuses.
+    zone_files = ["/etc/localtime"]
+    if os.path.isabs(name):
+        zone_files.insert(0, name)
+    elif name:
         try:
             return ZoneInfo(name)
         except (ValueError, ZoneInfoNotFoundError):
             pass
-    try:
-        # A container bind mount can replace a symlink target's contents without
-        # changing its name. Read the mounted rules rather than infer an IANA name.
-        with open("/etc/localtime", "rb") as stream:
-            return ZoneInfo.from_file(stream, key="Local time")
-    except (OSError, ValueError, ZoneInfoNotFoundError):
-        return UTC
+    for path in zone_files:
+        try:
+            # A container bind mount can replace a symlink target's contents without
+            # changing its name. Read the mounted rules rather than infer an IANA name.
+            with open(path, "rb") as stream:
+                return ZoneInfo.from_file(stream, key="Local time")
+        except (OSError, ValueError, ZoneInfoNotFoundError):
+            continue
+    return UTC
 
 
 def local_now(now: datetime | None = None) -> datetime:
@@ -400,8 +409,14 @@ def _clean_availability(raw: dict, name: str) -> dict:
         if not isinstance(days, list) or not days or any(type(d) is not int or not 0 <= d <= 6 for d in days):
             raise ValueError(f"{name}: select valid start days for each window")
         start, end = window.get("start"), window.get("end")
-        if any(not isinstance(t, str) or not _TIME.fullmatch(t) for t in (start, end)) or start == end:
-            raise ValueError(f"{name}: use different start and end times in HH:MM format")
+        wrong_times = f"{name}: use different start and end times in HH:MM format"
+        try:
+            parse_hhmm(start)
+            parse_hhmm(end)
+        except ValueError:
+            raise ValueError(wrong_times) from None
+        if start == end:
+            raise ValueError(wrong_times)
         clean_windows.append({"days": sorted(set(days)), "start": start, "end": end})
     return {"mode": availability["mode"], "windows": clean_windows}
 
@@ -519,12 +534,21 @@ def groups_from_legacy(settings: dict, detected: list[dict] | None = None) -> li
         group_id = "legacy-gpu-" + hashlib.sha256(device.encode()).hexdigest()[:16]
         append(group_id, name[:80], "gpu", count, device, enabled)
 
-    cpu = settings.get("cpu_threads", 1)
-    cpu = int(cpu) if cpu not in (None, "") else 1
+    # As for the GPUs below: a count no group accepts would stop the upgrade, and with it the app.
+    saved_cpu = settings.get("cpu_threads", 1)
+    cpu = whole_number_setting(saved_cpu)
+    if cpu is None:
+        logger.warning("The saved CPU worker count is {!r}, not a number. Using 1 instead.", saved_cpu)
+        cpu = 1
+    if not 0 <= cpu <= MAX_CPU_WORKERS:
+        held = max(0, min(cpu, MAX_CPU_WORKERS))
+        logger.warning("The saved CPU worker count is {}, outside 0-{}. Saved {} instead.", cpu, MAX_CPU_WORKERS, held)
+        cpu = held
     if cpu > 0:
         append("legacy-cpu", "CPU workers", "cpu", cpu, None, True)
     seen: set[str] = set()
-    for entry in settings.get("gpu_config") or []:
+    gpu_config = settings.get("gpu_config")
+    for entry in gpu_config if isinstance(gpu_config, list) else []:
         if not isinstance(entry, dict) or not entry.get("device"):
             continue
         device = str(entry["device"])
@@ -544,7 +568,10 @@ def groups_from_legacy(settings: dict, detected: list[dict] | None = None) -> li
 
 
 def effective_worker_groups(settings: dict) -> list[dict]:
-    """Use groups when present, including [], and legacy counts only when absent."""
+    """The settings' worker groups ([] included), or the ones built from the old counts when they have none.
+
+    Every reader of the worker settings goes through here: it is the only place the old counts still size anything.
+    """
     if "worker_groups" in settings:
         return validate_worker_groups(settings["worker_groups"])
     return groups_from_legacy(copy.deepcopy(settings))

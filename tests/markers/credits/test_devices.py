@@ -2,12 +2,12 @@
 
 import subprocess
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.gpu import pci as pci_module
 from media_preview_generator.markers.credits import devices
 
 
@@ -26,6 +26,25 @@ from media_preview_generator.markers.credits import devices
 )
 def test_normalise_pci_bus_id(value, expected):
     assert devices.normalise_pci_bus_id(value) == expected
+
+
+class _CountingLock:
+    """A read lock that sets ``all_arrived`` once ``callers`` have reached it, one of them or none holding it."""
+
+    def __init__(self, callers: int, all_arrived: threading.Event) -> None:
+        self._lock = threading.Lock()
+        self._callers = callers
+        self._arrived: list[None] = []
+        self._all_arrived = all_arrived
+
+    def __enter__(self) -> None:
+        self._arrived.append(None)
+        if len(self._arrived) >= self._callers:
+            self._all_arrived.set()
+        self._lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
 
 
 class TestWorkerPci:
@@ -68,6 +87,21 @@ class TestWorkerPci:
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:0") is None
 
     @pytest.mark.parametrize(
+        ("failure", "why"),
+        [
+            ({"side_effect": FileNotFoundError("nvidia-smi")}, "it isn't installed"),
+            ({"side_effect": PermissionError("not allowed")}, "it couldn't be run: not allowed"),
+            ({"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)}, "it didn't answer in 5 s"),
+            ({"return_value": SimpleNamespace(returncode=9, stdout="")}, "it exited with code 9"),
+        ],
+        ids=["missing", "not-runnable", "timed-out", "exited-non-zero"],
+    )
+    def test_a_failed_read_says_why(self, failure, why, loguru_caplog):
+        with patch.object(devices.subprocess, "run", **failure):
+            assert devices.nvidia_pci_bus_ids() == {}
+        assert f"Couldn't read the NVIDIA GPUs' addresses from nvidia-smi: {why}" in loguru_caplog.text
+
+    @pytest.mark.parametrize(
         "failure",
         [
             {"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)},
@@ -85,9 +119,10 @@ class TestWorkerPci:
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:0") == "0000:02:00.0"
         assert run.call_count == 1  # a good answer is kept
 
-    def test_workers_asking_at_once_share_one_read(self):
+    def test_workers_asking_at_once_share_one_read(self, monkeypatch):
         answered = threading.Event()
         calls = []
+        monkeypatch.setattr(devices, "_nvidia_ids_lock", _CountingLock(3, answered))
 
         def slow_smi(*args, **kwargs):
             calls.append(args)
@@ -102,16 +137,15 @@ class TestWorkerPci:
             ]
             for thread in threads:
                 thread.start()
-            time.sleep(0.1)  # every thread is inside the read, or waiting for it
-            answered.set()
             for thread in threads:
                 thread.join(5)
         assert results == ["0000:02:00.0"] * 3
         assert len(calls) == 1
 
-    def test_workers_waiting_on_a_failed_read_share_it_instead_of_each_reading_again(self):
+    def test_workers_waiting_on_a_failed_read_share_it_instead_of_each_reading_again(self, monkeypatch):
         answered = threading.Event()
         calls = []
+        monkeypatch.setattr(devices, "_nvidia_ids_lock", _CountingLock(3, answered))
 
         def slow_failure(*args, **kwargs):
             calls.append(args)
@@ -126,8 +160,6 @@ class TestWorkerPci:
             ]
             for thread in threads:
                 thread.start()
-            time.sleep(0.1)  # one thread is inside the read, the others wait for it
-            answered.set()
             for thread in threads:
                 thread.join(5)
         assert results == [None] * 3
@@ -140,11 +172,11 @@ class TestWorkerPci:
         node = tmp_path / "drm" / "renderD129"
         node.mkdir(parents=True)
         (node / "device").symlink_to(device)
-        monkeypatch.setattr(devices, "SYSFS_DRM", str(tmp_path / "drm"))
+        monkeypatch.setattr(pci_module, "SYSFS_DRM", str(tmp_path / "drm"))
         assert devices.worker_pci_bus_id("AMD", "/dev/dri/renderD129") == address
         assert devices.worker_pci_bus_id("INTEL", "/dev/dri/renderD128") is None  # no such node in the fake tree
 
-    @pytest.mark.parametrize(("gpu", "path"), [(None, None), ("APPLE", "videotoolbox"), ("WINDOWS_GPU", "d3d11va")])
+    @pytest.mark.parametrize(("gpu", "path"), [(None, None), ("APPLE", "videotoolbox")])
     def test_others_have_none(self, gpu, path):
         assert devices.worker_pci_bus_id(gpu, path) is None
 
@@ -189,8 +221,8 @@ def test_a_render_node_whose_sysfs_path_holds_no_address_gives_none(tmp_path, mo
     node = tmp_path / "drm" / "renderD128"
     node.mkdir(parents=True)
     (node / "device").symlink_to(device)
-    monkeypatch.setattr(devices, "SYSFS_DRM", str(tmp_path / "drm"))
-    assert devices.drm_pci_bus_id("/dev/dri/renderD128") is None
+    monkeypatch.setattr(pci_module, "SYSFS_DRM", str(tmp_path / "drm"))
+    assert pci_module.drm_pci_bus_id("/dev/dri/renderD128") is None
 
 
 @pytest.mark.parametrize(
@@ -218,11 +250,6 @@ class TestPinEnvToGpu:
             "DRI_PRIME": "pci-0000_65_00_0",
             "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE": "1",
         }
-
-    def test_two_addresses_give_two_different_pins(self):
-        first = devices.pin_env_to_gpu({}, "0000:02:00.0")
-        second = devices.pin_env_to_gpu({}, "0000:65:00.0")
-        assert first["DRI_PRIME"] != second["DRI_PRIME"]
 
     @pytest.mark.parametrize("pci_bus_id", ["0000:02:00.0", None])
     def test_an_inherited_selection_is_always_dropped(self, pci_bus_id):

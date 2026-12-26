@@ -1,8 +1,8 @@
 """The voice activity job kind: which files need it (check stage), analysing their audio (workers), and the job runner.
 
-It runs on the shared audio job runner of ``audio_jobs.runner`` (``AudioJobKind``), so it has the same dispatcher, worker
-pool, priorities, job gate, pause, cancel, resume ledger and retry chain as loudness. A file is checked against each
-Plex server with voice activity on for its library: a part Plex (or an earlier job) finished, with its mark and its
+It runs on the shared audio job runner of ``audio_jobs.runner`` (``AudioJobKind``), so it has the same dispatcher,
+worker pool, priorities, job gate, pause, cancel, resume ledger and retry chain as loudness. A file is checked against
+each Plex server with voice activity on for its library: a part Plex (or an earlier job) finished, with its mark and its
 blob, is skipped and never reaches a worker.
 """
 
@@ -20,6 +20,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..audio_jobs.fingerprint import SourceFingerprint
 from ..audio_jobs.kind import (
     FAILED,
     FILE_NOT_FOUND,
@@ -32,39 +33,42 @@ from ..audio_jobs.kind import (
     server_row,
     settle,
 )
+from ..audio_jobs.nice_level import loudness_nice_level
+from ..audio_jobs.owners import feature_owners
 from ..audio_jobs.runner import audio_handlers, create_kind_job, run_kind_job, start_kind_job_async
-from ..job_kinds import JOB_KIND_VOICE, ItemOutcome, KindHandlers
+from ..job_kinds import JOB_KIND_LABELS, JOB_KIND_VOICE, PARTLY_FAILED, ItemOutcome, KindHandlers
 from ..library_health.failures import clear_failure, record_failure
 from ..library_health.models import Feature
-from ..loudness.job import loudness_nice_level
-from ..loudness.plex_db import ANALYSED_TYPES, SourceChangedError, SourceFingerprint
-from ..loudness.settings import library_chosen
 from ..markers.external_ids import is_extra
 from ..markers.job_log import display_name, titled, write_line
-from ..markers.ownership import owning_servers
-from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError, cancellable_waits
-from ..markers.publishers.plex_db import BUSY_TIMEOUT_S
-from ..markers.publishers.plex_remote import saved_server_node_id
+from ..markers.progress import FileProgress
+from ..markers.settings import saved_server_node_id
 from ..nodes import remote_ops
 from ..nodes.executor import current_placement
 from ..output.plex_hash import calculate_plex_hash
+from ..path_mapping import apply_inverse_path_mappings
+from ..plex_db.errors import Capability, DatabaseBusyError, PublishError, SourceChangedError, WrittenUnconfirmed
+from ..plex_db.locks import BUSY_TIMEOUT_S, cancellable_waits
+from ..plex_db.schema import ANALYSED_TYPES, PLEX_TYPE_EXTRA, PLEX_TYPE_TRACK
 from ..processing.types import ProcessableItem
 from ..results_versions import registry
 from ..servers.base import ServerConfig, ServerType
-from ..servers.ownership import apply_inverse_path_mappings
 from . import analyze, written
 from . import blob as voice_blob
-from .guard import create_voice_db, read_blob_part_ids, read_voice_parts, write_voice_part
-from .plex_db import VoicePart, WrittenUnconfirmed, mark_done, mark_newer
-from .settings import load_server_voice, voice_libraries
+from .guard import create_voice_db
+from .plex_db import VoicePart, mark_done, mark_newer
+from .settings import load_server_voice, voice_enabled_anywhere, voice_libraries, voice_matches
 from .tracks import AudioTrack, choose_track, fallback_tracks
+
+# This module's clock, so a test can move it without moving every thread's.
+_monotonic = time.monotonic
 
 # Seconds of wall clock the worker's speed and time left are measured over, and the least that gives a speed (node
 # reports arrive in bursts, so two a few milliseconds apart would show a made-up speed).
 SPEED_WINDOW_S = 10.0
 SPEED_MIN_SPAN_S = 2.0
 
-LABEL = "Plex voice activity"
+LABEL = JOB_KIND_LABELS[JOB_KIND_VOICE]
 WRITTEN = "voice_written"
 UP_TO_DATE = "voice_up_to_date"
 NO_OWNERS = "voice_no_owners"
@@ -83,14 +87,15 @@ OUTCOME_KEYS = (
     SKIPPED,
     FILE_NOT_FOUND,
     SOURCE_GONE,
+    PARTLY_FAILED,
     FAILED,
 )
-EXTRAS_NOT_ANALYSED = "Extras aren't analyzed for voice activity"
+EXTRAS_NOT_ANALYSED = "Extras aren't analysed for voice activity"
 _NOT_ANALYSED_MESSAGES = {
-    12: EXTRAS_NOT_ANALYSED,
-    10: "Music isn't analyzed for voice activity",
+    PLEX_TYPE_EXTRA: EXTRAS_NOT_ANALYSED,
+    PLEX_TYPE_TRACK: "Music isn't analysed for voice activity",
 }
-NOT_ANALYSED_FALLBACK = "This kind of item isn't analyzed for voice activity"
+NOT_ANALYSED_FALLBACK = "This kind of item isn't analysed for voice activity"
 NO_AUDIO = "No audio track"
 TRACK_WHY = {
     "selected": "the track selected in Plex",
@@ -128,11 +133,11 @@ class VoiceContext(PlexAudioContext):
             lock = self._blob_locks.setdefault(cfg.id, threading.Lock())
         with lock:
             known = self._blob_ids.get(cfg.id)
-            if known is not None and time.monotonic() - known[1] < RECHECK_S:
+            if known is not None and _monotonic() - known[1] < RECHECK_S:
                 return known[0]
-            deadline = time.monotonic() + BUSY_TIMEOUT_S
-            ids = read_blob_part_ids(db, deadline=deadline)
-            self._blob_ids[cfg.id] = (ids, time.monotonic())
+            deadline = _monotonic() + BUSY_TIMEOUT_S
+            ids = db.blob_part_ids(deadline=deadline)
+            self._blob_ids[cfg.id] = (ids, _monotonic())
             return ids
 
     def note_blob(self, cfg: ServerConfig, part_id: int) -> None:
@@ -192,19 +197,8 @@ class VoiceContext(PlexAudioContext):
 
 
 def owners(canonical_path: str, registry, server_id: str | None = None) -> list[ServerConfig]:
-    """The enabled Plex servers with voice activity on for a library holding the file (exclude rules applied), only
-    ``server_id`` when given."""
-    found = []
-    for cfg, _server, matches in owning_servers(canonical_path, registry):
-        if not cfg.enabled or cfg.type is not ServerType.PLEX or server_id not in (None, cfg.id):
-            continue
-        settings = load_server_voice(cfg)
-        if not settings.enabled:
-            continue
-        kinds = {lib.id: lib.kind for lib in cfg.libraries}
-        if any(library_chosen(settings, library_id=m.library_id, kind=kinds.get(m.library_id)) for m in matches):
-            found.append(cfg)
-    return found
+    """The Plex servers voice activity goes to for the file (``feature_owners``)."""
+    return feature_owners(canonical_path, registry, server_id, load_server_voice)
 
 
 def _needs_work(ctx: VoiceContext, cfg: ServerConfig, part: VoicePart, with_blob: frozenset[int]) -> bool:
@@ -230,9 +224,9 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
             status = WAITING if ctx.state(cfg.id) is Capability.UNREACHABLE else FAILED
             return server_row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
-        deadline = time.monotonic() + BUSY_TIMEOUT_S
-        parts, in_plex = read_voice_parts(db, plex_paths, deadline=deadline)
-        if not in_plex:
+        deadline = _monotonic() + BUSY_TIMEOUT_S
+        parts = db.read_parts(plex_paths, deadline=deadline)
+        if not parts:
             if is_extra(path):
                 return server_row(cfg, SKIPPED, EXTRAS_NOT_ANALYSED), []
             return server_row(cfg, NOT_IN_LIBRARY, "Plex hasn't added this file yet"), []
@@ -338,7 +332,7 @@ class _FileRun:
             part.tracks, selected_stream_id=part.selected_stream_id, default_language=part.default_language
         )
         if chosen is None:
-            raise analyze.VoiceError(f"{self.title} has no audio track")
+            raise analyze.VoiceUnanalysable(f"{self.title} has no audio track")
         first, reason = chosen
         seconds = voice_blob.seconds_for(part.duration_ms or 0)
         attempts = [(first, TRACK_WHY[reason]), *fallback_tracks(part.tracks, first)]
@@ -359,7 +353,7 @@ class _FileRun:
                 self.say(f"[{server_name}] Using the speech map of audio track {track.index} made for another server")
                 return known
             if track is first:
-                self.say(f"Analyzing audio track {_describe(track)}, {why}")
+                self.say(f"Analysing audio track {_describe(track)}, {why}")
             try:
                 bits = self._run(track, seconds, part.duration_ms)
             except analyze.VoiceNoDecoder as exc:
@@ -368,7 +362,7 @@ class _FileRun:
                 continue
             self._results[(track.index, seconds)] = bits
             speech = sum(bits) / len(bits) * 100 if bits else 0.0
-            self.say(f"Analyzed {len(bits)} s of audio, {speech:.0f}% speech")
+            self.say(f"Analysed {len(bits)} s of audio, {speech:.0f}% speech")
             return bits
         assert failure is not None
         raise failure
@@ -401,7 +395,7 @@ class _FileRun:
 
         def report(processed_s: float) -> None:
             percent = max(0.0, min(100.0, processed_s / seconds * 100)) if seconds > 0 else 0.0
-            now = time.monotonic()
+            now = _monotonic()
             recent.append((now, processed_s))
             while len(recent) > 1 and now - recent[1][0] >= SPEED_WINDOW_S:
                 recent.popleft()
@@ -416,9 +410,22 @@ class _FileRun:
 
         return report
 
-    def _record_write(self, cfg: ServerConfig, part: VoicePart, blob: bytes) -> None:
-        self.ctx.note_written(cfg, part, hashlib.sha256(blob).hexdigest())
-        self.ctx.note_blob(cfg, part.part_id)
+    def _settle_records(
+        self,
+        cfg: ServerConfig,
+        wrote: list[tuple[VoicePart, bytes]],
+        refused: list[VoicePart],
+        unredone: set[str | None],
+    ) -> None:
+        """Record what was written and drop what Plex refused, per part hash. A hash with a copy still to redo
+        (``unredone``) keeps its record as it is: it has to keep naming the old blob that copy holds."""
+        for part, blob in wrote:
+            if part.part_hash not in unredone:
+                self.ctx.note_written(cfg, part, hashlib.sha256(blob).hexdigest())
+        settled = unredone | {part.part_hash for part, _blob in wrote}
+        for part in refused:
+            if part.part_hash not in settled:
+                self.ctx.forget_record(cfg, part)
 
     def serve(self, cfg: ServerConfig, todo: list[VoicePart]) -> tuple[dict, bool]:
         """Analyse and write the server's parts that need it.
@@ -436,51 +443,62 @@ class _FileRun:
         errors: list[str] = []
         waiting: list[str] = []
         unanalysable = False
-        wrote = 0
         handled: list[VoicePart] = []
-        for part in todo:
-            if self.cancel_check and self.cancel_check():
-                errors.append(f"cancelled before part {part.part_id}")
-                break
-            try:
-                bits = self.speech_map(part, cfg.name)
-                blob = voice_blob.encode(bits)
-                replace_own = ctx.replace_own(cfg, part)
-                with cancellable_waits(self.cancel_check):
-                    did_write = write_voice_part(
-                        db,
-                        part.part_id,
-                        blob,
-                        deadline=time.monotonic() + BUSY_TIMEOUT_S,
-                        expected=part,
-                        source=source,
-                        cancel_check=self.cancel_check,
-                        replace_own=replace_own,
-                    )
-                if did_write:
-                    wrote += 1
-                    self._record_write(cfg, part, blob)
-                elif replace_own is not None:
-                    ctx.forget_record(cfg, part)
-                handled.append(part)
-            except WrittenUnconfirmed as exc:
-                # Committed in Plex: kept on record, and the problem reported.
-                self._record_write(cfg, part, blob)
-                errors.append(str(exc))
-            except (DatabaseBusyError, SourceChangedError) as exc:
-                waiting.append(str(exc))
-                break
-            except (analyze.VoiceCancelled, analyze.VoiceTimeout) as exc:
-                errors.append(str(exc))
-                break
-            except analyze.VoiceError as exc:
-                errors.append(str(exc))
-                unanalysable = True
-            except PublishError as exc:
-                if exc.state is Capability.UNREACHABLE:
+        # Copies of one file share a record, so what each may replace is decided before the first write changes it.
+        replacing = {part.part_id: ctx.replace_own(cfg, part) for part in todo}
+        unanswered = {part.part_id for part in todo if replacing[part.part_id] is not None}
+        wrote: list[tuple[VoicePart, bytes]] = []
+        refused: list[VoicePart] = []
+        try:
+            for part in todo:
+                if self.cancel_check and self.cancel_check():
+                    errors.append(f"cancelled before part {part.part_id}")
+                    break
+                try:
+                    bits = self.speech_map(part, cfg.name)
+                    blob = voice_blob.encode(bits)
+                    with cancellable_waits(self.cancel_check):
+                        did_write = db.write_part(
+                            part.part_id,
+                            blob,
+                            deadline=_monotonic() + BUSY_TIMEOUT_S,
+                            expected=part,
+                            source=source,
+                            cancel_check=self.cancel_check,
+                            replace_own=replacing[part.part_id],
+                        )
+                    unanswered.discard(part.part_id)
+                    if did_write:
+                        wrote.append((part, blob))
+                        ctx.note_blob(cfg, part.part_id)
+                    elif replacing[part.part_id] is not None:
+                        refused.append(part)
+                    handled.append(part)
+                except WrittenUnconfirmed as exc:
+                    # Committed in Plex: kept on record, and the problem reported.
+                    unanswered.discard(part.part_id)
+                    wrote.append((part, blob))
+                    ctx.note_blob(cfg, part.part_id)
+                    errors.append(str(exc))
+                except (DatabaseBusyError, SourceChangedError, analyze.VoiceStalled) as exc:
                     waiting.append(str(exc))
                     break
-                errors.append(str(exc))
+                except (analyze.VoiceCancelled, analyze.VoiceTimeout) as exc:
+                    errors.append(str(exc))
+                    break
+                except analyze.VoiceUnanalysable as exc:
+                    errors.append(str(exc))
+                    unanalysable = True
+                except analyze.VoiceError as exc:
+                    errors.append(str(exc))
+                except PublishError as exc:
+                    if exc.state is Capability.UNREACHABLE:
+                        waiting.append(str(exc))
+                        break
+                    errors.append(str(exc))
+        finally:
+            # Also after an unexpected error: a written blob without its record could never be redone.
+            self._settle_records(cfg, wrote, refused, {p.part_hash for p in todo if p.part_id in unanswered})
         if not errors and not waiting and handled:
             try:
                 db.verify_parts(handled)
@@ -497,9 +515,8 @@ class _FileRun:
             return server_row(cfg, WAITING, "; ".join(waiting)), False
         if wrote:
             self.say(f"[{cfg.name}] Wrote voice activity")
-            return server_row(
-                cfg, WRITTEN, "Voice activity written" + (f" for {wrote} parts" if wrote > 1 else "")
-            ), False
+            parts = f" for {len(wrote)} parts" if len(wrote) > 1 else ""
+            return server_row(cfg, WRITTEN, f"Voice activity written{parts}"), False
         self.say(f"[{cfg.name}] Voice activity was already in Plex")
         return server_row(cfg, UP_TO_DATE, "Voice activity was already in Plex"), False
 
@@ -526,7 +543,9 @@ def process_item(
     if cancel_check and cancel_check():
         return ItemOutcome(FAILED, "Voice activity analysis cancelled")
     path = item.canonical_path
-    run = _FileRun(ctx, path, cancel_check, phase_callback, progress_callback, pause_check)
+    # One analysis serves every server; when another is needed (a file of another length), the bar stays full.
+    progress = None if progress_callback is None else FileProgress(progress_callback, step_fills=1.0)
+    run = _FileRun(ctx, path, cancel_check, phase_callback, progress, pause_check)
     rows = []
     unanalysable = False
     for cfg in owners(path, ctx.registry, ctx.server_id):
@@ -535,10 +554,12 @@ def process_item(
             row, cant = run.serve(cfg, todo)
             unanalysable = unanalysable or cant
         rows.append(row)
+    if progress is not None:
+        progress.finish()
     if not rows:
         return ItemOutcome(NO_OWNERS, "No Plex server has voice activity on for its library")
     outcome = settle(rows, VOICE_KIND)
-    if outcome.outcome_key == FAILED and unanalysable:
+    if outcome.failed and unanalysable:
         record_failure((Feature.VOICE,), path, outcome.message)
     elif outcome.outcome_key in (WRITTEN, UP_TO_DATE):
         clear_failure((Feature.VOICE,), path)
@@ -590,6 +611,8 @@ VOICE_KIND = AudioJobKind(
     not_in_library=NOT_IN_LIBRARY,
     skipped=SKIPPED,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_voice(server).enabled,
+    enabled_anywhere=lambda configs: voice_enabled_anywhere(configs),
+    matches=lambda path, configs: voice_matches(path, configs),
     libraries=lambda server: voice_libraries(server),
     pick_ffmpeg=lambda configured: configured,
     make_context=lambda **kwargs: VoiceContext(**kwargs),

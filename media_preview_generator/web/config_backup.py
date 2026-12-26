@@ -12,10 +12,14 @@ import tempfile
 import zipfile
 import zlib
 from typing import BinaryIO
-from urllib.parse import quote
 
-from ..markers.store import SCHEMA_VERSION, backup_database
+from ..markers.store_schema import SCHEMA_VERSION, backup_database
+from ..sqlite_maintenance import open_readonly
 
+# In the order a restore puts them back. Settings first: the others are read against it. auth.json last, so a restore
+# that stops early keeps the token the script or browser in use already has.
+# A new file also needs its shape in state_files._SHAPES and, if the app keeps it in memory, a reload in
+# settings_backups.put_back.
 FULL_BACKUP_JSON_FILES = ("settings.json", "schedules.json", "webhook_history.json", "auth.json")
 MARKERS_DB = "markers.db"
 _ALLOWED_NAMES = frozenset((*FULL_BACKUP_JSON_FILES, MARKERS_DB))
@@ -25,7 +29,12 @@ MAX_JSON_BYTES = 32 * 1024**2
 MAX_MARKERS_DB_BYTES = 4 * 1024**3
 
 _CHUNK = 1024 * 1024
-_NEWER_SCHEMA = (
+# What zipfile raises on a damaged or made-up zip. RuntimeError: a zip made by newer software (NotImplementedError) or a
+# locked one. ValueError: an entry name that isn't text, or a negative position. OverflowError: a position past what a
+# file can have.
+_BAD_ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError, OverflowError)
+_DAMAGED_MARKERS_DB = "its Intro & Credits database is damaged."
+NEWER_VERSION_MESSAGE = (
     "This backup was saved by a newer version of the app, and this version can't read all of it. Nothing "
     "was changed. Update the app, then restore it."
 )
@@ -80,53 +89,56 @@ def check_markers_db(path: str) -> None:
     Raises:
         BackupRejected: The file isn't a healthy database from this build or an older one.
     """
-    damaged = _reject("its Intro & Credits database is damaged.")
     conn = None
     try:
-        conn = sqlite3.connect(f"file:{quote(path)}?mode=ro", uri=True)
+        conn = open_readonly(path)
         conn.execute("PRAGMA trusted_schema=OFF")
-        if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-            raise damaged
+        healthy = conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
         version = int(row[0]) if row else None
-    except (sqlite3.Error, ValueError) as exc:
-        raise damaged from exc
+    except (sqlite3.Error, TypeError, ValueError) as exc:
+        raise _reject(_DAMAGED_MARKERS_DB) from exc
     finally:
         if conn is not None:
             conn.close()
-    if version is None:
-        raise damaged
+    if not healthy or version is None:
+        raise _reject(_DAMAGED_MARKERS_DB)
     if version > SCHEMA_VERSION:
-        raise BackupRejected(_NEWER_SCHEMA)
+        raise BackupRejected(NEWER_VERSION_MESSAGE)
+
+
+def _unreadable(name: str) -> BackupRejected:
+    return _reject(f"{name} can't be read.")
 
 
 def _stage_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, target: str) -> None:
     """Copy one zip entry to ``target``, refusing it when it is too large or can't be read."""
     limit = MAX_MARKERS_DB_BYTES if info.filename == MARKERS_DB else MAX_JSON_BYTES
-    unreadable = _reject(f"{info.filename} can't be read.")
     if info.file_size > limit:
         raise _reject(f"{info.filename} is larger than {_size_text(limit)}.")
     # LZMA and BZIP2 can inflate a small entry to hundreds of MiB before zipfile's size check stops it.
     if info.flag_bits & 0x1 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-        raise unreadable
+        raise _unreadable(info.filename)
     try:
-        # zipfile stops reading at the declared size (a mismatch fails its CRC check), so the declared size caps what
-        # is written. Created private: the staged files hold tokens.
-        with (
-            zf.open(info) as source,
-            os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out,
-        ):
+        source = zf.open(info)
+    except (*_BAD_ZIP_ERRORS, OSError) as exc:
+        # OSError too: the zip says where the entry starts, and seeking to a place no file has raises one.
+        raise _unreadable(info.filename) from exc
+    # zipfile stops reading at the declared size (a mismatch fails its CRC check), so the declared size caps what is
+    # written. Created private: the staged files hold tokens.
+    with source, os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        try:
             shutil.copyfileobj(source, out, _CHUNK)
-    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError) as exc:
-        raise unreadable from exc
+        except _BAD_ZIP_ERRORS as exc:
+            raise _unreadable(info.filename) from exc
 
 
 def _check_json(name: str, path: str) -> None:
     try:
         with open(path, encoding="utf-8") as handle:
             json.load(handle)
-    except ValueError as exc:
-        raise _reject(f"{name} can't be read.") from exc
+    except (ValueError, RecursionError) as exc:
+        raise _unreadable(name) from exc
 
 
 def extract_full_backup(upload: BinaryIO, staging_dir: str) -> dict[str, str]:
@@ -142,12 +154,14 @@ def extract_full_backup(upload: BinaryIO, staging_dir: str) -> dict[str, str]:
 
     Raises:
         BackupRejected: The zip isn't a backup this app can restore.
+        OSError: The files couldn't be written to ``staging_dir``, such as on a full disk.
     """
     try:
-        with zipfile.ZipFile(upload) as zf:
-            return _stage_all(zf, staging_dir)
-    except zipfile.BadZipFile as exc:
-        raise _reject("the file isn't a zip file.") from exc
+        zf = zipfile.ZipFile(upload)
+    except _BAD_ZIP_ERRORS as exc:
+        raise _reject("the file isn't a zip file this app can read.") from exc
+    with zf:
+        return _stage_all(zf, staging_dir)
 
 
 def _stage_all(zf: zipfile.ZipFile, staging_dir: str) -> dict[str, str]:

@@ -4,7 +4,7 @@ A node is another machine that runs heavy steps for the app (the worker role) or
 runs (the Plex database role). Everything here is plain data: no Flask, no requests, nothing that touches media, so
 a node's slim builds can import it too.
 
-The Plex database role keeps the Plex marker agent's own protocol (``markers.publishers.plex_remote``), so helpers
+The Plex database role keeps the Plex marker agent's own protocol (``plex_db.remote``), so helpers
 already deployed keep working; the constants below cover the node routes, and the node id that protocol's version 2
 adds (``NODE_UID_HEADER``).
 """
@@ -12,6 +12,7 @@ adds (``NODE_UID_HEADER``).
 from __future__ import annotations
 
 import base64
+import math
 import os
 import re
 from collections.abc import Callable
@@ -30,9 +31,10 @@ PROTOCOL_HEADER = "X-MPG-Node-Protocol"
 APP_INSTANCE_HEADER = "X-MPG-App-Instance"
 # Sent on each Plex database request once the app has saved the node's id (the node block's ``id``): a node with
 # another id refuses it (409 ``wrong_node``) before running anything, so another machine given the same key and
-# address never writes into its Plex what was meant for this node's (agent protocol 2, ``plex_remote``).
+# address never writes into its Plex what was meant for this node's (agent protocol 2, ``plex_db.remote``).
 NODE_UID_HEADER = "X-MPG-Node-Uid"
 
+# The port a node listens on unless it is told another one (NODE_PORT).
 DEFAULT_PORT = 9494
 
 ROLE_WORKER = "worker"
@@ -192,6 +194,59 @@ def relayed_text(raw: object, limit: int = RELAY_LINE_MAX) -> str:
     return _LINE_BREAKING_CHARS.sub(lambda match: repr(match.group())[1:-1], text)
 
 
+def finite_number(value: object) -> int | float | None:
+    """A number a node sent, or None when it isn't one a float can hold.
+
+    JSON's ``1e400`` parses to infinity (and ``NaN`` to itself), which ``int()`` refuses and no JSON answer can carry,
+    and a 400-digit whole number is too big for a float.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:  # isfinite turns a whole number into a float first
+        return None
+
+
+def relayed_json(value: object, *, text_max: int, entries_max: int, depth_max: int, _depth: int = 0) -> Any:
+    """A JSON value a node sent, made safe to keep, log and pass on.
+
+    Every text and object name is one line of at most ``text_max`` characters (:func:`relayed_text`), lists and objects
+    keep ``entries_max`` entries, and what is nested deeper than ``depth_max`` (a deep answer breaks ``deepcopy``), a
+    number :func:`finite_number` refuses and anything JSON can't hold become null.
+
+    Args:
+        value: What the node sent.
+        text_max: The most characters of one text.
+        entries_max: The most entries of one list or object.
+        depth_max: The most levels of lists and objects.
+
+    Returns:
+        A new value.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return relayed_text(value, text_max)
+    if isinstance(value, int | float):
+        return finite_number(value)
+    if _depth >= depth_max or not isinstance(value, dict | list | tuple):
+        return None
+
+    def inner(item: object) -> Any:
+        return relayed_json(item, text_max=text_max, entries_max=entries_max, depth_max=depth_max, _depth=_depth + 1)
+
+    if isinstance(value, dict):
+        return {relayed_text(str(k), text_max): inner(v) for k, v in list(value.items())[:entries_max]}
+    return [inner(v) for v in value[:entries_max]]
+
+
+def only_older(spoken: object, needed: int) -> bool:
+    """Whether a node's list of protocol numbers holds only ones older than ``needed``, so the node is the side to
+    update; anything else has moved past this app."""
+    return isinstance(spoken, list) and bool(spoken) and all(type(p) is int and p < needed for p in spoken)
+
+
 def not_visible_text(reason: str) -> str:
     """A node's reason code for a file it can't see, in plain words (an unknown code is shown as it is)."""
     return NOT_VISIBLE_TEXT.get(reason, reason or NOT_VISIBLE_TEXT[NOT_VISIBLE_MISSING])
@@ -281,38 +336,46 @@ class PathMapping:
         return cls(app_prefix, node_prefix)
 
 
-def _prefix_matches(path: str, prefix: str, sep: str) -> bool:
-    trimmed = prefix.rstrip("/\\") or prefix
-    return path == trimmed or path.startswith(trimmed + sep) or (trimmed.endswith(sep) and path.startswith(trimmed))
+def app_folder(row: PathMapping) -> str:
+    """The row's app folder without trailing separators; "/" stays "/"."""
+    return row.app_prefix.rstrip("/\\") or "/"
 
 
-def map_app_path(path: str, mappings: list[PathMapping], *, node_sep: str = "/") -> str | None:
-    """The node's path for an app path, by the longest matching ``app_prefix``; None when no row covers it.
+def covering_row(path: str, mappings: list[PathMapping]) -> PathMapping | None:
+    """The row whose app folder holds ``path``, the longest folder when several do; None when none does.
 
-    The app's paths are always POSIX (the app runs in Linux Docker). ``node_sep`` is the node's separator, so a
-    Windows node gets ``D:\\Media\\…`` back.
+    The one rule for which row a path runs through: a job, the node, Test access and the Nodes page (``nodes.js``
+    ``rowFor``) must pick the same one.
+    """
+    best: PathMapping | None = None
+    for row in mappings:
+        folder = app_folder(row)
+        holds = path == folder or path.startswith(folder.rstrip("/") + "/")
+        if holds and (best is None or len(folder) > len(app_folder(best))):
+            best = row
+    return best
+
+
+def map_app_path(path: str, mappings: list[PathMapping]) -> str | None:
+    """The node's path for an app path, through :func:`covering_row`; None when no row covers it.
+
+    Both sides' paths are POSIX: the app runs in Linux Docker, a worker node in Docker or on macOS.
 
     Args:
         path: The app's path.
         mappings: The node's mapping rows.
-        node_sep: The node's path separator.
 
     Returns:
         The mapped path, or None.
     """
-    best: PathMapping | None = None
-    for row in mappings:
-        if _prefix_matches(path, row.app_prefix, "/") and (best is None or len(row.app_prefix) > len(best.app_prefix)):
-            best = row
-    if best is None:
+    row = covering_row(path, mappings)
+    if row is None:
         return None
-    rest = path[len(best.app_prefix.rstrip("/")) :].lstrip("/")
-    base = best.node_prefix.rstrip("/\\") if len(best.node_prefix) > 1 else best.node_prefix
+    rest = path[len(app_folder(row).rstrip("/")) :].lstrip("/")
+    base = row.node_prefix.rstrip("/") or "/"
     if not rest:
         return base
-    if node_sep != "/":
-        rest = rest.replace("/", node_sep)
-    return base + (node_sep if not base.endswith(node_sep) else "") + rest
+    return f"{base.rstrip('/')}/{rest}"
 
 
 def encode_array(array: np.ndarray, dtype: str) -> dict[str, Any]:

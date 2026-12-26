@@ -1,7 +1,6 @@
 /* Dashboard job queue: header, status tabs + filters, table, row expander, footer. */
 .dashboard-layout .dash-queue-head { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; min-height: 52px; }
-.dashboard-layout .dash-queue-head .flex-fill { flex: 1 1 0; }
-.dashboard-layout .dash-queue-head small { text-transform: none; letter-spacing: normal; font-weight: 400; font-size: 12px; color: var(--faint); margin-left: .5rem; }
+.dashboard-layout .dash-queue-head small { font-weight: 400; font-size: 12px; color: var(--faint); margin-left: .5rem; }
 .dashboard-layout .dash-queue-head small:empty { display: none; }
 .dashboard-layout .dash-queue-head .dropdown-toggle::after { margin-left: .125rem; }
 
@@ -23,10 +22,10 @@
 .dashboard-layout .queue-filter-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .dashboard-layout .queue-filter-group { display: contents; }
 .dashboard-layout .btn.queue-filters-toggle { display: none; }
-.dashboard-layout .queue-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 18px; background: var(--warn-soft, rgba(245, 158, 11, .12)); color: var(--bs-body-color); border-bottom: 1px solid var(--line); font-size: 13px; }
+.dashboard-layout .queue-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 18px; background: var(--warn-soft); color: var(--bs-body-color); border-bottom: 1px solid var(--line); font-size: 13px; }
 .dashboard-layout .queue-notice.d-none { display: none; }
-.dashboard-layout .queue-notice > .bi { color: var(--warn, #f59e0b); }
-.dashboard-layout .seg { display: inline-flex; min-width: 0; max-width: 100%; padding: 3px; gap: 2px; border-radius: 10px; border: 1px solid var(--line); overflow-x: auto; scrollbar-width: none;
+.dashboard-layout .queue-notice > .bi { color: var(--warn); }
+.dashboard-layout .seg { min-width: 0; scrollbar-width: none;
     /* Fade edges appear only on the side that still has hidden tabs (local layers cover the scroll layers at the ends). */
     background:
         linear-gradient(to right, var(--inset) 30%, transparent) left center / 28px 100% no-repeat local,
@@ -35,12 +34,8 @@
         linear-gradient(to left, var(--panel-2), transparent) right center / 20px 100% no-repeat scroll,
         var(--inset); }
 .dashboard-layout .seg::-webkit-scrollbar { display: none; }
-.dashboard-layout .seg button { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; transition: background-color .16s ease-out, color .16s ease-out; }
-.dashboard-layout .seg button:hover { color: var(--bs-body-color); }
-.dashboard-layout .seg button.on { background: var(--panel-2); color: var(--bs-body-color); box-shadow: var(--shadow-1); }
-.dashboard-layout .seg button .c { padding: 1px 6px; border-radius: 99px; background: var(--inset); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.dashboard-layout .seg button .c:empty { display: none; }
-.dashboard-layout .seg button.on .c { background: var(--accent-soft); color: var(--accent-text); }
+/* Six tabs with counts have to fit. */
+.dashboard-layout .seg button { flex: none; padding: 0 9px; }
 .dashboard-layout .queue-search { position: relative; flex: 1 1 200px; min-width: 150px; }
 .dashboard-layout .queue-search > i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
 .dashboard-layout .queue-search input { height: 36px; padding: 0 12px 0 34px; border-radius: 9px; border: 1px solid var(--line-strong); background: transparent; color: var(--bs-body-color); font-size: 14px; }
@@ -55,7 +50,7 @@
 
 /* Table */
 .dashboard-layout .queue-table-wrap { overflow-x: auto; }
-.dashboard-layout .jobs-table { width: 100%; min-width: 980px; table-layout: fixed; border-collapse: collapse; --bs-table-bg: transparent; --bs-table-hover-bg: transparent; --bs-table-striped-bg: transparent; }
+.dashboard-layout .jobs-table { width: 100%; min-width: 980px; table-layout: fixed; border-collapse: collapse; --bs-table-hover-bg: transparent; --bs-table-striped-bg: transparent; }
 .dashboard-layout .jobs-table thead th { position: sticky; top: 0; z-index: 1; padding: 10px 14px; background: var(--bs-secondary-bg, transparent); color: var(--faint); border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; text-align: left; white-space: nowrap; }
 .dashboard-layout .jobs-table thead th.text-end { text-align: right; }
 .dashboard-layout .jobs-table th:nth-child(1) { width: 40px; }
@@ -65,9 +60,16 @@
 .dashboard-layout .jobs-table th:nth-child(6) { width: 14%; }
 .dashboard-layout .jobs-table th:nth-child(7) { width: 100px; }
 .dashboard-layout .jobs-table th:nth-child(8) { width: 124px; }
-.dashboard-layout .jobs-table tbody .job-row > td { padding: 11px 14px; vertical-align: middle; border-bottom: 1px solid var(--line); background: transparent; overflow-wrap: anywhere; }
+.dashboard-layout .jobs-table tbody .job-row > td { padding: 11px 14px; vertical-align: middle; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+/* The tint is on the row, so it also fills the gaps between the areas of a stacked row. */
 .dashboard-layout .jobs-table tbody .job-row { transition: background-color .14s ease-out; }
-.dashboard-layout .jobs-table tbody .job-row:hover > td { background: var(--inset); }
+.dashboard-layout .jobs-table tbody .job-row:hover { background: var(--inset); }
+/* Shows which row the "webhooks waiting" chip scrolled to. */
+.queue-row-flash { animation: queueRowFlash 1.4s ease-out; }
+@keyframes queueRowFlash {
+    0% { background-color: rgba(255, 193, 7, 0.35); }
+    100% { background-color: transparent; }
+}
 /* Cells hug the ID so the row expander sits next to it; the freed width goes to the Job column. */
 @media (min-width: 1200px) {
     .dashboard-layout .jobs-table thead th:nth-child(1), .dashboard-layout .jobs-table tbody .job-row > td.queue-select { padding-right: 0; }
@@ -86,10 +88,7 @@
 .dashboard-layout .exp:hover::before, .dashboard-layout .exp[aria-expanded="true"]::before { background: var(--inset); }
 .dashboard-layout .exp i { position: relative; font-size: 13px; }
 .dashboard-layout .tico { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; font-size: 15px; }
-.dashboard-layout .tico.previews { background: var(--t-previews-soft); color: var(--t-previews); }
-.dashboard-layout .tico.intro { background: var(--t-intro-soft); color: var(--t-intro); }
-.dashboard-layout .tico.loud { background: var(--t-loud-soft); color: var(--t-loud); }
-.dashboard-layout .tico.voice { background: var(--t-voice-soft); color: var(--t-voice); }
+.dashboard-layout .tico[data-kind] { background: var(--tk-soft); color: var(--tk); }
 .dashboard-layout .tico.bad { background: var(--bad-soft); color: var(--bad); }
 .dashboard-layout .queue-title-line { display: flex; align-items: baseline; gap: .25rem; min-width: 0; }
 .dashboard-layout .queue-job-title { font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--bs-emphasis-color); overflow-wrap: anywhere; }
@@ -107,22 +106,16 @@
 .dashboard-layout .queue-fail-note::before { content: '·'; margin-right: 6px; color: var(--faint); font-weight: 400; }
 
 /* Status pill (icon + word; Running pulses) */
-.dashboard-layout #jobQueue .status-dot { gap: 6px; padding: 0 10px; height: 24px; max-width: 100%; overflow: hidden; white-space: nowrap; font-size: 12px; font-weight: 600; }
-.dashboard-layout #jobQueue .status-dot .status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.dashboard-layout #jobQueue .status-dot > .bi, .dashboard-layout #jobQueue .status-dot > .dot { flex: none; }
+.dashboard-layout .queue-status .status-dot { overflow: hidden; }
+.dashboard-layout .queue-status .status-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dashboard-layout .queue-status .status-dot > .bi { flex: none; font-size: 12px; }
 .dashboard-layout .queue-status > * { max-width: 100%; }
-.dashboard-layout #jobQueue .status-dot::before { content: none; }
-.dashboard-layout #jobQueue .status-dot .bi { font-size: 12px; }
-.dashboard-layout .queue-status .status-dot.pill { color: var(--muted); }
-.dashboard-layout .queue-status .status-dot.pill.ok { color: var(--ok); }
-.dashboard-layout .queue-status .status-dot.pill.bad { color: var(--bad); }
-.dashboard-layout .queue-status .status-dot.pill.run { color: var(--run); }
-.dashboard-layout .queue-status .status-dot.pill.warn { color: var(--warn); }
 
 /* Priority: borderless; a tint appears only on hover, focus or while the menu is open */
 .dashboard-layout .priority-btn, .dashboard-layout .priority-readonly { display: inline-flex; max-width: 100%; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-ctl); background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; box-shadow: none; white-space: nowrap; }
 .dashboard-layout .priority-readonly { padding-left: 0; }
-.dashboard-layout .priority-btn { cursor: pointer; transition: background-color .16s ease-out; }
+/* One width for High, Normal and Low, so changing a priority moves nothing. */
+.dashboard-layout .priority-btn { min-width: 76px; cursor: pointer; transition: background-color .16s ease-out; }
 .dashboard-layout .priority-btn:hover, .dashboard-layout .priority-btn:focus-visible, .dashboard-layout .priority-btn.show, .dashboard-layout .priority-btn[aria-expanded="true"] { background: var(--inset); }
 .dashboard-layout .priority-btn .caret { font-size: 10px; opacity: .7; }
 .dashboard-layout .priority-2 { color: var(--accent-text); }
@@ -151,7 +144,6 @@
 
 /* Row actions: icon-only, always visible, quiet */
 .dashboard-layout .rowact { display: flex; justify-content: flex-end; gap: 2px; }
-.dashboard-layout .rowact .ibtn { width: 32px; height: 32px; }
 .dashboard-layout .rowact .ibtn.warn { color: var(--warn); }
 .dashboard-layout .rowact .ibtn.ok { color: var(--ok); }
 
@@ -161,7 +153,7 @@
 .dashboard-layout .job-expanded-content { max-width: none; padding: 16px 18px 14px 64px; font-size: 13px; }
 .dashboard-layout .queue-detail-grid { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: flex-start; }
 @media (min-width: 1101px) {
-    .dashboard-layout .queue-detail-summary > .queue-results { flex: 1 1 min(300px, 100%); max-width: 300px; }
+    .dashboard-layout .queue-detail-summary > .queue-results { max-width: 300px; }
 }
 .dashboard-layout .queue-detail-summary { display: contents; }
 .dashboard-layout .queue-detail-summary > .job-detail-error, .dashboard-layout .queue-detail-summary > .job-current-activity { flex: 1 1 100%; }
@@ -171,7 +163,6 @@
 .dashboard-layout .job-current-activity .job-detail-heading { flex: none; }
 .dashboard-layout .queue-results:empty { display: none; }
 .dashboard-layout .job-detail-heading { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
-.dashboard-layout .job-detail-heading .text-body-secondary { letter-spacing: normal; }
 .dashboard-layout .job-detail-heading img { width: 16px; height: 16px; }
 .dashboard-layout .job-detail-error { padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--bad-soft); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); }
 .dashboard-layout .job-detail-error .job-detail-heading { color: var(--bad); }
@@ -182,7 +173,7 @@
 .dashboard-layout .job-results { margin: 0; padding: 0; border: 0; }
 .dashboard-layout .job-results > .job-detail-heading + p { margin: 0 0 8px; color: var(--faint); font-size: 12px; }
 .dashboard-layout .job-server-grid { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
-.dashboard-layout .job-server-results .job-detail-heading { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; letter-spacing: normal; text-transform: none; color: var(--bs-body-color); }
+.dashboard-layout .job-server-results .job-detail-heading { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--bs-body-color); }
 .dashboard-layout .job-result-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .dashboard-layout .job-result-item { display: inline-flex; align-items: baseline; gap: 6px; padding: 2px 9px; border-radius: 6px; background: var(--inset); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1.6; }
 .dashboard-layout .job-result-item strong { font-weight: 600; }
@@ -220,7 +211,6 @@
 /* Footer: per-page select, range, pagination with an amber active page */
 .dashboard-layout .queue-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 18px; background: transparent; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .dashboard-layout .queue-foot.d-none { display: none !important; }
-.dashboard-layout .queue-foot .flex-fill { flex: 1 1 0; }
 .dashboard-layout .queue-foot .form-select { width: auto; height: 32px; padding-top: 0; padding-bottom: 0; border-radius: var(--radius-ctl); }
 .dashboard-layout .pagination { gap: 4px; --bs-pagination-bg: transparent; --bs-pagination-border-color: var(--line); --bs-pagination-color: var(--muted); --bs-pagination-hover-bg: var(--inset); --bs-pagination-hover-color: var(--bs-body-color); --bs-pagination-hover-border-color: var(--line-strong); --bs-pagination-active-bg: var(--accent); --bs-pagination-active-border-color: var(--accent); --bs-pagination-active-color: var(--accent-ink); --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: none; }
 .dashboard-layout .pagination .page-link { min-width: 32px; height: 32px; display: grid; place-items: center; padding: 0 8px; border-radius: var(--radius-ctl) !important; font-weight: 600; }
@@ -231,17 +221,15 @@
     .dashboard-layout .job-expanded-content { padding-left: 18px; }
 }
 /* Below 1200px (where the navbar also folds) each job becomes a stacked card (title / status + priority / progress + actions / id + created) so no
- * column is ever cut off; the table keeps its columns above that. style.css only stacks below 576px and hides ID,
- * Priority and terminal progress there, so every cell is re-placed here with higher specificity. A collapsed detail
- * row keeps d-none. Every area is its own grid cell, so nothing can overlap whatever the content. */
+ * column is ever cut off; the table keeps its columns above that. A collapsed detail row keeps d-none. Every area is
+ * its own grid cell, so nothing can overlap whatever the content. */
 @media (max-width: 1199.98px) {
     .dashboard-layout .queue-table-wrap { overflow-x: visible; }
     .dashboard-layout .jobs-table { display: block; min-width: 0; table-layout: auto; }
     .dashboard-layout .jobs-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .dashboard-layout .jobs-table tbody { display: block; }
-    .dashboard-layout .jobs-table tbody tr.job-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "job job" "status priority" "progress actions" "id created"; gap: 8px 12px; align-items: center; margin: 0; padding: 12px; border: 0; border-bottom: 1px solid var(--line); }
-    .dashboard-layout .jobs-table tbody tr.job-row > td { display: block !important; min-width: 0; padding: 0; border: 0 !important; line-height: 1.45; }
-    .dashboard-layout .jobs-table tbody tr.job-row { position: relative; }
+    .dashboard-layout .jobs-table tbody tr.job-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "job job" "status priority" "progress actions" "id created"; gap: 8px 12px; align-items: center; padding: 12px; border: 0; border-bottom: 1px solid var(--line); }
+    .dashboard-layout .jobs-table tbody tr.job-row > td { display: block; min-width: 0; padding: 0; border: 0; line-height: 1.45; }
     .dashboard-layout .jobs-table tbody tr.job-row > td.queue-select { position: absolute; top: 14px; right: 12px; z-index: 1; }
     .dashboard-layout .jobs-table tbody tr.job-row > td.queue-job { grid-area: job; padding-right: 32px; }
     .dashboard-layout .jobs-table tbody tr.job-row > td.queue-status { grid-area: status; }
@@ -275,7 +263,7 @@
 
 /* 44px touch targets; the visual size is unchanged on pointer devices. */
 @media (pointer: coarse), (max-width: 575.98px) {
-    .dashboard-layout .ibtn, .dashboard-layout .seg button, .dashboard-layout .priority-btn,
+    .dashboard-layout .ibtn, .dashboard-layout .priority-btn,
     .dashboard-layout .stepper button, .dashboard-layout .pagination .page-link { min-width: 44px; min-height: 44px; }
     .dashboard-layout .exp { width: 44px; margin-inline: -8px; }
     .dashboard-layout .queue-search input, .dashboard-layout .queue-filter select { height: 44px; }

@@ -1,0 +1,391 @@
+"""Contract tests for ``JobDispatcher.build_worker_statuses``.
+
+Its dicts are every worker row the UI gets, over the live ``worker_callback`` and ``GET /api/jobs/workers``. The
+whole payload is compared, so a field dropped or zeroed fails here. Without ``ffmpeg_started`` the card stays on
+"Working…" and hides speed and ETA while FFmpeg encodes.
+"""
+
+import threading
+import time
+
+import pytest
+
+from media_preview_generator.jobs.dispatch_progress import FALLBACK_SHOWN_AFTER_S
+from media_preview_generator.jobs.dispatcher import JobDispatcher
+from media_preview_generator.jobs.run_result import RunResult
+from media_preview_generator.jobs.worker import WorkerPool
+from media_preview_generator.jobs.worker_naming import cpu_worker_label
+from media_preview_generator.web.job_models import WorkerStatus
+from media_preview_generator.web.jobs import JobManager
+from tests.helpers.pools import counted_pool
+
+
+def _leave_task_fields(worker) -> None:
+    """Fill every field a task sets on a worker."""
+    worker.current_job_id = "preview-job"
+    worker.media_file = "/media/Test Movie.mkv"
+    worker.current_task = worker.media_file
+    worker.media_title = "Test Movie"
+    worker.progress_percent = 42.5
+    worker.speed = "5.2x"
+    worker.remaining_time = 30.0
+    worker.ffmpeg_started = True
+    worker.current_phase = "Encoding frames"
+    worker.chapter_progress = {"stage": "extracting", "processed": 2, "total": 5, "ready": 1, "failed": 1}
+
+
+def _cpu_row(worker, **busy) -> dict:
+    """The whole row of this app's one CPU worker: idle, with ``busy`` overriding what a task fills in."""
+    return {
+        "worker_id": worker.worker_id,
+        "slot_number": 1,
+        "worker_type": "CPU",
+        "group_id": "legacy-cpu",
+        "member_id": "m1",
+        "group_name": "CPU workers",
+        "group_resource": "cpu",
+        "retiring": False,
+        "worker_name": cpu_worker_label(1),
+        "status": "idle",
+        "job_id": None,
+        "current_file": "",
+        "current_title": "",
+        "progress_percent": 0,
+        "speed": "0.0x",
+        "remaining_time": 0.0,
+        "fallback_active": False,
+        "fallback_reason": None,
+        "fallback_title": "",
+        "fallback_until": None,
+        "ffmpeg_started": False,
+        "current_phase": "",
+        "chapter_progress": None,
+        "node": None,
+        "node_state": None,
+        "node_cause": None,
+        **busy,
+    }
+
+
+class TestBuildWorkerStatusesContract:
+    def test_busy_worker_payload_carries_the_workers_progress(self):
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        dispatcher = JobDispatcher(pool)
+        try:
+            worker = pool.snapshot_workers()[0]
+            _leave_task_fields(worker)
+            worker.is_busy = True
+
+            assert dispatcher.build_worker_statuses() == [
+                _cpu_row(
+                    worker,
+                    status="processing",
+                    job_id="preview-job",
+                    current_file="/media/Test Movie.mkv",
+                    current_title="Test Movie",
+                    progress_percent=42.5,
+                    speed="5.2x",
+                    remaining_time=30.0,
+                    ffmpeg_started=True,
+                    current_phase="Encoding frames",
+                    chapter_progress=worker.chapter_progress,
+                )
+            ]
+        finally:
+            worker.is_busy = False
+            dispatcher.shutdown()
+
+    def test_idle_worker_payload_drops_what_the_last_task_left(self):
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        dispatcher = JobDispatcher(pool)
+        try:
+            worker = pool.snapshot_workers()[0]
+            _leave_task_fields(worker)
+            worker.is_busy = False
+
+            assert dispatcher.build_worker_statuses() == [_cpu_row(worker)]
+        finally:
+            dispatcher.shutdown()
+
+    @pytest.mark.parametrize("is_busy", [True, False], ids=["mid-rerun", "rerun-finished"])
+    def test_fallback_payload_names_the_file_that_fell_back(self, is_busy):
+        """The "Switched to CPU" toast quotes ``fallback_title``. It must survive
+        the task finishing: a short clip's CPU rerun ends inside one 1s poll, so
+        the first poll that sees ``fallback_active`` already finds the worker
+        idle with ``current_title`` blanked (live: ``fell back to CPU for "this file"``).
+        """
+        pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
+        dispatcher = JobDispatcher(pool)
+        try:
+            worker = pool.snapshot_workers()[0]
+            worker.is_busy = is_busy
+            worker.media_title = "AV1 Clip 3 (2019)"
+            worker.current_task = "/media/AV1 Clip 3.mkv" if is_busy else None
+            worker.fallback_active = True
+            worker.fallback_reason = "GPU processing failed (exit code 255)"
+            worker.task_ended_at = 0.0 if is_busy else time.monotonic()
+
+            payload = dispatcher.build_worker_statuses()[0]
+
+            assert payload["fallback_active"] is True
+            assert payload["fallback_reason"] == "GPU processing failed (exit code 255)"
+            assert payload["fallback_title"] == "AV1 Clip 3 (2019)"
+            assert payload["current_title"] == ("AV1 Clip 3 (2019)" if is_busy else "")
+        finally:
+            dispatcher.shutdown()
+
+    def test_an_idle_worker_stops_showing_its_last_files_fallback_once_the_polls_have_seen_it(self):
+        pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
+        dispatcher = JobDispatcher(pool)
+        try:
+            worker = pool.snapshot_workers()[0]
+            worker.is_busy = False
+            worker.media_title = "Marvel's The Punisher S01E11"
+            worker.fallback_active = True
+            worker.fallback_reason = "the GPU can't decode this file's HEVC video (ffmpeg exited 69)"
+            worker.task_ended_at = time.monotonic() - FALLBACK_SHOWN_AFTER_S - 1
+
+            payload = dispatcher.build_worker_statuses()[0]
+
+            assert (payload["status"], payload["fallback_active"], payload["fallback_title"]) == ("idle", False, "")
+        finally:
+            dispatcher.shutdown()
+
+    @pytest.mark.parametrize("is_busy", [True, False], ids=["running", "just-ended"])
+    def test_the_payload_says_when_an_idle_workers_fallback_stops_showing(self, is_busy):
+        pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
+        dispatcher = JobDispatcher(pool)
+        try:
+            worker = pool.snapshot_workers()[0]
+            worker.is_busy = is_busy
+            worker.current_task = "/media/a.mkv" if is_busy else None
+            worker.fallback_active = True
+            worker.task_ended_at = time.monotonic() - 10
+
+            payload = dispatcher.build_worker_statuses()[0]
+
+            if is_busy:
+                assert payload["fallback_until"] is None
+            else:
+                assert payload["fallback_until"] == pytest.approx(time.time() + FALLBACK_SHOWN_AFTER_S - 10, abs=1)
+        finally:
+            dispatcher.shutdown()
+
+    @pytest.mark.parametrize(
+        ("until", "shown"), [(None, True), (+60, True), (-1, False)], ids=["busy", "fresh", "aged"]
+    )
+    def test_the_saved_statuses_age_out_an_idle_workers_fallback(self, tmp_path, until, shown):
+        jm = JobManager(config_dir=str(tmp_path))
+        jm.update_worker_status(
+            "GPU_1",
+            WorkerStatus(
+                worker_id=1,
+                worker_type="GPU",
+                worker_name="GPU Worker 1",
+                status="idle" if until is not None else "processing",
+                fallback_active=True,
+                fallback_reason="the GPU can't decode this file's HEVC video (ffmpeg exited 69)",
+                fallback_title="Marvel's The Punisher S01E11",
+                fallback_until=None if until is None else time.time() + until,
+            ),
+        )
+        status = jm.get_worker_statuses()[0]
+        assert (status.fallback_active, bool(status.fallback_title)) == (shown, shown)
+
+    def test_a_finished_task_stamps_when_it_ended(self):
+        pool = counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=[("nvidia", "/dev/nvidia0", {})])
+        worker = pool.snapshot_workers()[0]
+        thread = threading.Thread(target=lambda: None)
+        thread.start()
+        thread.join()
+        worker.is_busy, worker.current_thread = True, thread
+        before = time.monotonic()
+        assert worker.check_completion() is True
+        assert before <= worker.task_ended_at <= time.monotonic()
+
+    def test_fallback_title_is_blank_without_a_fallback(self):
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        dispatcher = JobDispatcher(pool)
+        try:
+            worker = pool.snapshot_workers()[0]
+            worker.is_busy = True
+            worker.media_title = "Some movie"
+
+            payload = dispatcher.build_worker_statuses()[0]
+
+            assert payload["fallback_active"] is False
+            assert payload["fallback_title"] == ""
+        finally:
+            dispatcher.shutdown()
+
+    def test_reserved_slot_never_reports_the_previous_task_as_running(self):
+        pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
+        dispatcher = JobDispatcher(pool)
+        try:
+            worker = pool.snapshot_workers()[0]
+            worker.is_busy = True
+            worker.current_task = None
+            worker.current_job_id = "previous-job"
+            worker.media_file = "/media/previous.mkv"
+            worker.media_title = "Previous movie"
+            worker.progress_percent = 99
+            worker.ffmpeg_started = True
+            worker.current_phase = "Publishing"
+            payload = dispatcher.build_worker_statuses()[0]
+            assert payload["status"] == "processing"
+            assert payload["job_id"] is None and payload["current_file"] == ""
+            assert payload["current_title"] == ""
+            assert payload["progress_percent"] == 0
+            assert payload["current_phase"] == "" and not payload["ffmpeg_started"]
+        finally:
+            worker.is_busy = False
+            dispatcher.shutdown()
+
+
+GPU_SELECTION = [("nvidia", "cuda:0", {"name": "Test GPU", "workers": 1, "ffmpeg_threads": 2})]
+TWO_MEMBER_GROUP = {
+    "id": "off",
+    "name": "Off-hours",
+    "enabled": True,
+    "availability": {"mode": "always", "windows": []},
+    "members": [
+        {"id": "g1", "resource": "gpu", "device": "cuda:0", "count": 1, "job_types": ["previews"]},
+        {"id": "c1", "resource": "cpu", "device": None, "count": 2, "job_types": ["previews"]},
+    ],
+}
+
+
+def _two_member_pool() -> WorkerPool:
+    pool = WorkerPool(GPU_SELECTION)
+    pool.reconcile_groups([TWO_MEMBER_GROUP], GPU_SELECTION)
+    return pool
+
+
+def _status_rows(pool: WorkerPool) -> list[dict]:
+    dispatcher = JobDispatcher(pool)
+    try:
+        return dispatcher.build_worker_statuses()
+    finally:
+        dispatcher.shutdown()
+
+
+class TestMemberIdOnStatusRows:
+    def test_idle_and_busy_rows_name_their_own_member(self):
+        pool = _two_member_pool()
+        busy = next(w for w in pool.workers if w.member_id == "c1")
+        busy.is_busy = True
+        busy.current_task = "/media/a.mkv"
+        busy.current_job_id = "job-1"
+
+        rows = _status_rows(pool)
+
+        by_worker = {row["worker_id"]: row for row in rows}
+        assert {(r["group_id"], r["member_id"], r["status"]) for r in rows} == {
+            ("off", "g1", "idle"),
+            ("off", "c1", "idle"),
+            ("off", "c1", "processing"),
+        }
+        assert by_worker[busy.worker_id]["member_id"] == "c1"
+        assert by_worker[busy.worker_id]["job_id"] == "job-1"
+        assert len(rows) == 3
+
+    def test_retiring_row_keeps_the_member_it_was_removed_from(self):
+        pool = _two_member_pool()
+        busy = next(w for w in pool.workers if w.member_id == "c1")
+        busy.is_busy = True
+        busy.current_task = "/media/a.mkv"
+        only_gpu = {**TWO_MEMBER_GROUP, "members": TWO_MEMBER_GROUP["members"][:1]}
+        pool.reconcile_groups([only_gpu], GPU_SELECTION)
+
+        rows = _status_rows(pool)
+
+        retiring = [r for r in rows if r["retiring"]]
+        assert [(r["group_id"], r["member_id"], r["worker_id"]) for r in retiring] == [("off", "c1", busy.worker_id)]
+        assert [r["member_id"] for r in rows if not r["retiring"]] == ["g1"]
+
+    def test_slots_are_numbered_from_one_within_each_member(self):
+        rows = _status_rows(_two_member_pool())
+
+        assert sorted((r["member_id"], r["slot_number"]) for r in rows) == [("c1", 1), ("c1", 2), ("g1", 1)]
+
+    def test_a_pool_without_groups_numbers_gpu_and_cpu_slots_separately(self):
+        rows = _status_rows(counted_pool(cpu_workers=2, gpu_workers=1, selected_gpus=GPU_SELECTION))
+
+        assert sorted((r["worker_type"], r["slot_number"]) for r in rows) == [("CPU", 1), ("CPU", 2), ("GPU", 1)]
+
+    def test_a_group_removed_and_added_again_numbers_its_slots_from_one(self):
+        pool = _two_member_pool()
+        pool.reconcile_groups([], GPU_SELECTION)
+        pool.reconcile_groups([TWO_MEMBER_GROUP], GPU_SELECTION)
+
+        rows = _status_rows(pool)
+
+        assert min(r["worker_id"] for r in rows) > 2
+        assert sorted((r["member_id"], r["slot_number"]) for r in rows) == [("c1", 1), ("c1", 2), ("g1", 1)]
+
+    def test_markers_worker_cards_forward_member_id_to_the_status(self):
+        from unittest.mock import MagicMock
+
+        from media_preview_generator.jobs.lifecycle import worker_cards
+
+        pool = _two_member_pool()
+        rows = _status_rows(pool)
+        jm = MagicMock()
+
+        worker_cards(jm)(rows)
+
+        sent = {call.args[0]: call.args[1] for call in jm.update_worker_status.call_args_list}
+        assert len(sent) == len(rows)
+        assert sorted((s.group_id, s.member_id, s.slot_number) for s in sent.values()) == sorted(
+            (r["group_id"], r["member_id"], r["slot_number"]) for r in rows
+        )
+        assert {s.member_id for s in sent.values()} == {"g1", "c1"}
+
+    def test_previews_job_runner_forwards_each_row_to_the_status(self, flask_app, tmp_path):
+        from unittest.mock import MagicMock, patch
+
+        from media_preview_generator.jobs.start import start_job_async
+        from media_preview_generator.web.jobs import get_job_manager
+
+        pool = _two_member_pool()
+        busy = next(w for w in pool.workers if w.member_id == "c1")
+        _leave_task_fields(busy)
+        busy.is_busy = True
+        busy.remaining_time = 125.0
+        rows = _status_rows(pool)
+        seen: list = []
+        done = threading.Event()
+
+        def run_processing(config, selected_gpus, **kwargs):
+            kwargs["worker_callback"](rows)
+            seen.extend(get_job_manager().get_worker_statuses())
+            done.set()
+            return RunResult(outcome={})
+
+        config = MagicMock()
+        config.tmp_folder = str(tmp_path)
+        with (
+            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=run_processing),
+            patch("media_preview_generator.config.load_config", return_value=config),
+            patch("media_preview_generator.processing.ffmpeg_output.verify_tmp_folder_health", return_value=(True, [])),
+            patch("media_preview_generator.utils.setup_working_directory", return_value=str(tmp_path / "work")),
+            patch("media_preview_generator.gpu.detect.detect_all_gpus", return_value=[]),
+        ):
+            with flask_app.app_context():
+                job = get_job_manager().create_job(library_name="Movies")
+                start_job_async(job.id, {})
+            assert done.wait(timeout=5), "run_processing was not called"
+
+        (sent,) = [s for s in seen if s.status == "processing"]
+        assert (sent.job_id, sent.current_file, sent.current_title) == (
+            "preview-job",
+            "/media/Test Movie.mkv",
+            "Test Movie",
+        )
+        assert (sent.progress_percent, sent.speed, sent.eta) == (42.5, "5.2x", "2m 5s")
+        assert (sent.ffmpeg_started, sent.current_phase) == (True, "Encoding frames")
+        assert {(s.progress_percent, s.speed, s.eta) for s in seen if s.status == "idle"} == {(0, "0.0x", "")}
+        assert sorted((s.group_id, s.member_id, s.slot_number) for s in seen) == sorted(
+            (r["group_id"], r["member_id"], r["slot_number"]) for r in rows
+        )
+        assert {s.member_id for s in seen} == {"g1", "c1"}

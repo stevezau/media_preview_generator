@@ -1,25 +1,15 @@
 """Webhook info endpoints for Emby and Jellyfin servers.
 
-Pre-fix the per-server Edit modal had a "Webhook & Scanner" tab for
-Plex only — Emby and Jellyfin users had no place to find the webhook
-URL their plugin should POST to. The router itself accepts payloads
-from all three vendors at the universal /incoming endpoint and a
-per-server /server/<id> route; the asymmetry was UI-only.
-
 This module exposes:
 
-* ``GET /api/settings/{emby,jellyfin}_webhook/info?server_id=<id>`` —
+* ``GET /api/settings/{emby,jellyfin}_webhook/info?server_id=<id>``:
   returns the per-server webhook URL plus plugin-specific install
   instructions. The secret is never returned; the UI renders a
   ``[YOUR WEBHOOK SECRET]`` placeholder and points the user at
   Automation → Triggers → Settings, where the secret is set.
 
-A previous ``/test`` endpoint that loopback-POSTed at our own
-``/incoming`` route was removed: the only thing it verified was that
-the route + auth token worked locally, which is trivially true when
-the user is already authenticated to the UI. It did NOT prove the
-external media server could reach this app, which was the only
-question worth answering — leaving the button live was misleading.
+There is no "test" endpoint: a request this app sends to itself can't show
+that the media server can reach it.
 """
 
 from __future__ import annotations
@@ -29,8 +19,11 @@ from typing import cast
 from flask import jsonify, request
 
 from ..auth import setup_or_auth_required
-from ..webhooks import get_server_contact
+from ..plex_webhook_registration import webhook_url
+from ..webhook_history import get_server_contact
+from ..webhooks import stored_webhook_secret
 from . import api
+from ._shared_requests import find_server_entry
 
 _PLUGIN_INSTRUCTIONS = {
     "emby": {
@@ -41,7 +34,7 @@ _PLUGIN_INSTRUCTIONS = {
         # accepts. Steps reference [YOUR WEBHOOK SECRET] as a placeholder so
         # the live secret never appears in the surfaced instructions.
         "config_steps": [
-            "In Emby: Settings → Notifications → Add Webhook (Emby 4.6+ ships this built-in; no plugin install required).",
+            "In Emby's settings, under your name's Preferences, open Notifications, click Add Notification and choose Webhooks (Emby 4.7 and older: open Webhooks, then Add Webhook). It's built in, so there is no plugin to install.",
             "Set 'Url' to the Webhook URL shown above.",
             "Expand 'Request Headers' and add a header: Name: 'X-Auth-Token', Value: [YOUR WEBHOOK SECRET] (set or generate it under Automation → Triggers → Settings). No 'Request Headers' option (Emby before 4.9)? Add ?token=[YOUR WEBHOOK SECRET] to the end of the Url instead.",
             "Tick 'New Media Added' under Events. Add any other events you want to forward.",
@@ -67,42 +60,6 @@ _PLUGIN_INSTRUCTIONS = {
 }
 
 
-def webhook_url(server_id: str | None = None) -> str:
-    """Webhook URL a media server should POST to, on the host the browser is using.
-
-    ``request.host_url`` makes a session connected via http://10.0.0.5:8080 get a URL the
-    media server can reach from its own network. With ``server_id`` the per-server route
-    (:func:`webhook_router.webhook_per_server`) is returned, which routes unambiguously
-    between servers of the same type; without it, the universal ``/incoming`` route.
-    """
-    base = request.host_url.rstrip("/")
-    if server_id:
-        return f"{base}/api/webhooks/server/{server_id}"
-    return f"{base}/api/webhooks/incoming"
-
-
-def find_server_entry(server_id: str, expected_type: str) -> tuple[dict | None, str | None, int | None]:
-    """Look up a configured server by id, requiring it to be of ``expected_type``.
-
-    Returns:
-        ``(entry, None, None)`` on success, else ``(None, error_message, http_status)``.
-    """
-    from ..settings_manager import get_settings_manager
-
-    media_servers = get_settings_manager().get("media_servers") or []
-    match = next((s for s in media_servers if isinstance(s, dict) and s.get("id") == server_id), None)
-    if not match:
-        return None, f"Server {server_id!r} not configured", 404
-    actual_type = (match.get("type") or "").lower()
-    if actual_type != expected_type:
-        return (
-            None,
-            f"Server {server_id!r} is type {actual_type!r}, expected {expected_type!r} (this endpoint is {expected_type.title()}-only)",
-            400,
-        )
-    return match, None, None
-
-
 def _resolve_vendor_server(server_id: str | None, expected_type: str) -> tuple[dict | None, str | None, int | None]:
     """Resolve a configured Emby / Jellyfin server entry by id."""
     if not server_id:
@@ -116,7 +73,6 @@ def _info_handler(vendor: str):
     if err:
         return jsonify({"error": err}), status
     instructions = _PLUGIN_INSTRUCTIONS.get(vendor, {})
-    webhook_url_per_server = webhook_url(server_id)
 
     # The plugin authenticates via the X-Auth-Token header. The value
     # (the webhook secret) is never returned by this endpoint — surfacing
@@ -124,29 +80,19 @@ def _info_handler(vendor: str):
     # screen-share of the Edit modal. The user sets or generates it under
     # Automation → Triggers → Settings. Not the sign-in token: although
     # webhooks accept it, Settings → Authentication never displays it (#432).
-    from ..settings_manager import get_settings_manager
-
-    secret_set = bool((get_settings_manager().get("webhook_secret") or "").strip())
+    secret_set = bool(stored_webhook_secret())
 
     return jsonify(
         {
             "vendor": vendor,
             "server_id": server_id,
             "server_name": cast(dict, server_entry).get("name") or server_id,
-            "webhook_url": webhook_url_per_server,
-            "webhook_url_per_server": webhook_url_per_server,
+            "webhook_url": webhook_url(server_id),
             "auth_header_name": "X-Auth-Token",
-            "auth_token_placeholder": "[YOUR WEBHOOK SECRET]",
-            "auth_token_required": True,
             "webhook_secret_set": secret_set,
-            "auth_token_source": "Automation → Triggers → Settings → Webhook Secret",
             "plugin": instructions,
             # The latest accepted / rejected request on this server's URL, for the card's "Working" status.
             "contact": get_server_contact(cast(str, server_id)),
-            # Surfaces the auto-register deferral so the UI can render a
-            # "Coming soon" hint instead of pretending the button does
-            # something it doesn't.
-            "auto_register_supported": False,
         }
     )
 

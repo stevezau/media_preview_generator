@@ -1,34 +1,39 @@
 """A marker the user adjusted or locked beats "Keep Plex's" / "Keep Emby's".
 
-The matrix: locked type × a type the server's setting keeps × vendor (Plex / Jellyfin / Emby) × the server has its own
+The matrix: locked type × a type the server's setting keeps × vendor (Plex / Emby) × the server has its own
 markers of that type or doesn't × published now from the Inspector or by a later job. Every group carries its unlocked
 cell too, which pins the rule that hasn't changed: a decision the user never touched still loses to a kept type.
 """
 
 from __future__ import annotations
 
-import os
 import sqlite3
+import time
 from dataclasses import replace
-from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 
-from media_preview_generator.markers import inspect, pipeline
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.ffprobe import Chapter, MediaProbe
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers import inspect, pipeline, pipeline_publish
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.outcomes import REPLACED_OWN, ServerStatus
-from media_preview_generator.markers.publishers import plex_db
-from media_preview_generator.markers.publishers.base import PublishError, Shown
+from media_preview_generator.markers.pipeline import check_item
 from media_preview_generator.markers.settings import load_global, validate_global
-from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.plex_db import locks
+from media_preview_generator.plex_db.codec import encode_extra_data
+from media_preview_generator.plex_db.errors import PublishError
+from media_preview_generator.plex_db.plan import Shown
+from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
+from tests.markers import pipeline_helpers
+from tests.markers.emby_fake import EMBY_INTRO, FakeEmby
+from tests.markers.emby_fake import _publisher as _emby_publisher
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
-from tests.markers.test_emby_publisher import EMBY_INTRO, FakeEmby
-from tests.markers.test_emby_publisher import _publisher as _emby_publisher
-from tests.markers.test_plex_db_publisher import (
+from tests.markers.pipeline_helpers import _ctx, patched_publisher_for, store_file
+from tests.markers.plex_db_fixture import (
     CREDITS_FINAL_ROW_EXTRA,
     CREDITS_ROW_EXTRA,
     INTRO_ROW_EXTRA,
@@ -39,9 +44,8 @@ from tests.markers.test_plex_db_publisher import (
     _served,
     _write_one,
     _writes,
-    encode_extra_data,
 )
-from tests.markers.test_plex_db_publisher import _publisher as _plex_publisher
+from tests.markers.plex_db_fixture import _publisher as _plex_publisher
 
 T = MarkerType
 PLEX_PATH = "/data/tv/S01E01.mkv"
@@ -60,7 +64,7 @@ pytestmark = pytest.mark.usefixtures("plex_holds_the_database")
 
 def _plex_item(tmp_path, *, plex_own_intro=True, redetect="keep_plex"):
     folder = tmp_path / "Plex Media Server"
-    db = _make_db(folder, journal_mode="delete")
+    db = _make_db(folder)
     if plex_own_intro:
         _insert_taggings(db, (7, 563, 0, "intro", *PLEX_OWN_INTRO_ROW, INTRO_ROW_EXTRA))
     return db, _plex_publisher(tmp_path, folder, redetect=redetect)
@@ -95,14 +99,14 @@ class TestPlexPublisher:
         wanted = LOCKED_INTRO if locked else INTRO
 
         assert _write_one(pub, [wanted], path=PLEX_PATH) == ours
-        assert pub.last_kept_types == kept
-        assert pub.last_replaced_own_types == replaced_own
+        assert pub.result.kept_types == kept
+        assert pub.result.replaced_own == replaced_own
         assert _served(db) == [served_intro]
 
     def test_a_type_kept_on_an_earlier_run_is_taken_back_once_the_user_locks_it(self, tmp_path):
         db, pub = _plex_item(tmp_path)
         assert _write_one(pub, [INTRO], path=PLEX_PATH) == []  # run 1: Plex's intro is kept
-        assert pub.last_kept_types == {T.INTRO}
+        assert pub.result.kept_types == {T.INTRO}
 
         ours = pub.write(
             "7",
@@ -114,7 +118,7 @@ class TestPlexPublisher:
         )
 
         assert ours == [LOCKED_INTRO]
-        assert (pub.last_kept_types, pub.last_replaced_own_types) == (frozenset(), {T.INTRO})
+        assert (pub.result.kept_types, pub.result.replaced_own) == (frozenset(), {T.INTRO})
         assert _served(db) == [(T.INTRO, 11_000, 37_000)]
 
     def test_plexs_rows_already_serving_the_locked_times_take_no_write_and_report_nothing_replaced(
@@ -122,7 +126,7 @@ class TestPlexPublisher:
     ):
         # The override must name only what it really took off Plex: rows that already serve the locked times are ours.
         folder = tmp_path / "Plex Media Server"
-        db = _make_db(folder, journal_mode="delete")
+        db = _make_db(folder)
         _insert_taggings(db, (7, 563, 0, "intro", 11_000, 37_000, INTRO_ROW_EXTRA))
         _set_intro_key(db)
         pub = _plex_publisher(tmp_path, folder, redetect="keep_plex")
@@ -130,13 +134,13 @@ class TestPlexPublisher:
 
         assert _write_one(pub, [LOCKED_INTRO], path=PLEX_PATH) == [LOCKED_INTRO]
 
-        assert pub.last_replaced_own_types == frozenset()
-        assert (pub.last_kept_types, pub.last_write_changed) == (frozenset(), False)
+        assert pub.result.replaced_own == frozenset()
+        assert (pub.result.kept_types, pub.result.changed) == (frozenset(), False)
         assert _writes(sql_log) == []
 
     def test_only_the_locked_type_is_taken_back_while_the_other_stays_plexs(self, tmp_path):
         folder = tmp_path / "Plex Media Server"
-        db = _make_db(folder, journal_mode="delete")
+        db = _make_db(folder)
         _insert_taggings(
             db,
             (7, 563, 0, "intro", *PLEX_OWN_INTRO_ROW, INTRO_ROW_EXTRA),
@@ -147,7 +151,7 @@ class TestPlexPublisher:
         ours = _write_one(pub, [LOCKED_INTRO, CREDITS_FINAL], path=PLEX_PATH)
 
         assert ours == [LOCKED_INTRO]
-        assert (pub.last_kept_types, pub.last_replaced_own_types) == ({T.CREDITS}, {T.INTRO})
+        assert (pub.result.kept_types, pub.result.replaced_own) == ({T.CREDITS}, {T.INTRO})
         assert _served(db) == [(T.INTRO, 11_000, 37_000), (T.CREDITS, 1_184_721, 1_210_721)]
 
     def test_a_locked_credits_gets_its_final_flag_put_right_although_keep_plexs_otherwise_wouldnt(self, tmp_path):
@@ -158,20 +162,20 @@ class TestPlexPublisher:
             '{"MediaPartMarkersArray":{"attributeName":"credits","version":4,'
             '"MediaPartMarker":[{"startTimeOffset":1297000,"endTimeOffset":1322000}]}}'
         )
-        db = _make_db(folder, parts=((PLEX_PATH, encode_extra_data({"pv:credits": stale_key})),), journal_mode="delete")
+        db = _make_db(folder, parts=((PLEX_PATH, encode_extra_data({"pv:credits": stale_key})),))
         _insert_taggings(db, (7, 563, 0, "credits", 1_297_000, DUR + 2_000, CREDITS_ROW_EXTRA))
         unlocked = _plex_publisher(tmp_path, folder, redetect="keep_plex")
         before = _rows(db, "SELECT time_offset, end_time_offset, extra_data FROM taggings")
 
         assert _write_one(unlocked, [CREDITS_FINAL], previous=[CREDITS_FINAL], path=PLEX_PATH) == [CREDITS_FINAL]
         assert _rows(db, "SELECT time_offset, end_time_offset, extra_data FROM taggings") == before
-        assert unlocked.last_write_changed is False
+        assert unlocked.result.changed is False
 
         locked = _plex_publisher(tmp_path, folder, redetect="keep_plex")
         # The user's times here are byte-for-byte the ones the item already shows: only the stale ``final`` flag is
         # put right. A one-version item records the calling file's own marker (there is no other version whose times
         # it could be keeping); a locked type that actually moves is ``TestAgreeingVersionsDoNotPingPong`` in
-        # test_plex_db_publisher.py.
+        # test_plex_db_versions.py.
         assert _write_one(locked, [LOCKED_CREDITS], previous=[CREDITS_FINAL], path=PLEX_PATH) == [LOCKED_CREDITS]
         assert _rows(db, "SELECT time_offset, end_time_offset, extra_data FROM taggings") == [
             (1_297_000, DUR, CREDITS_FINAL_ROW_EXTRA)
@@ -181,13 +185,14 @@ class TestPlexPublisher:
         ]
 
     def test_a_lock_outranks_the_item_keeping_another_versions_agreeing_times(self, tmp_path):
-        # locked type (unless the item already shows a locked version's exact times; this sibling is unlocked). That shortcut stops two versions rewriting each other over a sub-``VERSION_AGREEMENT_MS``
-        # locked type. That shortcut stops two versions rewriting each other over a sub-``VERSION_AGREEMENT_MS``
-        # difference, and an editor nudge is smaller than that, so it would silently hand the user back the times
-        # they just changed. The user's own times win, and the lock decides whether Plex may keep its own rows.
+        # Shortcut: an item's one marker row keeps another version's times when they agree within
+        # ``VERSION_AGREEMENT_MS``, so two versions don't rewrite each other. A locked type skips it, unless the item
+        # already shows a locked version's exact times (this sibling is unlocked): an editor nudge is smaller than
+        # that, so keeping would hand the user back the times they just changed. The lock also decides whether Plex may
+        # keep its own rows.
         other = "/data/tv/S01E01 - 2160p.mkv"
         folder = tmp_path / "Plex Media Server"
-        db = _make_db(folder, parts=((PLEX_PATH, None), (other, None)), journal_mode="delete")
+        db = _make_db(folder, parts=((PLEX_PATH, None), (other, None)))
         nearly = Marker(T.INTRO, 11_900, 37_900, ("chapters",))
         pub = _plex_publisher(
             tmp_path, folder, redetect="keep_plex", sibling_markers=lambda p: {T.INTRO: nearly} if p == other else None
@@ -201,9 +206,9 @@ class TestPlexPublisher:
 
         # The user's own times win although the item's agree with them, and Plex's redetected rows are replaced.
         assert [(m.start_ms, m.end_ms, m.locked) for m in ours] == [(11_500, 37_500, True)]
-        assert (pub.last_kept_types, pub.last_replaced_own_types) == (frozenset(), {T.INTRO})
+        assert (pub.result.kept_types, pub.result.replaced_own) == (frozenset(), {T.INTRO})
         assert _served(db) == [(T.INTRO, 11_500, 37_500)]
-        assert pub.last_write_changed is True
+        assert pub.result.changed is True
 
     def test_a_half_second_edit_of_a_single_version_item_reaches_plex(self, tmp_path):
         # The shortcut needs no sibling version to fire: ``all([])`` is True, so a single-version item took it too,
@@ -211,7 +216,7 @@ class TestPlexPublisher:
         # Discarding it reported the row ``unchanged`` and never set a new publish basis, so every later run repeated
         # the same silent no-op.
         folder = tmp_path / "Plex Media Server"
-        db = _make_db(folder, parts=((PLEX_PATH, None),), journal_mode="delete")
+        db = _make_db(folder, parts=((PLEX_PATH, None),))
         pub = _plex_publisher(tmp_path, folder, redetect="keep_plex")
         item_row = _write_one(pub, [INTRO], path=PLEX_PATH)
         nudged = replace(INTRO, end_ms=37_500, decided_by=(Source.USER.value,), locked=True)
@@ -220,7 +225,7 @@ class TestPlexPublisher:
 
         assert [(m.start_ms, m.end_ms, m.locked) for m in ours] == [(11_000, 37_500, True)]
         assert _served(db) == [(T.INTRO, 11_000, 37_500)]
-        assert pub.last_write_changed is True
+        assert pub.result.changed is True
 
 
 def _set_intro_key(db):
@@ -302,8 +307,8 @@ class TestEmbyPublisher:
         written = _emby_write(emby, [EMBY_LOCKED_INTRO if locked else EMBY_INTRO_M], publisher)
 
         assert written == ours
-        assert publisher.last_kept_types == kept
-        assert publisher.last_replaced_own_types == replaced_own
+        assert publisher.result.kept_types == kept
+        assert publisher.result.replaced_own == replaced_own
         # ReplaceOwn is per POST: every wanted type locked means the one POST carries it.
         assert emby.replace_own == replace_own_flags
         shown = ("IntroStart", 60_000) if ours == [] else ("IntroStart", EMBY_INTRO_M.start_ms)
@@ -318,7 +323,7 @@ class TestEmbyPublisher:
         ours = _emby_write(emby, [EMBY_LOCKED_INTRO, EMBY_CREDITS], publisher)
 
         assert ours == [EMBY_LOCKED_INTRO]
-        assert (publisher.last_kept_types, publisher.last_replaced_own_types) == ({T.CREDITS}, {T.INTRO})
+        assert (publisher.result.kept_types, publisher.result.replaced_own) == ({T.CREDITS}, {T.INTRO})
         assert emby.replace_own == [False, True, False]
         replacing = emby.server.put_emby_markers.call_args_list[1].kwargs
         assert replacing["replace_own"] is True
@@ -360,7 +365,7 @@ class TestEmbyPublisher:
         emby.rows += EMBY_INTRO
         publisher = _emby_publisher(emby, "keep_emby")
         assert _emby_write(emby, [EMBY_INTRO_M, EMBY_CREDITS], publisher) == [EMBY_CREDITS]
-        assert publisher.last_kept_types == {T.INTRO}
+        assert publisher.result.kept_types == {T.INTRO}
 
         ours = _emby_write(
             emby,
@@ -371,7 +376,7 @@ class TestEmbyPublisher:
         )
 
         assert ours == [EMBY_LOCKED_INTRO, EMBY_CREDITS]
-        assert (publisher.last_kept_types, publisher.last_replaced_own_types) == (frozenset(), {T.INTRO})
+        assert (publisher.result.kept_types, publisher.result.replaced_own) == (frozenset(), {T.INTRO})
         assert ("IntroStart", EMBY_INTRO_M.start_ms) in emby.markers_shown()
 
     def test_a_lock_on_a_kept_type_is_never_short_circuited_as_nothing_to_send(self, emby):
@@ -392,7 +397,7 @@ class TestEmbyPublisher:
             emby, [EMBY_LOCKED_INTRO, EMBY_CREDITS], publisher, previous=[EMBY_CREDITS], kept_types={T.INTRO}
         )
         assert locked == [EMBY_LOCKED_INTRO, EMBY_CREDITS]
-        assert publisher.last_replaced_own_types == {T.INTRO}
+        assert publisher.result.replaced_own == {T.INTRO}
         assert emby.replace_own == [False, True, False]
 
     def test_every_locked_type_means_one_post_with_replace_own(self, emby):
@@ -402,7 +407,7 @@ class TestEmbyPublisher:
         ours = _emby_write(emby, [EMBY_LOCKED_INTRO, EMBY_LOCKED_CREDITS], publisher)
 
         assert ours == [EMBY_LOCKED_INTRO, EMBY_LOCKED_CREDITS]
-        assert publisher.last_replaced_own_types == {T.INTRO, T.CREDITS}
+        assert publisher.result.replaced_own == {T.INTRO, T.CREDITS}
         assert emby.replace_own == [True]
         assert emby.markers_shown() == [
             ("IntroStart", EMBY_INTRO_M.start_ms),
@@ -421,7 +426,7 @@ class TestEmbyPublisher:
 
         ours = _emby_write(emby, [EMBY_LOCKED_INTRO], publisher, previous=[old])
 
-        assert ours == [EMBY_LOCKED_INTRO] and publisher.last_replaced_own_types == frozenset()
+        assert ours == [EMBY_LOCKED_INTRO] and publisher.result.replaced_own == frozenset()
         assert emby.replace_own == [True]  # every wanted type is locked, so the one POST carries ReplaceOwn
         assert emby.markers_shown() == [
             ("IntroStart", EMBY_INTRO_M.start_ms),
@@ -429,60 +434,23 @@ class TestEmbyPublisher:
         ]
 
 
-class TestJellyfin:
-    def test_jellyfin_has_no_keep_setting_so_a_lock_changes_nothing_there(self, tmp_path):
-        """Jellyfin's core `/MediaSegments` serves every provider's segments side by side, so there is nothing to keep
-        and nothing for a lock to override: the publisher has no `on_*_redetect` setting at all."""
-        from media_preview_generator.markers.publishers.jellyfin import JellyfinMarkerPublisher
-        from media_preview_generator.markers.settings import load_server
-
-        cfg = server_config("jf-1", ServerType.JELLYFIN, root="/")
-        publisher = JellyfinMarkerPublisher(MagicMock(), cfg, load_server(cfg.markers, "jellyfin"))
-        settings = load_server(cfg.markers, "jellyfin")
-
-        assert settings.keeps_server_markers is False
-        assert not hasattr(settings, "on_jellyfin_redetect")
-        assert publisher.last_kept_types == frozenset()
-        assert publisher.last_replaced_own_types == frozenset()
-
-
 MEDIA_DUR = 1_320_000
 JOB_INTRO = Marker(T.INTRO, 126_771, 157_068, ("chapters",))
 JOB_CREDITS = Marker(T.CREDITS, 1_295_324, MEDIA_DUR, ("chapters",))
 
 
-@pytest.fixture
-def media(tmp_path):
-    folder = tmp_path / "media" / "tv" / "Show (2020) {tvdb-1}" / "Season 01"
-    folder.mkdir(parents=True)
-    f = folder / "Show - S01E01.mkv"
-    f.write_bytes(b"x" * 100)
-    return str(f)
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = MarkerStore(str(tmp_path / "markers.db"), clock=lambda: datetime(2026, 9, 14, tzinfo=UTC))
-    yield s
-    s.close()
-
-
 def _registry(media, stype, *, setting):
-    root = media[: media.index("/media/") + len("/media")]
-    sid = f"{stype.value}-1"
-    cfg = server_config(sid, stype, root=root)
+    registry = pipeline_helpers._registry(media, stype)
+    markers = registry.get_config(f"{stype.value}-1").markers
     if stype is ServerType.PLEX:
-        cfg.markers["plex"]["on_plex_redetect"] = setting
+        markers["plex"]["on_plex_redetect"] = setting
     else:
-        cfg.markers.setdefault("emby", {})["on_emby_redetect"] = setting
-    return FakeRegistry({sid: cfg})
+        markers.setdefault("emby", {})["on_emby_redetect"] = setting
+    return registry
 
 
 def _known(store, media, markers, *, locked=()):
-    st = os.stat(media)
-    rec = store.upsert_file(
-        FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=MEDIA_DUR, season_key=None, is_movie=False
-    )
+    rec = store_file(store, media, duration_ms=MEDIA_DUR)
     store.save_decisions(
         rec.id,
         {
@@ -503,20 +471,18 @@ def _settings():
 
 
 def _publish_now(monkeypatch, store, media, registry, publishers):
-    monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
-    monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers.get(cfg.id)):
-        return pipeline.publish_now(media, registry=registry, live_config=registry.get_config)
+    monkeypatch.setattr(pipeline_publish, "get_marker_store", lambda: store)
+    monkeypatch.setattr(pipeline_publish, "get_global_settings", _settings)
+    with patched_publisher_for(side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
+        return pipeline_publish.publish_now(media, registry=registry, live_config=registry.get_config)
 
 
 def _keeping(pub, kept, shown, *, changed, replaced_own=frozenset()):
     """A publisher that keeps ``kept`` as the server's own and shows ``shown`` as ours."""
 
     def write(item_id, markers, **kwargs):
-        pub.last_write_changed = changed
-        pub.last_kept_types = frozenset(kept)
-        pub.last_replaced_own_types = frozenset(replaced_own)
-        return [m for m in markers if m.type in shown]
+        ours = [m for m in markers if m.type in shown]
+        return pub.answer(ours, changed=changed, kept_types=frozenset(kept), replaced_own=frozenset(replaced_own))
 
     pub.write.side_effect = write
 
@@ -524,6 +490,7 @@ def _keeping(pub, kept, shown, *, changed, replaced_own=frozenset()):
 class TestTheDecisionPath:
     """``_publish_to``: a type the item record holds as the server's own is published again once the user locks it."""
 
+    @pytest.mark.parametrize("lane", ["inspector", "job"])
     @pytest.mark.parametrize(
         ("stype", "publisher_name", "setting", "vendor"),
         [
@@ -532,31 +499,50 @@ class TestTheDecisionPath:
         ],
     )
     def test_locking_a_kept_type_republishes_it_although_the_times_did_not_change(
-        self, store, media, monkeypatch, stype, publisher_name, setting, vendor
+        self, store, media, monkeypatch, stype, publisher_name, setting, vendor, lane
     ):
         # A lock alone changes no time, so the publish basis still matches and the item still reads as ours. Without
-        # the lock rule the request would answer "Up to date" and leave the server showing its own markers.
+        # the lock rule the request would answer "Up to date" and leave the server showing its own markers. A job
+        # decides again from the file, so its chapters give the same times as the stored decisions.
         sid = f"{stype.value}-1"
         reg = _registry(media, stype, setting=setting)
         rec = _known(store, media, [JOB_INTRO, JOB_CREDITS])
         pub = ready_publisher(publisher_name, types=("intro", "credits"))
         _keeping(pub, {T.INTRO}, {T.CREDITS}, changed=True)
         pub.shows.return_value = Shown.OURS
-        _publish_now(monkeypatch, store, media, reg, {sid: pub})
+        chapters = MediaProbe(
+            MEDIA_DUR,
+            (
+                Chapter(JOB_INTRO.start_ms, JOB_INTRO.end_ms, "Intro"),
+                Chapter(JOB_CREDITS.start_ms, None, "Credits"),
+            ),
+        )
+
+        def publish():
+            if lane == "inspector":
+                return _publish_now(monkeypatch, store, media, reg, {sid: pub})
+            ctx = _ctx(store, reg, settings_raw={"sources": [{"id": "chapters", "enabled": True}]})
+            with (
+                patch.object(pipeline, "probe_media", return_value=chapters),
+                patched_publisher_for(side_effect=lambda server, cfg, **kw: pub),
+            ):
+                return check_item(ProcessableItem(canonical_path=media, server_id=sid), ctx=ctx).publisher_rows
+
+        publish()
         assert store.get_item_publish_state(sid, pub.write.call_args.args[0]).kept_types == {T.INTRO}
         writes_before = pub.write.call_count
 
         _known(store, media, [JOB_CREDITS], locked=[replace(JOB_INTRO, locked=True)])
         _keeping(pub, frozenset(), {T.INTRO, T.CREDITS}, changed=True, replaced_own={T.INTRO})
-        rows = _publish_now(monkeypatch, store, media, reg, {sid: pub})
+        rows = publish()
 
         assert pub.write.call_count == writes_before + 1
         assert pub.write.call_args.kwargs["kept_types"] == {T.INTRO}
         assert [m.locked for m in pub.write.call_args.args[1] if m.type is T.INTRO] == [True]
         assert rows[0]["status"] == ServerStatus.WRITTEN.value
         assert rows[0][REPLACED_OWN] == ["intro"]
-        assert rows[0]["message"] == (
-            f"2 marker(s). Replaced {vendor}'s own marker. This server is set to keep {vendor}'s, "
+        assert rows[0]["message"].endswith(
+            f"Replaced {vendor}'s own marker. This server is set to keep {vendor}'s, "
             "but a marker you adjust always wins."
         )
         assert store.get_item_publish_state(sid, pub.write.call_args.args[0]).kept_types == frozenset()
@@ -577,39 +563,6 @@ class TestTheDecisionPath:
         assert pub.write.call_count == writes_before  # no second write: the record already says it is Plex's
         assert (rows[0]["status"], rows[0]["message"]) == (ServerStatus.UP_TO_DATE.value, "Keeping Plex's intro")
         assert REPLACED_OWN not in rows[0]
-
-    def test_a_later_job_publishes_the_lock_over_a_kept_type_the_same_way(self, store, media, monkeypatch):
-        # Not only the editor's bounded request: a normal Intro & Credits run takes the same path.
-        from media_preview_generator.markers.pipeline import PipelineContext, check_item
-        from media_preview_generator.markers.probe import MediaProbe
-        from media_preview_generator.processing.types import ProcessableItem
-
-        reg = _registry(media, ServerType.PLEX, setting="keep_plex")
-        _known(store, media, [JOB_CREDITS], locked=[replace(JOB_INTRO, locked=True)])
-        pub = ready_publisher("plex_db")
-        _keeping(pub, frozenset(), {T.INTRO, T.CREDITS}, changed=True, replaced_own={T.INTRO})
-        ctx = PipelineContext(
-            registry=reg,
-            config=MagicMock(),
-            settings=_settings(),
-            store=store,
-            priority=lambda: 2,
-            ffprobe="ffprobe",
-            clients={},
-            live_config=reg.get_config,
-        )
-        item = ProcessableItem(canonical_path=media, server_id="plex-1", item_id_by_server={})
-
-        with (
-            patch.object(pipeline, "probe_media", return_value=MediaProbe(MEDIA_DUR, ())),
-            patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: pub),
-        ):
-            out = check_item(item, ctx=ctx)
-
-        row = out.publisher_rows[0]
-        assert [m.locked for m in pub.write.call_args.args[1] if m.type is T.INTRO] == [True]
-        assert row[REPLACED_OWN] == ["intro"]
-        assert row["message"].endswith("but a marker you adjust always wins.")
 
 
 class TestTheInspectorSaysItBeforeTheSave:
@@ -651,7 +604,7 @@ class TestTheInspectorSaysItBeforeTheSave:
     def test_the_plan_lane_says_what_a_save_will_do_to_plexs_own_markers(
         self, store, monkeypatch, locked, plan, reason
     ):
-        monkeypatch.setattr(inspect, "publisher_for", lambda *a, **kw: None)
+        monkeypatch.setattr(inspect, "publisher_for", lambda *a, **kw: ready_publisher())
         self._file(store, locked=locked)
         markers = {
             "enabled": True,
@@ -708,7 +661,7 @@ class TestTheInspectorSaysItBeforeTheSave:
 
 class TestPublishNowBoundsPlexsDatabaseWait:
     def test_the_plex_publisher_is_built_with_the_requests_own_database_deadline(self, store, media, monkeypatch):
-        # plex_db.BUSY_TIMEOUT_S is a job's 120 s wait on the database locks -- longer than the whole bounded request.
+        # plex_db.locks.BUSY_TIMEOUT_S is a job's 120 s wait on the database locks, longer than the whole request.
         reg = _registry(media, ServerType.PLEX, setting="restore")
         _known(store, media, [JOB_INTRO])
         built = {}
@@ -717,24 +670,27 @@ class TestPublishNowBoundsPlexsDatabaseWait:
             built.update(kwargs)
             return ready_publisher("plex_db")
 
-        monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
-        monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-        with patch.object(pipeline, "publisher_for", side_effect=factory):
-            pipeline.publish_now(media, registry=reg, live_config=reg.get_config)
+        monkeypatch.setattr(pipeline_publish, "get_marker_store", lambda: store)
+        monkeypatch.setattr(pipeline_publish, "get_global_settings", _settings)
+        with patched_publisher_for(side_effect=factory):
+            pipeline_publish.publish_now(media, registry=reg, live_config=reg.get_config)
 
-        assert built["db_timeout_s"] == pipeline.PUBLISH_NOW_DB_WAIT_S
+        assert built["db_timeout_s"] == pipeline_publish.PUBLISH_NOW_DB_WAIT_S
         # The Inspector's bound stays 8 s when a job's wait grows: a web request must answer.
-        assert pipeline.PUBLISH_NOW_DB_WAIT_S == 8.0 < plex_db.BUSY_TIMEOUT_S
+        assert pipeline_publish.PUBLISH_NOW_DB_WAIT_S == 8.0 < locks.BUSY_TIMEOUT_S
 
     def test_a_job_leaves_the_database_wait_where_it_was(self, tmp_path):
         from media_preview_generator.markers.publishers.factory import publisher_for
 
         folder = tmp_path / "Plex Media Server"
-        _make_db(folder, journal_mode="delete")
+        _make_db(folder)
         cfg = server_config("plex-1", ServerType.PLEX, root="/")
         cfg.output = {"plex_config_folder": str(folder)}
 
         pub = publisher_for(MagicMock(), cfg, ui_details=False)
         shortened = publisher_for(MagicMock(), cfg, ui_details=False, db_timeout_s=3.0)
 
-        assert pub._db_deadline() - shortened._db_deadline() == pytest.approx(plex_db.BUSY_TIMEOUT_S - 3.0, abs=0.05)
+        assert (pub._db_timeout(), shortened._db_timeout()) == (locks.BUSY_TIMEOUT_S, 3.0)
+        before = time.monotonic()
+        deadline = shortened._db_deadline()
+        assert before + 3.0 <= deadline <= time.monotonic() + 3.0

@@ -14,8 +14,8 @@
 // POST /api/markers/item/redetect. A job on the /jobs socket that works on the open file shows as a live banner, and
 // the file is read again when it ends.
 //
-// Every piece of text goes in through textContent. Depends on app.js globals: showToast,
-// _initBootstrapTooltips, _disposeBootstrapTooltips; window.bootstrap; window.io.
+// Every piece of text goes in through textContent. base.html loads app.js (the shared helpers and job kinds),
+// Bootstrap and Socket.IO before this file.
 // =========================================================================
 (function () {
     'use strict';
@@ -27,36 +27,23 @@
     const TYPE_LABELS = { intro: 'Intro', credits: 'Credits', recap: 'Recap', preview: 'Preview' };
     const TYPE_WORDS = { intro: 'intro', credits: 'credits', recap: 'recap', preview: 'preview' };
     const TYPE_PLURALS = { intro: 'intros', credits: 'credits', recap: 'recaps', preview: 'previews' };
+    const TYPE_NOUNS = { intro: 'an intro', credits: 'credits', recap: 'a recap', preview: 'a preview' };
     const VENDOR_TILES = { plex: 'P', jellyfin: 'J', emby: 'E' };
-    const VENDOR_NAMES = { plex: 'Plex', jellyfin: 'Jellyfin', emby: 'Emby' };
-    // Each source's name and what it is, in the words of the "How it was decided" card.
-    const SOURCES = {
-        season_audio: ['Season audio', 'The theme music heard across the season'],
-        season_audio_previous: ['Previous season audio', 'The theme music of the season before'],
-        chapters: ['Chapters', 'Chapter names inside the file'],
-        credits_text: ['Credit text', 'On-screen credits read from the video'],
-        theintrodb: ['TheIntroDB', 'Online database of intros and credits'],
-        introdb: ['IntroDB', 'Online database of intros'],
-        skipdb: ['SkipDB', 'Online database of intros and credits'],
-        server_markers: ['Server markers', 'Markers a server made itself'],
-        server_markers_imported: ['Imported markers', 'Markers a server plugin copied from an online database'],
-        user: ['Your times', 'Times you set by hand'],
-    };
     const SOURCE_ORDER = ['season_audio', 'season_audio_previous', 'chapters', 'credits_text', 'theintrodb', 'introdb',
         'skipdb', 'server_markers', 'server_markers_imported', 'user'];
     const SEARCH_DEBOUNCE_MS = 300;
+    // Job events close together (one job ending as another starts) read the file once, not once each.
+    const RELOAD_AFTER_JOB_MS = 500;
     const STATUS_BATCH = 5;
     const EXACT_COUNT = 7;
     const ADJUST_COUNT = 8;
     const ADJUST_BEFORE = 3;
-    const MARKERS_JOB = 'intro_credits';
     const ADD_HEAD_MS = 30000;
     const ADD_TAIL_MS = 60000;
-    // A new credits section starts this long after the last one ends and runs this long. MAX_CREDITS_SECTIONS is the
-    // server's cap (markers.models.MAX_CREDITS_SPANS): change both together.
+    // A new credits section starts this long after the last one ends and runs this long. How many there can be comes
+    // with each file's answer.
     const NEW_SECTION_GAP_MS = 10000;
     const NEW_SECTION_MS = 30000;
-    const MAX_CREDITS_SECTIONS = 8;
     const ATTENTION_PLANS = ['unknown', 'will_add', 'will_replace', 'will_remove'];
 
     // Timeline geometry, in pixels: a tile every PITCH, lanes under the frames on the same scale.
@@ -104,6 +91,9 @@
         itemError: '',
         loadSeq: 0,
         adjust: null,
+        // What screen readers have been told: the job's id, and whether the file being opened is still to be named.
+        announcedJob: null,
+        announceFile: false,
         confirmUnlock: false,
         confirmLock: false,
         locking: false,
@@ -111,8 +101,10 @@
         season: null,
         seasonError: '',
         seasonSeq: 0,
-        publishing: false,
-        busy: '',
+        // The action in flight on the open file, and the season publish: an object of its own for each, so a finished
+        // one clears only itself (the same file can be left and opened again meanwhile).
+        publishing: null,
+        busy: null,
         job: null,
     };
     const exactCache = new Map();
@@ -147,11 +139,10 @@
         return i;
     }
 
-    function button(text, className, onClick, tip) {
+    function button(text, className, onClick) {
         const b = el('button', className || 'btn insp-btn', text);
         b.type = 'button';
         if (onClick) b.addEventListener('click', onClick);
-        if (tip) b.dataset.tip = tip;
         return b;
     }
 
@@ -161,20 +152,12 @@
         return b;
     }
 
-    // `detailHtml` (authored literal HTML, never file or server data) makes a click open it in the info modal;
-    // app.js's _applyInfoIconAffordance then adds "Click for more." and the pointer, as for every other ⓘ.
     function infoIcon(title, detailHtml) {
-        const b = el('button', 'info-icon ms-1');
-        b.type = 'button';
-        b.tabIndex = 0;
-        b.setAttribute('data-bs-toggle', 'tooltip');
-        b.setAttribute('data-bs-placement', 'top');
-        b.title = title;
-        b.setAttribute('aria-label', title);
-        b.appendChild(el('i', 'bi bi-info-circle'));
-        if (detailHtml) b._explanationHtml = detailHtml;
-        if (typeof window._applyInfoIconAffordance === 'function') window._applyInfoIconAffordance(b);
-        return b;
+        const holder = document.createElement('template');
+        holder.innerHTML = window.MPGShared.infoIcon(title, { detailHtml, className: 'ms-1', label: title });
+        const button = holder.content.firstElementChild;
+        window._applyInfoIconAffordance(button);
+        return button;
     }
 
     function withInfo(node, tip) {
@@ -184,7 +167,7 @@
     }
 
     function dot(kind) {
-        const d = el('span', 'insp-dot is-' + kind);
+        const d = el('span', 'dot insp-dot is-' + kind);
         d.setAttribute('aria-hidden', 'true');
         return d;
     }
@@ -241,7 +224,7 @@
     }
 
     function serverName(server) {
-        return server.server_name || VENDOR_NAMES[String(server.server_type || '').toLowerCase()] || 'Server';
+        return server.server_name || window.MPGShared.serverTypeName(server.server_type) || 'Server';
     }
 
     function segmentEnd(seg, duration) {
@@ -270,55 +253,69 @@
         return START_TYPES.indexOf(type) !== -1 ? 'intro' : 'credits';
     }
 
+    // apiRequest() and _apiCall() (app.js) send an ended session to the sign-in page. A request with no answer is
+    // status 0 with the reason in data.error.
     async function getJson(url) {
-        const resp = await fetch(url);
-        if (resp.status === 401) {
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        const data = await resp.json().catch(function () { return {}; });
-        return { ok: resp.ok, status: resp.status, data: data };
+        const res = await apiRequest('GET', url);
+        return { ok: res.ok, status: res.status, data: res.data || {} };
     }
 
-    async function sendJson(method, url, body) {
-        const resp = await fetch(url, {
-            method: method,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body || {}),
-        });
-        if (resp.status === 401) {
-            window.location.href = '/login';
-            throw new Error('Authentication required');
-        }
-        const data = await resp.json().catch(function () { return {}; });
-        if (!resp.ok) throw new Error((data && data.error) || `HTTP ${resp.status}`);
-        return data;
+    function sendJson(method, url, body) {
+        return _apiCall(method, url, body || {});
     }
 
     function toast(title, message, kind) {
-        if (typeof showToast === 'function') showToast(title, message, kind || 'info');
+        showToast(title, message, kind || 'info');
     }
 
     function tooltips(root) {
-        if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips(root);
+        window._initBootstrapTooltips(root);
     }
 
     function untooltip(root) {
-        if (typeof window._disposeBootstrapTooltips === 'function') window._disposeBootstrapTooltips(root);
+        window._disposeBootstrapTooltips(root);
+    }
+
+    // ------------------------------------------------------------------ focus
+
+    const FOCUSABLE = 'a[href], button, input, select, [tabindex]';
+    // The parts of the page that name what a control without an id belongs to.
+    const FOCUS_PARTS = '[data-index], [data-show], [data-path], [data-edge], [data-section], [data-adjust], [data-suggest], [data-add], [data-jump], [data-server-id], [data-source], [data-tile]';
+
+    // What a control is, whichever redraw made it: its id, else its tag and name within the nearest such part. A
+    // control that is such a part itself (a result row) is named by that alone, since its words change.
+    function focusKey(node) {
+        if (node.id) return node.id;
+        const part = node.closest(FOCUS_PARTS);
+        const name = node.getAttribute('aria-label') || (part === node ? '' : node.textContent);
+        return JSON.stringify([part ? Object.assign({}, part.dataset) : null, node.tagName, name]);
+    }
+
+    // Runs a redraw that replaces what is inside ``root`` and puts the focus back on the same control.
+    function keepingFocus(root, redraw) {
+        const held = document.activeElement;
+        if (!held || held === root || !root.contains(held)) {
+            redraw();
+            return;
+        }
+        const key = focusKey(held);
+        const same = function () {
+            return Array.from(root.querySelectorAll(FOCUSABLE)).filter(function (n) { return focusKey(n) === key; });
+        };
+        const at = same().indexOf(held);
+        redraw();
+        const again = same()[at];
+        if (again) again.focus({ preventScroll: true });
     }
 
     // ----------------------------------------------------------------- search
 
     async function loadServers() {
-        try {
-            const res = await getJson('/api/servers');
-            state.servers = ((res.data && res.data.servers) || []).filter(function (s) { return s.enabled !== false; });
-        } catch (e) {
-            state.servers = [];
-        }
+        const res = await getJson('/api/servers');
+        state.servers = (res.data.servers || []).filter(function (s) { return s.enabled !== false; });
         const scope = $('inspScope');
         state.servers.forEach(function (s) {
-            const opt = el('option', '', s.name || VENDOR_NAMES[s.type] || s.id);
+            const opt = el('option', '', s.name || window.MPGShared.serverTypeName(s.type) || s.id);
             opt.value = s.id;
             scope.appendChild(opt);
         });
@@ -331,6 +328,11 @@
 
     function resultsBox() {
         return $('inspResults');
+    }
+
+    // The results and the file view repaint too often to be live regions: screen readers hear these instead.
+    function announce(text) {
+        $('inspStatus').textContent = text;
     }
 
     function showMessage(text, className) {
@@ -355,22 +357,22 @@
         showMessage('Searching…');
         const params = new URLSearchParams({ q: query });
         if ($('inspScope').value) params.set('server_id', $('inspScope').value);
-        let res;
-        try {
-            res = await getJson('/api/media/search?' + params.toString());
-        } catch (e) {
-            if (seq === state.searchSeq) showMessage(`Search failed: ${e.message}`, 'text-danger');
-            return;
-        }
+        const res = await getJson('/api/media/search?' + params.toString());
         if (seq !== state.searchSeq) return;
         if (!res.ok) {
-            showMessage((res.data && res.data.error) || `Search failed (HTTP ${res.status})`, 'text-danger');
+            const reason = `Couldn't search: ${apiReason(res.data) || `HTTP ${res.status}`}`;
+            showMessage(reason, 'text-danger');
+            announce(reason);
             return;
         }
         state.results = (res.data.results || []).filter(function (r) { return (r.paths || []).length; });
         state.statuses = {};
         state.openShow = -1;
+        // Seasons are kept by result row, so they belong to the results they were read for.
+        state.showSeasons = {};
+        state.showSeason = {};
         renderResults();
+        announce(state.results.length ? countNoun(state.results.length, 'result') : `Nothing found for “${state.query}”.`);
         fetchStatuses(seq);
     }
 
@@ -402,7 +404,7 @@
     }
 
     function serverNames(r) {
-        return (r.servers || []).map(function (s) { return s.name || VENDOR_NAMES[s.type] || s.id; });
+        return (r.servers || []).map(function (s) { return s.name || window.MPGShared.serverTypeName(s.type) || s.id; });
     }
 
     function kindWord(kind) {
@@ -413,7 +415,7 @@
         const parts = [];
         if (r.kind === 'show') {
             parts.push('TV show');
-            if (r.child_count) parts.push(`${r.child_count.toLocaleString()} episodes`);
+            if (r.child_count) parts.push(countNoun(r.child_count, 'episode'));
         } else {
             parts.push(kindWord(r.kind));
             // Phones reuse names like IMG_0001, so the folder says which clip this is.
@@ -430,7 +432,7 @@
         if (status.error) return ['Couldn\'t check', 'insp-state-muted'];
         if (!status.in_library) return ['Not in a library', 'insp-state-muted'];
         const p = status.preview || {};
-        if (p.state === 'ready') return [p.frames ? `Ready · ${Number(p.frames).toLocaleString()} frames` : 'Ready', ''];
+        if (p.state === 'ready') return [p.frames ? `Ready · ${Number(p.frames).toLocaleString()} thumbnails` : 'Ready', ''];
         if (p.state === 'missing') return ['Missing', 'insp-state-muted'];
         return ['Couldn\'t check', 'insp-state-muted'];
     }
@@ -444,6 +446,10 @@
     }
 
     function renderResults() {
+        keepingFocus(resultsBox(), drawResults);
+    }
+
+    function drawResults() {
         const box = resultsBox();
         untooltip(box);
         box.hidden = false;
@@ -517,17 +523,22 @@
     }
 
     async function loadShow(index) {
-        const r = state.results[index];
+        const results = state.results;
+        const seq = state.searchSeq;
         state.showSeasons[index] = { loading: true };
+        let answer;
         try {
-            const data = await sendJson('POST', '/api/inspector/show', { paths: r.paths.slice(0, 10) });
-            state.showSeasons[index] = { seasons: data.seasons || [] };
-            const first = (data.seasons || [])[0];
-            state.showSeason[index] = first ? first.season : null;
+            const data = await sendJson('POST', '/api/inspector/show', { paths: results[index].paths.slice(0, 10) });
+            answer = { seasons: data.seasons || [] };
         } catch (e) {
-            state.showSeasons[index] = { error: e.message };
+            answer = { error: e.message };
         }
-        if (state.openShow === index) renderResults();
+        // Another search's results have replaced the row this was read for.
+        if (state.results !== results) return;
+        state.showSeasons[index] = answer;
+        const first = (answer.seasons || [])[0];
+        state.showSeason[index] = first ? first.season : null;
+        if (seq === state.searchSeq && state.openShow === index) renderResults();
     }
 
     function renderShowPanel(r, index) {
@@ -582,9 +593,8 @@
 
     function setUrl(params, replace) {
         const url = window.location.pathname + (params ? '?' + params.toString() : '');
-        const data = { path: state.path, bif: state.bifOnly, title: state.titleHint };
-        if (replace) window.history.replaceState(data, '', url);
-        else window.history.pushState(data, '', url);
+        if (replace) window.history.replaceState(null, '', url);
+        else window.history.pushState(null, '', url);
     }
 
     function fold(folded) {
@@ -667,7 +677,12 @@
         state.season = null;
         state.seasonError = '';
         state.job = null;
+        state.announcedJob = null;
+        state.announceFile = true;
+        state.busy = null;
+        state.publishing = null;
         timeline = null;
+        dropWaitingFrames();
         exactCache.clear();
         exactDone.clear();
     }
@@ -680,6 +695,7 @@
         state.titleHint = opts.title || '';
         state.scope = opts.scope === 'season' ? 'season' : 'episode';
         fold(true);
+        announce('Reading this file');
         if (!opts.fromHistory) setUrl(fileParams(), !!opts.replace);
         watchJobs();
         loadFile();
@@ -698,8 +714,8 @@
         render();
         const q = 'path=' + encodeURIComponent(path);
         const [fileRes, itemRes] = await Promise.all([
-            getJson('/api/inspector/file?' + q).catch(function (e) { return { ok: false, status: 0, data: { error: e.message } }; }),
-            getJson('/api/markers/item?' + q).catch(function (e) { return { ok: false, status: 0, data: { error: e.message } }; }),
+            getJson('/api/inspector/file?' + q),
+            getJson('/api/markers/item?' + q),
         ]);
         if (seq !== state.loadSeq) return;
         if (fileRes.ok) {
@@ -707,16 +723,26 @@
             state.job = fileRes.data.job || null;
             if (fileRes.data.exists !== false && fileRes.data.in_library) rememberRecent(path, state.titleHint || fileRes.data.title);
         } else {
-            state.file = { error: (fileRes.data && fileRes.data.error) || `HTTP ${fileRes.status}`, canonical_path: path };
+            state.file = { error: apiReason(fileRes.data) || `HTTP ${fileRes.status}`, canonical_path: path };
         }
         if (itemRes.ok) {
             state.item = itemRes.data;
             state.itemError = '';
         } else {
             state.item = null;
-            state.itemError = (itemRes.data && itemRes.data.error) || `HTTP ${itemRes.status}`;
+            state.itemError = apiReason(itemRes.data) || `HTTP ${itemRes.status}`;
         }
         render();
+        announceFile();
+    }
+
+    // Once per opening: a re-read after a job says nothing.
+    function announceFile() {
+        if (!state.announceFile) return;
+        state.announceFile = false;
+        const file = state.file || {};
+        const name = file.error || state.titleHint || file.title || (state.path || state.bifOnly).split('/').pop();
+        announce(state.job ? `${name}. ${jobSentence(state.job)}` : name);
     }
 
     async function openBif(path, options) {
@@ -724,15 +750,14 @@
         state.path = '';
         state.bifOnly = path;
         fold(true);
+        announce('Reading this file');
         if (!(options && options.fromHistory)) setUrl(new URLSearchParams({ bif: path }), !!(options && options.replace));
         const seq = ++state.loadSeq;
         render();
-        const res = await getJson('/api/bif/info?path=' + encodeURIComponent(path)).catch(function (e) {
-            return { ok: false, data: { error: e.message } };
-        });
+        const res = await getJson('/api/bif/info?path=' + encodeURIComponent(path));
         if (seq !== state.loadSeq) return;
         if (!res.ok) {
-            state.file = { error: (res.data && res.data.error) || 'Couldn\'t read this preview file', canonical_path: path };
+            state.file = { error: apiReason(res.data) || 'Couldn\'t read this preview file', canonical_path: path };
         } else {
             const d = res.data;
             state.file = {
@@ -753,6 +778,7 @@
             };
         }
         render();
+        announceFile();
     }
 
     // ------------------------------------------------------------------ model
@@ -786,7 +812,7 @@
     }
 
     function frameLabel(index) {
-        return lengthUnknown() ? `Frame ${(index + 1).toLocaleString()}` : clock(index * stripStep());
+        return lengthUnknown() ? `Thumbnail ${(index + 1).toLocaleString()}` : clock(index * stripStep());
     }
 
     function frameUrl(index) {
@@ -834,6 +860,12 @@
     // The span of a type whose start is nearest to a time.
     function spanNear(type, start) {
         return spans(type).slice().sort(function (a, b) { return Math.abs(a.start_ms - start) - Math.abs(b.start_ms - start); })[0] || null;
+    }
+
+    // The key of the decided span a marker this app sent belongs to; its type when nothing is decided for it.
+    function decidedKey(marker) {
+        const near = spanNear(marker.type, marker.start_ms);
+        return near ? spanKey(marker.type, spans(marker.type).indexOf(near)) : marker.type;
     }
 
     function decidedTypes() {
@@ -916,6 +948,10 @@
     // ------------------------------------------------------------------ render
 
     function render() {
+        keepingFocus($('inspFile'), drawFile);
+    }
+
+    function drawFile() {
         const root = $('inspFile');
         if (timeline) timeline.keepScroll();
         untooltip(root);
@@ -999,7 +1035,7 @@
             const p = el('div', 'insp-path', path);
             p.id = 'inspPath';
             p.title = path;
-            const copy = button('', 'insp-icon-btn', function () { copyPath(path); });
+            const copy = button('', 'ibtn insp-icon-btn', function () { copyPath(path); });
             copy.setAttribute('aria-label', 'Copy file path');
             copy.title = 'Copy file path';
             copy.appendChild(icon('copy'));
@@ -1033,30 +1069,8 @@
         return chips;
     }
 
-    async function copyPath(path) {
-        let copied = false;
-        try {
-            if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(path);
-                copied = true;
-            }
-        } catch (e) {
-            copied = false;
-        }
-        if (!copied) {
-            // Plain http on a LAN has no clipboard API: a selected text area and the copy command still work there.
-            const area = el('textarea');
-            area.value = path;
-            area.setAttribute('readonly', '');
-            area.style.position = 'fixed';
-            area.style.opacity = '0';
-            document.body.appendChild(area);
-            area.select();
-            try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
-            area.remove();
-        }
-        if (copied) toast('File path', 'Copied to the clipboard.', 'success');
-        else showFailure('copy the file path', 'Select the path and copy it by hand.');
+    function copyPath(path) {
+        copyToClipboard(path, 'Copied to the clipboard.', 'Select the path and copy it by hand.');
     }
 
     function actionButton(iconName, text, className, handler, tip, id) {
@@ -1156,9 +1170,9 @@
     function askUseOurs(on) {
         const text = on
             ? 'Send this app\'s Intro & Credits markers for this file to its servers, replacing the ones they detected themselves? The file is read again as a job. You can switch back from this menu.'
-            : 'Go back to each server\'s setting for this file? Markers already sent stay until the next job.';
+            : 'Go back to each server\'s setting for this file? Markers this app already wrote stay until the server detects its own again, or a job replaces them.';
         return confirmReset(text, on ? 'Use this app\'s markers' : 'Keep the server\'s markers', function () {
-            return runReset('use-ours', '/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
+            return runReset('/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
                 toast('Intro & Credits', on ? 'Pending. This page updates when the job finishes.' : 'Each server\'s own setting applies to this file again.', 'success');
             });
         });
@@ -1168,7 +1182,7 @@
         const name = server.server_name;
         const text = `Delete ${name}'s own Intro & Credits markers for this file? Markers this app sent stay. The file is read again as a job. ${name} may detect its own again the next time it analyses the file.`;
         return confirmReset(text, 'Remove markers', function () {
-            return runReset('remove-markers', '/api/markers/item/remove-server-markers', { path: state.path, server_id: server.server_id }, `remove ${name}'s markers`, function (data) {
+            return runReset('/api/markers/item/remove-server-markers', { path: state.path, server_id: server.server_id }, `remove ${name}'s markers`, function (data) {
                 (data.results || []).forEach(function (r) { toast(r.server_name, r.message, r.removed && r.removed.length ? 'success' : 'warning'); });
             });
         });
@@ -1177,7 +1191,7 @@
     function askForget() {
         const text = 'Clear everything this app found for this file, including markers you adjusted or locked? Servers keep their current markers until the file is read again, which starts now as a job.';
         return confirmReset(text, 'Clear', function () {
-            return runReset('forget', '/api/markers/item/forget', { path: state.path }, 'clear what this app found', function () {
+            return runReset('/api/markers/item/forget', { path: state.path }, 'clear what this app found', function () {
                 toast('Intro & Credits', 'Pending. This page updates when the job finishes.', 'success');
             });
         });
@@ -1187,7 +1201,7 @@
         const names = existingPreviews().map(function (p) { return p.server_name; });
         const text = `Delete this file's preview on ${joinWith(names, 'and')}? Only previews made by this app are removed. Nothing is made again until the next job.`;
         return confirmReset(text, 'Delete preview', function () {
-            return runReset('delete-preview', '/api/inspector/delete-preview', { path: state.path }, 'delete the preview', function (data) {
+            return runReset('/api/inspector/delete-preview', { path: state.path }, 'delete the preview', function (data) {
                 (data.results || []).forEach(function (r) { toast(r.server_name, r.message, r.status === 'failed' ? 'danger' : (r.status === 'deleted' ? 'success' : 'warning')); });
             });
         });
@@ -1200,9 +1214,10 @@
     }
 
     // The redetect() pattern: busy while the request runs, a job banner from its job_id, then the file is read again.
-    async function runReset(kind, url, body, failure, onDone) {
+    async function runReset(url, body, failure, onDone) {
         const path = state.path;
-        state.busy = kind;
+        const action = {};
+        state.busy = action;
         render();
         let jobId = null;
         try {
@@ -1212,11 +1227,11 @@
         } catch (e) {
             showFailure(failure, e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         if (state.path !== path) return;
         await loadFile();
         if (jobId && state.path === path && !state.job) {
-            state.job = { id: jobId, kind: MARKERS_JOB, status: 'pending', name: 'Intro & Credits', percent: 0 };
+            state.job = { id: jobId, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Intro & Credits', percent: 0 };
             render();
         }
     }
@@ -1364,7 +1379,7 @@
         const bar = el('div', 'insp-versions');
         bar.id = 'inspVersions';
         bar.appendChild(el('span', 'insp-versions-text', `This ${fileWord()} has ${state.file.versions.length} files`));
-        const seg = el('div', 'insp-seg');
+        const seg = el('div', 'seg insp-seg');
         seg.setAttribute('role', 'group');
         seg.setAttribute('aria-label', 'Files of this item');
         state.file.versions.forEach(function (v) {
@@ -1379,10 +1394,26 @@
         return bar;
     }
 
+    function jobSentence(job) {
+        const what = job.kind === JOB_KIND_PREVIEWS ? 'Preview' : (JOB_KIND_LABELS[job.kind] || 'Processing');
+        const when = job.status === 'running' ? 'Working on this file' : 'Pending for this file';
+        return `${when}: ${what} job “${job.name || job.id}”`;
+    }
+
+    // The banner is rebuilt on every progress event, so only a job's start and end are read out. The file's own
+    // announcement carries a job that was already there when it opened.
+    function announceJob(job) {
+        const id = job ? job.id : null;
+        if (id === state.announcedJob) return;
+        state.announcedJob = id;
+        if (!state.announceFile) announce(job ? jobSentence(job) : 'The job on this file ended.');
+    }
+
     function renderJobBanner(node) {
         const target = node || $('inspJobBanner');
         if (!target) return;
         const job = state.job;
+        announceJob(job);
         if (!job) {
             target.replaceChildren();
             target.hidden = true;
@@ -1390,12 +1421,10 @@
         }
         target.hidden = false;
         const box = el('div', 'insp-banner');
-        box.setAttribute('role', 'status');
         const running = job.status === 'running';
         box.appendChild(running ? el('span', 'spinner-border spinner-border-sm insp-banner-icon') : icon('hourglass-split'));
-        const what = job.kind === JOB_KIND_PREVIEWS ? 'Preview' : (JOB_KIND_LABELS[job.kind] || 'Processing');
         const pctText = running && job.percent ? ` · ${Math.round(job.percent)}%` : '';
-        box.appendChild(el('span', 'insp-banner-text', `${running ? 'Working on this file' : 'Pending for this file'}: ${what} job “${job.name || job.id}”${pctText}`));
+        box.appendChild(el('span', 'insp-banner-text', jobSentence(job) + pctText));
         const link = el('a', 'insp-banner-link', 'Open on the Dashboard');
         link.href = '/?job=' + encodeURIComponent(job.id);
         box.appendChild(link);
@@ -1483,7 +1512,7 @@
                 const target = document.getElementById('inspServers');
                 if (!target) return;
                 target.tabIndex = -1;
-                target.scrollIntoView({ behavior: 'smooth' });
+                target.scrollIntoView({ behavior: scrollBehavior() });
                 target.focus({ preventScroll: true });
             };
             tile.addEventListener('click', goToServers);
@@ -1531,7 +1560,7 @@
             types.filter(function (t) { return locked.indexOf(t) === -1; }).forEach(function (t) {
                 spans(t).forEach(function (m) {
                     (m.decided_by || []).forEach(function (s) {
-                        const name = (SOURCES[s] || [s])[0];
+                        const name = sourceInfo(s).name;
                         if (names.indexOf(name) === -1) names.push(name);
                     });
                 });
@@ -1563,7 +1592,7 @@
         if (previewPartial()) {
             return stat('preview', label, `Stops at ${clock(covers)}`, `Covers ${clock(covers)} of ${clock(dur)} · Regenerate preview to finish it`, 'warn');
         }
-        const title = `${Number(p.frame_count).toLocaleString()} frames${step ? ` · every ${seconds(step)}` : ''}`;
+        const title = `${Number(p.frame_count).toLocaleString()} thumbnails${step ? ` · every ${seconds(step)}` : ''}`;
         const sub = [p.created_at ? `Made ${day(p.created_at)}` : '', bytes(p.file_size), covers ? `covers ${clock(covers)}` : '']
             .filter(Boolean).join(' · ');
         return stat('preview', label, title, sub);
@@ -1590,7 +1619,7 @@
         const asked = SOURCE_ORDER.filter(function (s) {
             return s !== 'user' && evidence.some(function (e) { return e.source === s; });
         });
-        const names = function (list) { return joinWith(list.map(function (s) { return SOURCES[s][0]; }), 'and'); };
+        const names = function (list) { return joinWith(list.map(function (s) { return sourceInfo(s).name; }), 'and'); };
         const read = asked.filter(function (s) { return VIDEO_SOURCES.indexOf(s) !== -1; });
         if (read.length) return `Video read: ${names(read)}`;
         return asked.length ? `Video not read · used ${names(asked)}` : 'Video not read';
@@ -1707,7 +1736,7 @@
                 text: text,
                 aria: m.ours ? `${name}: ${text}` : text,
                 cls: m.ours ? `is-tint is-${tone(m.type)}` : 'is-own',
-                key: m.ours ? m.type : `own-${s.server_id}-${i}`,
+                key: m.ours ? decidedKey(m) : `own-${s.server_id}-${i}`,
             };
         });
         return lane;
@@ -1848,7 +1877,7 @@
         // Head: title, range, legend, jump chips.
         const head = el('div', 'insp-tl-head');
         const titleRow = el('div', 'insp-tl-title');
-        const range = numbered ? `${frames.toLocaleString()} frames` : `0:00-${clock(dur)}`;
+        const range = numbered ? `${frames.toLocaleString()} thumbnails` : `0:00-${clock(dur)}`;
         titleRow.append(cardTitle('insp-card-title', 'Timeline', 'bar-chart-steps'), el('div', 'insp-tl-range insp-mono', range), infoIcon(timelineTip(step, numbered), TIMELINE_HOW_TO));
         if (!plain) {
             const legend = el('div', 'insp-legend');
@@ -1870,7 +1899,7 @@
             chips.forEach(function (c) {
                 const b = el('button', 'insp-jump' + (c.disabled ? ' is-off' : ''));
                 b.type = 'button';
-                b.appendChild(el('span', 'insp-jump-dot is-' + c.dot));
+                b.appendChild(el('span', 'dot insp-jump-dot is-' + c.dot));
                 b.append(c.label);
                 if (c.title) b.title = c.title;
                 if (c.disabled) {
@@ -1886,7 +1915,7 @@
         head.appendChild(jumps);
         node.appendChild(head);
         if (numbered) {
-            const note = el('div', 'insp-tl-note', 'This file\'s length isn\'t known yet, so frames are shown by number.');
+            const note = el('div', 'insp-tl-note', 'This file\'s length isn\'t known yet, so thumbnails are shown by number.');
             note.id = 'inspLengthNote';
             node.appendChild(note);
         }
@@ -1902,7 +1931,11 @@
         const bar = el('button', 'insp-ov-bar');
         bar.type = 'button';
         bar.id = 'inspOverview';
-        bar.setAttribute('aria-label', `Jump to this point in the ${state.bifOnly ? 'preview' : fileWord()}`);
+        // A mouse and touch shortcut: the strip, its step buttons and the Jump to chips do the same from the keyboard.
+        // It never takes the focus, since Enter on a focused button clicks it at position 0.
+        bar.tabIndex = -1;
+        bar.setAttribute('aria-hidden', 'true');
+        bar.addEventListener('mousedown', function (e) { e.preventDefault(); });
         const thumbs = el('span', 'insp-ov-thumbs');
         bar.appendChild(thumbs);
         if (!numbered && isChecked()) {
@@ -1979,12 +2012,12 @@
         const nav = el('div', 'insp-readout-nav');
         const back = button('', 'insp-round-btn', function () { tl.stepBy(-STEP_FRAMES); });
         back.appendChild(icon('chevron-left'));
-        back.setAttribute('aria-label', `Back ${STEP_FRAMES} frames`);
-        back.title = `Back ${STEP_FRAMES} frames`;
+        back.setAttribute('aria-label', `Back ${STEP_FRAMES} thumbnails`);
+        back.title = `Back ${STEP_FRAMES} thumbnails`;
         const fwd = button('', 'insp-round-btn', function () { tl.stepBy(STEP_FRAMES); });
         fwd.appendChild(icon('chevron-right'));
-        fwd.setAttribute('aria-label', `Forward ${STEP_FRAMES} frames`);
-        fwd.title = `Forward ${STEP_FRAMES} frames`;
+        fwd.setAttribute('aria-label', `Forward ${STEP_FRAMES} thumbnails`);
+        fwd.title = `Forward ${STEP_FRAMES} thumbnails`;
         nav.append(el('span', 'insp-readout-hint', frames ? 'Click a thumbnail to enlarge it' : ''), back, fwd);
         readout.append(now, nav);
         readRow.appendChild(readout);
@@ -2230,7 +2263,7 @@
             const left = Math.max(0, tl.pad + xOf(t) - tl.vw / 2);
             const glide = smooth && Math.abs(left - scroller.scrollLeft) <= tl.vw * GLIDE_SCREENS;
             tl.target = glide ? clamp(Math.round(t / step), 0, count - 1) : null;
-            if (glide) scroller.scrollTo({ left: left, behavior: 'smooth' });
+            if (glide) scroller.scrollTo({ left: left, behavior: scrollBehavior() });
             else scroller.scrollLeft = left;
             if (k !== null && k !== undefined) setActive(k);
             schedule();
@@ -2433,12 +2466,9 @@
         ok: 'shows this app\'s markers', waiting: 'waiting', failed: 'failed', skipped: 'skipped', none: 'nothing sent yet',
         off: 'Intro & Credits is off',
     };
-    // Matches markers.audio.season.MAX_GROUP_EPISODES: a folder with more episodes is capped to the nearest this many.
-    const MAX_GROUP_EPISODES = 40;
-
     function scopeToggle() {
         const row = el('div', 'insp-scope');
-        const seg = el('div', 'insp-seg');
+        const seg = el('div', 'seg insp-seg');
         seg.setAttribute('role', 'group');
         seg.setAttribute('aria-label', 'Show this episode or the whole season');
         [['episode', 'This episode', 'inspScopeEpisode'], ['season', 'Whole season', 'inspScopeSeason']].forEach(function (opt) {
@@ -2470,12 +2500,10 @@
         state.season = null;
         state.seasonError = '';
         render();
-        const res = await getJson('/api/markers/season?path=' + encodeURIComponent(path)).catch(function (e) {
-            return { ok: false, status: 0, data: { error: e.message } };
-        });
+        const res = await getJson('/api/markers/season?path=' + encodeURIComponent(path));
         if (seq !== state.seasonSeq || state.path !== path) return;
         if (res.ok) state.season = res.data;
-        else state.seasonError = (res.data && res.data.error) || `HTTP ${res.status}`;
+        else state.seasonError = apiReason(res.data) || `HTTP ${res.status}`;
         if (state.scope === 'season') render();
     }
 
@@ -2548,7 +2576,7 @@
         list.forEach(function (server) {
             const st = (ep.servers || {})[server.server_id] || { state: 'none', message: '' };
             const item = el('span', 'insp-dot-item');
-            const d = el('span', 'insp-dot insp-dot-' + st.state);
+            const d = el('span', 'dot insp-dot insp-dot-' + st.state);
             d.title = `${server.server_name}: ${st.message || DOT_WORDS[st.state] || st.state}`;
             d.setAttribute('role', 'img');
             d.setAttribute('aria-label', d.title);
@@ -2558,7 +2586,7 @@
         return dots;
     }
 
-    function seasonSummary(episodes, list, counts) {
+    function seasonSummary(episodes, list) {
         const node = el('div', 'insp-season-sub');
         node.id = 'inspSeasonSub';
         const has = function (t) { return episodes.filter(function (e) { return e[t] && e[t].status === 'decided'; }).length; };
@@ -2600,9 +2628,9 @@
         const head = el('div', 'insp-season-headrow');
         const titles = el('div', 'insp-season-titles');
         const total = counts.total_episodes || counts.episodes || 0;
-        const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > MAX_GROUP_EPISODES
-            ? `${total} episodes (showing the ${MAX_GROUP_EPISODES} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
-        titles.append(title, seasonSummary(episodes, list, counts));
+        const title = el('div', 'insp-season-title', `${payload.season || ''} · ${total > counts.episodes
+            ? `${total} episodes (showing the ${counts.episodes} nearest)` : `${total} episode${total === 1 ? '' : 's'}`}`);
+        titles.append(title, seasonSummary(episodes, list));
         const acts = el('div', 'insp-season-acts');
         const legend = el('div', 'insp-legend');
         ['intro', 'credits'].forEach(function (t) {
@@ -2614,7 +2642,7 @@
         const publish = button(state.publishing ? 'Publishing…' : `Publish ${counts.ready || 0} to ${on} server${on === 1 ? '' : 's'}`,
             'btn insp-btn is-strong', publishSeason);
         publish.id = 'inspPublishSeason';
-        publish.disabled = state.publishing || !counts.ready || !on;
+        publish.disabled = !!state.publishing || !counts.ready || !on;
         acts.appendChild(withInfo(publish, TIPS.publish));
         head.append(titles, acts);
         card.appendChild(head);
@@ -2643,18 +2671,19 @@
 
     async function publishSeason() {
         const path = state.path;
-        state.publishing = true;
+        const action = {};
+        state.publishing = action;
         render();
         try {
             const data = await sendJson('POST', '/api/markers/season/publish', { path: path });
             toast('Publish season', 'Pending on the Dashboard.', 'success');
             if (state.path === path) {
-                state.job = { id: data.job_id, kind: MARKERS_JOB, status: 'pending', name: 'Publish season', percent: 0 };
+                state.job = { id: data.job_id, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Publish season', percent: 0 };
             }
         } catch (e) {
             showFailure('publish the season', e);
         }
-        state.publishing = false;
+        if (state.publishing === action) state.publishing = null;
         if (state.path === path) render();
     }
 
@@ -2671,27 +2700,53 @@
     let framesRunning = 0;
     const framesWaiting = [];
 
-    function limited(task) {
-        return new Promise(function (resolve, reject) {
-            const run = function () {
-                framesRunning++;
-                task().then(resolve, reject).finally(function () {
-                    framesRunning--;
-                    const next = framesWaiting.shift();
-                    if (next) next();
-                });
-            };
-            if (framesRunning < FRAME_FETCHES) run();
-            else framesWaiting.push(run);
+    // Whether a strip on the page still shows these frames. Every redraw makes new rows, so they are matched by what
+    // they ask for, not by the row that asked first.
+    function framesWanted(key) {
+        return Array.from(document.querySelectorAll('.insp-frames')).some(function (row) { return row.dataset.key === key; });
+    }
+
+    // Forgets a read that never ran, so that its frames are asked for afresh the next time.
+    function dropFrames(read) {
+        exactCache.delete(read.key);
+        read.reject(new Error('Frames no longer shown'));
+    }
+
+    function dropWaitingFrames() {
+        framesWaiting.splice(0).forEach(dropFrames);
+    }
+
+    function runFrames(read) {
+        framesRunning++;
+        read.task().then(read.resolve, read.reject).finally(function () {
+            framesRunning--;
+            // Nudging an edge queues a strip per step: only the ones still on the page are worth decoding.
+            while (framesWaiting.length) {
+                const next = framesWaiting.shift();
+                if (framesWanted(next.key)) {
+                    runFrames(next);
+                    return;
+                }
+                dropFrames(next);
+            }
         });
     }
 
-    async function fetchFrames(url) {
+    function limited(key, task) {
+        return new Promise(function (resolve, reject) {
+            const read = { key: key, task: task, resolve: resolve, reject: reject };
+            if (framesRunning < FRAME_FETCHES) runFrames(read);
+            else framesWaiting.push(read);
+        });
+    }
+
+    async function fetchFrames(key, url) {
         for (let attempt = 1; ; attempt++) {
             const res = await getJson(url);
             if (res.ok) return res.data.frames || [];
-            if (res.status !== 503 || attempt >= FRAME_RETRIES) throw new Error((res.data && res.data.error) || `HTTP ${res.status}`);
+            if (res.status !== 503 || attempt >= FRAME_RETRIES) throw new Error(apiReason(res.data) || `HTTP ${res.status}`);
             await new Promise(function (r) { setTimeout(r, 700 * attempt); });
+            if (!framesWanted(key)) throw new Error('Frames no longer shown');
         }
     }
 
@@ -2699,8 +2754,11 @@
         const key = exactKey(start, count);
         if (!exactCache.has(key)) {
             const params = new URLSearchParams({ path: state.path, start_ms: String(start), count: String(count), width: '320' });
-            const promise = limited(function () { return fetchFrames('/api/inspector/frames?' + params.toString()); });
-            promise.then(function (frames) { exactDone.set(key, frames); }, function () { exactCache.delete(key); });
+            const promise = limited(key, function () { return fetchFrames(key, '/api/inspector/frames?' + params.toString()); });
+            promise.then(function (frames) { exactDone.set(key, frames); }, function () {
+                // A dropped read is already gone, and a newer one may stand in its place.
+                if (exactCache.get(key) === promise) exactCache.delete(key);
+            });
             exactCache.set(key, promise);
         }
         return exactCache.get(key);
@@ -2767,6 +2825,7 @@
             row.replaceChildren.apply(row, nodes);
         };
         const key = exactKey(start, count);
+        row.dataset.key = key;
         if (exactDone.has(key)) {
             draw(exactDone.get(key), false);
             return row;
@@ -2778,6 +2837,8 @@
             if (!row.isConnected) return;
             draw(frames, false);
         }).catch(function (e) {
+            // A read is dropped only once no row shows it.
+            if (!row.isConnected) return;
             row.replaceChildren(el('div', 'insp-frames-error', `Couldn't read frames here: ${e.message}`));
         });
         return row;
@@ -2832,7 +2893,7 @@
         const first = adjustTypes()[0];
         if (first && timeline) timeline.goTo(spanOf(first).start, first, true);
         const panel = $('inspAdjustPanel');
-        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (panel) panel.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
     }
 
     function cancelAdjust() {
@@ -2893,7 +2954,8 @@
             }
             if (ms !== value) onSet(ms);
         };
-        input.addEventListener('change', apply);
+        // Tab fires ``change`` before the next control has the focus, so the redraw runs in the task after it.
+        input.addEventListener('change', function () { setTimeout(apply, 0); });
         input.addEventListener('keydown', function (e) {
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -3049,7 +3111,7 @@
         const add = button('Add a credits section', 'btn insp-btn btn-sm insp-sec-add', addSection);
         add.prepend(el('i', 'bi bi-plus-lg'));
         add.id = 'inspAddSection';
-        add.disabled = m.sections.length >= MAX_CREDITS_SECTIONS || last.toEnd || last.end + NEW_SECTION_GAP_MS >= dur;
+        add.disabled = m.sections.length >= state.item?.max_credits_sections || last.toEnd || last.end + NEW_SECTION_GAP_MS >= dur;
         sec.appendChild(add);
     }
 
@@ -3082,11 +3144,10 @@
         const text = el('div');
         const title = el('div', 'insp-adjust-note-title');
         title.append(dot(tone(type)), `${TYPE_LABELS[type]} · not found`);
-        text.append(title, el('div', 'insp-small', `No ${TYPE_WORDS[type]} was found. Add one and move its edges to where it is.`));
+        text.append(title, el('div', 'insp-small', `No ${TYPE_WORDS[type]} ${type === 'credits' ? 'were' : 'was'} found. Add one and move its edges to where it is.`));
         const b = button(`Add ${TYPE_WORDS[type]}`, 'btn insp-btn', function () {
             const dur = duration();
             // Round starting times, never something a source would answer, so they can't be read as a finding
-            // (tests/markers/test_api_markers_edit.py keeps a copy of them: change both together).
             if (type === 'intro') state.adjust.model.intro = { start: 0, end: ADD_HEAD_MS, toEnd: false, changed: true };
             else state.adjust.model.credits = { sections: [{ start: Math.max(0, dur - ADD_TAIL_MS), end: dur, toEnd: true }], sel: 0, changed: true };
             render();
@@ -3126,7 +3187,7 @@
                 if (end <= span.start) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to end after ${plural ? 'they start' : 'it starts'}.`;
                 if (span.start >= dur) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to start inside the file.`;
             }
-            if (m.sections && overlappingSections(m.sections).size) return "Couldn't save the markers: credits sections overlap";
+            if (m.sections && overlappingSections(m.sections).size) return 'Credits sections overlap. Move one before saving.';
         }
         return '';
     }
@@ -3184,7 +3245,7 @@
         if (took.length) parts.push(`${joinWith(took, 'and')} ${took.length === 1 ? 'has' : 'have'} them now.`);
         if (later.length) parts.push(`Your times are saved. ${capitalise(joinWith(later, 'and'))} ${later.length === 1 ? 'gets' : 'get'} them on the next job.`);
         rows.forEach(function (r) {
-            const vendor = VENDOR_NAMES[String(r.server_type || '').toLowerCase()] || r.server_type;
+            const vendor = window.MPGShared.serverTypeName(r.server_type);
             if ((r.replaced_own || []).length) {
                 parts.push(`Replaced ${vendor}'s own marker. This server is set to keep ${vendor}'s, but a marker you adjust always wins.`);
             }
@@ -3245,32 +3306,42 @@
 
     const SUGGEST_TYPES = ['intro', 'credits'];
 
+    // MARKER_SOURCE_INFO's entry (app.js); a source it doesn't know is shown as stored.
+    function sourceInfo(id) {
+        return MARKER_SOURCE_INFO[id] || { name: id, inline: id, about: '' };
+    }
+
     function sourceName(row) {
         if (row.source === 'server_markers') return `${originName(row)}'s own`;
         if (row.source === 'server_markers_imported') return `${originName(row)}'s imported`;
-        return (SOURCES[row.source] || [row.source])[0];
+        return sourceInfo(row.source).name;
     }
 
-    // What the decision did with a candidate, in the words of the "How it was decided" card.
-    function suggestionStatus(row, dur) {
-        if (/earlier file/i.test(row.detail || '')) return 'Not used';
-        const m = spanNear(row.type, row.start_ms);
-        if (!m) return 'Not used';
-        if ((m.decided_by || []).indexOf(row.source) !== -1) {
-            if (row.type !== 'credits') return 'Used';
-            const start = Math.abs(m.start_ms - row.start_ms) <= SAME_EDGE_MS;
-            const end = row.end_ms === null || row.end_ms === undefined ? toEnd(m, dur) : Math.abs(segmentEnd(m, dur) - row.end_ms) <= SAME_EDGE_MS;
+    // What the decision did with one answer, in the one wording the "How it was decided" card and the Suggestions list
+    // share. The server says what it did and why (the row's ``verdict``); this only words it.
+    function verdictText(row) {
+        const verdict = row.verdict;
+        if (!verdict) return 'Not used';
+        if (verdict.kind === 'set_aside') return `Not used: ${verdict.why}`;
+        const m = spans(row.type)[verdict.section];
+        if (verdict.kind === 'used') {
+            if (row.type !== 'credits') return `Used for the ${TYPE_WORDS[row.type]}`;
+            const start = verdict.edges.indexOf('start') !== -1;
+            const end = verdict.edges.indexOf('end') !== -1;
             if (start && end) return 'Used for the credits start and end';
-            return start ? 'Used for the credits start' : end ? 'Used for the credits end' : 'Used';
+            return start ? 'Used for the credits start' : end ? 'Used for the credits end' : 'Used for the credits';
         }
-        const gap = Math.abs(row.start_ms - m.start_ms);
-        const agrees = gap <= (START_TYPES.indexOf(row.type) !== -1 ? 5000 : 10000);
-        return agrees ? 'Used' : `Not used: ${Math.round(gap / 1000)} s from the decision`;
+        if (verdict.kind === 'differs') return `${Math.round(verdict.gap_ms / 1000)} s from the decision, so not used`;
+        // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
+        const who = (m.decided_by || []).map(function (s) {
+            const info = sourceInfo(s);
+            return info.article ? `the ${info.inline}` : info.inline;
+        });
+        return `Agrees with ${joinWith(who, 'and') || 'the decision'}, so ${who.length === 1 ? 'that answer is' : 'those answers are'} kept`;
     }
 
     // The stored evidence of one marker type that carries times, in the order of the "How it was decided" card.
     function suggestions(type) {
-        const dur = duration();
         const rows = ((state.item && state.item.evidence) || []).filter(function (r) {
             return r.type === type && r.start_ms !== null && r.start_ms !== undefined;
         });
@@ -3286,24 +3357,24 @@
                 start: r.start_ms,
                 end: open ? null : r.end_ms,
                 times: `${clock(r.start_ms)} → ${open ? 'end of file' : clock(r.end_ms)}`,
-                status: suggestionStatus(r, dur),
-                earlier: /earlier file/i.test(r.detail || ''),
+                status: r.stale ? 'Not used' : verdictText(r),
+                earlier: r.stale,
             };
         });
     }
 
-    // Puts a candidate's times in one span through the same path as typing them. A start-only candidate keeps the end.
+    // Puts a candidate's times in one span through the same path as typing them. A candidate with no end runs to the
+    // end of the file.
     function pickSuggestion(type, index, cand) {
         const dur = duration();
         const m = state.adjust.model[type];
         const span = m.sections ? m.sections[index] : m;
         state.adjust.suggest = null;
         if (m.sections) m.sel = index;
-        if (cand.end !== null) {
-            const lastSpan = !m.sections || index === m.sections.length - 1;
-            span.toEnd = TO_END_TYPES.indexOf(type) !== -1 && lastSpan && cand.end >= dur - END_OF_FILE_MS;
-            if (!span.toEnd) setEdge(type, 'end', cand.end, span);
-        }
+        const end = cand.end === null ? dur : cand.end;
+        const lastSpan = !m.sections || index === m.sections.length - 1;
+        span.toEnd = TO_END_TYPES.indexOf(type) !== -1 && lastSpan && end >= dur - END_OF_FILE_MS;
+        if (!span.toEnd) setEdge(type, 'end', end, span);
         setEdge(type, 'start', cand.start, span);
         if (!span.toEnd && span.end <= span.start) setEdge(type, 'end', dur, span);
     }
@@ -3326,8 +3397,6 @@
         const toggle = button(`Suggestions (${found.length})`, 'btn insp-btn btn-sm insp-sugg-btn', function () {
             state.adjust.suggest = open ? null : key;
             render();
-            const again = document.querySelector(`[data-suggest="${key}"] .insp-sugg-btn`);
-            if (again) again.focus();
         });
         toggle.setAttribute('aria-expanded', String(open));
         wrap.dataset.suggest = key;
@@ -3367,40 +3436,21 @@
         return `${label} ${clock(row.start_ms)}-${clock(segmentEnd(row, dur))}`;
     }
 
-    function evidenceNote(row, dur) {
+    function evidenceNote(row) {
         if (row.type === null || row.type === undefined) {
             const asked = row.fetched_at ? `Asked ${when(row.fetched_at)}` : '';
             return { icon: 'none', text: [row.detail, asked].filter(Boolean).join(' · ') };
         }
-        if (/earlier file/i.test(row.detail || '')) return { icon: 'warn', text: 'Made for an earlier version of this file, so not used' };
-        const d = decision(row.type);
-        const m = spanNear(row.type, row.start_ms);
+        if (row.stale) return { icon: 'warn', text: 'Made for an earlier version of this file, so not used' };
         const extra = [];
         if (row.source === 'season_audio' || row.source === 'season_audio_previous') {
             const match = /^(\d+)\s*\/\s*(\d+)$/.exec(row.label || '');
             if (match) extra.push(`Same theme in ${match[1]} of ${match[2]} episodes`);
         }
         if (row.detail) extra.push(row.detail);
-        if (m && (m.decided_by || []).indexOf(row.source) !== -1) {
-            return { icon: 'used', text: extra.concat([`Used for the ${TYPE_WORDS[row.type]}`]).join(' · ') };
-        }
-        if (m) {
-            const gap = Math.abs(row.start_ms - m.start_ms);
-            const agrees = gap <= (START_TYPES.indexOf(row.type) !== -1 ? 5000 : 10000);
-            // "the season audio", "the chapters", but "SkipDB" for a database and "your times" for the user's own.
-            const who = (m.decided_by || []).map(function (s) {
-                const name = (SOURCES[s] || [s])[0];
-                if (s === 'user') return 'your times';
-                return /DB$/.test(name) ? name : `the ${name.toLowerCase()}`;
-            });
-            return {
-                icon: agrees ? 'used' : 'warn',
-                text: extra.concat([agrees
-                    ? `Agrees with ${joinWith(who, 'and') || 'the decision'}, so ${who.length === 1 ? 'that answer is' : 'those answers are'} kept`
-                    : `${Math.round(gap / 1000)} s from the decision, so not used`]).join(' · '),
-            };
-        }
-        return { icon: 'none', text: extra.concat(['Not used']).join(' · ') };
+        const kind = row.verdict && row.verdict.kind;
+        const icon = kind === 'differs' ? 'warn' : kind === 'used' || kind === 'agrees' ? 'used' : 'none';
+        return { icon: icon, text: extra.concat([verdictText(row)]).join(' · ') };
     }
 
     function evidenceRow(source, iconKind, iconName, name, explains, found, note) {
@@ -3431,11 +3481,8 @@
         return row;
     }
 
-    const SHARE_MAX = { intro: '5 min', recap: '20 min', credits: '30 min', preview: '30 min' };
-
     function shareText(type, share) {
         const word = TYPE_WORDS[type] || type;
-        const article = word === 'intro' ? 'an' : 'a';
         const detail = share.detail || '';
         switch (share.status) {
             case 'waiting': {
@@ -3455,7 +3502,7 @@
                 return `Sent to TheIntroDB ${when(share.at)}`.trim();
             case 'already_there':
                 if (detail === 'no_segment') return `Not sent: TheIntroDB has this ${fileWord()} marked as having no ${word}.`;
-                return `Not sent: TheIntroDB already has ${article} ${word} for this ${fileWord()}`;
+                return `Not sent: TheIntroDB already has ${TYPE_NOUNS[type] || word} for this ${fileWord()}`;
             case 'from_source':
             case 'copied': return `Not sent: these times came from ${detail || 'another source'}`;
             case 'not_sure': return 'Not sent: no chapter in the file marks it. Set the times yourself to send them.';
@@ -3470,8 +3517,8 @@
                 return `Not sent: TheIntroDB turned it down (${detail || 'no reason given'})`;
             case 'overlaps': return `Not sent: it overlaps the ${TYPE_WORDS[detail] || detail}, and TheIntroDB takes no overlapping sections.`;
             case 'out_of_range':
-                if (detail === 'start') return `Not sent: TheIntroDB reads ${word} that start at 0:00 as none.`;
-                return `Not sent: TheIntroDB takes ${article} ${word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
+                if (detail === 'start') return `Not sent: TheIntroDB reads ${TYPE_PLURALS[type] || word} that start at 0:00 as none.`;
+                return `Not sent: TheIntroDB takes ${TYPE_NOUNS[type] || word} of 5 s to ${state.item.share_max_ms[type] / 60000} min.`;
             case 'several_spans': return 'Not sent: this app sends one section of each type.';
             default: return '';
         }
@@ -3514,10 +3561,10 @@
             return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || (a.start_ms || 0) - (b.start_ms || 0);
         });
         sorted.forEach(function (row) {
-            const info = SOURCES[row.source] || [row.source, ''];
-            const note = evidenceNote(row, dur);
-            let name = info[0];
-            let explains = info[1];
+            const info = sourceInfo(row.source);
+            const note = evidenceNote(row);
+            let name = info.name;
+            let explains = info.about;
             const own = row.source === 'server_markers' || row.source === 'server_markers_imported';
             if (row.source === 'server_markers') {
                 name = `${originName(row)}'s own`;
@@ -3558,9 +3605,9 @@
         }
         parts.push(`Checking the ${fileWord()} decides this app's markers.`);
         keep.forEach(function (s) {
-            const vendor = VENDOR_NAMES[s.server_type] || serverName(s);
+            const vendor = window.MPGShared.serverTypeName(s.server_type) || serverName(s);
             const others = servers().filter(function (o) { return o !== s && o.markers_enabled; }).map(serverName);
-            parts.push(`With “Keep ${vendor}'s markers” on, ${serverName(s)} keeps its own either way${others.length ? `; ${joinWith(others, 'and')} ${others.length === 1 ? 'gets' : 'get'} this app's markers` : ''}.`);
+            parts.push(`With “Keep ${vendor}'s” on, ${serverName(s)} keeps its own either way${others.length ? `; ${joinWith(others, 'and')} ${others.length === 1 ? 'gets' : 'get'} this app's markers` : ''}.`);
         });
         return parts.join(' ');
     }
@@ -3601,8 +3648,8 @@
         if (p.error) return `Preview: ${p.error}`;
         if (!p.path) return `No preview yet${p.note ? ' · ' + p.note : ''}`;
         if (!p.exists) return 'No preview yet';
-        if (p.kind === 'trickplay') return `Preview in place · trickplay${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
-        return `Preview in place${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
+        if (p.kind === 'trickplay') return `Preview in place · trickplay${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' thumbnails' : ''}`;
+        return `Preview in place${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' thumbnails' : ''}`;
     }
 
     // What a server shows viewers now, one phrase per kind: "This app · intro 2:45-2:59 and credits 24:59 → end".
@@ -3637,9 +3684,9 @@
         if (state.item && servers().length) {
             const need = attention();
             let pill;
-            if (!isChecked()) pill = el('span', 'insp-pill is-muted', 'Not checked yet');
-            else if (need.length) pill = el('span', 'insp-pill is-warn', `${need.length} need${need.length === 1 ? 's' : ''} attention`);
-            else pill = el('span', 'insp-pill is-ok', 'All up to date');
+            if (!isChecked()) pill = el('span', 'pill insp-pill is-muted', 'Not checked yet');
+            else if (need.length) pill = el('span', 'pill insp-pill is-warn', `${need.length} need${need.length === 1 ? 's' : ''} attention`);
+            else pill = el('span', 'pill insp-pill is-ok', 'All up to date');
             pill.id = 'inspServersPill';
             head.appendChild(pill);
         }
@@ -3715,7 +3762,7 @@
         card.append(heading, el('p', 'insp-loudness-note',
             'Measurements reported by Plex for this file’s audio tracks.'));
         const labels = {
-            available: 'Available in Plex', not_analysed: 'Not analyzed', partial: 'Partial measurements',
+            available: 'Available in Plex', not_analysed: 'Not analysed', partial: 'Partial measurements',
             unavailable: 'Couldn’t read loudness', unsupported: 'Unsupported',
         };
         const fields = [
@@ -3831,7 +3878,8 @@
     // Both answer after an await: the job banner is only set when the file it was asked for is still the one open.
     async function regenerate() {
         const path = state.path;
-        state.busy = 'regenerate';
+        const action = {};
+        state.busy = action;
         render();
         try {
             const job = await sendJson('POST', '/api/jobs/manual', { file_paths: [path], force_regenerate: true, priority: 1 });
@@ -3842,24 +3890,25 @@
         } catch (e) {
             showFailure('regenerate the preview', e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         render();
     }
 
     async function redetect() {
         const path = state.path;
-        state.busy = 'redetect';
+        const action = {};
+        state.busy = action;
         render();
         try {
             const data = await sendJson('POST', '/api/markers/item/redetect', { path: path });
             if (state.path === path) {
-                state.job = { id: data.job_id, kind: MARKERS_JOB, status: 'pending', name: 'Intro & Credits', percent: 0 };
+                state.job = { id: data.job_id, kind: JOB_KIND_INTRO_CREDITS, status: 'pending', name: 'Intro & Credits', percent: 0 };
             }
             toast('Intro & Credits', 'Pending. This page updates when the job finishes.', 'success');
         } catch (e) {
             showFailure('check Intro & Credits', e);
         }
-        state.busy = '';
+        if (state.busy === action) state.busy = null;
         render();
     }
 
@@ -3871,8 +3920,36 @@
         if ((cfg.file_paths || []).indexOf(state.path) !== -1 || (cfg.webhook_paths || []).indexOf(state.path) !== -1) return true;
         const progress = job.progress || {};
         if (progress.current_file === state.path) return true;
-        if ((progress.current_files || []).indexOf(state.path) !== -1) return true;
-        return (progress.workers || []).some(function (w) { return w && w.current_file === state.path; });
+        return (progress.current_files || []).indexOf(state.path) !== -1;
+    }
+
+    // A job's name, kind and progress, for a banner that only knows its id.
+    function describeJob() {
+        if (state.job.detailsRequested) return;
+        state.job.detailsRequested = true;
+        const path = state.path;
+        const id = state.job.id;
+        getJson('/api/jobs/' + encodeURIComponent(id)).then(function (res) {
+            if (!res.ok || state.path !== path || !state.job || state.job.id !== id) return;
+            if (['completed', 'failed', 'cancelled'].includes(res.data.status)) {
+                onJobEvent(res.data, true);
+                return;
+            }
+            state.job.kind = res.data.kind;
+            state.job.name = res.data.library_name || '';
+            state.job.percent = state.job.percent || res.data.progress?.percent || 0;
+            renderJobBanner();
+        }).catch(function () { /* Keep the neutral label when job details cannot be read. */ });
+    }
+
+    // A scan's job names no files: only its workers' rows say which file each one is on.
+    function onWorkerUpdate(data) {
+        if (!state.path) return;
+        const row = (data?.workers || []).find(function (w) { return w.job_id && w.current_file === state.path; });
+        if (!row || (state.job && state.job.id === row.job_id)) return;
+        state.job = { id: row.job_id, kind: row.job_kind || '', status: 'running', name: '', percent: 0 };
+        renderJobBanner();
+        describeJob();
     }
 
     const compactJobRefreshes = new Set();
@@ -3889,12 +3966,11 @@
                 compactJobRefreshes.add(key);
                 if (compactJobRefreshes.size > 256) compactJobRefreshes.delete(compactJobRefreshes.values().next().value);
                 clearTimeout(reloadTimer);
-                reloadTimer = setTimeout(function () { if (!state.adjust) loadFile(); }, 200);
+                reloadTimer = setTimeout(function () { if (!state.adjust) loadFile(); }, RELOAD_AFTER_JOB_MS);
             }
             return;
         }
         if (ended) {
-            const kind = job.kind || (state.job && state.job.kind);
             state.job = null;
             renderJobBanner();
             clearTimeout(reloadTimer);
@@ -3903,7 +3979,7 @@
                 if (state.adjust) return;
                 loadFile();
                 if (state.scope === 'season') loadSeason();
-            }, kind === MARKERS_JOB ? 500 : 800);
+            }, RELOAD_AFTER_JOB_MS);
             return;
         }
         state.job = {
@@ -3920,25 +3996,11 @@
         if (!data || !state.path) return;
         const tracked = state.job && state.job.id === data.job_id;
         const progress = data.progress || {};
-        const touches = progress.current_file === state.path || (progress.current_files || []).indexOf(state.path) !== -1
-            || (progress.workers || []).some(function (w) { return w && w.current_file === state.path; });
+        const touches = progress.current_file === state.path || (progress.current_files || []).indexOf(state.path) !== -1;
         if (!tracked && !touches) return;
         state.job = Object.assign({}, tracked ? state.job : { id: data.job_id, kind: data.kind || '', name: '' }, { status: 'running', percent: progress.percent || 0 });
         renderJobBanner();
-        if (!state.job.kind && !state.job.detailsRequested) {
-            state.job.detailsRequested = true;
-            const path = state.path;
-            getJson('/api/jobs/' + encodeURIComponent(data.job_id)).then(function (res) {
-                if (!res.ok || state.path !== path || !state.job || state.job.id !== data.job_id) return;
-                if (['completed', 'failed', 'cancelled'].includes(res.data.status)) {
-                    onJobEvent(res.data, true);
-                    return;
-                }
-                state.job.kind = res.data.kind;
-                state.job.name = res.data.library_name || '';
-                renderJobBanner();
-            }).catch(function () { /* Keep the neutral label when job details cannot be read. */ });
-        }
+        if (!state.job.kind) describeJob();
     }
 
     function watchJobs() {
@@ -3952,6 +4014,25 @@
             jobsSocket.on(name, function (job) { onJobEvent(job, true); });
         });
         jobsSocket.on('job_progress', onJobProgress);
+        jobsSocket.on('worker_update', onWorkerUpdate);
+        // The Socket.IO manager reports a connection that dropped and came back; the first one isn't a "reconnect".
+        jobsSocket.io?.on('reconnect', catchUp);
+    }
+
+    // A job that ended while the socket was down sent its event to nobody, so the file is read again.
+    async function catchUp() {
+        const path = state.path;
+        if (!path) return;
+        if (!state.adjust) {
+            loadFile();
+            if (state.scope === 'season') loadSeason();
+            return;
+        }
+        // An edit is open: only the job banner is brought up to date.
+        const res = await getJson('/api/inspector/file?path=' + encodeURIComponent(path));
+        if (!res.ok || state.path !== path) return;
+        state.job = res.data.job || null;
+        renderJobBanner();
     }
 
     // -------------------------------------------------------------------- init
@@ -3962,7 +4043,6 @@
         const bif = (params.get('bif') || '').trim();
         if (path.startsWith('/')) {
             openFile(path, { replace: replace, fromHistory: !replace, scope: params.get('view') === 'season' ? 'season' : 'episode' });
-            if (replace && !params.get('path')) setUrl(new URLSearchParams({ path: path }), true);
             return true;
         }
         if (bif) {
@@ -4037,8 +4117,6 @@
         loadServers();
         openFromUrl(true);
     }
-
-    window.inspector = { openFile: openFile, state: state };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();

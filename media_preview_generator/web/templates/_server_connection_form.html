@@ -23,10 +23,10 @@
 
         <div id="plexDiscoveredList" class="d-none">
             <div class="sm-line">
-                <label class="sm-lab">Discovered Plex servers</label>
+                <div class="sm-lab" id="plexDiscoveredLabel">Discovered Plex servers</div>
                 <span class="sm-hint">Pick one to add</span>
             </div>
-            <div id="plexDiscoveredServers" class="list-group sm-pick"></div>
+            <div id="plexDiscoveredServers" class="list-group sm-pick" role="radiogroup" aria-labelledby="plexDiscoveredLabel"></div>
             <div class="sm-hint mt-2">
                 Picking a server fills the fields below. Set its Plex config folder, then Test connection. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="To add another Plex server, sign in again after saving this one."><i class="bi bi-info-circle"></i></button>
             </div>
@@ -88,7 +88,7 @@
                     <i class="bi bi-info-circle"></i>
                 </button>
             </span>
-            <div class="btn-group w-100 sm-mseg sm-authseg" role="group" aria-label="Authentication">
+            <div class="btn-group w-100 seg sm-mseg sm-authseg" role="group" aria-label="Authentication">
                 <input type="radio" class="btn-check" name="authMethod" id="auth-quick" value="quick_connect" autocomplete="off">
                 <label class="btn" for="auth-quick">Quick Connect</label>
                 <input type="radio" class="btn-check" name="authMethod" id="auth-pw" value="password" autocomplete="off" checked>
@@ -119,11 +119,11 @@
             <label class="sm-lab" for="authApiKey">API key
                 <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Create one in the Emby or Jellyfin admin dashboard under API Keys, then paste it here."><i class="bi bi-info-circle"></i></button>
             </label>
-            <div class="input-group">
+            <div class="input-group has-validation">
                 <input type="password" id="authApiKey" class="form-control font-monospace" autocomplete="off">
-                <button type="button" class="btn btn-outline-secondary" id="authApiKeyShow" title="Show or hide" aria-label="Show or hide API key"><i class="bi bi-eye"></i></button>
+                <button type="button" class="btn btn-outline-secondary" id="authApiKeyShow" data-toggle-secret aria-pressed="false" title="Show or hide" aria-label="Show or hide API key"><i class="bi bi-eye"></i></button>
+                <div class="invalid-feedback">Enter the API key.</div>
             </div>
-            <div class="invalid-feedback">Enter the API key.</div>
         </div>
     </div>
     <div id="auth-fields-quick-connect" class="d-none">
@@ -138,9 +138,6 @@
                         <i class="bi bi-magic me-1"></i>Start Quick Connect
                     </button>
                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where to enter the code and what must be enabled." data-explain-title="Quick Connect" data-explain-template="infoQuickConnectTpl" aria-label="About Quick Connect"><i class="bi bi-info-circle"></i></button>
-<template id="infoQuickConnectTpl">
-    <p>Click <strong>Start Quick Connect</strong> to get a code, then enter it in your Jellyfin profile menu. A Jellyfin admin must turn on Quick Connect first, under Server → Quick Connect.</p>
-</template>
                 </span>
             </div>
             <div id="quickConnectCode" class="sm-qc d-none" role="status"></div>
@@ -153,10 +150,6 @@
         <span>Jellyfin shows previews only for libraries with trickplay image extraction on. After saving, open this server's Edit screen and use the <strong>Setup Health</strong> tab to turn it on.</span>
     </div>
 
-    <template id="infoPlexConfigFolderTpl">
-    <p>Plex's config folder inside this container. It is the folder that contains Media, for example /config/plex/Library/Application Support/Plex Media Server inside the Plex container.</p>
-    <p>Docker example: <code>-v /path/to/plex/config:/config/plex</code></p>
-</template>
 <div id="auth-fields-plex-config" class="sm-sec d-none">
         <div class="sm-fld">
             <label class="sm-lab" for="plexConfigFolder">Plex config folder
@@ -195,6 +188,7 @@
 <!-- Test result -->
 <div id="step-result" class="server-step sm-step d-none">
     <div id="connectResult" class="sm-res" role="status"></div>
+    <div id="saveFormError" class="sm-warnline bad d-none" role="alert"></div>
     <div class="sm-actions">
         <button type="button" class="btn btn-outline-secondary" id="step-result-back"><i class="bi bi-arrow-left me-1"></i>Edit</button>
         <button type="button" class="btn btn-primary" id="step-result-save">
@@ -202,3 +196,11 @@
         </button>
     </div>
 </div>
+
+<template id="infoQuickConnectTpl">
+    <p>Click <strong>Start Quick Connect</strong> to get a code, then enter it in your Jellyfin profile menu. A Jellyfin admin must turn on Quick Connect first, under Server → Quick Connect.</p>
+</template>
+<template id="infoPlexConfigFolderTpl">
+    <p>Plex's config folder inside this container. It is the folder that contains Media, for example /config/plex/Library/Application Support/Plex Media Server inside the Plex container.</p>
+    <p>Docker example: <code>-v /path/to/plex/config:/config/plex</code></p>
+</template>

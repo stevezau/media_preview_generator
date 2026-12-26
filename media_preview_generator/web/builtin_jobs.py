@@ -9,9 +9,10 @@ Every field falls back to its default when missing or invalid, so older settings
 migration. Times are ``HH:MM`` in the same timezone the scheduler's other daily crons use.
 """
 
-import re
 from copy import deepcopy
 from typing import Any
+
+from ..time_of_day import parse_hhmm
 
 LIBRARY_HEALTH_ID = "library_health"
 CHECK_SERVERS_ID = "check_servers"
@@ -21,32 +22,13 @@ DEFAULT_BUILTIN_JOBS: dict[str, dict[str, Any]] = {
     CHECK_SERVERS_ID: {"enabled": True, "time": "04:30"},
 }
 
-_TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
-
-def parse_time(value: str) -> tuple[int, int]:
-    """Split a strict ``HH:MM`` string into ``(hour, minute)``.
-
-    Args:
-        value: A 24-hour, zero-padded time such as ``"03:00"``.
-
-    Returns:
-        ``(hour, minute)``.
-
-    Raises:
-        ValueError: ``value`` is not ``HH:MM``.
-    """
-    match = _TIME_RE.match(value) if isinstance(value, str) else None
-    if match is None:
-        raise ValueError("time must be HH:MM, for example 03:00")
-    return int(match.group(1)), int(match.group(2))
-
-
+# [0-9], not \d: \d also matches other scripts' digits, which the edit dialog's time field can't show.
 def _valid_field(default: Any, value: Any) -> bool:
     if isinstance(default, bool):
         return isinstance(value, bool)
     try:
-        parse_time(value)
+        parse_hhmm(value)
     except ValueError:
         return False
     return True
@@ -99,7 +81,7 @@ def validate_builtin_update(job_id: str, body: object) -> dict[str, Any]:
             if not isinstance(value, bool):
                 raise ValueError(f"{name} must be true or false")
         else:
-            parse_time(value)
+            parse_hhmm(value)
     return dict(body)
 
 

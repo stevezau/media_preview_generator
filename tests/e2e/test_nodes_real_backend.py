@@ -6,57 +6,33 @@ patched to report one NVIDIA GPU (the only fake: no machine running the suite is
 sees the same files through "NAS" folders of hard links, so size and mtime match exactly as on a real share.
 
 The Plex server's database selector is fed by a real Plex database node (``create_node_app(roles=["plex_db"])`` over a
-tmp Plex folder holding an empty database file) and by an older Plex helper: a tiny in-process Flask app that answers
-the helper's ``/v1/ping`` and nothing else, which the app probes, stores and lists exactly as it would a real one.
+tmp Plex folder holding an empty database file). One older than this app takes is a tiny in-process Flask app that
+answers ``/v1/ping`` as version 1.2.0 did and nothing else.
 
-Screenshots go to ``MPG_UX_EVIDENCE_DIR`` when it is set (else the test's tmp dir).
+Screenshots are saved only when ``MPG_UX_EVIDENCE_DIR`` is set.
 """
 
 from __future__ import annotations
 
 import os
-import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from flask import Flask, jsonify, request
 from playwright.sync_api import BrowserContext, Locator, Page, expect
-from werkzeug.serving import make_server
 
-from .conftest import (
-    _capture_session_cookie,
-    accept_app_confirm,
-    expect_modal_shown,
-    reset_shared_backend,
-    watch_modal_shown,
-)
-from .test_intro_credits_server_tab import _switch_tab
+from media_preview_generator.plex_db.remote import MIN_AGENT_VERSION
+
+from ._helpers import _switch_tab, expect_modal_shown, open_add_node, serve_flask, watch_modal_shown
+from ._mocks import save_evidence
+from .conftest import _capture_session_cookie, accept_app_confirm, reset_shared_backend
 
 NODE_KEY = "e2e-node-key-0123456789"
-HELPER_KEY = "e2e-helper-key-0123456789"
+OLD_NODE_KEY = "e2e-old-node-key-0123456789"
 NODE_NAME = "e2e-node"
 PLEX_DB_NODE_NAME = "plex-box"
 FAKE_GPU = ("NVIDIA", "cuda", {"name": "NVIDIA RTX 4000 (fake)"})
-
-
-def _capture(locator: Locator, filename: str, tmp_path: Path) -> None:
-    evidence = Path(os.environ.get("MPG_UX_EVIDENCE_DIR", str(tmp_path)))
-    evidence.mkdir(parents=True, exist_ok=True)
-    locator.screenshot(path=str(evidence / filename), animations="disabled")
-
-
-@contextmanager
-def _serve(app: Flask) -> Iterator[str]:
-    server = make_server("127.0.0.1", 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, name="e2e-node-server", daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        thread.join(timeout=5)
 
 
 def _video(path: Path, size: int) -> None:
@@ -138,14 +114,14 @@ def node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.setenv("NODE_NAME", NODE_NAME)
     monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path / "node-temp"))
 
-    def never_called(ctx, node_path, params):  # noqa: ANN001, ANN202 - the op table must not be empty
+    def never_called(ctx, node_path, params):  # the op table must not be empty
         raise AssertionError("no task is started in these tests")
 
     app = create_node_app(
         config_dir=str(tmp_path / "node-config"), roles=["worker"], ops={"preview.frames": never_called}, key=NODE_KEY
     )
     try:
-        with _serve(app) as url:
+        with serve_flask(app) as url:
             yield url
     finally:
         app.extensions[EXTENSION].close()
@@ -154,8 +130,8 @@ def node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
 @pytest.fixture
 def plex_db_node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """A real Plex database node on 127.0.0.1 over a tmp Plex folder whose database file exists."""
-    from media_preview_generator.markers.publishers.plex_db import plex_db_path
     from media_preview_generator.nodes.server.app import EXTENSION, create_node_app
+    from media_preview_generator.plex_db.locks import plex_db_path
 
     plex_dir = tmp_path / "Plex Media Server"
     database = Path(plex_db_path(str(plex_dir)))
@@ -165,39 +141,36 @@ def plex_db_node_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
     monkeypatch.setenv("PLEX_CONFIG_DIR", str(plex_dir))
     app = create_node_app(config_dir=str(tmp_path / "plex-node-config"), roles=["plex_db"], key=NODE_KEY)
     try:
-        with _serve(app) as url:
+        with serve_flask(app) as url:
             yield url
     finally:
         app.extensions[EXTENSION].close()
 
 
 @pytest.fixture
-def helper_url() -> Iterator[str]:
-    """An older Plex helper: answers its own ``/v1/ping`` with the agent block and 404s every node route."""
-    app = Flask("e2e-plex-helper")
+def old_node_url() -> Iterator[str]:
+    """A Plex database node that only has ``/v1/ping`` (the agent block); every node route is a 404."""
+    app = Flask("e2e-old-plex-db-node")
 
     @app.get("/v1/ping")
-    def ping():  # noqa: ANN202
+    def ping():
         agent = {"version": "1.2.0", "protocols": [1], "capabilities": []}
-        if request.headers.get("Authorization") != f"Bearer {HELPER_KEY}":
+        if request.headers.get("Authorization") != f"Bearer {OLD_NODE_KEY}":
             return jsonify({"ok": False, "agent": agent}), 401
         return jsonify({"ok": True, "agent": agent, "result": {}})
 
-    with _serve(app) as url:
+    with serve_flask(app) as url:
         yield url
 
 
-def _open_add(page: Page) -> Locator:
-    watch_modal_shown(page, "addNodeModal")
-    page.locator("#nodesAddBtn").click()
-    expect_modal_shown(page, "addNodeModal")
-    return page.locator("#addNodeModal")
-
-
-def _connect(page: Page, url: str, key: str) -> Locator:
+def _fill_and_connect(page: Page, url: str, key: str) -> None:
     page.locator("#addNodeUrl").fill(url)
     page.locator("#addNodeKey").fill(key)
     page.locator("#addNodeConnect").click()
+
+
+def _connect(page: Page, url: str, key: str) -> Locator:
+    _fill_and_connect(page, url, key)
     probe = page.locator("#addNodeProbe")
     expect(probe).to_contain_text("✓ Connected", timeout=30000)
     return probe
@@ -211,15 +184,13 @@ def _node_tab(page: Page, tab: str) -> Locator:
 
 
 @pytest.mark.e2e
-def test_a_worker_node_end_to_end(
-    real_page: Page, real_app: str, node_url: str, media: dict[str, Path], tmp_path: Path
-) -> None:
+def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str, media: dict[str, Path]) -> None:
     page = real_page
     page.goto(f"{real_app}/nodes")
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
 
     # Add node, step 1: the probe shows what the real node reports.
-    modal = _open_add(page)
+    modal = open_add_node(page)
     probe = _connect(page, node_url, NODE_KEY)
     expect(probe).to_contain_text("same as this app")
     expect(probe).to_contain_text("Worker")
@@ -250,14 +221,14 @@ def test_a_worker_node_end_to_end(
     expect(card).to_contain_text(f"Folders the node does see under {media['nas']}:")
     expect(card.locator(".pill")).to_have_text(["Movies", "TV Shows"])
     expect(card.locator(".nd-diff")).to_have_text(f"{media['nas']} → {media['nas'] / 'Movies'}")
-    _capture(modal.locator(".modal-content"), "real-add-step2-failed.png", tmp_path)
+    save_evidence(modal.locator(".modal-content"), "real-add-step2-failed.png")
 
     with page.expect_response(lambda r: r.url.endswith("/test-access")):
         card.locator(".nd-use").click()
     expect(rows.nth(0).locator(".nd-node")).to_have_value(str(media["nas"] / "Movies"))
     expect(rows.nth(0).locator(".nd-chip-slot")).to_have_text("✓ Movies 2/2")
     expect(editor.locator(".nd-map-results")).to_contain_text("The node sees every library, same files.")
-    _capture(modal.locator(".modal-content"), "real-add-step2-fixed.png", tmp_path)
+    save_evidence(modal.locator(".modal-content"), "real-add-step2-fixed.png")
 
     page.locator("#addNodeFinish").click()
     expect(modal).to_be_hidden(timeout=10000)
@@ -270,7 +241,7 @@ def test_a_worker_node_end_to_end(
     expect(row.locator(".nd-chips")).to_contain_text("NVIDIA RTX 4000 (fake)")
     expect(row.locator(".nd-chips")).to_contain_text("idle")
     expect(row.locator(".nd-status")).to_contain_text("seen")
-    _capture(page.locator(".nodes-page"), "real-nodes-page.png", tmp_path)
+    save_evidence(page.locator(".nodes-page"), "real-nodes-page.png")
 
     # The node dialog: Overview.
     watch_modal_shown(page, "nodeModal")
@@ -303,7 +274,7 @@ def test_a_worker_node_end_to_end(
     expect(good).to_contain_text("Home · Movies: the node sees its files")
     expect(good).to_contain_text("NVIDIA RTX 4000 (fake) works")
     expect(page.locator('.readiness-bucket[data-tier="critical"]')).to_have_count(0)
-    _capture(page.locator("#nodeModal .modal-content"), "real-node-health.png", tmp_path)
+    save_evidence(page.locator("#nodeModal .modal-content"), "real-node-health.png")
 
     # Log: the node's own lines, as time, level, message.
     _node_tab(page, "log")
@@ -324,14 +295,14 @@ def test_a_node_added_twice_is_named_at_connect(real_page: Page, real_app: str, 
     page = real_page
     page.goto(f"{real_app}/nodes")
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
-    _open_add(page)
+    open_add_node(page)
     _connect(page, node_url, NODE_KEY)
     page.locator("#addNodeNext").click()
     expect(page.locator("#addNodeStep2")).to_be_visible()
     page.locator("#addNodeCancel").click()
     expect(page.locator("#nodeList .nd-row")).to_have_count(1)
 
-    _open_add(page)
+    open_add_node(page)
     page.locator("#addNodeUrl").fill(node_url)
     page.locator("#addNodeKey").fill("not-the-key")
     page.locator("#addNodeConnect").click()
@@ -357,7 +328,7 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
     tab_a = real_page
     tab_a.goto(f"{real_app}/nodes")
     expect(tab_a.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
-    _open_add(tab_a)
+    open_add_node(tab_a)
     _connect(tab_a, node_url, NODE_KEY)
     tab_a.locator("#addNodeNext").click()
     expect(tab_a.locator("#addNodeStep2")).to_be_visible()
@@ -401,14 +372,14 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
 
 @pytest.mark.e2e
 def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
-    real_page: Page, real_app: str, plex_db_node_url: str, helper_url: str, tmp_path: Path
+    real_page: Page, real_app: str, plex_db_node_url: str, old_node_url: str, tmp_path: Path
 ) -> None:
     page = real_page
     page.goto(f"{real_app}/nodes")
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
 
     # A Plex database node: no media step, its database facts in the probe.
-    modal = _open_add(page)
+    modal = open_add_node(page)
     probe = _connect(page, plex_db_node_url, NODE_KEY)
     expect(probe).to_contain_text("Plex database")
     expect(probe).not_to_contain_text("Worker")
@@ -417,25 +388,25 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect(probe).to_contain_text(str(tmp_path / "Plex Media Server"))
     expect(page.locator("#addNodeName")).to_have_value(PLEX_DB_NODE_NAME)
     expect(page.locator("#addNodeNext")).to_have_text("Add node")
-    _capture(modal.locator(".modal-content"), "real-add-plex-db-node.png", tmp_path)
+    save_evidence(modal.locator(".modal-content"), "real-add-plex-db-node.png")
     page.locator("#addNodeNext").click()
     expect(modal).to_be_hidden(timeout=10000)
 
-    # An older Plex helper: it has no name of its own, so its host stands in.
-    modal = _open_add(page)
-    probe = _connect(page, helper_url, HELPER_KEY)
-    expect(probe).to_contain_text("version 1.2.0")
-    expect(probe).to_contain_text("Older Plex database node")
-    page.locator("#addNodeNext").click()
+    # A Plex database node older than this app takes: refused, with the version it needs.
+    modal = open_add_node(page)
+    _fill_and_connect(page, old_node_url, OLD_NODE_KEY)
+    expect(page.locator("#addNodeError")).to_contain_text(
+        f"is version 1.2.0; this app needs {MIN_AGENT_VERSION} or newer. Update the node.", timeout=30000
+    )
+    expect(page.locator("#addNodeNext")).to_be_hidden()
+    page.locator("#addNodeCancel").click()
     expect(modal).to_be_hidden(timeout=10000)
 
     page.locator("#nodesCheckNow").click()
     plex_box = page.locator("#nodeList .nd-row", has_text=PLEX_DB_NODE_NAME)
-    helper = page.locator("#nodeList .nd-row", has_text="127.0.0.1").filter(has_not_text=PLEX_DB_NODE_NAME)
     expect(plex_box.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready", timeout=20000)
     expect(plex_box.locator(".nd-ico i")).to_have_class("bi bi-database")
-    expect(helper.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready", timeout=20000)
-    expect(helper.locator(".nd-chips")).to_contain_text("Older Plex database node")
+    expect(page.locator("#nodeList .nd-row")).to_have_count(1)
 
     page.goto(f"{real_app}/servers")
     edit = page.locator(".edit-server-btn[data-id='plex-home']")
@@ -445,10 +416,5 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect_modal_shown(page, "editServerModal")
     _switch_tab(page, "general")
     expect(page.locator("#markersPlexDatabase option")).to_have_text(
-        [
-            "Open it from this app",
-            f"Through a Plex database node: {PLEX_DB_NODE_NAME}",
-            "Through a Plex database node: 127.0.0.1",
-        ],
-        timeout=10000,
+        ["Open it from this app", f"Through a Plex database node: {PLEX_DB_NODE_NAME}"], timeout=10000
     )

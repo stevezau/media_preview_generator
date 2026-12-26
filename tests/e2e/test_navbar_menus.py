@@ -5,8 +5,6 @@ sections. Tools is the same, except that its list is of pages and its word opens
 Keyboard: Enter follows the link, ArrowDown / ArrowUp / Space open the list, Escape closes it. In the phone menu a tap
 on the word expands the same list. Each section item lands on its section, under the pinned navbar, and is marked as
 current while the URL points at it.
-
-Layout runs in this machine's font and in DejaVu Sans, a wider font a Linux browser falls back to.
 """
 
 from __future__ import annotations
@@ -17,13 +15,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from ._helpers import DESKTOP, PHONE, _box, _expect_landed
+from ._navbar import FONTS, open_under_navbar
 
 ACTIVE = re.compile(r"(^|\s)active(\s|$)")
-DESKTOP = {"width": 1440, "height": 900}
-PHONE = {"width": 390, "height": 844}
-WIDE_FONT = '* { font-family: "DejaVu Sans", sans-serif !important; }'
-FONTS = ["page-font", "wide-font"]
 
 MENUS = {
     "automation": {
@@ -78,26 +74,11 @@ TOOLS = {
         ("Library Health", "/library-health", None),
         ("Logs", "/logs", None),
         ("Webhook activity", "/webhook-activity", None),
-        ("Run setup again", "/setup?rerun=1", None),
     ],
 }
 HOVER_MENUS = {**MENUS, "tools": TOOLS}
-# Opened for real below; not the setup wizard, which the session's shared, already set-up app should stay out of.
-TOOLS_PAGES = [(text, href) for text, href, _ in TOOLS["items"] if not href.startswith("/setup")]
-
-# True once the section sits right under the pinned navbar (at the page's scroll-padding-top), or, for a section too
-# near the end to get there, once the page is scrolled to its end with the section on screen.
-_LANDED = """(id) => {
-    const top = document.getElementById(id).getBoundingClientRect().top;
-    const pad = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-    const atEnd = Math.ceil(window.scrollY + window.innerHeight) >= document.documentElement.scrollHeight - 1;
-    return Math.abs(top - pad) <= 2 || (atEnd && top >= pad - 2 && top < window.innerHeight - 100);
-}"""
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
+# Opened for real below.
+TOOLS_PAGES = [(text, href) for text, href, _ in TOOLS["items"]]
 
 
 @pytest.fixture
@@ -124,16 +105,7 @@ def nav_page(authed_page: Page) -> Generator[Page, None, None]:
 
 def _open(page: Page, app_url: str, path: str = "/", viewport: dict = DESKTOP, font: str = "page-font") -> None:
     page.set_viewport_size(viewport)
-    page.goto(f"{app_url}{path}")
-    expect(page.locator("nav.navbar")).to_be_visible()
-    if font == "wide-font":
-        page.add_style_tag(content=WIDE_FONT)
-
-
-def _box(page: Page, selector: str) -> dict:
-    box = page.locator(selector).bounding_box()
-    assert box is not None, f"{selector} has no box"
-    return box
+    open_under_navbar(page, f"{app_url}{path}", font)
 
 
 def _items(page: Page, name: str) -> Locator:
@@ -185,18 +157,6 @@ def _expect_pointer_over(page: Page, name: str, part: str | None) -> None:
     for candidate in ("toggle", "list"):
         hovered = page.locator(f"{HOVER_MENUS[name][candidate]}:hover")
         expect(hovered).to_have_count(1 if candidate == part else 0)
-
-
-def _expect_landed(page: Page, anchor: str) -> None:
-    page.wait_for_function(_LANDED, arg=anchor, timeout=10_000)
-    nav = _box(page, "nav.navbar")
-    assert _box(page, f"#{anchor}")["y"] >= nav["y"] + nav["height"]
-    # And stays there while the page fills in from its API calls (which once pushed Settings sections off screen).
-    try:
-        page.wait_for_load_state("networkidle", timeout=2000)
-    except PlaywrightTimeoutError:
-        pass  # A page that keeps polling is never idle; the API calls it makes at load have long finished.
-    assert page.evaluate(_LANDED, anchor)
 
 
 def _expect_current(page: Page, name: str, anchor: str | None) -> None:
@@ -354,6 +314,28 @@ class TestDesktopHover:
         nav_page.locator("#helpMenuBtn").click()
         expect(help_menu).to_be_visible()
         _expect_closed(nav_page, "tools")
+
+    @pytest.mark.parametrize("name", list(MENUS))
+    def test_clicking_the_caret_opens_the_list_and_stays_on_the_page(
+        self, nav_page: Page, app_url: str, name: str
+    ) -> None:
+        _open(nav_page, app_url)
+        url = nav_page.url
+        word = _box(nav_page, MENUS[name]["toggle"])
+
+        nav_page.mouse.click(word["x"] + word["width"] - 10, word["y"] + word["height"] / 2)
+
+        _expect_open(nav_page, name)
+        assert nav_page.url == url
+
+    def test_the_settings_list_is_in_the_sidebars_named_groups(self, nav_page: Page, app_url: str) -> None:
+        _open(nav_page, app_url)
+
+        nav_page.locator(MENUS["settings"]["toggle"]).hover()
+
+        expect(nav_page.locator(f"{MENUS['settings']['list']} .dropdown-header")).to_have_text(
+            ["Run", "System", "Info"]
+        )
 
 
 @pytest.mark.e2e
@@ -565,6 +547,18 @@ class TestPhoneMenu:
         _expect_closed(nav_page, "tools")
         expect(nav_page.locator("#navbarNav.show")).to_be_visible()
 
+    def test_log_out_stays_in_view_with_the_menus_open(self, nav_page: Page, app_url: str) -> None:
+        _open(nav_page, app_url, viewport=PHONE)
+        nav_page.locator(".navbar-toggler").click()
+        drawer = nav_page.locator("#navbarNav.show")
+        expect(drawer).to_be_visible()
+
+        for name, menu in HOVER_MENUS.items():
+            nav_page.locator(menu["toggle"]).click()
+            _expect_open(nav_page, name)
+
+        expect(drawer.locator("#navLogoutBtn")).to_be_in_viewport()
+
     def test_a_tools_page_closes_the_menu_and_opens(self, nav_page: Page, app_url: str) -> None:
         _open(nav_page, app_url, viewport=PHONE)
         nav_page.locator(".navbar-toggler").click()
@@ -580,9 +574,8 @@ class TestPhoneMenu:
         "name,text,anchor",
         [
             ("settings", "Authentication", "section-auth"),
-            ("settings", "Pause schedule", "section-worker-quiet-hours"),
+            ("automation", "Schedules", "section-schedules-list"),
         ],
-        ids=["settings", "automation"],
     )
     def test_a_section_closes_the_menu_and_lands_on_it(
         self, nav_page: Page, app_url: str, name: str, text: str, anchor: str

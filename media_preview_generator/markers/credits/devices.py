@@ -10,66 +10,25 @@ import subprocess
 import threading
 from collections.abc import Mapping, Sequence
 
-_PCI_RE = re.compile(r"^(?:([0-9a-fA-F]{1,8}):)?([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])$")
+from loguru import logger
+
+from ...gpu.pci import drm_pci_bus_id, normalise_pci_bus_id
+
 # The metadata key onnxruntime-ep-webgpu 0.3.0 puts a device's PCI address under (measured).
 PCI_METADATA_KEYS: tuple[str, ...] = ("pci_bus_id",)
-SYSFS_DRM = "/sys/class/drm"
 SYSFS_PCI_DEVICES = "/sys/bus/pci/devices"
 INTEL_DEBUG_ENV = "INTEL_DEBUG"
 # i915 has had the GuC SLPC sysfs file since Linux 6.5; on older kernels its absence says nothing.
 SLPC_SYSFS_KERNEL = (6, 5)
 
-# Which physical GPU a Vulkan process runs on is decided by Mesa's device-select implicit layer
-# (mesa-vulkan-drivers, in the app image), which the Vulkan loader applies to every ICD including NVIDIA's
-# proprietary one. Measured: DRI_PRIME's PCI tag plus MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE moved Dawn between a
-# discrete GPU and llvmpipe (12.2 vs 156.1 ms per frame); without the force flag, or with the layer off (NODEVICE_SELECT=1), nothing moved.
+# Which physical GPU a Vulkan process runs on is decided by Mesa's device-select implicit layer (mesa-vulkan-drivers, in
+# the app image), which the Vulkan loader applies to every ICD including NVIDIA's proprietary one. Measured: DRI_PRIME's
+# PCI tag plus MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE moved Dawn between a discrete GPU and llvmpipe (12.2 vs 156.1
+# ms per frame); without the force flag, or with the layer off (NODEVICE_SELECT=1), nothing moved.
 DRI_PRIME_ENV = "DRI_PRIME"
 FORCE_DEFAULT_DEVICE_ENV = "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"
 DEVICE_SELECT_ENV = "MESA_VK_DEVICE_SELECT"
 DISABLE_DEVICE_SELECT_ENV = "NODEVICE_SELECT"
-
-
-def normalise_pci_bus_id(value: str | None) -> str | None:
-    """A PCI address in one spelling: ``0000:02:00.0`` (domain optional on input, lower-case hex).
-
-    Args:
-        value: ``00000000:02:00.0`` (nvidia-smi), ``0000:02:00.0`` (sysfs) or ``02:00.0``.
-
-    Returns:
-        The normalised address, or None when the value isn't one.
-    """
-    if not value:
-        return None
-    match = _PCI_RE.match(value.strip())
-    if match is None:
-        return None
-    domain, bus, device, function = match.groups()
-    return f"{int(domain or '0', 16):04x}:{bus.lower()}:{device.lower()}.{function}"
-
-
-def drm_pci_bus_id(render_node: str, *, sysfs_drm: str | None = None) -> str | None:
-    """The PCI address of a ``/dev/dri`` render node, from its sysfs device link.
-
-    Resolved here rather than with ``gpu.enumeration``'s helper, whose pattern takes decimal digits only and misses
-    buses such as ``0a:00.0`` or ``c1:00.0``.
-
-    Args:
-        render_node: ``/dev/dri/renderD128``.
-        sysfs_drm: The sysfs DRM class folder (default ``SYSFS_DRM``).
-
-    Returns:
-        The normalised address, or None when sysfs doesn't say.
-    """
-    try:
-        link = os.path.join(sysfs_drm or SYSFS_DRM, os.path.basename(render_node), "device")
-        real = os.path.realpath(link, strict=True)
-    except OSError:
-        return None
-    for part in reversed(real.split(os.sep)):
-        found = normalise_pci_bus_id(part)
-        if found:
-            return found
-    return None
 
 
 def i915_guc_submission(
@@ -154,6 +113,10 @@ def forget_nvidia_pci_bus_ids() -> None:
 
 
 def _read_nvidia_pci_bus_ids() -> dict[str, str]:
+    def failed(why: str) -> dict[str, str]:
+        logger.info("Couldn't read the NVIDIA GPUs' addresses from nvidia-smi: {}", why)
+        return {}
+
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader"],
@@ -161,10 +124,14 @@ def _read_nvidia_pci_bus_ids() -> dict[str, str]:
             text=True,
             timeout=5,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
+    except FileNotFoundError:
+        return failed("it isn't installed")
+    except OSError as exc:
+        return failed(f"it couldn't be run: {exc}")
+    except subprocess.TimeoutExpired:
+        return failed("it didn't answer in 5 s")
     if proc.returncode != 0:
-        return {}
+        return failed(f"it exited with code {proc.returncode}")
     found: dict[str, str] = {}
     for line in proc.stdout.splitlines():
         parts = [part.strip() for part in line.split(",")]

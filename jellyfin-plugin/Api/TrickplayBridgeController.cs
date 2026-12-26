@@ -69,9 +69,8 @@ public class TrickplayBridgeController : ControllerBase
     }
 
     /// <summary>
-    /// Health-probe + plugin-detection endpoint. The Python publisher
-    /// hits this on connection-test to know whether the plugin is
-    /// installed; if it returns 200, skip the brief flag-flip fallback.
+    /// Health-probe + plugin-detection endpoint: a 200 tells the
+    /// publisher that the plugin is installed.
     ///
     /// Also reports <c>trickplayRoot</c> — Jellyfin's trickplay data
     /// folder expressed relative to the program-data (config) root,
@@ -334,7 +333,7 @@ public class TrickplayBridgeController : ControllerBase
             {
                 return BadRequest(new { error = $"couldn't read the last tile image {lastSheetPath}; check that it is a valid JPEG" });
             }
-            lastSheetFilled = CountFilledTiles(lastSheet, tileWidth, tileHeight, thumbWidth, thumbHeight);
+            lastSheetFilled = CountTilesBeforeBlack(lastSheet, tileWidth, tileHeight, thumbWidth, thumbHeight);
         }
         catch (Exception exc)
         {
@@ -346,11 +345,7 @@ public class TrickplayBridgeController : ControllerBase
             return BadRequest(new { error = $"couldn't work out the thumbnail size from {firstSheetPath} (got {thumbWidth}x{thumbHeight})" });
         }
 
-        var tilesPerSheet = tileWidth * tileHeight;
-        // Total individual thumbnails = (full-sheets * 100) + filled-tiles in last sheet.
-        // If the last sheet looks empty (CountFilledTiles returned 0)
-        // assume it's at least 1, since the file exists for a reason.
-        var thumbnailCount = ((sheetFiles.Count - 1) * tilesPerSheet) + Math.Max(1, lastSheetFilled);
+        var thumbnailCount = CountThumbnails(sheetFiles.Count, tileWidth * tileHeight, lastSheetFilled, item.RunTimeTicks, intervalMs);
 
         // Bandwidth is in bits/sec — Jellyfin's HLS playlist surfaces it
         // as max-bitrate metadata. Compute per-tile size from the sheet
@@ -389,12 +384,27 @@ public class TrickplayBridgeController : ControllerBase
     }
 
     /// <summary>
-    /// Count tiles in a sheet that aren't fully black. Walk from the
-    /// last position backwards; the first non-black tile + 1 is the
-    /// filled count. Lets us register the right thumbnail count when
-    /// the publisher wrote a partial last sheet.
+    /// How many thumbnails the sheets hold. The publisher pads the last sheet with black, so its pixels alone can't
+    /// tell an empty slot from a black thumbnail (a fade-out, credits over black). One thumbnail starts at every
+    /// interval of the item's length, so the length gives the count when Jellyfin knows it. That is the length of
+    /// the file, whose sound often runs a little past the last picture, so a last interval of up to a second counts
+    /// only when the pixels show a thumbnail there. They also show more in a file longer than Jellyfin thinks. Either
+    /// way the last thumbnail is on the last sheet.
     /// </summary>
-    private static int CountFilledTiles(SKBitmap sheet, int tileWidth, int tileHeight, int thumbWidth, int thumbHeight)
+    private static int CountThumbnails(int sheetCount, int tilesPerSheet, int tilesBeforeBlack, long? runTimeTicks, int intervalMs)
+    {
+        var onEarlierSheets = (sheetCount - 1) * tilesPerSheet;
+        var fromPixels = onEarlierSheets + tilesBeforeBlack;
+        var pictureMs = TimeSpan.FromTicks(runTimeTicks ?? 0).TotalMilliseconds - 1000;
+        var fromLength = Math.Ceiling(pictureMs / intervalMs);
+        return (int)Math.Clamp(Math.Max(fromPixels, fromLength), onEarlierSheets + 1, onEarlierSheets + tilesPerSheet);
+    }
+
+    /// <summary>
+    /// Count the tiles of a sheet up to and including its last one that isn't black. Walks from the last position
+    /// backwards; 0 when every tile is black.
+    /// </summary>
+    private static int CountTilesBeforeBlack(SKBitmap sheet, int tileWidth, int tileHeight, int thumbWidth, int thumbHeight)
     {
         var totalSlots = tileWidth * tileHeight;
         for (var slot = totalSlots - 1; slot >= 0; slot--)
@@ -403,9 +413,9 @@ public class TrickplayBridgeController : ControllerBase
             var row = slot / tileWidth;
             // Probe a single pixel near the centre of the tile — far
             // cheaper than scanning the whole tile, and an empty slot
-            // is uniformly black (the bg colour we paint into the
-            // sheet image), so any non-black centre means the tile
-            // was filled.
+            // is uniformly black (the bg colour the publisher paints
+            // into the sheet image), so any non-black centre means the
+            // tile was filled.
             var px = sheet.GetPixel(col * thumbWidth + thumbWidth / 2, row * thumbHeight + thumbHeight / 2);
             if (px.Red > 4 || px.Green > 4 || px.Blue > 4)
             {

@@ -5,21 +5,22 @@ import pytest
 import requests
 from loguru import logger
 
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers import settings as ms
-from media_preview_generator.markers import share
-from media_preview_generator.markers import store as store_mod
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.external_ids import ServerIdentity, server_identity
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
+from media_preview_generator.markers import share, store_rows
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.external_ids import ORDER_UNKNOWN, ServerIdentity, server_identity
 from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.servers.base import ServerType
+from tests.markers import pipeline_helpers
+from tests.markers.fakes import ready_publisher
 
 T = MarkerType
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 DURATION = 2_400_000
 KEY = "tidb-SECRET-9f8e7d6c"
 EP_IDS = MediaIds("episode", tvdb="275274", season=2, episode=3)
-EP_SERVER_IDS = MediaIds("episode", tmdb="60625", imdb="tt2861424", tvdb="275274", season=2, episode=3)
 EP_TVDB = "9001"
 MOVIE_IDS = MediaIds("movie", tmdb="862", imdb="tt0114709")
 EP_PATH = "/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E03.mkv"
@@ -151,10 +152,6 @@ class TestVerdict:
         too_long = _marker(T.CREDITS, 1000, DURATION - 500)
         assert share.verdict([too_long], [], DURATION, "sure") == ("out_of_range", "credits")
 
-    def test_an_intro_ending_at_the_end_is_not_to_end(self):
-        marker = _marker(T.INTRO, DURATION - 100_000, DURATION)
-        assert share.verdict([marker], [], DURATION, "sure") is None
-
     @pytest.mark.parametrize("mtype", [T.CREDITS, T.PREVIEW])
     def test_credits_or_preview_starting_at_zero_are_out_of_range(self, mtype):
         marker = _marker(mtype, 0, 100_000)
@@ -169,7 +166,7 @@ class TestOverlap:
     def _rows(self, store, rec, sent):
         for mtype, start, end in sent:
             _queue(store, rec, _marker(mtype, start, end), end_ms=end)
-            store.record_share_result(rec.id, mtype, store_mod.SHARE_SENT)
+            store.record_share_result(rec.id, mtype, store_rows.SHARE_SENT)
         return store.share_rows(rec.id)
 
     def test_a_preview_inside_the_credits_is_skipped(self):
@@ -267,8 +264,6 @@ class TestShareRef:
         assert (ref.ids.season, ref.ids.episode, ref.episode_tvdb) == (2, 3, EP_TVDB)
 
     def test_an_order_the_server_couldnt_read_means_no_ref(self):
-        from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
-
         assert share.share_ref(EP_PATH, _identity(ORDER_UNKNOWN)) is None
         assert share.episode_address(ORDER_UNKNOWN) is None
 
@@ -324,6 +319,21 @@ class TestShareRef:
         ref = share.share_ref("/m/Toy Story.mkv", ServerIdentity(MOVIE_IDS, "5", "dvd"))
         assert (ref.episode_tvdb, ref.mapping) == (None, None)
 
+    def test_a_junk_episode_id_has_no_ref(self):
+        junk = server_identity({"kind": "episode", "tvdb": "275274", "season": 2, "episode": 3, "episode_tvdb": "abc"})
+        assert share.share_ref(EP_PATH, junk) is None
+
+    def test_a_film_uses_the_servers_ids_when_the_path_has_one_the_server_lacks(self):
+        ref = share.share_ref(
+            "/m/Toy Story (1995) {imdb-tt0114709}/Toy Story.mkv", ServerIdentity(MediaIds("movie", tmdb="862"))
+        )
+        assert (ref.ids.tmdb, ref.ids.imdb) == ("862", None)
+
+    def test_the_identity_definite_check(self):
+        assert share.identity_is_definite(_identity())
+        assert not share.identity_is_definite(_identity(ORDER_UNKNOWN))
+        assert not share.identity_is_definite(None)
+
 
 class TestSharingKey:
     def test_off(self):
@@ -333,12 +343,7 @@ class TestSharingKey:
         assert share.sharing_key(_settings(key="")) is None
 
     def test_a_key_that_cannot_be_sent(self):
-        settings = _settings()
-        bad = ms.GlobalMarkersSettings(
-            True, True, False, (ms.SourceSetting("theintrodb", True, "bad key​", True, "sure"),)
-        )
-        assert settings is not bad
-        assert share.sharing_key(bad) is None
+        assert share.sharing_key(_settings(key="bad-key\u200b")) is None
 
     @pytest.mark.parametrize("mode", ["sure", "mine"])
     def test_on(self, mode):
@@ -455,11 +460,11 @@ class TestQueueFile:
     def test_a_sent_row_is_never_dropped_for_a_missing_ref(self, store):
         rec = _file(store)
         _queue(store, rec)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_SENT)
         share.queue_file(
             store, rec, {T.INTRO: (_marker(start=5000),)}, mode="sure", ref=lambda: None, log_title="t", now=NOW
         )
-        assert store.share_rows(rec.id)[T.INTRO].status == store_mod.SHARE_SENT
+        assert store.share_rows(rec.id)[T.INTRO].status == store_rows.SHARE_SENT
 
     def test_an_overlapping_span_is_not_queued(self, store):
         rec = _file(store)
@@ -502,7 +507,7 @@ class TestQueueFile:
     def test_a_sent_row_is_left_alone_by_a_known_ref(self, store):
         rec = _file(store)
         _queue(store, rec)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_SENT)
         share.queue_file(
             store,
             rec,
@@ -513,7 +518,7 @@ class TestQueueFile:
             log_title="t",
             now=NOW,
         )
-        assert store.share_rows(rec.id)[T.INTRO].status == store_mod.SHARE_SENT
+        assert store.share_rows(rec.id)[T.INTRO].status == store_rows.SHARE_SENT
 
     def test_no_ref_means_no_row(self, store):
         rec = _file(store)
@@ -550,6 +555,20 @@ class TestQueueFile:
             store, rec, {T.INTRO: (_marker(by=("skipdb",)),)}, mode="sure", ref=MagicMock(), log_title="t", now=NOW
         )
         assert store.share_rows(rec.id) == {}
+
+    @pytest.mark.parametrize(("mtype", "stored_end"), [(T.INTRO, DURATION), (T.RECAP, DURATION), (T.CREDITS, None)])
+    def test_only_credits_and_preview_reaching_the_end_are_stored_without_one(self, store, mtype, stored_end):
+        rec = _file(store)
+        share.queue_file(
+            store,
+            rec,
+            {mtype: (_marker(mtype, DURATION - 100_000, DURATION),)},
+            mode="sure",
+            ref=lambda: share.ShareRef(EP_IDS, EP_TVDB, None),
+            log_title="t",
+            now=NOW,
+        )
+        assert store.share_rows(rec.id)[mtype].end_ms == stored_end
 
 
 def _resp(status=200, body=None, headers=None):
@@ -658,7 +677,7 @@ class TestSendReady:
         }
         assert kw["headers"]["Authorization"] == f"Bearer {KEY}"
         assert net.posts("/map") == []
-        assert _status(store, rec, T.CREDITS) == store_mod.SHARE_SENT
+        assert _status(store, rec, T.CREDITS) == store_rows.SHARE_SENT
 
     @pytest.mark.parametrize("duration", [299_999, 21_600_001])
     def test_duration_is_omitted_out_of_range(self, store, net, duration):
@@ -699,7 +718,7 @@ class TestSendReady:
             "video_duration_ms": DURATION,
         }
         assert net.requests[0][2]["params"].get("mapping") == (mapping if key == "tvdb_id" else None)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
         assert ("INFO", "Show S02E03 · sent intro 0:01 → 1:00 to TheIntroDB") in log
         assert ("INFO", "Shared with TheIntroDB: 1 sent, 0 already there, 0 skipped") in log
 
@@ -725,40 +744,24 @@ class TestSendReady:
         _send(store)
         assert net.posts("/submit") == []
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_EPISODE_MISMATCH, "different_episode")
+        assert (row.status, row.detail) == (store_rows.SHARE_EPISODE_MISMATCH, "different_episode")
         assert (
             "WARNING",
             "Show S02E03 · intro not sent, TheIntroDB matches these numbers to a different episode",
         ) in log
-
-    def test_map_without_an_episode_id_is_not_sent(self, store, net):
-        net.map = [_resp(200, {"tvdb_id": 275274, "season": 2})]
-        rec = _ready_episode(store)
-        _send(store)
-        assert net.posts("/submit") == []
-        assert _status(store, rec) == store_mod.SHARE_EPISODE_MISMATCH
 
     def test_map_series_mismatch_is_not_sent(self, store, net):
         net.map = [_resp(200, {**MAPPED, "tvdb_id": 1})]
         rec = _ready_episode(store)
         _send(store)
         assert net.posts("/submit") == []
-        assert _status(store, rec) == store_mod.SHARE_EPISODE_MISMATCH
+        assert _status(store, rec) == store_rows.SHARE_EPISODE_MISMATCH
 
     def test_a_tmdb_addressed_map_does_not_compare_the_series(self, store, net):
         net.map = [_resp(200, {**MAPPED, "tvdb_id": 1})]
         rec = _ready_episode(store, ids=MediaIds("episode", tmdb="60625", season=2, episode=3))
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_SENT
-
-    @pytest.mark.parametrize("mtype", [T.INTRO, T.CREDITS])
-    def test_zero_zero_on_theintrodb_blocks_map_and_submit(self, store, net, log, mtype):
-        body = {"type": "tv", "season": 2, "episode": 3, mtype.value: [{"start_ms": 0, "end_ms": 0}]}
-        net.lookup = [_resp(200, body)]
-        rec = _ready_episode(store, _marker(mtype, 100_000, 160_000))
-        _send(store)
-        assert net.posts("/map") == [] and net.posts("/submit") == []
-        assert _status(store, rec, mtype) == store_mod.SHARE_ALREADY_THERE
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_a_legacy_episode_row_is_dropped_unsent(self, store, net):
         rec = _ready_episode(store, episode_tvdb=None)
@@ -792,7 +795,7 @@ class TestSendReady:
         net.lookup = [_resp(200, body)]
         rec = _ready_episode(store, mapping="dvd")
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_ALREADY_THERE
+        assert _status(store, rec) == store_rows.SHARE_ALREADY_THERE
 
     @pytest.mark.parametrize("status", [400, 422])
     def test_a_rejected_pre_check_is_refused_for_good_and_the_next_row_goes_on(self, store, net, log, status):
@@ -800,24 +803,17 @@ class TestSendReady:
         net.lookup = [_resp(status, {"error": "Invalid  season"}), _resp(404, {})]
         _send(store)
         row = store.share_rows(first.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, "Invalid season")
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, "Invalid season")
+        assert _status(store, second) == store_rows.SHARE_SENT
         assert len(net.posts("/map")) == 1
 
     def test_rejected_pre_checks_do_not_count_toward_the_two_failure_stop(self, store, net):
         first, second = _two_rows(store)
-        third = store.upsert_file(
-            FileIdentity("/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E05.mkv", 1, 1),
-            duration_ms=DURATION,
-            season_key="s",
-            is_movie=False,
-        )
-        _decide(store, third, _marker())
-        _queue(store, third, ids=MediaIds("episode", tvdb="275274", season=2, episode=5))
+        third = _episode(store, 5)
         net.lookup = [_resp(400, {"error": "bad"}), _resp(422, {}), _resp(404, {})]
         _send(store)
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_REFUSED
-        assert _status(store, third) == store_mod.SHARE_SENT
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_REFUSED
+        assert _status(store, third) == store_rows.SHARE_SENT
 
     def test_four_types_of_one_file_make_one_lookup_and_one_map(self, store, net):
         rec = _file(store)
@@ -838,21 +834,25 @@ class TestSendReady:
         assert len(net.posts("/map")) == 1
         assert len(net.posts("/submit")) == 4
 
-    @pytest.mark.parametrize(("kind", "word"), [("episode", "episode"), ("film", "film")])
-    def test_a_zero_zero_row_is_already_there_with_the_no_segment_detail(self, store, net, log, kind, word):
+    @pytest.mark.parametrize(("kind", "mtype"), [("episode", T.INTRO), ("episode", T.CREDITS), ("film", T.INTRO)])
+    def test_a_zero_zero_row_is_already_there_with_the_no_segment_detail(self, store, net, log, kind, mtype):
+        segment = {mtype.value: [{"start_ms": 0, "end_ms": 0}]}
+        marker = _marker(mtype, 100_000, 160_000)
         if kind == "episode":
-            body = {"type": "tv", "season": 2, "episode": 3, "intro": [{"start_ms": 0, "end_ms": 0}]}
-            rec = _ready_episode(store)
+            body = {"type": "tv", "season": 2, "episode": 3, **segment}
+            rec = _ready_episode(store, marker)
         else:
-            body = {"type": "movie", "intro": [{"start_ms": 0, "end_ms": 0}]}
+            body = {"type": "movie", **segment}
             rec = _file(store, "/m/Toy Story (1995) {tmdb-862}/Toy Story.mkv")
-            _decide(store, rec, _marker())
-            _queue(store, rec, ids=MOVIE_IDS, episode_tvdb=None)
+            _decide(store, rec, marker)
+            _queue(store, rec, marker, ids=MOVIE_IDS, episode_tvdb=None)
         net.lookup = [_resp(200, body)]
         _send(store)
-        row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_ALREADY_THERE, "no_segment")
-        assert ("INFO", f"Show S02E03 · intro not sent, TheIntroDB has this {word} marked as having none") in log
+        assert net.posts("/map") == [] and net.posts("/submit") == []
+        row = store.share_rows(rec.id)[mtype]
+        assert (row.status, row.detail) == (store_rows.SHARE_ALREADY_THERE, "no_segment")
+        line = f"Show S02E03 · {mtype.value} not sent, TheIntroDB has this {kind} marked as having none"
+        assert ("INFO", line) in log
         assert store.share_counts("2026-12-11")["already_there"] == 1
 
     def test_a_type_theintrodb_has_skips_map_and_submit(self, store, net, log):
@@ -862,7 +862,7 @@ class TestSendReady:
         _send(store)
         assert net.posts("/map") == [] and net.posts("/submit") == []
         assert net.requests[0][2]["params"]["details"] == "true"
-        assert _status(store, rec) == store_mod.SHARE_ALREADY_THERE
+        assert _status(store, rec) == store_rows.SHARE_ALREADY_THERE
         assert ("INFO", "Show S02E03 · intro not sent, TheIntroDB already has one") in log
 
     def test_409_is_refused_as_own_overlap_and_not_counted(self, store, net, log):
@@ -870,7 +870,7 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, "own_overlap")
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, "own_overlap")
         assert ("WARNING", "Show S02E03 · intro not sent, it overlaps times you sent to TheIntroDB before") in log
         assert store.share_counts("2026-12-11")["already_there"] == 0
         assert store.ready_shares(now=NOW + timedelta(days=400), recheck_before=NOW, limit=10) == []
@@ -889,42 +889,30 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, reason)
-
-    def _two_waiting(self, store):
-        first = _ready_episode(store)
-        other = store.upsert_file(
-            FileIdentity("/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E04.mkv", 1, 1),
-            duration_ms=DURATION,
-            season_key="s",
-            is_movie=False,
-        )
-        _decide(store, other, _marker())
-        _queue(store, other, ids=MediaIds("episode", tvdb="275274", season=2, episode=4))
-        return first, other
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, reason)
 
     @pytest.mark.parametrize("where", ["lookup", "map", "submit"])
     def test_401_says_the_key_was_refused(self, store, net, where):
         setattr(net, where, [_resp(401, {})])
-        first, other = self._two_waiting(store)
+        first, other = _two_rows(store)
         assert _send(store) == [share.KEY_REFUSED_WARNING]
-        assert _status(store, first) == _status(store, other) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, other) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("where", ["lookup", "map", "submit"])
     def test_403_says_the_account_is_locked(self, store, net, where):
         setattr(net, where, [_resp(403, {"error": "Your account has been locked"})])
-        first, other = self._two_waiting(store)
+        first, other = _two_rows(store)
         warnings = _send(store)
         assert warnings == [share.ACCOUNT_LOCKED_WARNING]
         assert warnings[0] == "Couldn't share with TheIntroDB: your TheIntroDB account is locked."
-        assert _status(store, first) == _status(store, other) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, other) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("body", [{}, {"ok": False, "submissions": [{"id": "x"}]}, {"ok": True, "submissions": []}])
     def test_submit_200_without_ok_or_submissions_stays_waiting(self, store, net, body):
         net.submit = [_resp(200, body)]
         rec = _ready_episode(store)
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_sent_records_submission_id_and_theintrodb_identity(self, store, net):
         net.submit = [
@@ -933,7 +921,7 @@ class TestSendReady:
         rec = _ready_episode(store, mapping="dvd")
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_SENT, "sub-77")
+        assert (row.status, row.detail) == (store_rows.SHARE_SENT, "sub-77")
         assert store.sent_share_spans(tvdb="275274", season=1, episode=4) == [(T.INTRO, 1000, 60_000)]
 
     def test_episode_not_found_is_refused_without_map(self, store, net, log):
@@ -941,7 +929,7 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, "episode_not_found")
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, "episode_not_found")
         assert net.posts("/map") == [] and net.posts("/submit") == []
         assert ("WARNING", "Show S02E03 · intro not sent, TheIntroDB can't find this episode") in log
 
@@ -950,14 +938,14 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         assert len(net.posts("/map")) == 1
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_media_not_found_by_tmdb_is_refused(self, store, net, log):
         net.lookup = [_resp(404, {"code": "media_not_found"})]
         rec = _ready_episode(store, ids=MediaIds("episode", tmdb="60625", season=2, episode=3))
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_REFUSED, "media_not_found")
+        assert (row.status, row.detail) == (store_rows.SHARE_REFUSED, "media_not_found")
         assert net.posts("/map") == []
         assert ("WARNING", "Show S02E03 · intro not sent, TheIntroDB can't find this title") in log
 
@@ -968,7 +956,7 @@ class TestSendReady:
         assert _send(store) == []
         assert net.requests == []
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_an_exhausted_submit_budget_makes_no_request(self, store, net, log):
         limiter = net.limiters.setdefault("theintrodb_submit", SourceLimiter("theintrodb_submit", min_interval_s=0.0))
@@ -977,7 +965,7 @@ class TestSendReady:
         assert _send(store) == []
         assert net.requests == []
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_post_budget_refusal_only_at_zero_remaining(self, store, net):
         limiter = net.limiters.setdefault(
@@ -986,7 +974,7 @@ class TestSendReady:
         limiter.record(200, {"x-usagelimit-limit": "1000", "x-usagelimit-remaining": "100"})
         rec = _ready_episode(store)
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     @pytest.mark.parametrize(
         ("reset", "expected"),
@@ -1010,14 +998,14 @@ class TestSendReady:
         assert _send(store) == []
         assert net.limiters["theintrodb_submit"].exhausted()
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
         net.requests.clear()
         _send(store)
         assert net.requests == []
         net.limiters.clear()
         net.submit = [_resp(200, ACCEPTED)]
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_a_daily_429_without_headers_shows_the_limit_in_the_inspector(self, store, net):
         net.map = [_resp(429, {"code": "usage_limit_exceeded"})]
@@ -1032,27 +1020,18 @@ class TestSendReady:
         rec = _ready_episode(store)
         _send(store)
         assert not net.limiters["theintrodb_submit"].exhausted()
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("failure", [_resp(500, {}), _resp(503, {}), requests.ConnectionError("down")])
     def test_a_transient_failure_leaves_the_span_waiting(self, store, net, failure):
         net.submit = [failure]
         rec = _ready_episode(store)
         assert _send(store) == []
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     def test_the_cap_limits_a_job(self, store, net):
-        recs = []
-        for n in range(3):
-            rec = store.upsert_file(
-                FileIdentity(f"/m/Show (2020) {{tmdb-60625}}/Season 02/Show - S02E0{n}.mkv", 1, 1),
-                duration_ms=DURATION,
-                season_key="s",
-                is_movie=False,
-            )
-            _decide(store, rec, _marker())
-            _queue(store, rec, ids=MediaIds("episode", tvdb="275274", season=2, episode=n + 1))
-            recs.append(rec)
+        for number in (1, 2, 3):
+            _episode(store, number)
         _send(store, cap=2)
         assert len(net.posts("/submit")) == 2
 
@@ -1061,7 +1040,7 @@ class TestSendReady:
         _send(store, cancel_check=lambda: True)
         _send(store, pause_check=lambda: True)
         assert net.requests == []
-        assert _status(store, rec) == store_mod.SHARE_WAITING
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("change", ["changed", "unlocked", "mode_mine"])
     def test_a_row_is_dropped_when_its_marker_no_longer_qualifies(self, store, net, change):
@@ -1082,29 +1061,35 @@ class TestSendReady:
         share.send_ready(store=store, settings=_settings(share_on=False), cancel_check=None, pause_check=None, now=NOW)
         assert net.requests == []
 
-    def test_the_key_is_never_logged(self, store, net):
-        net.map = [_resp(400, {"message": "no"}), requests.ConnectionError("down"), _resp(200, MAPPED)]
-        net.submit = [_resp(400, {"message": "no"}), requests.ConnectionError("down")]
+    @pytest.mark.parametrize("endpoint", ["map", "submit"])
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            _resp(400, {"message": "no"}),
+            requests.ConnectionError(f"Authorization: Bearer {KEY}"),
+            ValueError(f"Invalid header value: Bearer {KEY}"),
+        ],
+        ids=["400", "network", "unsendable-request"],
+    )
+    def test_the_key_is_never_logged(self, store, net, endpoint, failure):
+        setattr(net, endpoint, [failure])
         _ready_episode(store)
         sink: list[str] = []
         handler = logger.add(lambda m: sink.append(str(m)), level="DEBUG")
         try:
             _send(store)
-            _send(store)
-            _send(store)
         finally:
             logger.remove(handler)
+        assert net.posts(f"/{endpoint}")
         assert KEY not in "".join(sink)
-        assert KEY not in repr([r[2].get("json") for r in net.requests]) and KEY not in repr(
-            [r[2].get("params") for r in net.requests]
-        )
+        assert KEY not in repr([(r[2].get("json"), r[2].get("params")) for r in net.requests])
 
     def test_a_180_day_old_already_there_is_asked_again_and_sent_when_missing(self, store, net, clock):
         rec = _ready_episode(store)
         clock["now"] = NOW - timedelta(days=181)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_ALREADY_THERE)
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_ALREADY_THERE)
         _send(store)
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
     def test_one_sender_at_a_time(self, store, net):
         _ready_episode(store)
@@ -1120,23 +1105,19 @@ class TestSendReady:
         assert inside and all(inside)
 
 
-def _second_episode(store):
-    other = store.upsert_file(
-        FileIdentity("/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E04.mkv", 1, 1),
-        duration_ms=DURATION,
-        season_key="s",
-        is_movie=False,
-    )
-    _decide(store, other, _marker())
-    _queue(store, other, ids=MediaIds("episode", tvdb="275274", season=2, episode=4))
-    return other
+def _episode(store, number):
+    """Another episode of the season, decided and waiting to be shared."""
+    rec = _file(store, f"/m/Show (2020) {{tmdb-60625}}/Season 02/Show - S02E{number:02d}.mkv", size=1)
+    _decide(store, rec, _marker())
+    _queue(store, rec, ids=MediaIds("episode", tvdb="275274", season=2, episode=number))
+    return rec
 
 
 def _two_rows(store):
-    return _ready_episode(store), _second_episode(store)
+    return _ready_episode(store), _episode(store, 4)
 
 
-def _budget_limiter(name="theintrodb"):
+def _budget_limiter():
     limiter = MagicMock()
     limiter.acquire.return_value = Acquire.BUDGET_EXHAUSTED
     limiter.exhausted.return_value = False
@@ -1152,12 +1133,12 @@ class TestSendLoopAnswers:
     @pytest.mark.parametrize(
         ("where", "response", "expected"),
         [
-            ("submit", _resp(400, {"message": "bad"}), store_mod.SHARE_REFUSED),
-            ("submit", _resp(409, {}), store_mod.SHARE_REFUSED),
-            ("map", _resp(400, {"message": "bad"}), store_mod.SHARE_REFUSED),
-            ("map", _resp(409, {}), store_mod.SHARE_REFUSED),
-            ("lookup", _resp(200, HAS_ONE), store_mod.SHARE_ALREADY_THERE),
-            ("lookup", _resp(200, DIFFERENT_ITEM), store_mod.SHARE_EPISODE_MISMATCH),
+            ("submit", _resp(400, {"message": "bad"}), store_rows.SHARE_REFUSED),
+            ("submit", _resp(409, {}), store_rows.SHARE_REFUSED),
+            ("map", _resp(400, {"message": "bad"}), store_rows.SHARE_REFUSED),
+            ("map", _resp(409, {}), store_rows.SHARE_REFUSED),
+            ("lookup", _resp(200, HAS_ONE), store_rows.SHARE_ALREADY_THERE),
+            ("lookup", _resp(200, DIFFERENT_ITEM), store_rows.SHARE_EPISODE_MISMATCH),
         ],
     )
     def test_a_rows_own_answer_is_recorded_and_the_next_row_is_still_sent(self, store, net, where, response, expected):
@@ -1166,15 +1147,15 @@ class TestSendLoopAnswers:
         setattr(net, where, [response, getattr(net, where)[0]])
         _send(store)
         assert _status(store, first) == expected
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_not_applicable_lookup_is_refused_and_the_next_row_is_still_sent(self, store, net):
         first, second = _two_rows(store)
         with store._tx() as conn:
             conn.execute("UPDATE theintrodb_shares SET duration_ms=NULL WHERE file_id=?", (first.id,))
         _send(store)
-        assert _status(store, first) == store_mod.SHARE_REFUSED
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, first) == store_rows.SHARE_REFUSED
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_different_item_lookup_logs_the_mismatch_warning(self, store, net, log):
         net.lookup = [_resp(200, DIFFERENT_ITEM)]
@@ -1182,7 +1163,29 @@ class TestSendLoopAnswers:
         assert _send(store) == []
         assert ("WARNING", "Show S02E03 · intro not sent, TheIntroDB answered for a different title") in log
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_EPISODE_MISMATCH, "different_title")
+        assert (row.status, row.detail) == (store_rows.SHARE_EPISODE_MISMATCH, "different_title")
+
+    def test_a_type_with_only_unusable_rows_is_already_there_without_the_none_wording(self, store, net, log):
+        body = {"type": "tv", "season": 2, "episode": 3, "intro": [{"start_ms": 9000, "end_ms": 1000}]}
+        net.lookup = [_resp(200, body)]
+        rec = _ready_episode(store)
+        _send(store)
+        row = store.share_rows(rec.id)[T.INTRO]
+        assert (row.status, row.detail) == (store_rows.SHARE_ALREADY_THERE, "")
+        assert ("INFO", "Show S02E03 · intro not sent, TheIntroDB already has one") in log
+
+    def test_a_junk_row_does_not_stop_the_next_row(self, store, net):
+        first, second = _two_rows(store)
+        with store._tx() as conn:
+            conn.execute("UPDATE theintrodb_shares SET episode_tvdb='abc' WHERE file_id=?", (first.id,))
+        _send(store)
+        assert _status(store, second) == store_rows.SHARE_SENT
+
+    def test_a_rejected_pre_check_names_the_reason(self, store, net, log):
+        net.lookup = [_resp(422, {"error": "bad season"})]
+        _ready_episode(store)
+        _send(store)
+        assert any("can't take this title" in text and "bad season" in text for _, text in log)
 
 
 class TestSendLoopStops:
@@ -1192,7 +1195,7 @@ class TestSendLoopStops:
         assert _send(store) == []
         assert share.daily_limit_line(None) not in [text for _, text in log]
         assert ("INFO", share.BUDGET_WAIT_NOTE) in log
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_WAITING
         assert net.requests == []
 
     @pytest.mark.parametrize("limiter_name", ["theintrodb_map", "theintrodb_submit"])
@@ -1201,7 +1204,7 @@ class TestSendLoopStops:
         first, second = _two_rows(store)
         assert _send(store) == []
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_WAITING
 
     @pytest.mark.parametrize("where", ["map", "submit"])
     def test_a_usage_limit_stops_the_step(self, store, net, where, log):
@@ -1209,7 +1212,7 @@ class TestSendLoopStops:
         first, second = _two_rows(store)
         _send(store)
         assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_WAITING
         assert len(net.posts("/map")) == 1
 
     def test_another_rate_limit_ends_the_step_with_an_info_line(self, store, net, log):
@@ -1217,15 +1220,39 @@ class TestSendLoopStops:
         first, second = _two_rows(store)
         _send(store)
         assert ("INFO", share.SLOW_DOWN_NOTE) in log
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_WAITING
         assert len(net.posts("/map")) == 1
 
     def test_cancel_after_the_first_submit_leaves_the_second_waiting(self, store, net):
         first, second = _two_rows(store)
         _send(store, cancel_check=lambda: len(net.posts("/submit")) >= 1)
         assert len(net.posts("/submit")) == 1
-        assert _status(store, first) == store_mod.SHARE_SENT
-        assert _status(store, second) == store_mod.SHARE_WAITING
+        assert _status(store, first) == store_rows.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_WAITING
+
+    def test_a_pre_check_usage_limit_stops_the_job_as_daily(self, store, net, log):
+        net.lookup = [_resp(429, {"code": "usage_limit_exceeded"})]
+        rec = _ready_episode(store)
+        assert _send(store) == []
+        assert net.limiters["theintrodb"].exhausted()
+        assert ("WARNING", share.daily_limit_line(None)) in log
+        assert _status(store, rec) == store_rows.SHARE_WAITING
+
+    def test_a_used_up_lookup_budget_holds_the_next_job_too(self, store, net, log):
+        net.lookup = [_resp(429, {"code": "usage_limit_exceeded"})]
+        _ready_episode(store)
+        _send(store)
+        sent_before = len(net.requests)
+        assert _send(store) == []
+        assert len(net.requests) == sent_before
+        assert share._sharing_limit()[0] is True
+
+    def test_another_pre_check_429_pauses_without_a_transient_count(self, store, net):
+        net.lookup = [_resp(429, {"code": "rate_limited"})]
+        rec = _ready_episode(store)
+        _send(store)
+        assert not net.limiters["theintrodb"].exhausted()
+        assert _status(store, rec) == store_rows.SHARE_WAITING
 
 
 class TestTransientFailures:
@@ -1239,16 +1266,16 @@ class TestTransientFailures:
         net.lookup = [failure, _resp(404, {})]
         _send(store)
         row = store.share_rows(first.id)[T.INTRO]
-        assert row.status == store_mod.SHARE_WAITING
+        assert row.status == store_rows.SHARE_WAITING
         assert row.ready_at == (NOW + share.TRANSIENT_DELAY).isoformat()
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_a_failed_submit_is_postponed_six_hours_and_the_next_row_is_sent(self, store, net):
         net.submit = [_resp(500, {}), _resp(200, ACCEPTED)]
         first, second = _two_rows(store)
         _send(store)
         assert store.share_rows(first.id)[T.INTRO].ready_at == (NOW + timedelta(hours=6)).isoformat()
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_a_postponed_row_is_not_due_until_the_delay_is_over(self, store, net):
         net.submit = [_resp(500, {})]
@@ -1270,33 +1297,19 @@ class TestTransientFailures:
     def test_two_failures_in_a_row_end_the_step(self, store, net):
         net.lookup = [_resp(500, {})]
         first, second = _two_rows(store)
-        third = store.upsert_file(
-            FileIdentity("/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E05.mkv", 1, 1),
-            duration_ms=DURATION,
-            season_key="s",
-            is_movie=False,
-        )
-        _decide(store, third, _marker())
-        _queue(store, third, ids=MediaIds("episode", tvdb="275274", season=2, episode=5))
+        third = _episode(store, 5)
         _send(store)
         assert len([r for r in net.requests if r[0] == "GET"]) == 2
-        assert _status(store, third) == store_mod.SHARE_WAITING
+        assert _status(store, third) == store_rows.SHARE_WAITING
         assert store.share_rows(third.id)[T.INTRO].ready_at == NOW.isoformat()
 
     def test_an_answer_between_failures_resets_the_count(self, store, net):
         net.lookup = [_resp(500, {}), _resp(404, {}), _resp(500, {})]
         first, second = _two_rows(store)
-        third = store.upsert_file(
-            FileIdentity("/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E05.mkv", 1, 1),
-            duration_ms=DURATION,
-            season_key="s",
-            is_movie=False,
-        )
-        _decide(store, third, _marker())
-        _queue(store, third, ids=MediaIds("episode", tvdb="275274", season=2, episode=5))
+        _episode(store, 5)
         _send(store)
         assert len([r for r in net.requests if r[0] == "GET"]) == 3
-        assert _status(store, second) == store_mod.SHARE_SENT
+        assert _status(store, second) == store_rows.SHARE_SENT
 
     def test_a_cancelled_failure_is_not_postponed(self, store, net):
         net.lookup = [_resp(500, {})]
@@ -1309,7 +1322,7 @@ class TestRecheckRowsDoNotBlock:
     def test_failing_recheck_rows_are_skipped_next_run_and_a_waiting_row_is_sent(self, store, net):
         first, second = _two_rows(store)
         for rec in (first, second):
-            store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_ALREADY_THERE)
+            store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_ALREADY_THERE)
         old = (NOW - timedelta(days=200)).isoformat()
         with store._tx() as conn:
             conn.execute("UPDATE theintrodb_shares SET checked_at=?", (old,))
@@ -1317,17 +1330,10 @@ class TestRecheckRowsDoNotBlock:
         _send(store)
         net.requests.clear()
         net.lookup = [_resp(404, {})]
-        third = store.upsert_file(
-            FileIdentity("/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E05.mkv", 1, 1),
-            duration_ms=DURATION,
-            season_key="s",
-            is_movie=False,
-        )
-        _decide(store, third, _marker())
-        _queue(store, third, ids=MediaIds("episode", tvdb="275274", season=2, episode=5))
+        third = _episode(store, 5)
         _send(store)
-        assert _status(store, first) == _status(store, second) == store_mod.SHARE_ALREADY_THERE
-        assert _status(store, third) == store_mod.SHARE_SENT
+        assert _status(store, first) == _status(store, second) == store_rows.SHARE_ALREADY_THERE
+        assert _status(store, third) == store_rows.SHARE_SENT
         assert len([r for r in net.requests if r[0] == "GET"]) == 1
 
 
@@ -1344,7 +1350,7 @@ class TestSendRace:
         net.session.post.side_effect = requeue_then_answer
         _send(store)
         row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.start_ms, row.end_ms) == (store_mod.SHARE_WAITING, 2000, 70_000)
+        assert (row.status, row.start_ms, row.end_ms) == (store_rows.SHARE_WAITING, 2000, 70_000)
 
 
 class TestSharingGate:
@@ -1375,6 +1381,35 @@ class TestSendSoonPause:
         assert net.requests == []
 
 
+@pytest.fixture
+def send_soon_with_server(store):
+    """Run ``_send_soon`` for a file a server holds as ``item9``; returns that server."""
+
+    def run(rec, *, paused=False, **ids):
+        server = MagicMock()
+        server.get_external_ids.return_value = {
+            "kind": "episode",
+            "tvdb": "275274",
+            "season": 2,
+            "episode": 3,
+            "episode_tvdb": EP_TVDB,
+            **ids,
+        }
+        registry = MagicMock()
+        registry.get.return_value = server
+        states = [store_rows.PublishStateRow("srv1", "item9", (), "written", "", "t")]
+        with (
+            patch.object(share, "get_marker_store", return_value=store),
+            patch.object(store, "publish_states", return_value=states),
+            patch.object(share, "get_settings_manager", return_value=MagicMock(processing_paused=paused)),
+            patch.object(share, "utcnow", return_value=NOW),
+        ):
+            share._send_soon(EP_PATH, rec.id, registry, _settings())
+        return server
+
+    return run
+
+
 class TestSendSoon:
     def test_off_starts_no_thread(self):
         with (
@@ -1396,6 +1431,13 @@ class TestSendSoon:
         assert thread.call_args.kwargs["args"][:3] == (EP_PATH, 1, "registry")
         thread.return_value.start.assert_called_once()
 
+    def test_no_thread_to_be_had_leaves_the_save_to_go_on(self):
+        with (
+            patch.object(share.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")),
+            patch("media_preview_generator.markers.settings.get_global_settings", return_value=_settings()),
+        ):
+            share.send_soon(EP_PATH, 1, "registry")
+
     def _locked(self, store):
         rec = _file(store)
         marker = _marker(by=("user",), locked=True)
@@ -1412,32 +1454,17 @@ class TestSendSoon:
         ):
             share._send_soon(EP_PATH, rec.id, registry, _settings())
         registry.get.assert_not_called()
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
-    def test_fetches_ids_from_a_publish_state_item(self, store, net, log):
+    def test_fetches_ids_from_a_publish_state_item(self, store, net, log, send_soon_with_server):
         rec = self._locked(store)
-        server = MagicMock()
-        server.get_external_ids.return_value = {
-            "kind": "episode",
-            "tmdb": "60625",
-            "season": 2,
-            "episode": 3,
-            "tvdb": "275274",
-            "episode_tvdb": EP_TVDB,
-        }
-        registry = MagicMock()
-        registry.get.return_value = server
-        states = [store_mod.PublishStateRow("srv1", "item9", (), "written", "", "t")]
-        with (
-            patch.object(share, "get_marker_store", return_value=store),
-            patch.object(store, "publish_states", return_value=states),
-            patch.object(share, "utcnow", return_value=NOW),
-        ):
-            share._send_soon(EP_PATH, rec.id, registry, _settings())
+        server = send_soon_with_server(rec, tmdb="60625")
         server.get_external_ids.assert_called_once_with("item9")
-        assert _status(store, rec) == store_mod.SHARE_SENT
+        assert _status(store, rec) == store_rows.SHARE_SENT
 
-    def test_the_server_is_asked_first_and_a_sent_rows_old_ids_are_not_reused(self, store, net, log):
+    def test_the_server_is_asked_first_and_a_sent_rows_old_ids_are_not_reused(
+        self, store, net, log, send_soon_with_server
+    ):
         rec = _file(store)
         store.save_user_markers(
             rec.id,
@@ -1445,28 +1472,14 @@ class TestSendSoon:
             settings_fingerprint="f",
         )
         _queue(store, rec, _marker(by=("user",), locked=True), ids=MediaIds("episode", tvdb="111", season=1, episode=1))
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
-        server = MagicMock()
-        server.get_external_ids.return_value = {
-            "kind": "episode",
-            "tvdb": "275274",
-            "season": 2,
-            "episode": 3,
-            "episode_tvdb": EP_TVDB,
-        }
-        registry = MagicMock()
-        registry.get.return_value = server
-        states = [store_mod.PublishStateRow("srv1", "item9", (), "written", "", "t")]
-        with (
-            patch.object(share, "get_marker_store", return_value=store),
-            patch.object(store, "publish_states", return_value=states),
-            patch.object(share, "utcnow", return_value=NOW),
-        ):
-            share._send_soon(EP_PATH, rec.id, registry, _settings())
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_SENT)
+        send_soon_with_server(rec)
         credits_row = store.share_rows(rec.id)[T.CREDITS]
         assert (credits_row.tvdb, credits_row.season, credits_row.episode) == ("275274", 2, 3)
 
-    def test_a_lock_without_changed_times_rechecks_the_identity_with_the_server(self, store, net, log):
+    def test_a_lock_without_changed_times_rechecks_the_identity_with_the_server(
+        self, store, net, log, send_soon_with_server
+    ):
         rec = self._locked(store)
         _queue(
             store,
@@ -1475,29 +1488,22 @@ class TestSendSoon:
             ids=MediaIds("episode", tvdb="111", season=1, episode=1),
             ready_at=NOW + timedelta(days=1),
         )
-        server = MagicMock()
-        server.get_external_ids.return_value = {
-            "kind": "episode",
-            "tvdb": "275274",
-            "season": 2,
-            "episode": 3,
-            "episode_tvdb": EP_TVDB,
-        }
-        registry = MagicMock()
-        registry.get.return_value = server
-        states = [store_mod.PublishStateRow("srv1", "item9", (), "written", "", "t")]
-        with (
-            patch.object(share, "get_marker_store", return_value=store),
-            patch.object(store, "publish_states", return_value=states),
-            patch.object(share, "utcnow", return_value=NOW),
-        ):
-            share._send_soon(EP_PATH, rec.id, registry, _settings())
+        send_soon_with_server(rec)
         row = store.share_rows(rec.id)[T.INTRO]
         assert (row.tvdb, row.season, row.episode) == ("275274", 2, 3)
 
     def test_an_error_never_escapes(self):
         with patch.object(share, "get_marker_store", side_effect=RuntimeError("x")):
             share._send_soon(EP_PATH, 1, MagicMock(), _settings())
+
+    def test_a_waiting_row_is_kept_when_the_server_cant_read_the_episode_order(self, store, net, send_soon_with_server):
+        rec = self._locked(store)
+        old = MediaIds("episode", tvdb="111", season=1, episode=1)
+        _queue(store, rec, _marker(by=("user",), locked=True), ids=old)
+        # Paused, so the row is queued and not sent.
+        send_soon_with_server(rec, paused=True, episode_order=ORDER_UNKNOWN)
+        row = store.share_rows(rec.id)[T.INTRO]
+        assert (row.status, row.tvdb, row.season, row.episode) == (store_rows.SHARE_WAITING, "111", 1, 1)
 
 
 class TestInspectorSharing:
@@ -1531,7 +1537,7 @@ class TestInspectorSharing:
     def test_a_stored_answer_wins(self, store, clock):
         rec = _file(store)
         _queue(store, rec)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_REFUSED, "too short")
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_REFUSED, "too short")
         result = share.inspector_sharing(store, rec, {T.INTRO: (_marker(),)}, [], _settings())
         assert result[T.INTRO.value]["status"] == "refused"
         assert result[T.INTRO.value]["detail"] == "too short"
@@ -1563,7 +1569,7 @@ class TestInspectorSharing:
     def test_a_sent_row_with_other_current_times_is_changed(self, store):
         rec = _file(store)
         _queue(store, rec)
-        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, "sub-1")
+        store.record_share_result(rec.id, T.INTRO, store_rows.SHARE_SENT, "sub-1")
         same = share.inspector_sharing(store, rec, {T.INTRO: (_marker(),)}, [], _settings())
         assert (same[T.INTRO.value]["status"], same[T.INTRO.value]["detail"]) == ("sent", "")
         other = share.inspector_sharing(store, rec, {T.INTRO: (_marker(start=9000),)}, [], _settings())
@@ -1580,91 +1586,19 @@ class TestInspectorSharing:
         assert T.CREDITS.value not in result
 
 
-class TestRound2:
-    def test_a_type_with_only_unusable_rows_is_already_there_without_the_none_wording(self, store, net, log):
-        body = {"type": "tv", "season": 2, "episode": 3, "intro": [{"start_ms": 9000, "end_ms": 1000}]}
-        net.lookup = [_resp(200, body)]
-        rec = _ready_episode(store)
-        _send(store)
-        row = store.share_rows(rec.id)[T.INTRO]
-        assert (row.status, row.detail) == (store_mod.SHARE_ALREADY_THERE, "")
-        assert ("INFO", "Show S02E03 · intro not sent, TheIntroDB already has one") in log
-
-    def test_a_junk_episode_id_has_no_ref(self):
-        junk = server_identity({"kind": "episode", "tvdb": "275274", "season": 2, "episode": 3, "episode_tvdb": "abc"})
-        assert share.share_ref(EP_PATH, junk) is None
-
-    def test_a_junk_row_does_not_stop_the_next_row(self, store, net):
-        first, second = _two_rows(store)
-        with store._tx() as conn:
-            conn.execute("UPDATE theintrodb_shares SET episode_tvdb='abc' WHERE file_id=?", (first.id,))
-        _send(store)
-        assert _status(store, second) == store_mod.SHARE_SENT
-
-    def test_a_pre_check_usage_limit_stops_the_job_as_daily(self, store, net, log):
-        net.lookup = [_resp(429, {"code": "usage_limit_exceeded"})]
-        rec = _ready_episode(store)
-        assert _send(store) == []
-        assert net.limiters["theintrodb"].exhausted()
-        assert ("WARNING", share.daily_limit_line(None)) in log
-        assert _status(store, rec) == store_mod.SHARE_WAITING
-
-    def test_a_used_up_lookup_budget_holds_the_next_job_too(self, store, net, log):
-        net.lookup = [_resp(429, {"code": "usage_limit_exceeded"})]
-        _ready_episode(store)
-        _send(store)
-        sent_before = len(net.requests)
-        assert _send(store) == []
-        assert len(net.requests) == sent_before
-        assert share._sharing_limit()[0] is True
-
-    def test_another_pre_check_429_pauses_without_a_transient_count(self, store, net):
-        net.lookup = [_resp(429, {"code": "rate_limited"})]
-        rec = _ready_episode(store)
-        _send(store)
-        assert not net.limiters["theintrodb"].exhausted()
-        assert _status(store, rec) == store_mod.SHARE_WAITING
-
-    def test_a_rejected_pre_check_names_the_reason(self, store, net, log):
-        net.lookup = [_resp(422, {"error": "bad season"})]
-        _ready_episode(store)
-        _send(store)
-        assert any("can't take this title" in text and "bad season" in text for _, text in log)
-
-    def test_a_film_uses_the_servers_ids_when_the_path_has_one_the_server_lacks(self):
-        ref = share.share_ref(
-            "/m/Toy Story (1995) {imdb-tt0114709}/Toy Story.mkv", ServerIdentity(MediaIds("movie", tmdb="862"))
-        )
-        assert (ref.ids.tmdb, ref.ids.imdb) == ("862", None)
-
-    def test_a_send_soon_without_a_server_answer_does_not_ask_the_free_ref_to_drop_rows(self, store, net):
-        rec = _ready_episode(store)
-        with (
-            patch.object(share, "get_marker_store", return_value=store),
-            patch.object(share, "utcnow", return_value=NOW),
-            patch.object(share, "queue_file") as queue,
-            patch.object(share, "send_ready"),
-            patch.object(share, "sharing_key", return_value=(KEY, "sure")),
-        ):
-            share._send_soon(EP_PATH, rec.id, MagicMock(), _settings())
-        assert queue.call_args.kwargs["ref_is_free"] is False
-
-    def test_a_row_is_kept_when_the_order_could_not_be_read(self, store):
-        rec = _file(store)
-        _queue(store, rec)
-        share.queue_file(
-            store,
-            rec,
-            {T.INTRO: (_marker(),)},
-            mode="sure",
-            ref=lambda: None,
-            ref_is_free=False,
-            log_title="t",
-            now=NOW,
-        )
-        assert T.INTRO in store.share_rows(rec.id)
-
-    def test_the_identity_definite_check(self):
-        assert share.identity_is_definite(_identity())
-        assert not share.identity_is_definite(_identity(share.ORDER_UNKNOWN))
-        assert not share.identity_is_definite(None)
+def test_the_pipeline_never_calls_an_unread_episode_order_a_free_answer(store, media):
+    registry = pipeline_helpers._registry(media, ServerType.PLEX)
+    registry.get("plex-1").get_external_ids.return_value = {
+        "kind": "episode",
+        "tvdb": "275274",
+        "season": 1,
+        "episode": 1,
+        "episode_tvdb": EP_TVDB,
+        "episode_order": ORDER_UNKNOWN,
+    }
+    sharing = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": KEY, "share": True}]}
+    ctx = pipeline_helpers._ctx(store, registry, settings_raw=sharing)
+    probe = pipeline_helpers._probe(pipeline_helpers.CHAPTERS_BOTH)
+    with patch.object(share, "queue_file") as queue:
+        pipeline_helpers._run(ctx, media, {"plex-1": ready_publisher()}, probe=probe)
+    assert queue.call_args.kwargs["ref_is_free"] is False

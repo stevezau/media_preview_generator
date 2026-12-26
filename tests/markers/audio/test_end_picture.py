@@ -10,11 +10,12 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from media_preview_generator.ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError, StreamStarts
 from media_preview_generator.markers.audio import end_picture as ep
+from media_preview_generator.markers.audio import gpu_decode
 from media_preview_generator.markers.audio.matcher import Hit
 from media_preview_generator.markers.credits import frames
-from media_preview_generator.markers.probe import ProbeError, ProbeStalledError, ProbeTimeoutError, StreamStarts
-from tests.markers.credits.test_frames import VENDORS, cant_decode_lines, fake_ffmpeg
+from tests.markers.credits.helpers import VENDORS, cant_decode_lines, fake_ffmpeg
 
 
 def _textured(seed: int) -> np.ndarray:
@@ -251,16 +252,15 @@ class _Decoder:
         self.seed_of = seed_of
         self.calls: list[tuple] = []
         self.download_formats: dict[str, str | None] = {}
-        self.progress_callbacks: list = []
+        self.workers: list[dict] = []
 
     def __call__(self, path, start_s, length_s, *, ffmpeg, gpu, gpu_device_path, container_start_s, cancel_check,
                  download_format, pause_check=None, ffmpeg_threads=None, fallback_callback=None,
                  progress_callback=None):  # fmt: skip
         self.calls.append((path, round(start_s, 3), round(length_s, 3), gpu, gpu_device_path, container_start_s))
         self.download_formats[path] = download_format
-        self.progress_callbacks.append(progress_callback)
-        self.worker = {"pause_check": pause_check, "ffmpeg_threads": ffmpeg_threads,
-                       "fallback_callback": fallback_callback, "progress_callback": progress_callback}  # fmt: skip
+        self.workers.append({"pause_check": pause_check, "ffmpeg_threads": ffmpeg_threads,
+                             "fallback_callback": fallback_callback, "progress_callback": progress_callback})  # fmt: skip
         times = np.arange(np.ceil(start_s * 2) / 2, start_s + length_s, 0.5)
         return [(float(t), _textured(self.seed_of(path, float(t)))) for t in times]
 
@@ -377,8 +377,8 @@ class TestReader:
             reader.share("a", "b", 0.0, 30.0, 0.0)
         assert decoder.download_formats == {"a": "nv12", "b": None}
 
-    def test_the_workers_pause_threads_and_fallback_flag_reach_every_decode(self):
-        decoder = _Decoder()
+    def test_the_workers_pause_threads_fallback_flag_and_progress_reach_every_decode(self):
+        decoder, progress = _Decoder(), MagicMock()
 
         def paused():
             return False
@@ -387,19 +387,11 @@ class TestReader:
             return None
 
         reader, patched = self._reader(lambda path, **_kw: StreamStarts(0.0, None), decoder, pause_check=paused,
-                                       ffmpeg_threads=3, fallback_callback=flag)  # fmt: skip
+                                       ffmpeg_threads=3, fallback_callback=flag, progress_callback=progress)  # fmt: skip
         with patched:
             reader.share("a", "b", 0.0, 30.0, 0.0)
-        assert decoder.worker == {
-            "pause_check": paused, "ffmpeg_threads": 3, "fallback_callback": flag, "progress_callback": None,
-        }  # fmt: skip
-
-    def test_the_workers_progress_callback_reaches_every_decode(self):
-        decoder, sentinel = _Decoder(), MagicMock()
-        reader, patched = self._reader(lambda path, **_kw: StreamStarts(0.0, None), decoder, progress_callback=sentinel)
-        with patched:
-            reader.share("a", "b", 0.0, 30.0, 0.0)
-        assert decoder.progress_callbacks == [sentinel, sentinel]
+        worker = {"pause_check": paused, "ffmpeg_threads": 3, "fallback_callback": flag, "progress_callback": progress}
+        assert decoder.workers == [worker, worker]
 
     def test_each_file_is_probed_once_and_each_window_decoded_once(self):
         decoder = _Decoder()
@@ -627,7 +619,7 @@ class TestDecodeFrames:
     ):
         # Seen in production (AV1): the GPU decode failed on every packet to the end of the file, hit
         # the 120 s limit, and the CPU never tried. Stopped at the verdict it is a GPU failure, decoded again here.
-        monkeypatch.setattr(ep, "_WARNED_DEVICES", set())
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
         pid_file = tmp_path / "gpu-ffmpeg.pid"
         runs = self._fake_commands(
             monkeypatch,
@@ -701,7 +693,7 @@ class TestDecodeFrames:
         ids=["cpu-after-the-gpu-failed", "cpu-worker"],
     )
     def test_a_cpu_decode_that_times_out_is_the_files_failure(self, monkeypatch, gpu, calls_made):
-        monkeypatch.setattr(ep, "_WARNED_DEVICES", set())
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
         calls, run_decode = self._failing(frames.GpuDecodeError("ffmpeg exited 69"), self.TIMEOUT)
         with (
             patch.object(frames, "run_decode", side_effect=run_decode),
@@ -731,7 +723,7 @@ class TestDecodeFrames:
         # Previews and the credits decode show a CPU fallback on the worker's row; the end-picture check does too. One
         # warning per GPU for the process: this check decodes a few seconds of many files, so a GPU that can't decode a
         # format would otherwise warn for every episode.
-        monkeypatch.setattr(ep, "_WARNED_DEVICES", set())
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
         flagged: list[str] = []
         for device in ("cuda:0", "cuda:0", "cuda:1"):
             _calls, run_decode = self._run_decode(_planes(1), [34.0], fail_on_gpu=True)
@@ -748,7 +740,7 @@ class TestDecodeFrames:
         assert all("a.mkv" in w and "on the CPU" in w for w in warnings)
 
     def test_a_cpu_worker_has_no_fallback_to_flag(self, monkeypatch):
-        monkeypatch.setattr(ep, "_WARNED_DEVICES", set())
+        monkeypatch.setattr(gpu_decode, "_WARNED", set())
         flagged: list[str] = []
         _calls, run_decode = self._run_decode(_planes(1), [34.0], fail_on_gpu=True)
         with patch.object(frames, "run_decode", side_effect=run_decode):

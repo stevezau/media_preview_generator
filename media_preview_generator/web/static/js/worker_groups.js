@@ -1,8 +1,12 @@
 /* Worker group settings editor and read-only dashboard activity. Runtime counts come from the server. */
 (function () {
     'use strict';
-    const JOBS = { previews: 'Previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness', voice: 'Plex voice activity' };
-    const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const JOB_TYPES = Object.entries(JOB_KINDS).map(([kind, spec]) => ({ kind, ...spec }));
+    const JOBS = Object.fromEntries(JOB_TYPES.map(type => [type.kind, type]));
+    const ALL_JOBS = JOB_TYPES.map(type => type.kind);
+    const CPU_ONLY = JOB_TYPES.filter(type => type.cpuOnly).map(type => type.kind);
+    const GPU_JOBS = JOB_TYPES.filter(type => !type.cpuOnly).map(type => type.kind);
+    const { DAYS, DAY_PRESETS } = window.WeekGraph;
     const clone = value => JSON.parse(JSON.stringify(value));
     let snapshot = null;
     let draft = null;
@@ -10,7 +14,6 @@
     let editing = null;
     let saving = false;
     let loading = null;
-    let requestedEditor = new URLSearchParams(window.location.search).get('worker_group');
     const dashboardGroups = new Map();
     // One block per group member; workers, the row cap and idle line live here.
     const dashboardMembers = new Map();
@@ -21,6 +24,8 @@
     let showAllGroups = false;
     // Rows shown per member before the "Show N more" expander; problem rows are always shown.
     const DENSE_TABLE_ROW_CAP = 8;
+    // Groups the Dashboard shows before "Show all": two rows of three.
+    const SHOWN_GROUPS_CAP = 6;
     const EXPANDED_KEY = 'workerGroupsExpanded';
     let idleByMember = new Map();
     const memberNotes = new Map();
@@ -33,23 +38,18 @@
     const memberKey = (groupId, memberId) => `${groupId}:${memberId || 'unassigned'}`;
     const newId = prefix => window.crypto?.randomUUID?.().slice(0, 8) || prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
-    // Older servers and API-token tools may send the flat one-device shape; the UI only ever holds members.
+    // The API also gives a one-device group its member's fields at the group level and refuses a save where the two
+    // differ, so only the members are kept.
     function normalize(data) {
         for (const group of data.groups || []) {
-            if (!Array.isArray(group.members)) {
-                group.members = [{ id: 'm1', resource: group.resource, device: group.device ?? null, count: group.count, job_types: group.job_types || [] }];
-            }
             for (const key of ['resource', 'device', 'count', 'job_types']) delete group[key];
         }
         return data;
     }
 
     async function request(method, path = '', body) {
-        const response = await fetch('/api/worker-groups' + path, {
-            method, headers: { 'Content-Type': 'application/json' },
-            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        });
-        const data = await response.json().catch(() => ({}));
+        const response = await window.MPGShared.requestJson(method, '/api/worker-groups' + path, body);
+        const data = response.data || {};
         if (!response.ok) {
             const error = new Error(data.error || data.message || (method === 'GET' ? "Couldn't load worker groups." : "Couldn't save worker settings."));
             error.conflict = response.status === 409;
@@ -58,10 +58,11 @@
         return data.groups ? normalize(data) : data;
     }
 
-    let messageIsError = false;
+    // Set while the message shown is a failed reload's: the next successful one clears that, and nothing else.
+    let loadFailed = false;
 
     function message(text, error = false) {
-        messageIsError = error && !!text;
+        loadFailed = false;
         for (const id of ['workerGroupMessage', 'workerGroupLiveMessage']) {
             const el = document.getElementById(id);
             if (!el) continue;
@@ -101,11 +102,14 @@
         const state = nodeState(node.state);
         const reason = state?.causes?.[node.cause] || state?.short || node.reason
             || `node ${nodeStateLabel(node).toLowerCase()}`;
-        if (member.resource === 'cpu') return ['ready', 'gpu_lost'].includes(node.state) ? '' : reason;
-        if (node.state !== 'ready') return reason;
-        const gpu = (node.devices || []).find(item => item.device === member.device);
-        if (!gpu) return 'GPU not found on this node';
-        return gpu.status === 'failed' ? 'GPU failed its test on this node' : '';
+        if (!['ready', 'gpu_lost'].includes(node.state)) return reason;
+        if (member.resource === 'cpu') return '';
+        const devices = node.devices || [];
+        const gpu = devices.find(item => item.device === member.device);
+        if (gpu?.status === 'ok') return '';
+        // With no working GPU left (or none detected yet) every GPU member waits for the node's reason.
+        if (node.state === 'gpu_lost' && !devices.some(item => item.status === 'ok')) return reason;
+        return gpu ? 'GPU failed its test on this node' : 'GPU not found on this node';
     }
 
     // The node's own sentence for it (a chip's tooltip), or the short reason when the node gave none.
@@ -115,16 +119,6 @@
         return issue && node && runsWorkers(node) && node.state !== 'ready' && node.reason ? node.reason : issue;
     }
 
-    // The dashboard page does not load week_graph.js, so it keeps a copy of the same palette (see week_graph.js).
-    const FALLBACK_GPU_COLORS = [
-        'var(--run)', 'var(--t-intro)', 'var(--t-loud)', 'var(--accent)', 'var(--t-chapters)',
-        'color-mix(in srgb, var(--run) 50%, var(--t-chapters))', 'color-mix(in srgb, var(--t-loud) 50%, var(--accent))',
-        'color-mix(in srgb, var(--t-intro) 50%, var(--t-loud))',
-    ];
-    const FALLBACK_CPU_COLORS = [
-        'var(--ok)', 'color-mix(in srgb, var(--ok) 55%, var(--accent))', 'color-mix(in srgb, var(--ok) 55%, var(--bs-body-color))',
-        'color-mix(in srgb, var(--ok) 45%, var(--bs-body-bg))',
-    ];
     // Local devices keep their colours; each node's follow them, so a node's CPU or a node GPU named like a local
     // one still differs.
     const paletteKey = member => {
@@ -139,15 +133,9 @@
             ...(node.devices || []).map(item => ({ device: `node:${node.id}:${item.device}` })),
         ]),
     ];
+    // Same device, same colour in every group, strip and legend (week_graph.js owns the palette).
     function deviceColor(member) {
-        const keyed = { resource: member.resource, device: paletteKey(member) };
-        const palette = paletteDevices();
-        if (window.WeekGraph) return window.WeekGraph.deviceColor(keyed, palette);
-        const cpu = member.resource === 'cpu';
-        const pool = palette.filter(item => (item.resource === 'cpu') === cpu);
-        const index = pool.findIndex(item => item.device === keyed.device);
-        const colors = cpu ? FALLBACK_CPU_COLORS : FALLBACK_GPU_COLORS;
-        return colors[(index < 0 ? (cpu ? 0 : pool.length) : index) % colors.length];
+        return window.WeekGraph.deviceColor({ resource: member.resource, device: paletteKey(member) }, paletteDevices());
     }
     const totalWorkers = group => group.members.reduce((sum, member) => sum + member.count, 0);
     const groupJobTypes = group => [...new Set(group.members.flatMap(member => member.job_types))];
@@ -222,19 +210,16 @@
 
     function status(group) {
         const row = (snapshot.capacity?.groups || []).find(item => item.id === group.id) || {};
+        // Every state the API sends (api_worker_groups.py).
         const labels = {
-            disabled: 'Disabled', outside_hours: 'Outside hours', scheduled: 'Outside hours',
-            hardware_unavailable: 'Hardware unavailable', unavailable: 'Hardware unavailable', node_unavailable: 'Node unavailable',
+            disabled: 'Disabled', hardware_unavailable: 'Hardware unavailable', node_unavailable: 'Node unavailable',
             active: 'Within group hours', off_hours: 'Outside hours', draining: 'Finishing current files',
-            available: 'Available', open: 'Available', busy: 'Workers busy', paused: 'Paused by Pause all',
-            quiet_hours: 'Pause schedule active',
         };
-        const nextOpening = group.enabled && group.availability.mode === 'scheduled'
-            && ['off_hours', 'outside_hours', 'scheduled', 'draining'].includes(row.state)
+        const nextOpening = group.enabled && group.availability.mode === 'scheduled' && row.state === 'off_hours'
             && Date.parse(row.next_available_at) > Date.now() ? row.next_available_at : null;
         return {
             ...row, next_available_at: nextOpening, available: row.available ?? 0, busy: row.busy ?? 0, finishing: row.finishing ?? 0,
-            label: !group.enabled ? 'Disabled' : row.state === 'draining' && nextOpening ? 'Outside hours' : labels[row.state] || 'Configured',
+            label: !group.enabled ? 'Disabled' : labels[row.state] || 'Configured',
         };
     }
 
@@ -249,11 +234,8 @@
     }
 
     const STATE_TONES = {
-        'Available': 'ok', 'Within group hours': 'ok', 'Workers busy': 'run', 'Finishing current files': 'run',
-        'Paused by Pause all': 'warn', 'Pause schedule active': 'warn', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
+        'Within group hours': 'ok', 'Finishing current files': 'run', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
     };
-    const PRESETS = { all: [0, 1, 2, 3, 4, 5, 6], weekdays: [0, 1, 2, 3, 4], weekends: [5, 6] };
-    // Same device, same colour in every group, strip and legend (week_graph.js owns the palette).
     const memberLabel = (group, member) => `${group.name} · ${member.node ? nodeName(member) + ' · ' : ''}${shortDeviceName(member)} ×${member.count}`;
     const memberLanes = group => group.members.map(member => ({
         color: deviceColor(member), label: memberLabel(group, member), segments: window.WeekGraph.groupSegments(group),
@@ -271,14 +253,14 @@
         const state = status(group);
         const notes = [...activity(state), state.next_available_at ? `Next ${nextTime(state.next_available_at)}` : ''].filter(Boolean);
         // "Within group hours" on an always-on group says nothing the hours line below does not.
-        const redundant = group.availability.mode === 'always' && ['Within group hours', 'Available'].includes(state.label);
-        const chip = redundant ? '' : `<span class="wg-state ${STATE_TONES[state.label] || ''}">${escapeHtml(state.label)}</span>`;
+        const redundant = group.availability.mode === 'always' && state.label === 'Within group hours';
+        const chip = redundant ? '' : `<span class="pill wg-state ${STATE_TONES[state.label] || ''}">${escapeHtml(state.label)}</span>`;
         return `${chip}${notes.map(note => `<span>${escapeHtml(note)}</span>`).join('')}<span class="wg-hours"><i class="bi bi-clock" aria-hidden="true"></i> ${escapeHtml(hours(group))}</span>`;
     }
 
     // The group's own week bar, only for groups with weekly hours; a global pause is overlaid when one is set.
     function settingsGroupStrip(group) {
-        if (group.availability.mode !== 'scheduled' || !window.WeekGraph) return '';
+        if (group.availability.mode !== 'scheduled') return '';
         return `<div class="wg-strip">${window.WeekGraph.render(memberLanes(group), window.WeekGraph.pauseSegments(), { timeZone: snapshot.timezone })}</div>`;
     }
 
@@ -298,9 +280,9 @@
         const selection = focused && focused.type === 'text' ? [focused.selectionStart, focused.selectionEnd] : null;
         // Row labels update while typing; retain the editor node, focus and text selection.
         if (editor && container.contains(editor)) container.after(editor);
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(container);
+        _disposeBootstrapTooltips(container);
         container.innerHTML = markup;
-        window._initBootstrapTooltips?.(container);
+        window._initBootstrapTooltips(container);
         container.querySelectorAll('[data-edit]').forEach(button => button.addEventListener('click', () => edit(button.dataset.edit)));
         container.querySelectorAll('[data-enable]').forEach(input => input.addEventListener('change', () => {
             ensureDraft(); dirty = true; draft.find(group => group.id === input.dataset.enable).enabled = input.checked; renderSettings();
@@ -316,7 +298,7 @@
     function renderWeekOverview(groups) {
         const graph = document.getElementById('workerWeekGraph');
         const legend = document.getElementById('workerWeekLegend');
-        if (!graph || !window.WeekGraph) return;
+        if (!graph) return;
         const enabled = groups.filter(group => group.enabled);
         const lanes = enabled.flatMap(memberLanes);
         graph.innerHTML = lanes.length ? window.WeekGraph.render(lanes, window.WeekGraph.pauseSegments(), { timeZone: snapshot.timezone })
@@ -333,7 +315,7 @@
     function paintEditorPreview() {
         const preview = document.getElementById('workerGroupPreview');
         const group = (draft || snapshot.groups).find(item => item.id === editing);
-        if (!preview || !group || !window.WeekGraph) return;
+        if (!preview || !group) return;
         preview.innerHTML = group.members.length
             ? window.WeekGraph.render(memberLanes(group), [], { timeZone: snapshot.timezone })
             : '<p class="wkg-empty">No devices yet.</p>';
@@ -537,10 +519,10 @@
 
     function replaceDashboardHeader(entry, markup) {
         if (entry.header._markup === markup) return;
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(entry.header);
+        _disposeBootstrapTooltips(entry.header);
         entry.header.innerHTML = markup;
         entry.header._markup = markup;
-        window._initBootstrapTooltips?.(entry.header);
+        window._initBootstrapTooltips(entry.header);
     }
 
     function renderGroupVisibility() {
@@ -556,7 +538,7 @@
         const occupied = ([id, entry]) => entry.occupied || occupiedWorkerGroups.has(id);
         const matches = entries.filter(pair => (!occupiedOnly || occupied(pair)) &&
             (!groupSearch || (pair[1].searchText || pair[1].name || '').toLocaleLowerCase().includes(groupSearch)));
-        const visible = showAllGroups ? matches : matches.slice(0, 6);
+        const visible = showAllGroups ? matches : matches.slice(0, SHOWN_GROUPS_CAP);
         const visibleIds = new Set(visible.map(([id]) => id));
         entries.forEach(([id, entry]) => {
             entry.section.hidden = !visibleIds.has(id);
@@ -565,7 +547,7 @@
             entry.section.classList.toggle('worker-group-row-start-two', index >= 0 && index % 2 === 0);
         });
         rows.dataset.visibleCount = visible.length;
-        controls.hidden = entries.length <= 6 && !groupSearch && !occupiedOnly;
+        controls.hidden = entries.length <= SHOWN_GROUPS_CAP && !groupSearch && !occupiedOnly;
         const occupiedTotal = entries.filter(occupied).length;
         const outsideCount = entries.filter(pair => !visibleIds.has(pair[0]) && occupied(pair)).length;
         const filtered = groupSearch || occupiedOnly;
@@ -577,8 +559,8 @@
         outside.hidden = !outsideCount;
         outside.textContent = `${outsideCount} occupied ${outsideCount === 1 ? 'group' : 'groups'} outside this view`;
         const reveal = controls.querySelector('[data-group-reveal]');
-        reveal.hidden = matches.length <= 6;
-        reveal.textContent = showAllGroups ? 'Show first 6' : `Show all ${matches.length}`;
+        reveal.hidden = matches.length <= SHOWN_GROUPS_CAP;
+        reveal.textContent = showAllGroups ? `Show first ${SHOWN_GROUPS_CAP}` : `Show all ${matches.length}`;
         controls.querySelector('[data-group-clear]').hidden = !filtered;
         controls.querySelectorAll('[data-group-filter]').forEach(button => {
             const selected = (button.dataset.groupFilter === 'occupied') === occupiedOnly;
@@ -587,19 +569,12 @@
         });
     }
 
-    const CAPABILITIES = [
-        ['previews', 'film', 'Previews', 'previews'],
-        ['intro_credits', 'skip-forward', 'Intro & Credits', 'intro'],
-        ['loudness', 'soundwave', 'Plex loudness', 'loud'],
-        ['voice', 'chat-quote', 'Plex voice activity', 'voice'],
-    ];
-
     // One tile per job type: type colour when it may run, dim grey when not.
     function capabilityIcons(jobTypes) {
-        return '<span class="caps">' + CAPABILITIES.map(([kind, icon, label, tone]) => {
+        return '<span class="caps">' + JOB_TYPES.map(({ kind, icon, label }) => {
             const allowed = jobTypes.includes(kind);
             const text = allowed ? label : `${label} (not allowed)`;
-            return `<span class="cap${allowed ? ' ' + tone : ''}" role="img" aria-label="${escapeHtml(text)}" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(text)}"><i class="bi bi-${icon}" aria-hidden="true"></i></span>`;
+            return `<span class="cap"${allowed ? ` data-kind="${kind}"` : ''} role="img" aria-label="${escapeHtml(text)}" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(text)}"><i class="bi ${icon}" aria-hidden="true"></i></span>`;
         }).join('') + '</span>';
     }
 
@@ -620,10 +595,10 @@
         }).join('');
         if (section) section.hidden = !snapshot.groups.length;
         if (mount._markup === markup) return;
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(mount);
+        _disposeBootstrapTooltips(mount);
         mount._markup = markup;
         mount.innerHTML = markup;
-        window._initBootstrapTooltips?.(mount);
+        window._initBootstrapTooltips(mount);
     }
 
     async function postScale(path, changes) {
@@ -636,8 +611,8 @@
             message(data.warning || '', !!data.warning);
         } catch (error) {
             message(error.message, true);
-            if (typeof showToast === 'function') showFailure('save worker groups', error);
-            await load(true);
+            showFailure('save worker groups', error);
+            await load();
         } finally {
             saving = false;
             renderDashboard();
@@ -661,7 +636,7 @@
     function memberHead(group, member) {
         const state = memberStatus(group, member);
         const nodeDown = !!member.node && (state.state === 'node_unavailable' || (!state.state && !!nodeIssue(member)));
-        const missing = !member.node && (deviceMissing(member) || ['hardware_unavailable', 'unavailable'].includes(state.state));
+        const missing = !member.node && (deviceMissing(member) || state.state === 'hardware_unavailable');
         const name = deviceName(member);
         const title = deviceTitle(member);
         const reason = nodeDown ? state.reason || nodeIssue(member) || 'node unavailable' : '';
@@ -696,10 +671,10 @@
         if (node._markup === markup) return;
         const focused = node.contains(document.activeElement) ? document.activeElement : null;
         const focusKey = focused?.dataset?.memberScale;
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(node);
+        _disposeBootstrapTooltips(node);
         node.innerHTML = markup;
         node._markup = markup;
-        window._initBootstrapTooltips?.(node);
+        window._initBootstrapTooltips(node);
         // A stepper press re-renders its own button; keep keyboard focus on the same control.
         if (focusKey) node.querySelector(`[data-member-scale="${focusKey}"]:not(:disabled)`)?.focus({ preventScroll: true });
     }
@@ -725,12 +700,12 @@
             const counts = activity(state);
             const total = totalWorkers(group);
             entry.occupied = state.busy > 0 || state.finishing > 0;
-            entry.searchText = [group.name, ...group.members.flatMap(member => [member.resource, deviceName(member), nodeName(member)]), ...groupJobTypes(group).map(kind => JOBS[kind] || kind), hours(group)].join(' ');
+            entry.searchText = [group.name, ...group.members.flatMap(member => [member.resource, deviceName(member), nodeName(member)]), ...groupJobTypes(group).map(kind => JOB_KINDS[kind]?.label || kind), hours(group)].join(' ');
             const exceptions = [];
             for (const count of counts) {
                 if (!/^\d+ (running|available)$/.test(count)) exceptions.push(`<span>${escapeHtml(count)}</span>`);
             }
-            const stateLabel = ['Within group hours', 'Available', 'Workers busy', 'Configured'].includes(state.label) ? '' :
+            const stateLabel = ['Within group hours', 'Configured'].includes(state.label) ? '' :
                 `<span class="worker-group-state">${escapeHtml(state.label)}${state.next_available_at ? ' · Next ' + escapeHtml(nextTime(state.next_available_at)) : ''}</span>`;
             const occupancy = `${state.busy} of ${total} configured ${total === 1 ? 'worker' : 'workers'} busy. Worker counts set simultaneous tasks, not CPU cores.`;
             const clock = group.availability.mode === 'always' ? '' :
@@ -781,7 +756,7 @@
         for (const [key, entry] of dashboardMembers) {
             if (presentMembers.has(key)) continue;
             if (!entry.host.childElementCount) {
-                if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(entry.block);
+                _disposeBootstrapTooltips(entry.block);
                 entry.block.remove(); dashboardMembers.delete(key);
             } else {
                 entry.block.classList.add('gone');
@@ -792,7 +767,7 @@
             if (present.has(id)) continue;
             const hasWorkers = [...dashboardMembers.values()].some(member => member.groupKey === id && member.host.childElementCount);
             if (!hasWorkers) {
-                if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(entry.header);
+                _disposeBootstrapTooltips(entry.header);
                 for (const [key, member] of dashboardMembers) if (member.groupKey === id) dashboardMembers.delete(key);
                 entry.section.remove(); dashboardGroups.delete(id);
             } else {
@@ -824,10 +799,10 @@
             <h3 class="settings-subheading"><i class="bi bi-collection" aria-hidden="true"></i>Worker groups<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="A group is a name, an on/off switch and hours. It holds devices; each device has its own workers and jobs." aria-label="About worker groups"><i class="bi bi-info-circle"></i></button></h3>
             <div id="workerGroupRows" class="wg-list"></div><div id="workerGroupWarnings" class="alert alert-warning py-2 mt-3" hidden></div>
             <div id="workerGroupEditor" class="worker-group-editor" hidden></div>
-            <div class="apply-bar" id="workerGroupApplyRow" hidden><button type="button" class="btn btn-primary btn-sm" id="workerGroupApply">Apply group changes</button><button type="button" class="btn btn-outline-secondary btn-sm" id="workerGroupCancel">Discard changes</button><span class="apply-note"><span class="dot"></span> Unsaved group changes</span></div>
+            <div class="apply-bar" id="workerGroupApplyRow" hidden><button type="button" class="btn btn-primary btn-sm" id="workerGroupApply">Apply group changes</button><button type="button" class="btn btn-outline-secondary btn-sm" id="workerGroupCancel">Discard changes</button><span class="apply-note"><span class="dot warn"></span> Unsaved group changes</span></div>
             <div id="workerGroupMessage" role="status" aria-live="polite"></div>
             <div class="hint-line"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Current files finish when a group closes or is reduced.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How group changes apply" data-explain-title="How group changes apply" data-explain-html="GPU jobs may still use CPU stages or fallback. Chapter thumbnails are part of Previews. Devices shared by several groups add their worker counts. The weekly peak is limited to 64 CPU and 64 GPU workers." aria-label="About this note"><i class="bi bi-info-circle"></i></button></span></div>`;
-            window._initBootstrapTooltips?.(mount);
+            window._initBootstrapTooltips(mount);
         }
         const capacity = snapshot.capacity || {};
         // Members on nodes are counted apart from this app's own hardware, and only named when there are any.
@@ -855,9 +830,14 @@
         document.getElementById('workerGroupAdd').onclick = () => add(false);
         document.getElementById('workerGroupAddCpu').onclick = () => add(true);
         document.getElementById('workerGroupApply').onclick = () => save().catch(() => {});
-        document.getElementById('workerGroupCancel').onclick = async () => { draft = null; dirty = false; editing = null; renderEditor(); await load(true); message('Changes discarded. Latest groups loaded.'); };
+        document.getElementById('workerGroupCancel').onclick = async () => { dropDraft(); renderEditor(); await load(); message('Changes discarded. Latest groups loaded.'); };
     }
 
+    // The draft and what was noted about its members go together.
+    function dropDraft() {
+        draft = null; dirty = false; editing = null;
+        memberNotes.clear(); cpuOnlyRemoved.clear();
+    }
     function ensureDraft() { if (!draft) draft = clone(snapshot.groups); }
     function focusEditor(id) {
         if (editing !== id) return;
@@ -881,9 +861,9 @@
     function add(loudness) {
         ensureDraft();
         dirty = true;
-        const id = window.crypto?.randomUUID?.() || 'group-' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+        const id = newId('group-');
         draft.push({ id, name: loudness ? 'CPU loudness' : 'New worker group', enabled: true, availability: { mode: 'always', windows: [] },
-            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ['previews', 'intro_credits', 'loudness', 'voice'] }] });
+            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ALL_JOBS.slice() }] });
         edit(id);
     }
 
@@ -894,29 +874,27 @@
         if (saving && editor) editor.querySelectorAll('input,select,button').forEach(control => { control.disabled = true; });
     }
 
-    const infoIcon = (label, tip) => `<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(tip)}" aria-label="About ${escapeHtml(label)}"><i class="bi bi-info-circle"></i></button>`;
+    const infoIcon = (label, tip) => window.MPGShared.infoIcon(tip, { className: 'ms-1', label: `About ${label}` });
     const localKeyOf = member => (member.resource === 'cpu' ? 'cpu' : member.device);
     // Picker values: this app's keep their old shape ("cpu" / device); a node's are "node:<id>:cpu" / "node:<id>:gpu:<device>".
     const deviceKeyOf = member => (member.node ? `node:${member.node}:${member.resource === 'cpu' ? 'cpu' : 'gpu:' + member.device}` : localKeyOf(member));
     const memberLimit = member => snapshot.limits?.[member.resource] || 64;
 
-    const CPU_JOBS = ['previews', 'intro_credits', 'loudness', 'voice'];
-    // Job types that run on CPU workers only (job_kinds.CPU_ONLY_KINDS).
-    const CPU_ONLY = ['loudness', 'voice'];
     // Member id → the CPU-only types a switch to a GPU took away, so a switch back to a CPU restores them.
     const cpuOnlyRemoved = new Map();
-    const GPU_JOBS = ['previews', 'intro_credits'];
+    // "Loudness and voice activity", to start a sentence.
+    const jobNouns = kinds => kinds.map(kind => JOBS[kind].noun).join(' and ').replace(/^./, c => c.toUpperCase());
 
     // The first unused device: this app's GPUs, its CPU, then each ready node's GPUs and CPU; null when all are used.
     function nextDevice(group) {
         const used = new Set(group.members.map(deviceKeyOf));
         const gpu = (snapshot.hardware || []).find(item => item.device && item.status !== 'failed' && !used.has(item.device));
         if (gpu) return { resource: 'gpu', device: gpu.device, job_types: GPU_JOBS.slice() };
-        if (!used.has('cpu')) return { resource: 'cpu', device: null, job_types: CPU_JOBS.slice() };
+        if (!used.has('cpu')) return { resource: 'cpu', device: null, job_types: ALL_JOBS.slice() };
         for (const node of nodesList().filter(item => item.state === 'ready' && runsWorkers(item))) {
             const nodeGpu = (node.devices || []).find(item => item.status !== 'failed' && !used.has(`node:${node.id}:gpu:${item.device}`));
             if (nodeGpu) return { resource: 'gpu', device: nodeGpu.device, node: node.id, job_types: GPU_JOBS.slice() };
-            if (!used.has(`node:${node.id}:cpu`)) return { resource: 'cpu', device: null, node: node.id, job_types: CPU_JOBS.slice() };
+            if (!used.has(`node:${node.id}:cpu`)) return { resource: 'cpu', device: null, node: node.id, job_types: ALL_JOBS.slice() };
         }
         return null;
     }
@@ -963,16 +941,16 @@
         const selected = deviceKeyOf(member);
         const sections = pickerChoices(member);
         const optionMarkup = option => `<option value="${escapeHtml(option.value)}" ${option.value === selected ? 'selected' : ''} ${used.has(option.value) ? 'disabled' : ''}>${escapeHtml(option.label)}${used.has(option.value) ? ' (already in this group)' : ''}</option>`;
-        // Without nodes the picker stays the flat list it always was.
+        // Without nodes the picker is one flat list.
         if (sections.length === 1) return sections[0].options.map(optionMarkup).join('');
         return sections.map(section => `<optgroup label="${escapeHtml(section.label)}">${section.options.map(optionMarkup).join('')}</optgroup>`).join('');
     }
 
     function jobChips(member) {
-        return CAPABILITIES.map(([kind, icon, , tone]) => {
+        return JOB_TYPES.map(({ kind, icon, label }) => {
             const blocked = CPU_ONLY.includes(kind) && member.resource !== 'cpu';
-            const chip = `<button type="button" class="jchip ${tone}" data-kind="${kind}" aria-pressed="${member.job_types.includes(kind)}" ${blocked ? 'disabled aria-disabled="true"' : ''}><i class="bi bi-${icon}" aria-hidden="true"></i>${escapeHtml(JOBS[kind])}</button>`;
-            return blocked ? `<span class="chipwrap">${chip}${infoIcon(`why ${JOBS[kind].toLowerCase()} is unavailable on a GPU`, `${JOBS[kind]} runs on CPU workers only`)}</span>` : chip;
+            const chip = `<button type="button" class="jchip" data-kind="${kind}" aria-pressed="${member.job_types.includes(kind)}" ${blocked ? 'disabled aria-disabled="true"' : ''}><i class="bi ${icon}" aria-hidden="true"></i>${escapeHtml(label)}</button>`;
+            return blocked ? `<span class="chipwrap">${chip}${infoIcon(`why ${label.toLowerCase()} is unavailable on a GPU`, `${label} runs on CPU workers only`)}</span>` : chip;
         }).join('');
     }
 
@@ -983,7 +961,7 @@
         if (!Number.isInteger(member.count) || member.count < 1 || member.count > memberLimit(member)) issues.push(['err', `${name}: enter 1 to ${memberLimit(member)} workers. Remove the device to use zero.`]);
         if (!member.job_types.length) issues.push(['err', `${name}: choose at least one job type.`]);
         if (group.members.findIndex(other => deviceKeyOf(other) === deviceKeyOf(member)) !== group.members.indexOf(member)) issues.push(['err', `${name} is already in this group.`]);
-        if (member.resource === 'gpu') CPU_ONLY.filter(kind => member.job_types.includes(kind)).forEach(kind => issues.push(['err', `${name}: ${JOBS[kind].replace('Plex ', '')} runs on CPU only.`]));
+        if (member.resource === 'gpu') CPU_ONLY.filter(kind => member.job_types.includes(kind)).forEach(kind => issues.push(['err', `${name}: ${JOBS[kind].noun} runs on CPU only.`]));
         if (deviceMissing(member)) issues.push(['warn', `Not detected. Its jobs wait${othersKeepWorking(group, member)}.`]);
         const issue = nodeIssue(member);
         if (issue) issues.push(['warn', `${nodeName(member)}: ${issue} · 0 workers now. Its jobs wait for the node${othersKeepWorking(group, member)}.`]);
@@ -994,12 +972,11 @@
     const messageMarkup = issues => issues.map(([tone, text]) => `<p class="msg ${tone}"><i class="bi bi-${tone === 'err' ? 'exclamation-circle' : tone === 'warn' ? 'exclamation-triangle' : 'info-circle'}" aria-hidden="true"></i><span>${escapeHtml(text)}</span></p>`).join('');
 
     // The node chip, and a red/amber "0 now" chip with the reason while that node can't take work.
-    function memberNodeChips(member) {
-        if (!member.node) return '';
+    function nodeChipsMarkup(member) {
         const issue = nodeIssue(member);
         const detail = nodeIssueDetail(member);
         const zero = issue ? `<span class="node-zero ${nodeTone(nodeFor(member)?.state)}" data-node-zero tabindex="0" data-bs-toggle="tooltip" data-bs-title="${escapeHtml(detail)}">${escapeHtml(issue)} · 0 now</span>` : '';
-        return `<span class="node-chips" data-node-chips>${nodeChip(member)}${zero}</span>`;
+        return nodeChip(member) + zero;
     }
 
     function memberRow(group, member) {
@@ -1007,11 +984,11 @@
         const issues = memberIssues(group, member);
         const label = (member.node ? nodeName(member) + ' · ' : '') + shortDeviceName(member);
         const deviceTip = nodesList().length
-            ? infoIcon('device', 'This app’s devices come first, then each node’s, labelled with the node name and its state. A device on a node that is not ready can still be picked; it gets workers once the node is ready.')
+            ? infoIcon('device', 'This app’s devices come first, then each node’s, with its name and state. You can pick a device on a node that isn’t ready. It gets workers once the node is ready.')
             : '';
         return `<div class="mrow${issues.some(i => i[0] === 'err') ? ' has-err' : issues.some(i => i[0] === 'warn') ? ' has-warn' : ''}" data-member="${escapeHtml(member.id)}" style="--c:${deviceColor(member)}">
             <div class="mrow-top">
-                <div class="fld-dev"><span class="lbl"><label for="wgDevice-${escapeHtml(member.id)}">Device</label>${deviceTip}${memberNodeChips(member)}</span><select class="form-select" id="wgDevice-${escapeHtml(member.id)}" data-pick>${deviceOptions(group, member)}</select></div>
+                <div class="fld-dev"><span class="lbl"><label for="wgDevice-${escapeHtml(member.id)}">Device</label>${deviceTip}${member.node ? `<span class="node-chips" data-node-chips>${nodeChipsMarkup(member)}</span>` : ''}</span><select class="form-select" id="wgDevice-${escapeHtml(member.id)}" data-pick>${deviceOptions(group, member)}</select></div>
                 <div><span class="lbl">Workers${infoIcon('workers', 'Simultaneous tasks on this device, not CPU cores.')}</span><div class="wg-stepper" role="group" aria-label="Workers on ${escapeHtml(label)}">
                     <button type="button" data-step="-1" aria-label="One fewer worker" ${member.count <= 1 ? 'disabled title="Remove the device to use zero"' : ''}><i class="bi bi-dash" aria-hidden="true"></i></button>
                     <input class="val" type="number" min="1" max="${limit}" value="${Number.isFinite(member.count) ? member.count : ''}" inputmode="numeric" data-count aria-label="Worker count for ${escapeHtml(label)}">
@@ -1033,7 +1010,7 @@
     function editorMarkupSettings(group) {
         const free = nextDevice(group);
         return `
-            <div class="ed-head"><i class="bi bi-pencil" aria-hidden="true"></i><h4>Edit group</h4><span class="ed-name" id="workerGroupEditorName">· ${escapeHtml(group.name)}</span><span class="flex-fill"></span><button type="button" class="btn btn-sm btn-icon" id="workerGroupClose" aria-label="Close editor" title="Close editor"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+            <div class="ed-head"><i class="bi bi-pencil" aria-hidden="true"></i><h4>Edit group</h4><span class="ed-name" id="workerGroupEditorName">· ${escapeHtml(group.name)}</span><span class="flex-fill"></span><button type="button" class="ibtn" id="workerGroupClose" aria-label="Close editor" title="Close editor"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
             <div class="err-foot" id="workerGroupEditorError" role="alert" hidden></div>
             <div class="setting-row"><div class="sr-label"><label class="sr-title" for="workerGroupName">Name</label></div><div class="sr-control"><input id="workerGroupName" class="form-control" maxlength="100" value="${escapeHtml(group.name)}"></div></div>
             <div class="ed-sec" id="workerGroupDevices"><h5 class="sr-title">Devices in this group${infoIcon('devices in this group', 'Each device has its own worker count and job types. Use one row per device.')}</h5>
@@ -1055,7 +1032,14 @@
         box.hidden = !text;
     }
 
-    // Update row messages, stepper limits and the Add device state in place so typing is never interrupted.
+    // The open editor after a reload: new devices and node states, without redrawing what is being typed.
+    function refreshEditor() {
+        const container = document.getElementById('workerGroupEditor');
+        const group = draft?.find(item => item.id === editing);
+        if (container && group && !saving) refreshMembers(container, group);
+    }
+
+    // Update row messages, device lists, stepper limits and the Add device state in place so typing is never interrupted.
     function refreshMembers(container, group) {
         for (const row of container.querySelectorAll('[data-member]')) {
             const member = group.members.find(item => item.id === row.dataset.member);
@@ -1066,6 +1050,17 @@
             const markup = messageMarkup(issues);
             const box = row.querySelector('[data-msgs]');
             if (box._markup !== markup) { box._markup = markup; box.innerHTML = markup; }
+            const select = row.querySelector('[data-pick]');
+            const options = deviceOptions(group, member);
+            if (select._markup !== options) { select._markup = options; select.innerHTML = options; }
+            const chips = row.querySelector('[data-node-chips]');
+            const chipMarkup = chips && nodeChipsMarkup(member);
+            if (chips && chips._markup !== chipMarkup) {
+                _disposeBootstrapTooltips(chips);
+                chips._markup = chipMarkup;
+                chips.innerHTML = chipMarkup;
+                window._initBootstrapTooltips(chips);
+            }
             const [minus, plus] = row.querySelectorAll('[data-step]');
             minus.disabled = !(member.count > 1);
             if (minus.disabled) minus.title = 'Remove the device to use zero'; else minus.removeAttribute('title');
@@ -1074,7 +1069,6 @@
         const free = nextDevice(group);
         container.querySelector('#workerGroupAddDevice').disabled = !free || saving;
         container.querySelector('#workerGroupAddDeviceInfo').hidden = !!free;
-        container.querySelector('#workerGroupLastDevice').hidden = true;
         paintEditorPreview();
     }
 
@@ -1084,17 +1078,20 @@
         const group = draft?.find(item => item.id === editing);
         container.hidden = !group;
         if (!group) return;
-        if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(container);
+        _disposeBootstrapTooltips(container);
         container.innerHTML = editorMarkupSettings(group);
-        window._initBootstrapTooltips?.(container);
+        window._initBootstrapTooltips(container);
         paintEditorPreview();
         const changed = () => {
             dirty = true;
             showEditorError('');
+            document.getElementById('workerGroupLastDevice').hidden = true;
             renderSettings();
             message('Group changes are not saved until you apply them.');
         };
         const memberOf = node => group.members.find(item => item.id === node.closest('[data-member]').dataset.member);
+        container.querySelectorAll('[data-pick]').forEach(select => { select._markup = deviceOptions(group, memberOf(select)); });
+        container.querySelectorAll('[data-node-chips]').forEach(chips => { chips._markup = nodeChipsMarkup(memberOf(chips)); });
         const refocus = id => { renderEditor(); document.getElementById(id)?.focus({ preventScroll: true }); };
         document.getElementById('workerGroupEditorApply').onclick = () => save().catch(() => {});
         document.getElementById('workerGroupName').oninput = event => {
@@ -1126,7 +1123,7 @@
                 const taken = CPU_ONLY.filter(kind => member.job_types.includes(kind));
                 if (taken.length) {
                     member.job_types = member.job_types.filter(kind => !CPU_ONLY.includes(kind));
-                    memberNotes.set(member.id, `${taken.map(kind => JOBS[kind].replace('Plex ', '')).join(' and ')} removed: it runs on CPU only.`.replace(/^./, c => c.toUpperCase()));
+                    memberNotes.set(member.id, `${jobNouns(taken)} removed: ${taken.length > 1 ? 'they run' : 'it runs'} on CPU only.`);
                     cpuOnlyRemoved.set(member.id, new Set([...(cpuOnlyRemoved.get(member.id) || []), ...taken]));
                 }
             }
@@ -1139,15 +1136,15 @@
                 if (back.length) {
                     cpuOnlyRemoved.delete(member.id);
                     member.job_types = [...member.job_types, ...back];
-                    memberNotes.set(member.id, `${back.map(kind => JOBS[kind].replace('Plex ', '')).join(' and ')} added, as the group runs it.`.replace(/^./, c => c.toUpperCase()));
+                    memberNotes.set(member.id, `${jobNouns(back)} added, as the group runs ${back.length > 1 ? 'them' : 'it'}.`);
                 }
             }
             changed(); refocus(select.id);
         });
-        container.querySelectorAll('[data-member] [data-kind]').forEach(chip => chip.onclick = () => {
+        container.querySelectorAll('[data-member] .jchip[data-kind]').forEach(chip => chip.onclick = () => {
             const member = memberOf(chip);
             const on = !member.job_types.includes(chip.dataset.kind);
-            member.job_types = CAPABILITIES.map(item => item[0]).filter(kind => kind === chip.dataset.kind ? on : member.job_types.includes(kind));
+            member.job_types = ALL_JOBS.filter(kind => kind === chip.dataset.kind ? on : member.job_types.includes(kind));
             chip.setAttribute('aria-pressed', String(on));
             memberNotes.delete(member.id);
             changed(); refreshMembers(container, group);
@@ -1175,7 +1172,7 @@
         document.getElementById('workerGroupAddWindow').onclick = () => { group.availability.windows.push(defaultWindow()); changed(); renderEditor(); };
         container.querySelectorAll('[data-preset]').forEach(button => button.onclick = () => {
             const row = button.closest('[data-window]');
-            group.availability.windows[Number(row.dataset.window)].days = PRESETS[button.dataset.preset].slice();
+            group.availability.windows[Number(row.dataset.window)].days = DAY_PRESETS[button.dataset.preset].slice();
             changed(); renderEditor();
             document.querySelector(`[data-window="${row.dataset.window}"] [data-preset="${button.dataset.preset}"]`)?.focus();
         });
@@ -1185,8 +1182,8 @@
             for (const key of ['start', 'end']) row.querySelector('[data-time="' + key + '"]').onchange = event => { window[key] = event.target.value; changed(); };
             row.querySelector('[data-remove-window]').onclick = () => { group.availability.windows.splice(Number(row.dataset.window), 1); changed(); renderEditor(); };
         });
-        document.getElementById('workerGroupClose').onclick = () => { editing = null; if (!dirty) draft = null; renderSettings(); renderEditor(); document.getElementById(dirty ? 'workerGroupApply' : 'workerGroupAdd').focus(); };
-        document.getElementById('workerGroupDuplicate').onclick = () => { const duplicate = clone(group); duplicate.id = 'group-' + Date.now().toString(36) + Math.random().toString(36).slice(2); duplicate.name += ' copy'; duplicate.members.forEach(member => { member.id = newId('m'); }); dirty = true; draft.push(duplicate); edit(duplicate.id); };
+        document.getElementById('workerGroupClose').onclick = () => { if (dirty) editing = null; else dropDraft(); renderSettings(); renderEditor(); document.getElementById(dirty ? 'workerGroupApply' : 'workerGroupAdd').focus(); };
+        document.getElementById('workerGroupDuplicate').onclick = () => { const duplicate = clone(group); duplicate.id = newId('group-'); duplicate.name += ' copy'; duplicate.members.forEach(member => { member.id = newId('m'); }); dirty = true; draft.push(duplicate); edit(duplicate.id); };
         document.getElementById('workerGroupRemove').onclick = () => { draft = draft.filter(item => item.id !== group.id); editing = null; changed(); renderEditor(); };
     }
 
@@ -1194,7 +1191,7 @@
     function windowEditorSettings(window, index) {
         const days = DAYS.map((day, number) => `<label class="day-chip"><input type="checkbox" data-day="${number}" ${window.days.includes(number) ? 'checked' : ''}><span>${day}</span></label>`).join('');
         const presets = [['all', 'Every day'], ['weekdays', 'Weekdays'], ['weekends', 'Weekends']].map(([key, label]) => `<button type="button" data-preset="${key}">${label}</button>`).join('');
-        return `<fieldset class="week-window worker-group-window" data-window="${index}"><div class="week-window-head"><legend>Window ${index + 1}</legend><button type="button" class="btn btn-sm btn-icon btn-icon-danger" data-remove-window aria-label="Remove window ${index + 1}" title="Remove window"><i class="bi bi-trash" aria-hidden="true"></i></button></div><div class="week-window-fields"><div class="week-field week-field-days"><span class="week-field-label">Days <span class="day-presets">${presets}</span></span><div class="day-chips" role="group" aria-label="Days">${days}</div></div><div class="week-field"><label class="week-field-label" for="wgStart${index}">Start</label><input type="time" class="form-control" id="wgStart${index}" data-time="start" value="${escapeHtml(window.start)}"></div><div class="week-field"><label class="week-field-label" for="wgEnd${index}">End</label><input type="time" class="form-control" id="wgEnd${index}" data-time="end" value="${escapeHtml(window.end)}"></div></div></fieldset>`;
+        return `<fieldset class="week-window worker-group-window" data-window="${index}"><div class="week-window-head"><legend>Window ${index + 1}</legend><button type="button" class="ibtn danger" data-remove-window aria-label="Remove window ${index + 1}" title="Remove window"><i class="bi bi-trash" aria-hidden="true"></i></button></div><div class="week-window-fields"><div class="week-field week-field-days"><span class="week-field-label">Days <span class="day-presets">${presets}</span></span><div class="day-chips" role="group" aria-label="Days">${days}</div></div><div class="week-field"><label class="week-field-label" for="wgStart${index}">Start</label><input type="time" class="form-control" id="wgStart${index}" data-time="start" value="${escapeHtml(window.start)}"></div><div class="week-field"><label class="week-field-label" for="wgEnd${index}">End</label><input type="time" class="form-control" id="wgEnd${index}" data-time="end" value="${escapeHtml(window.end)}"></div></div></fieldset>`;
     }
 
     function validate() {
@@ -1221,12 +1218,11 @@
         let failure = '';
         try {
             snapshot = await request('PUT', '', { groups: draft, revision: snapshot.revision });
-            draft = null; dirty = false; editing = null; renderSettings(); renderEditor(); renderDashboard();
+            dropDraft(); renderSettings(); renderEditor(); renderDashboard();
             message(snapshot.warning || 'Worker groups saved.', !!snapshot.warning);
         } catch (error) {
             const text = error.conflict ? 'Groups changed elsewhere. Discard your draft to load the latest.' : error.message;
-            // After the reload: a successful load clears error messages.
-            if (error.conflict) { await load(true); }
+            if (error.conflict) await load();
             message(text, true);
             failure = text;
             throw error;
@@ -1236,39 +1232,32 @@
         }
     }
 
-    async function load(force = false) {
+    async function load() {
         if (loading) return loading;
         loading = (async () => {
             try {
                 const data = await request('GET');
                 if (snapshot && data.revision < snapshot.revision) return;
-                // An open draft retains its original revision; a newer read must not authorize overwriting concurrent edits.
-                if (draft && snapshot && !force) { snapshot.capacity = data.capacity; snapshot.warnings = data.warnings; snapshot.hardware = data.hardware; snapshot.nodes = data.nodes; }
-                else if (draft && snapshot) { snapshot.capacity = data.capacity; }
-                else snapshot = data;
-                if (messageIsError) message('');
-                renderSettings(); renderDashboard();
-                if (requestedEditor && settings()) {
-                    const id = requestedEditor; requestedEditor = null;
-                    if (snapshot.groups.some(group => group.id === id)) {
-                        edit(id);
-                        // Let initial fragment navigation finish before positioning a directly linked editor.
-                        const focusLinked = () => requestAnimationFrame(() => requestAnimationFrame(() => focusEditor(id)));
-                        if (document.readyState === 'complete') focusLinked();
-                        else window.addEventListener('load', focusLinked, { once: true });
-                    } else message('That worker group doesn\'t exist. Choose a group below or add one.', true);
-                }
+                // An open draft keeps its groups and revision: a newer revision must not authorize overwriting
+                // someone else's edit. Everything else is current.
+                snapshot = draft && snapshot ? { ...data, groups: snapshot.groups, revision: snapshot.revision } : data;
+                if (loadFailed) message('');
+                renderSettings(); renderDashboard(); refreshEditor();
+                // The pause schedule's hints take the app's time zone from here. renderDashboard sends this itself;
+                // renderSettings can't, because the hints' repaint calls it again.
+                if (!dashboard()) window.dispatchEvent(new CustomEvent('worker-groups-updated', { detail: snapshot }));
             } catch (error) {
                 if (!snapshot) {
                     if (settings()) settings().innerHTML = "<p class=\"text-danger small\">Couldn't load worker groups. Reload the page to try again.</p>";
                     if (dashboard()) ensureDashboard();
                 }
                 message(error.message, true);
+                loadFailed = true;
             } finally { loading = null; }
         })();
         return loading;
     }
-    window.WorkerGroups = { load, save, hasDraft: () => dirty, refreshHardware: () => load(true), getSnapshot: () => snapshot, getDashboardWorkerHost, setWorkerActivity };
+    window.WorkerGroups = { load, save, hasDraft: () => dirty, refreshHardware: load, getSnapshot: () => snapshot, getDashboardWorkerHost, setWorkerActivity };
     // Pause windows are edited outside this file; their hatching on the group lanes follows them.
     window.addEventListener('settings-pause-changed', () => { if (snapshot && settings()) renderSettings(); });
     window.addEventListener('beforeunload', event => { if (dirty && !saving) { event.preventDefault(); event.returnValue = ''; } });

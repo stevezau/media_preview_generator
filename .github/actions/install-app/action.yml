@@ -1,0 +1,20 @@
+name: Install the app
+description: Install the app, editable, with exactly the package versions and hashes in uv.lock
+inputs:
+  extra:
+    description: The optional dependency group from pyproject.toml (test or dev)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install the versions in uv.lock
+      shell: bash
+      env:
+        EXTRA: ${{ inputs.extra }}
+      run: |
+        set -euo pipefail
+        # The one uv pin, in pyproject.toml's dev extras. sed, not grep -P: macOS has no -P.
+        pip install "$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' pyproject.toml)"
+        uv export --locked --extra "$EXTRA" --no-emit-project --quiet -o "$RUNNER_TEMP/requirements.txt"
+        pip install --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+        pip install --no-deps -e .

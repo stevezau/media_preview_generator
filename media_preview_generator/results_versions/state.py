@@ -8,8 +8,8 @@ edited by hand into something else: it is left out and the next sync repairs it.
 from __future__ import annotations
 
 import threading
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -99,6 +99,32 @@ def _write(entries: dict[str, FeatureState]) -> None:
     _settings_manager().apply_changes(updates={SETTINGS_KEY: {key: _serialize(s) for key, s in entries.items()}})
 
 
+def seed_missing_entries(settings_manager: Any, is_pending: Callable[[str], bool]) -> None:
+    """Give every feature without a readable entry one at its current version.
+
+    A readable entry stays exactly as it is, whatever length its recorded version has.
+
+    Args:
+        settings_manager: The settings to write to.
+        is_pending: Asked for each feature that gets an entry: True offers the user a redo.
+    """
+    moment = datetime.now(UTC).isoformat()
+    with _lock:
+        stored = settings_manager.get(SETTINGS_KEY)
+        existing = dict(stored) if isinstance(stored, dict) else {}
+        entries = {}
+        seeded = False
+        for key in FEATURES:
+            if _parse(existing.get(key)) is not None:
+                entries[key] = existing[key]
+                continue
+            offer = "pending" if is_pending(key) else None
+            entries[key] = _serialize(FeatureState(registry.current_version(key), moment, offer, None))
+            seeded = True
+        if seeded:
+            settings_manager.apply_changes(updates={SETTINGS_KEY: entries})
+
+
 def sync_versions(now: datetime | None = None) -> list[str]:
     """Record each feature's current version and mark a raised one as pending.
 
@@ -138,7 +164,7 @@ def _replace(feature: str, **changes: Any) -> None:
         state = entries.get(feature)
         if state is None:
             return
-        entries[feature] = FeatureState(**{**state.__dict__, **changes})
+        entries[feature] = replace(state, **changes)
         _write(entries)
 
 
@@ -180,7 +206,7 @@ def keep_pending(only: Collection[str] | None = None) -> list[str]:
         entries = read_state()
         pending = [key for key, state in entries.items() if state.offer == "pending" and (only is None or key in only)]
         for key in pending:
-            entries[key] = FeatureState(**{**entries[key].__dict__, "offer": "keep"})
+            entries[key] = replace(entries[key], offer="keep")
         if pending:
             _write(entries)
     return pending

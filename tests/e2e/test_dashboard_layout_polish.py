@@ -5,16 +5,10 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import _SOCKET_STUB, _job
 from ._mocks import _fulfill_json, mock_dashboard_defaults
-from .test_inspector_behaviours import _SOCKET_STUB
-from .test_intro_credits_jobs_ui import _job
 
 pytestmark = pytest.mark.e2e
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
 
 
 def test_system_quick_actions_and_job_stats_cards_have_the_same_height(authed_page: Page, app_url: str) -> None:

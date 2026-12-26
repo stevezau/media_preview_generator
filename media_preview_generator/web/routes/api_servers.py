@@ -18,10 +18,11 @@ from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlparse
 
-from flask import jsonify, request
+from flask import jsonify
 from loguru import logger
 
-from ...config import resolve_frame_interval
+from ...config.limits import DEFAULT_SERVER_TIMEOUT
+from ...config.paths import normalize_prefix
 from ...markers.settings import chosen_node_error, mask_server
 from ...servers import (
     ServerConfig,
@@ -31,10 +32,30 @@ from ...servers import (
     server_config_from_dict,
     server_config_to_dict,
 )
+from ...servers.base import scan_unsupported_note
+from ...setting_values import UNREAD_OUTPUT_KEYS
+from ...utils import normalise_server_path, parse_bool, redact_secrets
 from ..auth import setup_or_auth_required
-from ..settings_manager import get_settings_manager
+from ..server_entry import (
+    REDACTED_PLACEHOLDER,
+    SECRET_AUTH_KEYS,
+    InvalidPayload,
+    auth_block,
+    check_jellyfin_config_folder,
+)
+from ..settings_manager import get_settings_manager, saved_server
 from . import api
-from ._helpers import SERVER_CLIENT_FAILED, SERVER_NOT_FOUND
+from ._helpers import (
+    SERVER_CLIENT_FAILED,
+    SERVER_NOT_FOUND,
+    api_error,
+    get_media_servers,
+    log_failure,
+    read_json_object,
+    redacted,
+    save_media_servers,
+    update_server_entry,
+)
 
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
@@ -42,9 +63,6 @@ LOUDNESS_CHECK_FAILED = "Couldn't check loudness analysis. Check the Plex connec
 VOICE_NO_LIBRARIES = "Choose at least one movie or TV library for voice activity first."
 VOICE_NO_CPU_GROUP = "Add a CPU worker group for voice activity with hours outside the Pause schedule first."
 VOICE_CHECK_FAILED = "Couldn't check voice activity. Check the Plex connection, then check Setup Health again."
-
-_SECRET_AUTH_KEYS = ("token", "api_key", "password", "access_token")
-_REDACTED_PLACEHOLDER = "***REDACTED***"
 
 
 def _redact_auth(entry: dict) -> dict:
@@ -56,21 +74,10 @@ def _redact_auth(entry: dict) -> dict:
     response shaping.
     """
     auth = dict(entry.get("auth") or {})
-    for secret_key in _SECRET_AUTH_KEYS:
+    for secret_key in SECRET_AUTH_KEYS:
         if secret_key in auth and auth[secret_key]:
-            auth[secret_key] = _REDACTED_PLACEHOLDER
+            auth[secret_key] = REDACTED_PLACEHOLDER
     return auth
-
-
-def _get_media_servers() -> list[dict]:
-    """Read the persisted ``media_servers`` array as a list (default empty)."""
-    raw = get_settings_manager().get("media_servers") or []
-    return list(raw) if isinstance(raw, list) else []
-
-
-def _save_media_servers(servers: list[dict]) -> None:
-    """Atomically persist ``servers`` back into settings."""
-    get_settings_manager().set("media_servers", servers)
 
 
 def _is_disabled(target: dict) -> bool:
@@ -82,11 +89,6 @@ def _is_disabled(target: dict) -> bool:
     return not bool(target.get("enabled", True))
 
 
-def _find_server(server_id: str) -> dict | None:
-    """Return the saved ``media_servers`` entry with this id, or ``None``."""
-    return next((s for s in _get_media_servers() if isinstance(s, dict) and s.get("id") == server_id), None)
-
-
 def _enabled_target(server_id: str, *, readiness_envelope: bool = False) -> tuple[dict | None, Any, Any]:
     """Look up a saved server that a probe-style endpoint may contact.
 
@@ -94,40 +96,24 @@ def _enabled_target(server_id: str, *, readiness_envelope: bool = False) -> tupl
         ``(entry, config, None)`` for a saved, enabled server with a valid config, else ``(None, None, response)``
         where ``response`` is the 404 / 409 (disabled) / 400 (invalid config) reply to return as-is.
     """
-    target = _find_server(server_id)
+    target = saved_server(server_id)
     if target is None:
         msg = SERVER_NOT_FOUND
-        return None, None, (jsonify({"ok": False, "error": msg, "message": msg}), 404)
+        return None, None, api_error(msg, 404, ok=False, message=msg)
     if _is_disabled(target):
         return None, None, _disabled_response(target, include_readiness_envelope=readiness_envelope)
     try:
         cfg = server_config_from_dict(target)
     except Exception as exc:
-        msg = f"invalid server config: {exc}"
-        return None, None, (jsonify({"ok": False, "error": msg, "message": msg}), 400)
+        msg = f"invalid server config: {redact_secrets(str(exc))}"
+        return None, None, api_error(msg, 400, ok=False, message=msg)
     return target, cfg, None
 
 
-def _update_server_entry(server_id: str, mutate: Callable[[dict], None]) -> dict | None:
-    """Apply ``mutate`` to the saved entry for ``server_id`` and persist it, all under the settings lock.
-
-    The entry is re-read inside the lock, so a slow network call made beforehand never overwrites a concurrent edit
-    with a stale copy.
-
-    Returns:
-        The updated entry, or ``None`` when the server no longer exists.
-    """
-    settings = get_settings_manager()
-    with settings.locked():
-        servers = _get_media_servers()
-        for i, entry in enumerate(servers):
-            if isinstance(entry, dict) and entry.get("id") == server_id:
-                updated = dict(entry)
-                mutate(updated)
-                servers[i] = updated
-                _save_media_servers(servers)
-                return updated
-    return None
+def _keep_identity(entry: dict, probed: dict, identity: str | None) -> None:
+    """Save ``identity``, unless ``entry`` no longer connects the way ``probed`` did when it was read."""
+    if identity and (entry.get("url"), entry.get("auth")) == (probed.get("url"), probed.get("auth")):
+        entry["server_identity"] = identity
 
 
 def _disabled_response(target: dict, *, include_readiness_envelope: bool = False) -> tuple[Any, int]:
@@ -196,7 +182,7 @@ def _probe_for_identity(entry: dict) -> str | None:
         return None
 
     try:
-        live = _instantiate_for_probe(cfg)
+        live: Any = ServerRegistry.build_server(cfg)
     except Exception as exc:
         logger.info(
             "Could not auto-discover the server identity for {} ({}: {}). "
@@ -207,9 +193,6 @@ def _probe_for_identity(entry: dict) -> str | None:
             exc,
         )
         return None
-    if live is None:
-        return None
-
     try:
         result = live.test_connection()
     except Exception as exc:
@@ -226,53 +209,57 @@ def _probe_for_identity(entry: dict) -> str | None:
     return result.server_id if result.ok else None
 
 
-def _instantiate_for_probe(cfg) -> Any:
-    """Build a transient :class:`MediaServer` for connection probing.
+def _server_view(entry: dict, cfg: ServerConfig | None = None) -> dict:
+    """A saved entry as it is sent to the browser: every credential masked."""
+    cfg = cfg or server_config_from_dict(entry)
+    notes = {lib.id: scan_unsupported_note(cfg.type, lib.kind) for lib in cfg.libraries}
+    return {
+        **server_config_to_dict(cfg),
+        "library_notes": {lib_id: note for lib_id, note in notes.items() if note},
+        "auth": _redact_auth(entry),
+        "markers": mask_server(entry.get("markers"), cfg.type.value),
+    }
 
-    Centralised here so create/update/test-connection share the same
-    Plex shim and import paths.
+
+def _server_action(
+    cfg: ServerConfig,
+    what: str,
+    call: Callable[[], Any],
+    *,
+    failure_status: int = 200,
+    failure_body: Callable[[str], dict] = lambda error: {"ok": False, "error": error},
+) -> tuple[Any, tuple[Any, int] | None]:
+    """Run one call to a media server, with secrets masked in whatever it says.
+
+    Args:
+        cfg: The server.
+        what: What is being done, for the log.
+        call: The client call. ``NotImplementedError`` is left to the caller.
+        failure_status: The route's status when the call raises.
+        failure_body: The route's body for the masked error text.
+
+    Returns:
+        ``(result, None)``, or ``(None, response)`` when the call raised.
     """
-    if cfg.type is ServerType.PLEX:
-        from ...servers.plex import PlexServer as _PlexServer
-
-        # PlexServer accepts ServerConfig directly — no shim needed.
-        return _PlexServer(cfg)
-    if cfg.type is ServerType.EMBY:
-        from ...servers.emby import EmbyServer as _EmbyServer
-
-        return _EmbyServer(cfg)
-    if cfg.type is ServerType.JELLYFIN:
-        from ...servers.jellyfin import JellyfinServer as _JellyfinServer
-
-        return _JellyfinServer(cfg)
-    return None
+    try:
+        return redacted(call()), None
+    except NotImplementedError:
+        raise
+    except Exception as exc:
+        log_failure("WARNING", f"{what} failed for server {cfg.name or cfg.id!r}", exc)
+        return None, (jsonify(failure_body(redact_secrets(str(exc)))), failure_status)
 
 
-def _merge_auth(existing: dict, incoming: dict | None) -> dict:
-    """Apply incoming auth fields without clobbering retained secrets.
-
-    The UI round-trips the redacted form when editing — fields that come
-    back as ``"***REDACTED***"`` mean "keep what's there"; any other
-    value (including empty string) overrides. This avoids the foot-gun
-    where saving an edit silently wipes the user's token.
-    """
-    merged = dict(existing or {})
-    if not isinstance(incoming, dict):
-        return merged
-    for key, value in incoming.items():
-        if key in _SECRET_AUTH_KEYS and value == _REDACTED_PLACEHOLDER:
-            continue  # keep existing secret
-        merged[key] = value
-    return merged
-
-
-def _validate_path_mappings(rows: list) -> str:
+def _validate_path_mappings(rows: list, stored_rows: object = None) -> str:
     """Save-time validation for per-server path_mappings.
 
     Catches three foot-guns at save rather than at job-runtime:
       * non-dict rows (UI bug),
       * missing remote_prefix or local_prefix when the row is otherwise populated,
       * local_prefix that doesn't exist on disk (silent path mapping → no previews).
+
+    A ``local_prefix`` already in ``stored_rows`` isn't looked for on disk: a mount that is down for a while must not
+    block a rename or a switch-off of the server.
 
     Accepts either ``remote_prefix`` (the modern multi-vendor key used
     by Emby/Jellyfin/Plex entries) or the legacy ``plex_prefix`` —
@@ -283,6 +270,11 @@ def _validate_path_mappings(rows: list) -> str:
     """
     if not isinstance(rows, list):
         return "path_mappings must be a list"
+    stored_folders = {
+        str(row.get("local_prefix") or "").strip()
+        for row in (stored_rows if isinstance(stored_rows, list) else [])
+        if isinstance(row, dict)
+    }
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
             return f"path_mappings[{idx}] must be an object"
@@ -294,7 +286,7 @@ def _validate_path_mappings(rows: list) -> str:
             return f"path_mappings[{idx}] needs both 'remote_prefix' (or legacy 'plex_prefix') and 'local_prefix'"
         if not local_prefix.startswith("/"):
             return f"path_mappings[{idx}] local_prefix must be an absolute path (got {local_prefix!r})"
-        if not os.path.isdir(local_prefix):
+        if local_prefix not in stored_folders and not os.path.isdir(local_prefix):
             return (
                 f"path_mappings[{idx}] local_prefix {local_prefix!r} does not exist on this container "
                 f"(file would resolve to a missing directory). Either create/mount the path or correct the value."
@@ -324,22 +316,43 @@ def _validate_exclude_paths(rows: list) -> str:
                 re.compile(value)
             except re.error as exc:
                 return f"exclude_paths[{idx}] regex {value!r} is not valid: {exc}"
+        elif normalize_prefix(normalise_server_path(value)) == "/":
+            # ``is_path_excluded`` matches nothing with it, so saving it would look like it worked.
+            return f"exclude_paths[{idx}] {value!r} would exclude every file. To stop using this server, turn it off."
     return ""
 
 
-def _validate_plex_output(output: dict) -> str:
-    """Save-time validation for Plex servers' ``output`` dict.
+def _validate_output(output: object, stored: dict, type_value: str) -> str:
+    """Save-time validation for a server's ``output`` block.
 
-    The plex_config_folder must exist on disk for the BIF publisher to write to
-    it; catch typos / missing mounts here instead of failing every job.
+    Only values that differ from ``stored`` are checked, so an entry whose mount is down (or that was edited by hand)
+    can still be saved.
+
+    Args:
+        output: The block to save.
+        stored: The block saved now, ``{}`` for a new server.
+        type_value: The server type.
+
+    Returns:
+        The error, or ``""``.
     """
     if not isinstance(output, dict):
         return "output must be an object"
-    if "chapter_thumbnails" in output and not isinstance(output["chapter_thumbnails"], bool):
-        return "output.chapter_thumbnails must be a boolean"
-    folder = str(output.get("plex_config_folder") or "").strip()
+    changed = {key: value for key, value in output.items() if key not in stored or stored[key] != value}
+    for key in ("chapter_thumbnails", "save_with_media"):
+        if key in changed and not isinstance(changed[key], bool):
+            return f"output.{key} must be a boolean"
+    # Off-media trickplay is written into Jellyfin's config folder: check it when this save turns that on or moves it.
+    if type_value == "jellyfin" and output.get("save_with_media") is False:
+        jellyfin_folder = str(output.get("jellyfin_config_folder") or "").strip()
+        if jellyfin_folder and {"save_with_media", "jellyfin_config_folder"} & changed.keys():
+            error = check_jellyfin_config_folder(jellyfin_folder).error
+            if error:
+                return f"output.jellyfin_config_folder {jellyfin_folder!r}: {error}"
+    # The BIF publisher writes into the Plex config folder, so a typo or a missing mount is caught here.
+    folder = str(changed.get("plex_config_folder") or "").strip() if type_value == "plex" else ""
     if not folder:
-        return ""  # caller may save without populating output yet
+        return ""  # unchanged, or the caller saves without one for now
     if not folder.startswith("/"):
         return f"output.plex_config_folder must be an absolute path (got {folder!r})"
     if not os.path.isdir(folder):
@@ -390,200 +403,160 @@ def _merge_markers_update(base_markers: object, posted: object) -> object:
     # silently discarding it and keeping the stored value.
     if isinstance(base.get("plex"), dict) and isinstance(posted.get("plex"), dict):
         merged["plex"] = {**base["plex"], **posted["plex"]}
-        # The Plex marker agent block is the same story one level down: a client that sends only
-        # ``plex.on_plex_redetect`` must not switch the agent off by omission.
+        # The Plex database node's block is the same story one level down: a client that sends only
+        # ``plex.on_plex_redetect`` must not switch the node off by omission.
         if isinstance(base["plex"].get("agent"), dict) and isinstance(posted["plex"].get("agent"), dict):
             merged["plex"]["agent"] = {**base["plex"]["agent"], **posted["plex"]["agent"]}
     return merged
 
 
-def _validate_server_payload(
-    data: dict[str, Any],
-    *,
-    is_update: bool = False,
-    existing: dict | None = None,
-) -> tuple[dict | None, str]:
-    """Coerce a request body into a ``media_servers`` entry.
-
-    Returns ``(entry, error)`` — ``entry`` is the dict ready to persist
-    when validation passes; ``error`` is a non-empty message otherwise.
-
-    For updates, ``existing`` holds the previously persisted entry so
-    we can fill in fields the client didn't send (typical "patch"
-    semantics) and merge auth without dropping secrets.
-    """
-    if not isinstance(data, dict):
-        return None, "request body must be a JSON object"
-
-    base = dict(existing) if existing else {}
-
+def _identity_fields(data: dict, base: dict) -> tuple[str, str, str]:
+    """The entry's ``(type, name, url)``."""
     type_value = str(data.get("type") or base.get("type") or "").strip().lower()
     if not type_value:
-        return None, "type is required (one of: plex, emby, jellyfin)"
-    try:
-        ServerType(type_value)
-    except ValueError:
-        return None, f"unknown type {type_value!r}; must be plex, emby, or jellyfin"
+        raise InvalidPayload("type is required (one of: plex, emby, jellyfin)")
+    if type_value not in {server_type.value for server_type in ServerType}:
+        raise InvalidPayload(f"unknown type {type_value!r}; must be plex, emby, or jellyfin")
 
     name = str(data.get("name") or base.get("name") or "").strip()
     if not name:
-        return None, "name is required"
+        raise InvalidPayload("name is required")
 
     url = str(data.get("url") or base.get("url") or "").strip()
     if not url:
-        return None, "url is required"
-    # Issue #247 follow-up: a bare hostname like ``EmbyTest4`` (or
-    # ``localhost:8096`` — urlparse reads ``localhost`` as the scheme)
-    # used to slip through and surface the raw ``requests`` error
-    # "Invalid URL '<host>/System/Info': No scheme supplied" deep in
-    # the Emby/Jellyfin probe. ``api_plex.py``'s legacy endpoint catches
-    # this for Plex; doing it here covers create/update/test-connection
-    # for every vendor uniformly.
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return None, (
+        raise InvalidPayload("url is required")
+    # A bare hostname like ``EmbyTest4`` (or ``localhost:8096``: urlparse reads ``localhost`` as the scheme) would
+    # only surface as a raw ``requests`` error from deep in the probe.
+    try:
+        parsed = urlparse(url)
+        parsed.port  # noqa: B018 - raises ValueError for a port that isn't a number
+        usable = parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    except ValueError:
+        usable = False
+    if not usable:
+        raise InvalidPayload(
             f"Invalid URL {url!r}. Include the scheme and host, "
             "e.g. http://emby:8096 or https://plex.example.com:32400."
         )
+    return type_value, name, url
 
-    auth_in = data.get("auth")
-    if is_update and auth_in is not None:
-        auth = _merge_auth(base.get("auth") or {}, auth_in)
+
+def _output_block(data: dict, base: dict, type_value: str) -> dict:
+    """The entry's ``output``: posted keys over the stored ones, so a key the caller doesn't know about survives."""
+    same_type = base.get("type") == type_value
+    saved = base.get("output")
+    stored: dict = saved if same_type and isinstance(saved, dict) else {}
+    posted = data.get("output")
+    if posted is None:
+        output = saved or {}
+    elif isinstance(posted, dict):
+        output = {**stored, **posted}
     else:
-        auth = dict(auth_in) if isinstance(auth_in, dict) else dict(base.get("auth") or {})
+        output = posted
+    if isinstance(output, dict):
+        output = {key: value for key, value in output.items() if key not in UNREAD_OUTPUT_KEYS}
+    error = _validate_output(output, stored, type_value)
+    if error:
+        raise InvalidPayload(error)
+    return dict(output)
 
-    libraries = data.get("libraries") if "libraries" in data else base.get("libraries", [])
-    path_mappings = data.get("path_mappings") if "path_mappings" in data else base.get("path_mappings", [])
-    exclude_paths = data.get("exclude_paths") if "exclude_paths" in data else base.get("exclude_paths", [])
-    output = data.get("output") if "output" in data else base.get("output", {})
-    if libraries is not None and not isinstance(libraries, list):
-        return None, "libraries must be a list"
 
-    # When a client (or scripted deploy) creates / updates a server without
-    # specifying ``output.frame_interval``, default it to the user's current
-    # global ``thumbnail_interval`` rather than letting the read-side fallback
-    # silently fill in the documented 10s default. This mirrors PR #240's
-    # design — global is the source of truth — and stops Jellyfin/Emby entries
-    # from being born with ``frame_interval`` missing, which is the
-    # configuration that produced the user-visible drift in #238.
-    if isinstance(output, dict) and "frame_interval" not in output:
-        try:
-            global_interval = get_settings_manager().get("thumbnail_interval")
-            if isinstance(global_interval, int) and global_interval > 0:
-                output = dict(output)
-                output["frame_interval"] = global_interval
-        except Exception:
-            pass
-    # health_dismissals is managed by the per-row dismiss endpoint
-    # (POST /previews-readiness/(dis|un)dismiss). The modal Save form
-    # never sends it, so this MUST carry-forward from ``base`` or every
-    # Save would silently wipe the user's dismissals — the issue #237
-    # follow-up bug SpartacusIam reported (2026-05-15): "if you hit save
-    # at the time of the dismiss or any later time they all undismiss
-    # again." Whitelist-only entry-construction below means a missing
-    # key here is a dropped field, not a no-op.
-    health_dismissals = (
-        data.get("health_dismissals") if "health_dismissals" in data else base.get("health_dismissals", [])
-    )
+def _list_field(data: dict, base: dict, key: str) -> list:
+    """A list the request replaces whole, or the stored one when it sends none."""
+    value = data.get(key) if key in data else base.get(key)
+    if value is not None and not isinstance(value, list):
+        raise InvalidPayload(f"{key} must be a list")
+    return list(value or [])
 
-    from ...markers.settings import default_server_markers
-    from ...markers.settings import validate_server as _validate_markers
 
-    stored_markers = base.get("markers")
-    if "markers" in data:
-        # stored_markers is passed on as well: only a newly chosen Plex database node is checked (markers.settings).
-        markers_block, err = _validate_markers(
-            _merge_markers_update(stored_markers, data.get("markers")), type_value, stored_markers
-        )
-        if err:
-            return None, err
-    elif isinstance(stored_markers, dict):
-        # Carried forward as stored, without re-validating: a client that doesn't send markers (a script or the PATCH
-        # callers; the Edit dialog always sends them) must not be blocked from URL/auth/library edits by a block that no
-        # longer validates (hand-edited, or a later rule). Readers fall back to Intro & Credits off for an invalid
-        # block (markers.settings.load_server).
-        markers_block = copy.deepcopy(stored_markers)
-    else:
-        if stored_markers is not None:
-            logger.warning("Server {!r} had an unreadable Intro & Credits block; saved with Intro & Credits off", name)
-        markers_block = default_server_markers(type_value)
+def _connection_flags(data: dict, base: dict) -> tuple[bool, bool, int]:
+    """The entry's ``(enabled, verify_ssl, timeout)``. Only posted values are refused."""
+    flags: dict[str, bool] = {}
+    for key in ("enabled", "verify_ssl"):
+        if key in data and not isinstance(data[key], bool):
+            raise InvalidPayload(f"{key} must be true or false")
+        flags[key] = parse_bool(data.get(key, base.get(key, True)), True)
 
-    from ...loudness.settings import default_server_loudness, validate_server_loudness
-
-    # Plex only: other servers keep no loudness block (a posted one is ignored, like the Edit dialog's {}).
-    loudness_block = None
-    if type_value == "plex":
-        stored_loudness = base.get("loudness")
-        library_kinds = {str(lib.get("id")): lib.get("kind") for lib in libraries or [] if isinstance(lib, dict)}
-        if "loudness" in data:
-            # Patch semantics like markers: a field the client leaves out keeps its stored value.
-            posted = data.get("loudness")
-            loudness_block, err = validate_server_loudness(
-                {**stored_loudness, **posted}
-                if isinstance(stored_loudness, dict) and isinstance(posted, dict)
-                else posted,
-                type_value,
-                library_kinds=library_kinds,
-            )
-            if err:
-                return None, err
-        elif isinstance(stored_loudness, dict):
-            loudness_block = copy.deepcopy(stored_loudness)
-            if "libraries" in data:
-                # A library's type can change without posting loudness; do not save a choice it no longer supports.
-                loudness_block, err = validate_server_loudness(loudness_block, type_value, library_kinds=library_kinds)
-                if err:
-                    return None, err
-        else:
-            loudness_block = default_server_loudness()
-
-    from ...voice.settings import default_server_voice, validate_server_voice
-
-    # Plex only, like loudness: other servers keep no voice block.
-    voice_block = None
-    if type_value == "plex":
-        stored_voice = base.get("voice")
-        library_kinds = {str(lib.get("id")): lib.get("kind") for lib in libraries or [] if isinstance(lib, dict)}
-        if "voice" in data:
-            # Patch semantics like loudness: a field the client leaves out keeps its stored value.
-            posted = data.get("voice")
-            voice_block, err = validate_server_voice(
-                {**stored_voice, **posted} if isinstance(stored_voice, dict) and isinstance(posted, dict) else posted,
-                type_value,
-                library_kinds=library_kinds,
-            )
-            if err:
-                return None, err
-        elif isinstance(stored_voice, dict):
-            voice_block = copy.deepcopy(stored_voice)
-            if "libraries" in data:
-                # A library's type can change without posting voice; do not save a choice it no longer supports.
-                voice_block, err = validate_server_voice(voice_block, type_value, library_kinds=library_kinds)
-                if err:
-                    return None, err
-        else:
-            voice_block = default_server_voice()
-
-    err = _validate_path_mappings(path_mappings or [])
-    if err:
-        return None, err
-    err = _validate_exclude_paths(exclude_paths or [])
-    if err:
-        return None, err
-    if type_value == "plex":
-        err = _validate_plex_output(output or {})
-        if err:
-            return None, err
-
-    enabled = bool(data.get("enabled", base.get("enabled", True)))
-    verify_ssl = bool(data.get("verify_ssl", base.get("verify_ssl", True)))
+    posted = data.get("timeout")
+    if posted == "":
+        posted = None
     try:
-        timeout = int(data.get("timeout") or base.get("timeout") or 30)
-    except (TypeError, ValueError):
-        return None, "timeout must be a whole number of seconds"
+        timeout = int(posted if posted is not None else base.get("timeout") or DEFAULT_SERVER_TIMEOUT)
+    except (TypeError, ValueError, OverflowError):
+        raise InvalidPayload("timeout must be a whole number of seconds") from None
+    if posted is not None and (isinstance(posted, bool) or timeout < 1):
+        raise InvalidPayload("timeout must be a whole number of seconds, 1 or more")
+    return flags["enabled"], flags["verify_ssl"], timeout
 
-    server_identity = data.get("server_identity", base.get("server_identity"))
-    entry = {
+
+def _markers_block(data: dict, base: dict, type_value: str, name: str) -> dict:
+    """The entry's ``markers`` (Intro & Credits) block."""
+    from ...markers.settings import default_server_markers, validate_server
+
+    stored = base.get("markers")
+    if "markers" in data:
+        # stored is passed on as well: only a newly chosen Plex database node is checked (markers.settings).
+        block, error = validate_server(_merge_markers_update(stored, data.get("markers")), type_value, stored)
+        if error:
+            raise InvalidPayload(error)
+        return cast(dict, block)
+    if isinstance(stored, dict):
+        # Carried forward as stored, without re-validating: a client that doesn't send markers must not be blocked
+        # from URL, auth or library edits by a block that no longer validates. Readers fall back to Intro & Credits
+        # off for an invalid block (markers.settings.load_server).
+        return copy.deepcopy(stored)
+    if stored is not None:
+        logger.warning("Server {!r} had an unreadable Intro & Credits block; saved with Intro & Credits off", name)
+    return default_server_markers(type_value)
+
+
+def _plex_feature_blocks(data: dict, base: dict, libraries: list) -> dict[str, dict]:
+    """A Plex server's ``loudness`` and ``voice`` blocks; a field the client leaves out keeps its stored value."""
+    from ...audio_jobs.settings import default_block
+    from ...loudness.settings import validate_server_loudness
+    from ...voice.settings import validate_server_voice
+
+    library_kinds = {str(lib.get("id")): lib.get("kind") for lib in libraries if isinstance(lib, dict)}
+    blocks: dict[str, dict] = {}
+    for key, validate in (("loudness", validate_server_loudness), ("voice", validate_server_voice)):
+        stored = base.get(key)
+        if key in data:
+            posted = data.get(key)
+            merged = {**stored, **posted} if isinstance(stored, dict) and isinstance(posted, dict) else posted
+        elif not isinstance(stored, dict):
+            blocks[key] = default_block()
+            continue
+        elif "libraries" not in data:
+            blocks[key] = copy.deepcopy(stored)
+            continue
+        else:
+            # A library's type can change without posting the block; don't keep a choice it no longer supports.
+            merged = copy.deepcopy(stored)
+        block, error = validate(merged, "plex", library_kinds=library_kinds)
+        if error:
+            raise InvalidPayload(error)
+        blocks[key] = cast(dict, block)
+    return blocks
+
+
+def _build_entry(data: dict, base: dict, *, is_update: bool) -> dict:
+    type_value, name, url = _identity_fields(data, base)
+    auth = auth_block(data, base, url, is_update=is_update)
+    libraries = _list_field(data, base, "libraries")
+    path_mappings = _list_field(data, base, "path_mappings")
+    exclude_paths = _list_field(data, base, "exclude_paths")
+    markers = _markers_block(data, base, type_value, name)
+    # Plex only: other servers keep no loudness or voice block (a posted one is ignored, like the Edit dialog's {}).
+    plex_blocks = _plex_feature_blocks(data, base, libraries) if type_value == "plex" else {}
+    error = _validate_path_mappings(path_mappings, base.get("path_mappings")) or _validate_exclude_paths(exclude_paths)
+    if error:
+        raise InvalidPayload(error)
+    output = _output_block(data, base, type_value)
+    enabled, verify_ssl, timeout = _connection_flags(data, base)
+    # A saved identity belongs to the address and sign-in it was read with.
+    reconnected = bool(base) and (url != base.get("url") or auth != base.get("auth"))
+    server_identity = data.get("server_identity", None if reconnected else base.get("server_identity"))
+    return {
         "id": str(data.get("id") or base.get("id") or ""),
         "type": type_value,
         "name": name,
@@ -592,29 +565,42 @@ def _validate_server_payload(
         "auth": auth,
         "verify_ssl": verify_ssl,
         "timeout": timeout,
-        "libraries": list(libraries or []),
-        "path_mappings": list(path_mappings or []),
-        "exclude_paths": list(exclude_paths or []),
-        "output": dict(output or {}),
+        "libraries": libraries,
+        "path_mappings": path_mappings,
+        "exclude_paths": exclude_paths,
+        "output": output,
         "server_identity": str(server_identity) if server_identity else None,
-        # Carry-forward only — see comment above on health_dismissals.
-        "health_dismissals": list(health_dismissals or []),
-        "markers": markers_block,
+        # Written by the dismiss routes; the Edit dialog never sends it, so it has to be carried forward.
+        "health_dismissals": _list_field(data, base, "health_dismissals"),
+        "markers": markers,
+        **plex_blocks,
     }
-    if loudness_block is not None:
-        entry["loudness"] = loudness_block
-    if voice_block is not None:
-        entry["voice"] = voice_block
 
-    # Sanity-check the result: server_config_from_dict applies its own
-    # validation rules (type, library shapes). Catch unsupported types
-    # here too even though we filtered above — defensive.
+
+def _validate_server_payload(
+    data: dict[str, Any],
+    *,
+    is_update: bool = False,
+    existing: dict | None = None,
+) -> tuple[dict | None, str]:
+    """Turn a request body into a ``media_servers`` entry.
+
+    On update, a field the body leaves out keeps its stored value, objects (``auth``, ``output``, ``markers``,
+    ``loudness``, ``voice``) are merged over the stored ones, and lists replace them. An explicit ``null`` inside
+    ``markers`` clears that value.
+
+    Args:
+        data: The request body.
+        is_update: Merge ``auth`` over the stored one.
+        existing: The stored entry on update.
+
+    Returns:
+        ``(entry, "")``, or ``(None, error_message)``.
+    """
     try:
-        server_config_from_dict(entry)
-    except UnsupportedServerTypeError as exc:
+        return _build_entry(data, dict(existing or {}), is_update=is_update), ""
+    except InvalidPayload as exc:
         return None, str(exc)
-
-    return entry, ""
 
 
 @api.route("/servers", methods=["GET"])
@@ -655,13 +641,7 @@ def list_servers() -> Any:
                 exc,
             )
             continue
-        response_servers.append(
-            {
-                **server_config_to_dict(cfg),
-                "auth": _redact_auth(entry),
-                "markers": mask_server(entry.get("markers"), cfg.type.value),
-            }
-        )
+        response_servers.append(_server_view(entry, cfg))
 
     return jsonify({"servers": response_servers})
 
@@ -670,74 +650,13 @@ def list_servers() -> Any:
 @setup_or_auth_required
 def get_server(server_id: str):
     """Return a single server's configuration with credentials redacted."""
-    settings = get_settings_manager()
-    raw_servers = settings.get("media_servers") or []
-    if not isinstance(raw_servers, list):
-        return jsonify({"error": "media_servers not configured"}), 404
-
-    for entry in raw_servers:
-        if not isinstance(entry, dict):
-            continue
-        if str(entry.get("id") or "") != server_id:
-            continue
-        try:
-            cfg = server_config_from_dict(entry)
-        except UnsupportedServerTypeError as exc:
-            return jsonify({"error": str(exc)}), 400
-        return jsonify(
-            {
-                **server_config_to_dict(cfg),
-                "auth": _redact_auth(entry),
-                "markers": mask_server(entry.get("markers"), cfg.type.value),
-            }
-        )
-
-    return jsonify({"error": SERVER_NOT_FOUND}), 404
-
-
-@api.route("/servers/owners", methods=["GET"])
-@setup_or_auth_required
-def get_path_owners():
-    """Return which configured servers own a given canonical path.
-
-    Useful for diagnostics ("why isn't Foo.mkv going to Plex?") and as the
-    backbone of the universal webhook router. Resolves against every
-    configured server (Plex, Emby, Jellyfin), not just the first one.
-
-    Query params:
-        path: Absolute local file path to test ownership for. Required.
-    """
-    from ...utils import sanitize_path
-
-    raw_path = (request.args.get("path") or "").strip()
-    if not raw_path:
-        return jsonify({"error": "path query parameter required"}), 400
-    path = sanitize_path(raw_path)
-
-    settings = get_settings_manager()
-    raw_servers = settings.get("media_servers") or []
-    if not isinstance(raw_servers, list):
-        raw_servers = []
-
-    # Build a registry without instantiating live clients — we only need
-    # the ownership resolver, which works off ServerConfig dataclasses.
-    registry = ServerRegistry.from_settings(raw_servers)
-    matches = registry.find_owning_servers(path)
-
-    return jsonify(
-        {
-            "path": path,
-            "owners": [
-                {
-                    "server_id": m.server_id,
-                    "library_id": m.library_id,
-                    "library_name": m.library_name,
-                    "local_prefix": m.local_prefix,
-                }
-                for m in matches
-            ],
-        }
-    )
+    entry = saved_server(server_id)
+    if entry is None:
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
+    try:
+        return jsonify(_server_view(entry))
+    except UnsupportedServerTypeError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @api.route("/servers/<server_id>/refresh-libraries", methods=["POST"])
@@ -748,11 +667,10 @@ def refresh_server_libraries(server_id: str):
     Calls :meth:`MediaServer.list_libraries` on the live client and writes
     the result back into the persisted ``media_servers`` array. Existing
     per-library ``enabled`` toggles for libraries that survive the refresh
-    are preserved; new libraries default to enabled.
-
-    Supports Plex, Emby, and Jellyfin via :func:`_instantiate_for_probe`.
-    Unrecognised server types raise :class:`UnsupportedServerTypeError` and
-    surface as a 400.
+    are preserved. A new library starts as the server's client says: on for Emby
+    and Jellyfin; off for Plex once any library is saved, so the libraries the
+    user left out in setup stay out. ``new_libraries_off`` lists the ids that
+    arrived switched off.
     """
     target_entry, target_cfg, refused = _enabled_target(server_id)
     if refused is not None:
@@ -764,7 +682,7 @@ def refresh_server_libraries(server_id: str):
     # configured) and avoids a hard dependency on PLEX_URL/PLEX_TOKEN
     # being set in the env when refreshing an Emby/Jellyfin server.
     try:
-        server = _instantiate_for_probe(target_cfg)
+        server = ServerRegistry.build_server(target_cfg)
     except Exception as exc:
         logger.warning(
             "Refresh Libraries: could not build a client for media server {!r} ({}: {}). "
@@ -775,9 +693,7 @@ def refresh_server_libraries(server_id: str):
             type(exc).__name__,
             exc,
         )
-        return jsonify({"error": f"{SERVER_CLIENT_FAILED} ({exc})"}), 500
-    if server is None:
-        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
+        return jsonify({"error": f"{SERVER_CLIENT_FAILED} ({redact_secrets(str(exc))})"}), 500
 
     try:
         new_libraries = server.list_libraries()
@@ -792,58 +708,42 @@ def refresh_server_libraries(server_id: str):
             type(exc).__name__,
             exc,
         )
-        return jsonify({"error": f"server query failed: {exc}"}), 502
-
-    # The clients answer [] when they can't reach the server. Saving that would leave no file matching this server, and
-    # the next refresh would switch every movie and TV library back on.
-    if not new_libraries and cast(dict, target_entry).get("libraries"):
         name = target_cfg.name or server_id
-        logger.warning(
-            "Refresh Libraries: media server {!r} returned no libraries, so the saved list is kept. "
-            "Check the server is reachable on the Servers page, then try again.",
-            name,
-        )
-        error = (
-            f"{name} returned no libraries, so the saved list is kept. Check the server is reachable, then try again."
-        )
+        error = f"Couldn't read the libraries of {name}, so the saved list is kept: {redact_secrets(str(exc))}"
         return jsonify({"error": error}), 502
 
-    # Identity is captured here too: list_libraries having succeeded means the connection works, which closes the gap
-    # for servers added while offline. Probed before taking the settings lock because it is a network call.
-    probed_identity = ""
-    if not cast(dict, target_entry).get("server_identity"):
-        try:
-            probe = server.test_connection()
-            if probe.ok and probe.server_id:
-                probed_identity = probe.server_id
-        except Exception as exc:
-            logger.debug("Refresh libraries: identity probe raised: {}", exc)
+    # Identity is read every time: a server added while offline has none, and a reinstalled one has a new one at the
+    # same address. Probed before taking the settings lock because it is a network call.
+    probed_identity = None
+    try:
+        probe = server.test_connection()
+        if probe.ok:
+            probed_identity = probe.server_id
+    except Exception as exc:
+        logger.debug("Refresh libraries: identity probe raised: {}", exc)
 
     serialised_libraries: list[dict] = []
+    new_off: list[str] = []
 
     def apply_refresh(entry: dict) -> None:
         # Libraries that survive the refresh keep the user's per-library 'enabled' toggle (matched by id).
-        existing_enabled = {
-            str(lib.get("id")): bool(lib.get("enabled", True))
-            for lib in entry.get("libraries") or []
-            if isinstance(lib, dict) and lib.get("id")
-        }
+        saved = {str(lib.id): lib for lib in server_config_from_dict(entry).libraries}
         serialised_libraries.clear()
         serialised_libraries.extend(
             {
                 "id": lib.id,
                 "name": lib.name,
                 "remote_paths": list(lib.remote_paths),
-                "enabled": existing_enabled.get(lib.id, lib.enabled),
+                "enabled": saved[lib.id].enabled_as(lib.kind) if lib.id in saved else lib.enabled,
                 "kind": lib.kind,
             }
             for lib in new_libraries
         )
+        new_off[:] = [str(row["id"]) for row in serialised_libraries if row["id"] not in saved and not row["enabled"]]
         entry["libraries"] = list(serialised_libraries)
-        if probed_identity and not entry.get("server_identity"):
-            entry["server_identity"] = probed_identity
+        _keep_identity(entry, cast(dict, target_entry), probed_identity)
 
-    if _update_server_entry(server_id, apply_refresh) is None:
+    if update_server_entry(server_id, apply_refresh) is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
 
     return jsonify(
@@ -851,6 +751,7 @@ def refresh_server_libraries(server_id: str):
             "server_id": server_id,
             "libraries": serialised_libraries,
             "count": len(serialised_libraries),
+            "new_libraries_off": new_off,
         }
     )
 
@@ -876,7 +777,7 @@ def create_server():
     the wizard typically calls first. Saving an unreachable server is
     deliberately allowed so users can prepare config offline.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
     entry, error = _validate_server_payload(payload, is_update=False)
     if entry is None:
         return jsonify({"error": error}), 400
@@ -886,7 +787,7 @@ def create_server():
     # it doesn't collide.
     if not entry["id"]:
         entry["id"] = uuid.uuid4().hex
-    if _find_server(entry["id"]) is not None:
+    if saved_server(entry["id"]) is not None:
         return jsonify({"error": f"server id {entry['id']!r} already exists"}), 409
 
     # Best-effort: probe the new server so the webhook router can match
@@ -898,26 +799,17 @@ def create_server():
             entry["server_identity"] = identity
 
     with get_settings_manager().locked():
-        servers = _get_media_servers()
+        servers = get_media_servers()
         if any(isinstance(s, dict) and s.get("id") == entry["id"] for s in servers):
             return jsonify({"error": f"server id {entry['id']!r} already exists"}), 409
         error = chosen_node_error(entry.get("markers"), None)
         if error:
             return jsonify({"error": error}), 400
         servers.append(entry)
-        _save_media_servers(servers)
+        save_media_servers(servers)
     logger.info("Added media server {!r} (id={})", entry["name"], entry["id"])
 
-    return (
-        jsonify(
-            {
-                **server_config_to_dict(server_config_from_dict(entry)),
-                "auth": _redact_auth(entry),
-                "markers": mask_server(entry.get("markers"), str(entry.get("type") or "")),
-            }
-        ),
-        201,
-    )
+    return jsonify(_server_view(entry)), 201
 
 
 @api.route("/servers/<server_id>", methods=["PUT", "PATCH"])
@@ -929,11 +821,12 @@ def update_server(server_id: str):
     omits keep their current value. Auth fields are merged: any
     secret coming back as ``"***REDACTED***"`` is treated as
     "leave alone" so the UI can safely send back the form payload
-    after a redacted GET.
+    after a redacted GET. A URL that moves to another scheme, host
+    or port needs the secret sent again.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
 
-    entry = _find_server(server_id)
+    entry = saved_server(server_id)
     if entry is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
     updated, error = _validate_server_payload(payload, is_update=True, existing=entry)
@@ -943,13 +836,14 @@ def update_server(server_id: str):
 
     # Re-probe identity when URL or auth changed; otherwise keep the existing identity so we don't lose it if the
     # probe is transiently flaky. Probed before taking the settings lock because it is a network call.
+    probed = dict(updated)
     fresh_identity = None
     if updated.get("url") != entry.get("url") or updated.get("auth") != entry.get("auth"):
         fresh_identity = _probe_for_identity(updated)
 
     settings = get_settings_manager()
     with settings.locked():
-        servers = _get_media_servers()
+        servers = get_media_servers()
         index = next((i for i, s in enumerate(servers) if isinstance(s, dict) and s.get("id") == server_id), None)
         if index is None:
             return jsonify({"error": SERVER_NOT_FOUND}), 404
@@ -962,18 +856,12 @@ def update_server(server_id: str):
         error = chosen_node_error(updated.get("markers"), servers[index].get("markers"))
         if error:
             return jsonify({"error": error}), 400
-        if fresh_identity:
-            updated["server_identity"] = fresh_identity
+        # Only when what is being saved still connects the way the probe did (see the concurrent edit above).
+        _keep_identity(updated, probed, fresh_identity)
         servers[index] = updated
-        _save_media_servers(servers)
+        save_media_servers(servers)
     logger.info("Updated media server {!r} (id={})", updated["name"], server_id)
-    return jsonify(
-        {
-            **server_config_to_dict(server_config_from_dict(updated)),
-            "auth": _redact_auth(updated),
-            "markers": mask_server(updated.get("markers"), str(updated.get("type") or "")),
-        }
-    )
+    return jsonify(_server_view(updated))
 
 
 @api.route("/servers/<server_id>", methods=["DELETE"])
@@ -985,7 +873,7 @@ def delete_server(server_id: str):
     Returning the deleted entry's id lets the caller confirm what was
     removed; we don't return the auth body since the entry is gone.
     """
-    target = _find_server(server_id)
+    target = saved_server(server_id)
     if target is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
 
@@ -997,11 +885,14 @@ def delete_server(server_id: str):
     if (target.get("type") or "").lower() == "plex":
         try:
             from .. import plex_webhook_registration as pwh
+            from ..plex_webhook_registration import other_webhook_urls, server_token, stored_webhook_url
+            from ..webhooks import stored_webhook_secret
 
-            token = ((target.get("auth") or {}).get("token") or "").strip()
-            url = ((target.get("output") or {}).get("webhook_public_url") or "").strip()
+            token = server_token(target)
+            url = stored_webhook_url(target)
             if token and url:
-                pwh.unregister(token, url)
+                secret = stored_webhook_secret()
+                pwh.unregister(token, url, keep=other_webhook_urls(target), auth_token=secret)
                 logger.info(
                     "Removed Plex webhook registration for deleted server {} (url={})",
                     target.get("name") or server_id,
@@ -1017,10 +908,20 @@ def delete_server(server_id: str):
             )
 
     with get_settings_manager().locked():
-        remaining = [s for s in _get_media_servers() if not (isinstance(s, dict) and s.get("id") == server_id)]
-        _save_media_servers(remaining)
+        remaining = [s for s in get_media_servers() if not (isinstance(s, dict) and s.get("id") == server_id)]
+        save_media_servers(remaining)
     logger.info("Removed media server id={}", server_id)
     return jsonify({"deleted": server_id})
+
+
+def _connection_failed(error: str) -> dict:
+    message = f"Couldn't test the connection: {error}"
+    return {"ok": False, "error": message, "message": message}
+
+
+def _connection_answer(body: dict) -> Any:
+    """A connection test's answer, a 200 either way; one that didn't connect carries its reason as ``error`` too."""
+    return jsonify(body if body["ok"] else {**body, "error": body["message"]})
 
 
 @api.route("/servers/test-connection", methods=["POST"])
@@ -1035,47 +936,38 @@ def test_server_connection():
     :meth:`test_connection`. Always returns 200 with a JSON
     ``ConnectionResult``; the actual probe outcome lives in ``ok``.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
     entry, error = _validate_server_payload(payload, is_update=False)
     if entry is None:
-        return jsonify({"ok": False, "message": error}), 400
+        return api_error(error, 400, ok=False, message=error)
 
     # We don't need a stable id for a transient probe.
     if not entry.get("id"):
         entry["id"] = "test-connection"
 
     cfg = server_config_from_dict(entry)
-    live = _instantiate_for_probe(cfg)
-    if live is None:
-        return jsonify({"ok": False, "message": f"unsupported type {cfg.type.value!r}"}), 400
-
-    try:
-        result = live.test_connection()
-    except Exception as exc:
-        logger.warning(
-            "Test connection: unexpected error contacting media server at {} ({}: {}). "
-            "The Test connection dialog will show this error message verbatim. "
-            "Check the URL and credentials, and that the server is reachable from this app's container.",
-            cfg.url,
-            type(exc).__name__,
-            exc,
-        )
-        return jsonify({"ok": False, "message": f"Couldn't test the connection: {exc}"}), 200
+    live: Any = ServerRegistry.build_server(cfg)
+    result, failed = _server_action(cfg, "Test connection", live.test_connection, failure_body=_connection_failed)
+    if failed is not None:
+        return failed
 
     response_body = {
         "ok": result.ok,
         "server_id": result.server_id,
         "server_name": result.server_name,
         "version": result.version,
-        "message": result.message,
+        "message": redact_secrets(result.message),
     }
-    # Trickplay-disabled / settings-misconfigured surfacing moved to
-    # the unified `/api/servers/<id>/health-check` panel on the Edit
-    # Server modal (works for Plex/Emby/Jellyfin instead of just one
-    # vendor + one flag). The wizard's pre-save warning was set-but-
-    # never-read dead code anyway — the user opens Edit-Server right
-    # after Save and sees the full health-check there.
-    return jsonify(response_body)
+    return _connection_answer(response_body)
+
+
+def _config_as_typed(entry: dict, data: dict) -> Any:
+    """The saved ``entry`` with the connection fields an edit form holds, under the same rules as saving them."""
+    typed = {key: data[key] for key in ("url", "verify_ssl", "auth") if key in data}
+    url = _identity_fields(typed, entry)[2]
+    auth = auth_block(typed, entry, url, is_update=True)
+    verify_ssl = _connection_flags(typed, entry)[1]
+    return server_config_from_dict({**entry, "url": url, "auth": auth, "verify_ssl": verify_ssl})
 
 
 @api.route("/servers/<server_id>/test-connection", methods=["POST"])
@@ -1086,47 +978,55 @@ def test_existing_server_connection(server_id: str):
     Drives the "Test connection" button on the /servers page +
     Edit Server modal so users can verify after credential changes
     without having to wait for the next webhook to surface a failure.
+    The Edit dialog posts what is on screen (``url``, ``verify_ssl``,
+    ``auth``), which is tested over the saved entry and never stored.
     Returns the same shape as :func:`test_server_connection`.
     """
     target, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
 
-    live = _instantiate_for_probe(cfg)
-    if live is None:
-        return jsonify({"ok": False, "message": f"unsupported type {cfg.type.value!r}"}), 400
+    saved_connection = (cfg.url, cfg.auth)
+    data = read_json_object(may_be_empty=True)
+    if data:
+        try:
+            cfg = _config_as_typed(cast(dict, target), data)
+        except InvalidPayload as exc:
+            return api_error(str(exc), 400, ok=False, message=str(exc))
 
-    try:
-        result = live.test_connection()
-    except Exception as exc:
-        logger.warning(
-            "Test connection: unexpected error contacting saved server {!r} ({}: {})",
-            cfg.name or cfg.id,
-            type(exc).__name__,
-            exc,
-        )
-        return jsonify({"ok": False, "message": f"Couldn't test the connection: {exc}"}), 200
+    live: Any = ServerRegistry.build_server(cfg)
+    result, failed = _server_action(cfg, "Test connection", live.test_connection, failure_body=_connection_failed)
+    if failed is not None:
+        return failed
+
+    # The Servers page calls this for every card, so a server reinstalled at the same address is picked up there.
+    # An address or sign-in that was only typed says nothing about the server this entry is saved as.
+    saved = cast(dict, target)
+    tested_as_saved = (cfg.url, cfg.auth) == saved_connection
+    if tested_as_saved and result.ok and result.server_id and result.server_id != saved.get("server_identity"):
+        update_server_entry(server_id, lambda entry: _keep_identity(entry, saved, result.server_id))
 
     response_payload: dict = {
         "ok": result.ok,
         "server_id": result.server_id,
         "server_name": result.server_name,
         "version": result.version,
-        "message": result.message,
+        "message": redact_secrets(result.message),
     }
 
     # For Jellyfin, also probe the Media Preview Bridge plugin so the
     # UI can show a Plugin: installed/missing badge from a single Test
     # Connection click. Only fires when the connection itself succeeded
     # (no point probing a server we can't reach).
-    if result.ok and cfg.type is ServerType.JELLYFIN and hasattr(live, "check_plugin_installed"):
+    if result.ok and cfg.type is ServerType.JELLYFIN:
         try:
-            response_payload["plugin"] = live.check_plugin_installed()
+            response_payload["plugin"] = redacted(live.check_plugin_installed())
         except Exception as exc:
-            logger.debug("Plugin probe failed for {!r}: {}", cfg.name, exc)
-            response_payload["plugin"] = {"installed": False, "version": "", "error": str(exc)[:200]}
+            log_failure("DEBUG", f"Plugin probe failed for {cfg.name!r}", exc)
+            error = redact_secrets(str(exc))[:200]
+            response_payload["plugin"] = {"installed": False, "version": "", "error": error}
 
-    return jsonify(response_payload)
+    return _connection_answer(response_payload)
 
 
 def _forget_marker_capability(server_id: str) -> None:
@@ -1155,17 +1055,13 @@ def install_jellyfin_plugin(server_id: str):
     if cfg.type not in (ServerType.JELLYFIN, ServerType.EMBY):
         return jsonify({"ok": False, "error": "plugin install is for Jellyfin and Emby servers"}), 400
 
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "install_plugin"):
-        return jsonify({"ok": False, "error": "this client doesn't support plugin install"}), 400
-
+    live: Any = ServerRegistry.build_server(cfg)
     try:
-        result = live.install_plugin()
-    except Exception as exc:
-        logger.warning("Plugin install on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 200
+        result, failed = _server_action(cfg, "Plugin install", lambda: live.install_plugin())
     finally:
         _forget_marker_capability(server_id)  # the Intro & Credits tab's cached plugin state is out of date now
+    if failed is not None:
+        return failed
 
     return jsonify(result)
 
@@ -1191,17 +1087,13 @@ def uninstall_jellyfin_plugin(server_id: str):
     if cfg.type is not ServerType.JELLYFIN:
         return jsonify({"ok": False, "error": "plugin uninstall is Jellyfin-only"}), 400
 
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "uninstall_plugin"):
-        return jsonify({"ok": False, "error": "this Jellyfin client doesn't support plugin uninstall"}), 400
-
+    live: Any = ServerRegistry.build_server(cfg)
     try:
-        result = live.uninstall_plugin()
-    except Exception as exc:
-        logger.warning("Plugin uninstall on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 200
+        result, failed = _server_action(cfg, "Plugin uninstall", lambda: live.uninstall_plugin())
     finally:
         _forget_marker_capability(server_id)  # the Intro & Credits tab's cached plugin state is out of date now
+    if failed is not None:
+        return failed
 
     return jsonify(result)
 
@@ -1225,18 +1117,11 @@ def previews_readiness(server_id: str):
     if refused is not None:
         return refused
 
-    live = _instantiate_for_probe(cfg)
-    if live is None:
-        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
+    live: Any = ServerRegistry.build_server(cfg)
 
-    # NOTE: JellyfinServer.previews_readiness() self-warms the plugin
-    # cache as its first step — no route-level warm needed here. See
-    # /health-check and /health-check/apply below for paths where the
-    # adapter doesn't self-warm (check_settings_health /
-    # apply_recommended_settings / apply_flag_values).
-
+    # 502 when the check itself fails: the page reads only the status, and an empty 200 reads as "all healthy".
     try:
-        payload = live.previews_readiness()
+        payload, failed = _server_action(cfg, "Readiness check", lambda: live.previews_readiness(), failure_status=502)
     except NotImplementedError:
         return jsonify(
             {
@@ -1244,15 +1129,14 @@ def previews_readiness(server_id: str):
                 "error": f"{cfg.type.value.capitalize()} servers don't support the readiness check",
             }
         ), 400
-    except Exception as exc:
-        logger.warning("Readiness probe on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 200
+    if failed is not None:
+        return failed
 
-    # Issue #237: tag dismissed checks so the frontend can move them
+    # Tag dismissed checks so the frontend can move them
     # into an "All good → Dismissed" subsection. Raw audit state (ok,
     # severity) is preserved — the partition logic on the JS side is
     # what hides the row from the Recommended bucket. Critical checks
-    # are NEVER hidden by a dismissal (the frontend's _partitionChecks
+    # are NEVER hidden by a dismissal (the frontend's splitChecks
     # forces them back into mustFix), so a dismiss on a critical id is
     # a harmless no-op rather than a safety hole.
     dismissals = set(cast(dict, target).get("health_dismissals") or [])
@@ -1270,7 +1154,7 @@ def _toggle_health_dismissal(server_id: str, check_id: str, *, dismiss: bool) ->
 
     Returns a (response_body, status_code) tuple. Read-modify-write of the
     matching media_servers entry runs under the settings lock
-    (``_update_server_entry``). Idempotent: re-dismissing an already-dismissed check or
+    (``update_server_entry``). Idempotent: re-dismissing an already-dismissed check or
     un-dismissing an un-dismissed one is a 200 no-op.
     """
 
@@ -1283,7 +1167,7 @@ def _toggle_health_dismissal(server_id: str, check_id: str, *, dismiss: bool) ->
             current = [c for c in current if c != check_id]
         entry["health_dismissals"] = current
 
-    updated = _update_server_entry(server_id, apply)
+    updated = update_server_entry(server_id, apply)
     if updated is None:
         return {"ok": False, "error": SERVER_NOT_FOUND}, 404
     current = updated["health_dismissals"]
@@ -1303,11 +1187,9 @@ def dismiss_previews_readiness_check(server_id: str):
 
     No server-side severity validation: critical checks always force
     back into the mustFix bucket on the frontend, so dismissing one is
-    a harmless no-op rather than a safety hole. Issue #237.
+    a harmless no-op rather than a safety hole.
     """
-    from flask import request
-
-    body = request.get_json(silent=True) or {}
+    body = read_json_object()
     check_id = str(body.get("check_id") or "").strip()
     if not check_id:
         return jsonify({"ok": False, "error": "check_id is required"}), 400
@@ -1323,9 +1205,7 @@ def undismiss_previews_readiness_check(server_id: str):
 
     Body: ``{"check_id": "<id>"}``. Idempotent.
     """
-    from flask import request
-
-    body = request.get_json(silent=True) or {}
+    body = read_json_object()
     check_id = str(body.get("check_id") or "").strip()
     if not check_id:
         return jsonify({"ok": False, "error": "check_id is required"}), 400
@@ -1333,41 +1213,28 @@ def undismiss_previews_readiness_check(server_id: str):
     return jsonify(payload), status
 
 
-@api.route("/servers/<server_id>/trickplay-fix-all", methods=["POST"])
+@api.route("/servers/<server_id>/trickplay-options", methods=["POST"])
 @setup_or_auth_required
-def jellyfin_trickplay_fix_all(server_id: str):
-    """Auto-heal every Jellyfin readiness issue in one call.
+def jellyfin_trickplay_options(server_id: str):
+    """Set Jellyfin's server-wide trickplay tile settings to the ones this app writes, and nothing else.
 
-    Body: ``{"install_plugin": bool}`` (default true). When true AND the
-    plugin isn't installed, the flow installs + restarts Jellyfin before
-    applying settings. When false, only the non-destructive steps
-    (library flags + server TrickplayOptions geometry) run.
-
-    Returns the same ``{"steps": [...], "ok": bool, "error": str}`` shape
-    as ``install_plugin`` so the UI's step-list progress component can
-    render both flows identically.
+    Returns ``{"ok": bool, "error": str, "before": {...}, "after": {...}}``.
     """
-    target, cfg, refused = _enabled_target(server_id)
+    return _jellyfin_action(server_id, "trickplay-options", lambda live: live.sync_trickplay_options())
+
+
+def _jellyfin_action(server_id: str, route: str, call: Callable[[Any], Any]):
+    """Answer a route that only an enabled Jellyfin server has, with what ``call`` on its client returns."""
+    _, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
 
     if cfg.type is not ServerType.JELLYFIN:
-        return jsonify({"ok": False, "error": "trickplay-fix-all is Jellyfin-only"}), 400
+        return jsonify({"ok": False, "error": f"{route} is Jellyfin-only"}), 400
 
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "trickplay_fix_all"):
-        return jsonify({"ok": False, "error": "this Jellyfin client doesn't support fix-all"}), 400
-
-    payload = request.get_json(silent=True) or {}
-    install_plugin = bool(payload.get("install_plugin", True))
-
-    try:
-        result = live.trickplay_fix_all(install_plugin=install_plugin)
-    except Exception as exc:
-        logger.warning("Trickplay fix-all on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 200
-
-    return jsonify(result)
+    live: Any = ServerRegistry.build_server(cfg)
+    result, failed = _server_action(cfg, route, lambda: call(live))
+    return failed or jsonify(result)
 
 
 @api.route("/servers/<server_id>/enabled", methods=["PATCH"])
@@ -1378,11 +1245,11 @@ def set_server_enabled(server_id: str):
     Drives the on/off switch on the /servers page server cards.
     Body: ``{"enabled": bool}``.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
     if "enabled" not in payload or not isinstance(payload["enabled"], bool):
         return jsonify({"error": "body must be {enabled: bool}"}), 400
 
-    entry = _update_server_entry(server_id, lambda e: e.__setitem__("enabled", payload["enabled"]))
+    entry = update_server_entry(server_id, lambda e: e.__setitem__("enabled", payload["enabled"]))
     if entry is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
     logger.info("Server {!r} enabled={}", entry.get("name") or server_id, payload["enabled"])
@@ -1401,8 +1268,8 @@ def set_vendor_extraction(server_id: str):
     ``{"scan_extraction": bool}``.
 
     Behaviour per vendor:
-      * Plex: flips ``scannerThumbnailVideoFiles`` per library section.
-      * Emby: flips ``Extract*ImagesDuringLibraryScan`` per library.
+      * Plex: flips ``enableBIFGeneration`` per library section.
+      * Emby: flips ``ExtractChapterImagesDuringLibraryScan`` per library.
       * Jellyfin: flips ``ExtractTrickplayImagesDuringLibraryScan`` AND
         ``SaveTrickplayWithMedia`` per library. Always KEEPS
         ``EnableTrickplayImageExtraction = True`` (that flag is
@@ -1416,25 +1283,12 @@ def set_vendor_extraction(server_id: str):
         see a disable button because clearing the task there silently
         breaks tile registration entirely.
     """
-    request_body = request.get_json(silent=True) or {}
+    request_body = read_json_object()
     if "scan_extraction" not in request_body or not isinstance(request_body["scan_extraction"], bool):
         return jsonify({"error": "body must be {scan_extraction: bool}"}), 400
 
-    # Optional per-library scoping. Plex's previews-readiness panel emits
-    # one row per library, each carrying ``library_ids: [section_key]``
-    # so Disable buttons act on a single library at a time. Validate the
-    # shape before passing through — both the type guard AND the empty-
-    # list guard are load-bearing:
-    #   - wrong types (int, dict) would bypass the server-side method's
-    #     internal filter and apply server-wide (surprising scope
-    #     blow-up).
-    #   - an empty list is falsy at ``plex.py:349`` (``set(library_ids)
-    #     if library_ids else None``), so ``set_vendor_extraction``
-    #     interprets it as "every library" — the OPPOSITE of "no
-    #     libraries". A client posting ``[]`` would mass-toggle every
-    #     library when it meant the intent was "none of them". Reject
-    #     here so the route's behaviour matches the obvious reading of
-    #     the body shape.
+    # Optional per-library scoping (Setup Health's rows each name one library). A wrong type or an empty list is a
+    # mistake in the request: the clients would change no library, so say so instead of answering ok.
     library_ids: list[str] | None = None
     raw_library_ids = request_body.get("library_ids")
     if raw_library_ids is not None:
@@ -1444,8 +1298,8 @@ def set_vendor_extraction(server_id: str):
             return jsonify(
                 {
                     "error": (
-                        "library_ids must be non-empty: omit the field entirely to apply server-wide. "
-                        "An empty list is rejected because it would widen scope to every library."
+                        "library_ids must be non-empty: omit the field to change every library. "
+                        "An empty list names no library."
                     )
                 }
             ), 400
@@ -1455,51 +1309,28 @@ def set_vendor_extraction(server_id: str):
     if refused is not None:
         return refused
 
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "set_vendor_extraction"):
-        return jsonify(
-            {"error": f"{cfg.type.value.capitalize()} servers don't have a built-in preview setting to turn off"}
-        ), 400
-
-    try:
-        kwargs: dict[str, Any] = {"scan_extraction": request_body["scan_extraction"]}
-        if library_ids is not None:
-            kwargs["library_ids"] = library_ids
-        results = live.set_vendor_extraction(**kwargs)
-    except Exception as exc:
-        logger.warning(
-            "Could not toggle vendor extraction on {!r}: {}",
-            cfg.name or cfg.id,
-            exc,
-        )
-        return jsonify({"ok": False, "error": str(exc)}), 200
+    live: Any = ServerRegistry.build_server(cfg)
+    kwargs: dict[str, Any] = {"scan_extraction": request_body["scan_extraction"]}
+    if library_ids is not None:
+        kwargs["library_ids"] = library_ids
+    results, failed = _server_action(
+        cfg, "Changing the server's own preview setting", lambda: live.set_vendor_extraction(**kwargs)
+    )
+    if failed is not None:
+        return failed
 
     ok_count = sum(1 for v in results.values() if v == "ok")
-    skipped_count = sum(1 for v in results.values() if v.startswith("skipped"))
     error_count = sum(1 for v in results.values() if v.startswith("error"))
     total = len(results)
 
-    # Skipped libraries (Plex custom-agent sections, in particular) are
-    # not errors per se, but for a TARGETED call they mean "the thing the
-    # user just asked us to toggle did not actually toggle". Reporting
-    # ok=true purely on the absence of errors would make the frontend
-    # show a green "Setting updated" toast while the row stays unchanged
-    # — exactly the silent-success symptom that was reported. When
-    # library_ids was supplied, demand that every requested library
-    # produced a real "ok" result; surface the per-library reason as the
-    # error so the toast tells the user WHY (typically: custom-agent
-    # library, toggle manually in Plex web UI). Server-wide calls keep
-    # the lenient semantics: skipped custom-agent libraries co-existing
-    # with successfully-toggled built-ins is still a partial success.
+    # A targeted call must have toggled every library it named: one the server doesn't have is missing from
+    # ``results``, and reporting ok then would show "Setting updated" over an unchanged row.
     response_error: str | None = None
     if library_ids is not None:
-        requested = set(library_ids)
-        fulfilled = {k for k, v in results.items() if v == "ok"}
-        unfulfilled = sorted(requested - fulfilled)
+        unfulfilled = sorted(set(library_ids) - {k for k, v in results.items() if v == "ok"})
         response_ok = error_count == 0 and not unfulfilled
         if unfulfilled:
-            reasons = [results.get(key) or f"library {key} not found on server" for key in unfulfilled]
-            response_error = "; ".join(reasons)
+            response_error = "; ".join(results.get(key) or f"library {key} not found on server" for key in unfulfilled)
     else:
         response_ok = error_count == 0
 
@@ -1507,7 +1338,6 @@ def set_vendor_extraction(server_id: str):
         "ok": response_ok,
         "results": results,
         "ok_count": ok_count,
-        "skipped_count": skipped_count,
         "error_count": error_count,
         "total": total,
         "scan_extraction": request_body["scan_extraction"],
@@ -1517,8 +1347,15 @@ def set_vendor_extraction(server_id: str):
     return jsonify(payload)
 
 
-def _plex_marker_target(server_id: str) -> tuple[ServerConfig | None, Any]:
-    """The Plex server a Setup Health marker-setting fix may write, or the response refusing it.
+_MARKERS_NOT_PLEX = "This server isn't Plex. Marker settings only apply to Plex."
+
+
+def _plex_target(server_id: str, *, not_plex: str) -> tuple[ServerConfig | None, Any]:
+    """The Plex server a Setup Health fix may write, or the response refusing it.
+
+    Args:
+        server_id: The server.
+        not_plex: What to answer for an Emby or Jellyfin server.
 
     Returns:
         ``(config, None)`` for a Plex server that exists and is enabled, else ``(None, response)``.
@@ -1527,10 +1364,7 @@ def _plex_marker_target(server_id: str) -> tuple[ServerConfig | None, Any]:
     if refused is not None:
         return None, refused
     if cfg.type is not ServerType.PLEX:
-        return None, (
-            jsonify({"ok": False, "error": "This server isn't Plex. Marker settings only apply to Plex."}),
-            400,
-        )
+        return None, (jsonify({"ok": False, "error": not_plex}), 400)
     return cfg, None
 
 
@@ -1547,9 +1381,9 @@ def turn_on_plex_library_markers(server_id: str):
     "error": str}`` like the other readiness actions.
     """
     from ...markers.ownership import marker_libraries
-    from ...servers.plex import LIBRARY_MARKER_DETECTION_PREFS
+    from ...servers.plex_marker_prefs import LIBRARY_MARKER_DETECTION_PREFS
 
-    body = request.get_json(silent=True) or {}
+    body = read_json_object()
     library_id = body.get("library_id")
     prefs = body.get("prefs")
     allowed = sorted(LIBRARY_MARKER_DETECTION_PREFS.values())
@@ -1558,7 +1392,7 @@ def turn_on_plex_library_markers(server_id: str):
     if not isinstance(prefs, list) or not prefs or not all(isinstance(p, str) and p in allowed for p in prefs):
         return jsonify({"ok": False, "error": f"prefs must be a non-empty list drawn from {allowed}"}), 400
 
-    cfg, refused = _plex_marker_target(server_id)
+    cfg, refused = _plex_target(server_id, not_plex=_MARKERS_NOT_PLEX)
     if refused is not None:
         return refused
     cfg = cast(ServerConfig, cfg)
@@ -1567,14 +1401,14 @@ def turn_on_plex_library_markers(server_id: str):
             {"ok": False, "error": f"library {library_id!r} isn't one Intro & Credits goes to on this server"}
         ), 400
 
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "turn_on_library_marker_detection"):
-        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
-    try:
-        error = live.turn_on_library_marker_detection(library_id, prefs)
-    except Exception as exc:
-        logger.warning("Turning on Plex library marker settings on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 200
+    live: Any = ServerRegistry.build_server(cfg)
+    error, failed = _server_action(
+        cfg,
+        "Turning on Plex library marker settings",
+        lambda: live.turn_on_library_marker_detection(library_id, prefs),
+    )
+    if failed is not None:
+        return failed
     if error:
         return jsonify({"ok": False, "error": error}), 200
     return jsonify({"ok": True, "library_id": library_id, "prefs": list(dict.fromkeys(prefs))})
@@ -1593,29 +1427,29 @@ def set_plex_marker_detection_never(server_id: str):
     Returns ``{"ok": bool, "error": str}`` like the other readiness actions.
     """
     from ...markers.ownership import marker_libraries
-    from ...servers.plex import SERVER_MARKER_DETECTION_PREFS
+    from ...servers.plex_marker_prefs import SERVER_MARKER_DETECTION_PREFS
 
-    body = request.get_json(silent=True) or {}
+    body = read_json_object()
     types = body.get("types")
     allowed = list(SERVER_MARKER_DETECTION_PREFS)
     if not isinstance(types, list) or not types or not all(isinstance(t, str) and t in allowed for t in types):
         return jsonify({"ok": False, "error": f"types must be a non-empty list drawn from {allowed}"}), 400
 
-    cfg, refused = _plex_marker_target(server_id)
+    cfg, refused = _plex_target(server_id, not_plex=_MARKERS_NOT_PLEX)
     if refused is not None:
         return refused
     cfg = cast(ServerConfig, cfg)
     if not marker_libraries(cfg):
-        return jsonify({"ok": False, "error": "Intro & Credits is off for this server"}), 400
+        from ...markers.publishers.base import SERVER_MARKERS_OFF
 
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "set_marker_detection_never"):
-        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
-    try:
-        error = live.set_marker_detection_never(types)
-    except Exception as exc:
-        logger.warning("Setting Plex's own marker detection to Never on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 200
+        return jsonify({"ok": False, "error": SERVER_MARKERS_OFF}), 400
+
+    live: Any = ServerRegistry.build_server(cfg)
+    error, failed = _server_action(
+        cfg, "Setting Plex's own marker detection to Never", lambda: live.set_marker_detection_never(types)
+    )
+    if failed is not None:
+        return failed
     if error:
         return jsonify({"ok": False, "error": error}), 200
     return jsonify({"ok": True, "types": list(dict.fromkeys(types))})
@@ -1626,6 +1460,7 @@ class _PlexNativeJobRoute:
     """What differs between the loudness and voice activity routes that turn off Plex's own job."""
 
     kind: str
+    not_plex: str
     off_error: str
     no_libraries: str
     no_cpu_group: str
@@ -1646,6 +1481,7 @@ def _loudness_route() -> _PlexNativeJobRoute:
 
     return _PlexNativeJobRoute(
         kind="loudness",
+        not_plex="This server isn't Plex. Loudness analysis only applies to Plex.",
         off_error="Loudness is off for this server",
         no_libraries=LOUDNESS_NO_LIBRARIES,
         no_cpu_group=LOUDNESS_NO_CPU_GROUP,
@@ -1653,8 +1489,8 @@ def _loudness_route() -> _PlexNativeJobRoute:
         bad_library_ids="library_ids must be libraries this app's loudness analysis uses",
         never_setter="set_loudness_analysis_never",
         library_setter="set_library_loudness_analysis_off",
-        never_log="Setting Plex's loudness analysis to Never on {!r} raised: {}",
-        library_log="Turning off Plex's loudness analysis per library on {!r} raised: {}",
+        never_log="Setting Plex's loudness analysis to Never",
+        library_log="Turning off Plex's loudness analysis per library",
         enabled=lambda cfg: load_server_loudness(cfg).enabled,
         libraries=loudness_libraries,
         capability=guard.loudness_capability,
@@ -1667,6 +1503,7 @@ def _voice_route() -> _PlexNativeJobRoute:
 
     return _PlexNativeJobRoute(
         kind="voice",
+        not_plex="This server isn't Plex. Voice activity only applies to Plex.",
         off_error="Voice activity is off for this server.",
         no_libraries=VOICE_NO_LIBRARIES,
         no_cpu_group=VOICE_NO_CPU_GROUP,
@@ -1674,8 +1511,8 @@ def _voice_route() -> _PlexNativeJobRoute:
         bad_library_ids="library_ids must be libraries chosen for voice activity.",
         never_setter="set_voice_activity_never",
         library_setter="set_library_voice_activity_off",
-        never_log="Setting Plex's voice activity to Never on {!r} raised: {}",
-        library_log="Turning off Plex's voice activity per library on {!r} raised: {}",
+        never_log="Setting Plex's voice activity to Never",
+        library_log="Turning off Plex's voice activity per library",
         enabled=lambda cfg: load_server_voice(cfg).enabled,
         libraries=voice_libraries,
         capability=guard.voice_capability,
@@ -1690,11 +1527,9 @@ def _plex_native_job_target(
     The job must be on for the server, with libraries chosen (and ``library_ids`` among them), a CPU worker group,
     and a store that is ready right now.
     """
-    from ...utils import redact_secrets
-    from ..settings_manager import get_settings_manager
-    from .api_worker_groups import future_job_capacity
+    from ...jobs.group_settings import future_job_capacity
 
-    cfg, refused = _plex_marker_target(server_id)
+    cfg, refused = _plex_target(server_id, not_plex=route.not_plex)
     if refused is not None:
         return None, None, refused
     cfg = cast(ServerConfig, cfg)
@@ -1707,35 +1542,27 @@ def _plex_native_job_target(
         return None, None, (jsonify({"ok": False, "error": route.bad_library_ids}), 400)
     if not future_job_capacity(get_settings_manager(), route.kind):
         return None, None, (jsonify({"ok": False, "error": route.no_cpu_group}), 409)
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, setter):
-        return None, None, (jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400)
+    live: Any = ServerRegistry.build_server(cfg)
     # Setup Health may have been opened before a settings, mount or Plex change: check the store again now.
     try:
         report = route.capability(live, cfg)
     except Exception as exc:
-        logger.debug("{} readiness probe failed for {} ({})", route.kind, cfg.id, type(exc).__name__)
+        log_failure("DEBUG", f"{route.kind} readiness probe failed for {cfg.id}", exc)
         return None, None, (jsonify({"ok": False, "error": route.check_failed}), 409)
     if not report.ready:
         return None, None, (jsonify({"ok": False, "error": redact_secrets(report.message)}), 409)
     return live, cfg, None
 
 
-def _run_plex_native_job_setter(cfg: ServerConfig, log_line: str, call: Callable[[], str | None]):
-    """Run a Plex setter and answer ``{"ok", "error"}``; an exception is reported with secrets removed."""
-    from ...utils import redact_secrets
-
-    try:
-        error = call()
-    except Exception as exc:
-        logger.warning(log_line, cfg.name or cfg.id, redact_secrets(str(exc)))
-        return jsonify({"ok": False, "error": redact_secrets(str(exc))}), 200
-    return jsonify({"ok": not error, "error": error or ""}), 200
+def _run_plex_native_job_setter(cfg: ServerConfig, what: str, call: Callable[[], str | None]):
+    """Run a Plex setter, which returns its error or nothing, and answer ``{"ok", "error"}``."""
+    error, failed = _server_action(cfg, what, call)
+    return failed or (jsonify({"ok": not error, "error": error or ""}), 200)
 
 
 def _library_ids_from_body() -> list[str] | None:
     """The request's ``library_ids`` when it is a non-empty list of non-blank strings, else None."""
-    library_ids = (request.get_json(silent=True) or {}).get("library_ids")
+    library_ids = read_json_object().get("library_ids")
     if (
         not isinstance(library_ids, list)
         or not library_ids
@@ -1768,7 +1595,8 @@ def _set_plex_native_job_library_off(route: _PlexNativeJobRoute, server_id: str)
 def set_plex_loudness_analysis_never(server_id: str):
     """Set Plex's server-wide loudness analysis to Never (Setup Health's "Set to Never" on the Plex loudness row).
 
-    Only for an enabled Plex server with selected loudness libraries and a currently ready local writer. Returns ``{"ok": bool, "error": str}`` like the other readiness actions.
+    Only for an enabled Plex server with selected loudness libraries and a currently ready local writer. Returns
+    ``{"ok": bool, "error": str}`` like the other readiness actions.
     """
     return _set_plex_native_job_never(_loudness_route(), server_id)
 
@@ -1815,29 +1643,28 @@ def set_plex_scheduled_jobs(server_id: str):
     """
     from ...servers import plex_scheduled_jobs
 
-    cfg, refused = _plex_marker_target(server_id)
+    cfg, refused = _plex_target(server_id, not_plex="This server isn't Plex. Scheduled jobs only apply to Plex.")
     if refused is not None:
         return refused
     cfg = cast(ServerConfig, cfg)
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "set_jobs_for_previews"):
-        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
-    try:
-        prefs = plex_scheduled_jobs.wanted_prefs(live, cfg)
-        if not prefs:
-            return jsonify({"ok": False, "error": "No Plex jobs are waiting on a maintenance window"}), 409
-        error = live.set_jobs_for_previews(prefs)
-    except Exception as exc:
-        logger.warning("Setting Plex's scheduled jobs on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 200
-    plex_scheduled_jobs.invalidate(live.id)
+    live: Any = ServerRegistry.build_server(cfg)
+    prefs, failed = _server_action(
+        cfg, "Reading Plex's scheduled jobs", lambda: plex_scheduled_jobs.wanted_prefs(live, cfg)
+    )
+    if failed is not None:
+        return failed
+    if not prefs:
+        return jsonify({"ok": False, "error": "No Plex jobs are waiting on a maintenance window"}), 409
+    error, failed = _server_action(cfg, "Setting Plex's scheduled jobs", lambda: live.set_jobs_for_previews(prefs))
+    if failed is not None:
+        return failed
     return jsonify({"ok": not error, "error": error or ""}), 200
 
 
 @api.route("/servers/<server_id>/scheduled-trickplay", methods=["POST"])
 @setup_or_auth_required
 def set_scheduled_trickplay(server_id: str):
-    """Toggle the Emby/Jellyfin scheduled trickplay task.
+    """Toggle Jellyfin's scheduled trickplay task.
 
     Body: ``{"enabled": bool}``.
 
@@ -1848,7 +1675,7 @@ def set_scheduled_trickplay(server_id: str):
     ``{"ok": bool, "error": str}`` — the readiness card's standard
     failure-surfacing pattern.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = read_json_object()
     if "enabled" not in payload or not isinstance(payload["enabled"], bool):
         return jsonify({"error": "body must be {enabled: bool}"}), 400
 
@@ -1856,55 +1683,16 @@ def set_scheduled_trickplay(server_id: str):
     if refused is not None:
         return refused
 
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "set_scheduled_trickplay_triggers"):
+    live: Any = ServerRegistry.build_server(cfg)
+    if not hasattr(live, "set_scheduled_trickplay_triggers"):
         return jsonify({"error": f"{cfg.type.value.capitalize()} servers don't have a scheduled trickplay task"}), 400
 
-    try:
-        result = live.set_scheduled_trickplay_triggers(enabled=bool(payload["enabled"]))
-    except Exception as exc:
-        logger.warning(
-            "Could not toggle scheduled trickplay task on {!r}: {}",
-            cfg.name or cfg.id,
-            exc,
-        )
-        return jsonify({"ok": False, "error": str(exc)}), 200
-
-    return jsonify({"ok": bool(result.get("ok")), "error": result.get("error") or None}), 200
-
-
-@api.route("/servers/<server_id>/vendor-extraction/status", methods=["GET"])
-@setup_or_auth_required
-def get_vendor_extraction_status(server_id: str):
-    """Per-library count of vendor-side preview generation state.
-
-    Returns ``{extracting_count, stopped_count, skipped_count, total}``
-    so the Edit Server modal can render a single state-appropriate CTA
-    (Disable when libraries are still generating; Re-enable when all are
-    already stopped) instead of always showing both buttons.
-    """
-    target, cfg, refused = _enabled_target(server_id)
-    if refused is not None:
-        return refused
-
-    live = _instantiate_for_probe(cfg)
-    if live is None:
-        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
-
-    try:
-        status = live.get_vendor_extraction_status()
-    except Exception as exc:
-        logger.warning(
-            "Vendor-extraction status probe failed for {!r}: {}: {}",
-            cfg.name or server_id,
-            type(exc).__name__,
-            exc,
-        )
-        return jsonify({"error": str(exc)}), 502
-
-    payload = dict(status)
-    payload["vendor"] = cfg.type.value
-    return jsonify(payload)
+    result, failed = _server_action(
+        cfg,
+        "Changing the scheduled trickplay task",
+        lambda: live.set_scheduled_trickplay_triggers(enabled=payload["enabled"]),
+    )
+    return failed or (jsonify({"ok": bool(result.get("ok")), "error": result.get("error") or None}), 200)
 
 
 @api.route("/servers/<server_id>/health-check", methods=["GET"])
@@ -1912,8 +1700,8 @@ def get_vendor_extraction_status(server_id: str):
 def get_server_health_check(server_id: str):
     """Generic per-server settings audit.
 
-    Replaces the Jellyfin-specific ``trickplay-status`` endpoint
-    over time — same shape, all vendors. Returns:
+    A documented endpoint with the same shape for every server type.
+    Returns:
 
     .. code-block:: json
 
@@ -1940,32 +1728,16 @@ def get_server_health_check(server_id: str):
     if refused is not None:
         return refused
 
-    live = _instantiate_for_probe(cfg)
-    if live is None:
-        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
-
-    # Warm the plugin cache BEFORE check_settings_health on Jellyfin.
-    # Fresh JellyfinServer instance → cold cache → _recommended_settings
-    # defaults to "plugin absent" → recommends scan-extraction=True →
-    # sees current state False (Mode A) → falsely reports 2 issues.
-    # Symptom: server-card health pill shows "2 issues" when the Edit
-    # modal shows all-green. Same bug class as /health-check/apply.
-    if cfg.type is ServerType.JELLYFIN and hasattr(live, "check_plugin_installed"):
-        try:
-            live.check_plugin_installed()
-        except Exception as exc:
-            logger.debug("Plugin cache warm on health-check failed for {!r}: {}", cfg.name, exc)
-
-    try:
-        issues = live.check_settings_health()
-    except Exception as exc:
-        logger.warning(
-            "Health check failed for server {!r}: {}: {}",
-            cfg.name or server_id,
-            type(exc).__name__,
-            exc,
-        )
-        return jsonify({"error": str(exc)}), 502
+    live: Any = ServerRegistry.build_server(cfg)
+    issues, failed = _server_action(
+        cfg,
+        "Health check",
+        lambda: live.check_settings_health(),
+        failure_status=502,
+        failure_body=lambda error: {"error": error},
+    )
+    if failed is not None:
+        return failed
 
     payload = [
         {
@@ -1973,7 +1745,7 @@ def get_server_health_check(server_id: str):
             "library_name": i.library_name,
             "flag": i.flag,
             "label": i.label,
-            "rationale": i.rationale,
+            "rationale": redact_secrets(i.rationale),
             "current": i.current,
             "recommended": i.recommended,
             "severity": i.severity,
@@ -2007,19 +1779,16 @@ def apply_server_health_fixes(server_id: str):
       its recommended state (per-check disable toggles on the
       Previews readiness card).
 
-    Returns ``{"ok": bool, "results": {"<lib_id>:<flag>": "ok"|...}}``.
+    Returns ``{"ok": bool, "results": {"<lib_id>:<flag>": "ok"|...}}``, plus ``error``, the first failure's reason,
+    when ``ok`` is false.
     """
+    body = read_json_object(may_be_empty=True)
+
     target, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
 
-    live = _instantiate_for_probe(cfg)
-    if live is None:
-        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
-
-    body = request.get_json(silent=True) or {}
-    if not isinstance(body, dict):
-        return jsonify({"error": "request body must be a JSON object"}), 400
+    live: Any = ServerRegistry.build_server(cfg)
 
     set_rows = body.get("set")
     flags = body.get("flags")
@@ -2028,17 +1797,6 @@ def apply_server_health_fixes(server_id: str):
         return jsonify({"error": "set must be a list of {flag, value, library_ids?} objects"}), 400
     if flags is not None and not isinstance(flags, list):
         return jsonify({"error": "flags must be a list of strings"}), 400
-
-    # Warm the plugin cache BEFORE apply on Jellyfin. Fresh
-    # JellyfinServer instance → cold cache → recommendations default
-    # to "plugin absent" → wrong apply target. Same bug class across
-    # all three Jellyfin health paths (readiness, health-check,
-    # health-check/apply).
-    if cfg.type is ServerType.JELLYFIN and hasattr(live, "check_plugin_installed"):
-        try:
-            live.check_plugin_installed()
-        except Exception as exc:
-            logger.debug("Plugin cache warm on apply failed for {!r}: {}", cfg.name, exc)
 
     try:
         if set_rows is not None:
@@ -2052,8 +1810,11 @@ def apply_server_health_fixes(server_id: str):
                 flag = str(row.get("flag") or "").strip()
                 if not flag:
                     return jsonify({"error": f"set[{idx}] requires a non-empty 'flag'"}), 400
-                if "value" not in row:
-                    return jsonify({"error": f"set[{idx}] requires an explicit 'value'"}), 400
+                if flag not in live.settable_flags():
+                    return jsonify({"error": f"set[{idx}]: this app doesn't change the setting {flag!r}"}), 400
+                # Only a real boolean: the typed confirmation below is asked for False itself, not "false" or 0.
+                if not isinstance(row.get("value"), bool):
+                    return jsonify({"error": f"set[{idx}].value must be true or false"}), 400
                 lib_ids = row.get("library_ids")
                 if lib_ids is not None and not isinstance(lib_ids, list):
                     return jsonify({"error": f"set[{idx}].library_ids must be a list or null"}), 400
@@ -2090,120 +1851,18 @@ def apply_server_health_fixes(server_id: str):
                                 )
                             }
                         ), 400
-            if not hasattr(live, "apply_flag_values"):
-                return jsonify(
-                    {"error": f"{cfg.type.value.capitalize()} servers don't support setting these values"}
-                ), 400
             results = live.apply_flag_values(normalised)
         else:
             results = live.apply_recommended_settings(flags=flags)
     except NotImplementedError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": redact_secrets(str(exc))}), 400
     except Exception as exc:
-        logger.warning(
-            "Health-check apply failed for server {!r}: {}: {}",
-            cfg.name or server_id,
-            type(exc).__name__,
-            exc,
-        )
-        return jsonify({"ok": False, "error": str(exc)}), 502
+        log_failure("WARNING", f"Health-check apply failed for server {cfg.name or server_id!r}", exc)
+        return jsonify({"ok": False, "error": redact_secrets(str(exc))}), 502
 
-    all_ok = all(v == "ok" for v in results.values()) if results else True
-    return jsonify({"ok": all_ok, "results": results})
-
-
-@api.route("/servers/<server_id>/output-status", methods=["GET"])
-@setup_or_auth_required
-def get_output_status(server_id: str):
-    """Report whether output files exist for a given canonical path on this server.
-
-    Diagnostic endpoint used by the multi-server BIF viewer + by users who
-    want to verify "did the publisher actually write something for this
-    file?" without shelling into the container.
-
-    Query params:
-        path: Absolute local file path. Required.
-
-    Returns:
-        ``{server_id, server_type, adapter, paths, exists, missing_paths}``.
-        ``exists`` is True only when *every* path the adapter would write
-        is present on disk; ``missing_paths`` lists any that aren't.
-        Multi-file formats like Jellyfin trickplay therefore correctly
-        report ``exists=False`` until the manifest *and* the sheets are
-        all there.
-    """
-    from pathlib import Path as _Path
-
-    from ...processing.multi_server import _adapter_for_server
-    from ...utils import sanitize_path
-
-    raw_path = (request.args.get("path") or "").strip()
-    if not raw_path:
-        return jsonify({"error": "path query parameter required"}), 400
-    canonical_path = sanitize_path(raw_path)
-
-    target, cfg, refused = _enabled_target(server_id)
-    if refused is not None:
-        return refused
-
-    adapter = _adapter_for_server(cfg)
-    if adapter is None:
-        return jsonify({"error": f"no adapter wired for server type {cfg.type.value}"}), 400
-
-    # Output paths are local. Only off-media Jellyfin requires an item ID.
-    from ...output import BifBundle
-
-    bundle = BifBundle(
-        canonical_path=canonical_path,
-        frame_dir=_Path("."),  # unused — only canonical_path is read
-        bif_path=None,
-        frame_interval=resolve_frame_interval(cfg.output),
-        width=int((cfg.output or {}).get("width") or 320),
-        height=180,
-        frame_count=0,
-    )
-    item_id = request.args.get("item_id") or None
-
-    try:
-        paths = adapter.compute_output_paths(bundle, server=None, item_id=item_id)
-    except ValueError as exc:
-        # Adapter rejected — typically means item_id was missing for
-        # an adapter that requires it. Surface the reason in the
-        # response shape so the UI can prompt the user.
-        return jsonify(
-            {
-                "server_id": server_id,
-                "server_type": cfg.type.value,
-                "adapter": adapter.name,
-                "paths": [],
-                "exists": False,
-                "missing_paths": [],
-                "needs_item_id": "item_id" in str(exc).lower(),
-                "message": str(exc),
-            }
-        )
-    except Exception as exc:
-        return jsonify({"error": f"Couldn't work out where previews are saved: {exc}"}), 400
-
-    str_paths = [str(p) for p in paths]
-    missing = [str(p) for p in paths if not p.exists()]
-    # Jellyfin manifests reference a sibling directory of tile sheets that
-    # also must exist; check the convention.
-    if cfg.type is ServerType.JELLYFIN and paths:
-        sheets_dir = paths[0].with_suffix("")
-        if not sheets_dir.exists():
-            missing.append(str(sheets_dir))
-        else:
-            # Surface that the directory exists for callers who want it.
-            str_paths.append(str(sheets_dir) + "/")
-
-    return jsonify(
-        {
-            "server_id": server_id,
-            "server_type": cfg.type.value,
-            "adapter": adapter.name,
-            "paths": str_paths,
-            "exists": len(missing) == 0 and bool(paths),
-            "missing_paths": missing,
-        }
-    )
+    results = redacted(results)
+    failures = [outcome for outcome in results.values() if outcome != "ok"]
+    answer: dict[str, Any] = {"ok": not failures, "results": results}
+    if failures:
+        answer["error"] = failures[0].removeprefix("error: ")
+    return jsonify(answer)

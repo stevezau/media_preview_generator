@@ -8,10 +8,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import lifecycle
 from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.markers import triggers
-from media_preview_generator.web import jobs
+from media_preview_generator.web import job_models, jobs
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ def _start_that_checks_the_manager_lock(jm: jobs.JobManager) -> MagicMock:
     return MagicMock(side_effect=start)
 
 
-def _retries(jm: jobs.JobManager, head_id: str) -> list[jobs.Job]:
+def _retries(jm: jobs.JobManager, head_id: str) -> list[job_models.Job]:
     return [
         job
         for job in jm.get_all_jobs()
@@ -47,8 +48,10 @@ def _retries(jm: jobs.JobManager, head_id: str) -> list[jobs.Job]:
 def test_markers_queue_retry_twice_makes_one_retry_job(manager, settings, monkeypatch):
     start = _start_that_checks_the_manager_lock(manager)
     monkeypatch.setattr(markers_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
     monkeypatch.setattr(markers_runner, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: settings)
     monkeypatch.setattr(markers_runner, "start_intro_credits_job_async", start)
     monkeypatch.setattr(triggers, "start_intro_credits_job_async", start)
     head = manager.create_job(library_name="Pilot", config={"source": "sonarr", "file_paths": ["/m/a.mkv"]})
@@ -61,6 +64,21 @@ def test_markers_queue_retry_twice_makes_one_retry_job(manager, settings, monkey
     (retry,) = _retries(manager, head.id)
     assert first == second == ["/m/a.mkv"]
     start.assert_called_once_with(retry.id)
+
+
+def test_audio_retry_that_cant_be_started_is_failed_and_reported(manager, settings, monkeypatch):
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(audio_runner, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(loudness_job, "start_loudness_job_async", MagicMock(side_effect=RuntimeError("no threads")))
+    head = manager.create_job(library_name="Loudness", config={"source": "sonarr", "file_paths": ["/m/a.mkv"]})
+
+    with pytest.raises(audio_runner._RetryNotQueuedError, match="its job couldn't be started"):
+        audio_runner._queue_retry(head, dict(head.config), ["/m/a.mkv"], {}, spec=loudness_job.LOUDNESS_KIND)
+
+    (retry,) = _retries(manager, head.id)
+    assert retry.status is job_models.JobStatus.FAILED
+    assert "no threads" in retry.error
+    assert not manager.get_job(head.id).config.get("is_retry_chain"), "the head was told a retry is coming"
 
 
 def test_audio_queue_retry_twice_makes_one_retry_job(manager, settings, monkeypatch):

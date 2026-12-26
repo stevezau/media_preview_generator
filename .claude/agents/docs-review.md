@@ -7,35 +7,28 @@ tools:
   - Grep
   - Glob
   - Bash(git diff *)
+  - Bash(gh pr diff *)
   - Bash(python scripts/check_prose.py*)
   - Bash(python scripts/generate_llms_full.py --check*)
 ---
 
-# Docs review
+**Goal:** every word a user reads in the diff is right, needed, and follows `.claude/rules/writing.md`.
 
-**Goal:** every word a user reads in the diff is accurate, needed, and follows `.claude/rules/writing.md`.
-
-**Input:** the base branch (`origin/dev`). Review `git diff <base>...HEAD`.
+**Input:** the base branch (`origin/dev`). Review `git diff <base>...HEAD`. Given a pull request number, review
+`gh pr diff <n>` instead.
 
 ## Check
 
-- Run `python scripts/check_prose.py` and report what it flags.
-- If the diff touches `docs/`, run `python scripts/generate_llms_full.py --check`; a non-zero exit means
-  `docs/llms-full.txt` is stale.
-- Behaviour changed but README or `docs/` didn't (`.claude/rules/docs.md`).
-- Text that says something the code doesn't do. Read the code to confirm.
-- The glossary in `writing.md`: preview, thumbnail, server, job, worker, worker group, node, Pending, Check again,
-  Sign in, Plex config folder, access token, Intro & Credits, loudness analysis.
-- Internal names, issue numbers or history in user text; em or en dashes; padding words.
-- A string the code parses (`startswith`, `==`, SQL `LIKE`, the `LEVEL - ` log prefix) that the diff reworded.
-- Text this app writes into Plex, Emby or Jellyfin (marker tags, chapter names, file and folder names) that the
-  diff changed.
-- In `docs/` pages, lines this diff adds (`+` lines) that carry raw HTML (`<script>`, `<iframe>`, inline event
-  handlers such as `onclick=`) or set `redirect_to`, `permalink` or `layout` front matter are HIGH; the owner passes
-  a deliberate one with the `ai-review-override` label. HTML a page already had is not a finding.
+- `python scripts/check_prose.py` passes, and `python scripts/generate_llms_full.py --check` when `docs/` changed.
+- The text matches what the code does. Read the code to confirm.
+- Behaviour a user notices changed, but README or `docs/` didn't.
+- A fact told in two places, or a sentence the reader doesn't need.
+- The glossary names in `writing.md`; no internal names, issue numbers or history.
+- A reworded string the code parses (`startswith`, `==`, SQL `LIKE`, the `LEVEL - ` log prefix).
+- Changed text this app writes into Plex, Emby or Jellyfin (marker tags, chapter names, file and folder names).
+- In `docs/`, an added line with raw HTML (`<script>`, `<iframe>`, handlers such as `onclick=`) or with `redirect_to`,
+  `permalink` or `layout` front matter is HIGH. The owner overrides a deliberate one. HTML a page already had is not a
+  finding.
 
-**Output:** findings only, each as `<MED | LOW>: <title>` (HIGH only for the `docs/` HTML and front matter case
-above), then `File: <path:line>` and the suggested wording. Or
-exactly `No docs findings.`
-
-**Done when:** every user-facing string in the diff has been read. Stay under ~300 words.
+**Output:** findings only, each `<MED | LOW>: <title>` (HIGH only for the `docs/` case above), then `File: <path:line>`
+and the suggested wording. Or exactly `No docs findings.` Under 300 words.

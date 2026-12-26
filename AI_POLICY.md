@@ -1,7 +1,7 @@
 # AI policy
 
-Media Preview Generator is built with AI coding agents, and contributions made with them are welcome. The bar is
-the same as for any change: you understand it, it's tested, and it can't damage anyone's media library.
+Contributions made with AI coding agents are welcome. The bar is the same as for any change: you understand it, it's
+tested, and it can't damage anyone's media library.
 
 ## Contributing with an AI tool
 
@@ -17,15 +17,13 @@ the same as for any change: you understand it, it's tested, and it can't damage 
 
 ## The agent setup in this repo
 
-The repo carries the configuration its maintainer's agents use, so yours can use it too. Start with `AGENTS.md`;
-`.claude/README.md` is the map.
+Your agent can use the maintainer's configuration. Start with `AGENTS.md`; `.claude/README.md` is the map.
 
 ## Bots on this repository
 
-- A bot reads each new issue. It labels it, links likely duplicates, and posts a short first reply: the code a bug
-  most likely involves, a docs page that may help, or which details are missing. Its AI has no tools and writes
-  none of the reply: it picks from lists, and the reply is built from fixed sentences. The maintainer reads every
-  issue.
+- A bot labels each new issue, links likely duplicates, and posts a short first reply: the code a bug most likely
+  involves, a docs page that may help, or which details are missing. The reply is built from fixed sentences. The
+  maintainer reads every issue.
 - An issue that waited three weeks for details the bot asked for is closed. Comment on it and the maintainer will see it.
 - Code-writing agents run only when the maintainer starts them. An issue alone never starts one.
 - An agent never merges, never pushes to `dev` or `main`, and never touches a real media server. A person reviews

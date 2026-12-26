@@ -11,8 +11,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import math
-import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,13 +19,9 @@ from loguru import logger
 
 from ...nodes import protocol
 from ...nodes.client import (
-    UNREACHABLE_RATE_LIMITED,
-    NodeAddress,
     NodeAuthError,
-    NodeClient,
     NodeError,
     NodeProtocolError,
-    NodeRateLimitedError,
     NodeRequestError,
     NodeStalledError,
     NodeTimeoutError,
@@ -35,10 +29,20 @@ from ...nodes.client import (
 )
 from ...nodes.mappings import default_mappings_for, library_roots, run_test_access
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
-from ...nodes.registry import NodeDetails, _default_legacy_ping, get_registry
+from ...nodes.registry import (
+    STATE_UPDATE_NEEDED,
+    NodeDetails,
+    app_version,
+    get_registry,
+    legacy_ping,
+    library_outcome,
+    make_client,
+    other_protocol,
+)
 from ...nodes.settings import (
     KEY_MASK,
     find_node,
+    node_mappings,
     node_users,
     normalise_key,
     normalise_mappings,
@@ -46,9 +50,11 @@ from ...nodes.settings import (
     server_agent,
     validate_node,
 )
+from ...utils import available_cores
 from ..auth import api_token_required
 from ..settings_manager import get_settings_manager
 from . import api
+from ._helpers import read_json_object
 
 LOG_LINES_MAX = 2000
 # The probe error kind beyond the protocol's request-level ones: nothing answered (or a node held this address back).
@@ -67,56 +73,15 @@ CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then
 NODE_REMOVED = "This node was removed in another tab."
 
 
-def _app_version() -> str:
-    from ... import __version__
-
-    return str(__version__)
-
-
-def _make_client(url: str, key: str) -> NodeClient:
-    return NodeClient(NodeAddress(url, key))
-
-
-def _legacy_ping(url: str, key: str) -> tuple[str, str]:
-    return _default_legacy_ping(url, key)
-
-
 def _used_by(node_id: str) -> dict[str, list[dict[str, str]]]:
     """The worker groups and Plex servers that use the node (:func:`nodes.settings.node_users`)."""
     sm = get_settings_manager()
-    return node_users(node_id, sm.get("worker_groups"), sm.get("media_servers"))
+    return node_users(node_id, sm.worker_groups, sm.get("media_servers"))
 
 
-def _finite(value: object) -> int | float | None:
-    """A number a node sent, or None when it isn't a finite one (a ``NaN`` would make the answer invalid JSON), or is
-    a whole number too big for a float."""
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    try:
-        return value if math.isfinite(value) else None
-    except OverflowError:  # isfinite turns a whole number into a float first
-        return None
-
-
-def _node_sent(value: object, depth: int = 0) -> Any:
-    """A JSON value a node sent, made safe to pass on to the browser.
-
-    Text is cut to :data:`NODE_TEXT_MAX` characters, lists and objects to :data:`NODE_LIST_MAX` entries and
-    :data:`NODE_DEPTH_MAX` levels; anything that isn't text, a finite number, a bool or null becomes null.
-    """
-    if value is None or isinstance(value, bool):
-        return value
-    if isinstance(value, int | float):
-        return _finite(value)
-    if isinstance(value, str):
-        return value[:NODE_TEXT_MAX]
-    if depth >= NODE_DEPTH_MAX:
-        return None
-    if isinstance(value, dict):
-        return {str(k)[:NODE_TEXT_MAX]: _node_sent(v, depth + 1) for k, v in list(value.items())[:NODE_LIST_MAX]}
-    if isinstance(value, list | tuple):
-        return [_node_sent(v, depth + 1) for v in value[:NODE_LIST_MAX]]
-    return None
+def _node_sent(value: object) -> Any:
+    """A JSON value a node sent, made safe to pass on to the browser (:func:`protocol.relayed_json`)."""
+    return protocol.relayed_json(value, text_max=NODE_TEXT_MAX, entries_max=NODE_LIST_MAX, depth_max=NODE_DEPTH_MAX)
 
 
 def _edit_tag(record: dict) -> str:
@@ -143,10 +108,9 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "reason": view.reason if view else "",
         "version": view.version if view else "",
         "roles": list(view.roles) if view else [],
-        "legacy": bool(view.legacy) if view else False,
         "platform": _node_sent(details.platform) if details else {},
         "gpus": [_node_sent(dict(g)) for g in details.gpus] if details else [],
-        "cpu": {key: _finite(cpu.get(key)) for key in ("cores", "load1", "ram_total", "ram_available")},
+        "cpu": {key: protocol.finite_number(cpu.get(key)) for key in ("cores", "load1", "ram_total", "ram_available")},
         "busy": details.busy if details else 0,
         "last_seen": view.last_seen if view else None,
         "checking": bool(view.checking) if view else False,
@@ -168,8 +132,8 @@ def _to_fix(record: dict, details: NodeDetails | None) -> dict[str, int]:
     envelope = node_readiness(
         details,
         key=str(record.get("key") or ""),
-        worker_groups=sm.get("worker_groups"),
-        app_version=_app_version(),
+        worker_groups=sm.worker_groups,
+        app_version=app_version(),
         node_uid=str(record.get("node_uid") or ""),
         file_checks=cached_file_checks,
     )
@@ -257,7 +221,6 @@ def _probe_info(info: dict) -> dict[str, Any]:
                 "version": version,
                 "roles": roles,
             },
-            "legacy": False,
             "platform": info.get("platform") if isinstance(info.get("platform"), dict) else {},
             "worker": None
             if worker is None
@@ -269,7 +232,7 @@ def _probe_info(info: dict) -> dict[str, Any]:
             },
             "plex_db": plex_db if isinstance(plex_db, dict) else None,
             "version_match": (
-                version == _app_version() and protocol.same_build(str(block.get("build") or ""), protocol.build_sha())
+                version == app_version() and protocol.same_build(str(block.get("build") or ""), protocol.build_sha())
                 if protocol.ROLE_WORKER in roles
                 else None
             ),
@@ -279,52 +242,35 @@ def _probe_info(info: dict) -> dict[str, Any]:
 
 def _probe(url: str, key: str) -> dict[str, Any]:
     """Ask an address what it is, without saving anything: ``{"ok", "info"}`` or ``{"ok": False, "error"}``."""
-    from ...markers.publishers.plex_remote import AGENT_CONNECTED, AGENT_INCOMPATIBLE, AGENT_REJECTED
+    from ...plex_db.remote import AGENT_CONNECTED, AGENT_INCOMPATIBLE, AGENT_REJECTED, too_old_reason
 
     try:
-        info = _make_client(url, key).info()
+        info = make_client(url, key).info()
     except NodeAuthError:
         return _probe_error(protocol.KIND_AUTH, "The node refused this key.")
     except NodeRequestError as exc:
         return _probe_error(protocol.KIND_REQUEST, str(exc))
     except NodeProtocolError as exc:
         if exc.node is not None:
-            node_version = str(exc.node.get("version") or "")[:NODE_TEXT_MAX] or "unknown"
-            answer = _probe_error(
-                protocol.KIND_PROTOCOL,
-                f"This node runs version {node_version} and this app runs {_app_version()}, and they don't speak the "
-                "same node protocol. Update the older one so both run the same version.",
-            )
-            answer["error"]["node_version"] = node_version
+            block = _node_sent(exc.node)
+            answer = _probe_error(protocol.KIND_PROTOCOL, other_protocol("This node", block, app_version())[0])
+            answer["error"]["node_version"] = str(block.get("version") or "") or "unknown"
             return answer
         not_a_node = _not_a_node(exc)
         if exc.app_instance and not_a_node is not None:
             return not_a_node
-        state, version = _legacy_ping(url, key)
+        state, version = legacy_ping(url, key)
         if state == AGENT_REJECTED:
             return _probe_error(protocol.KIND_AUTH, "The Plex database node refused this key.")
-        if state == AGENT_INCOMPATIBLE:
-            # A Plex database node from before /v1/info that doesn't speak this app's protocol: a version problem.
-            return _probe_error(
-                protocol.KIND_PROTOCOL, "Something answered at this address, but not as a node this app can use."
-            )
-        if state != AGENT_CONNECTED:
+        if state not in (AGENT_CONNECTED, AGENT_INCOMPATIBLE):
             return _not_a_node(exc) or _probe_error(
                 protocol.KIND_PROTOCOL, "Something else answers at this address, not a node.", PROBE_NOT_A_NODE
             )
-        return {
-            "ok": True,
-            "info": {
-                "node": {"id": None, "name": "", "version": version, "roles": [protocol.ROLE_PLEX_DB]},
-                "legacy": True,
-                "platform": {},
-                "worker": None,
-                "plex_db": None,
-                "version_match": None,
-            },
-        }
+        answer = _probe_error(protocol.KIND_PROTOCOL, too_old_reason("This Plex database node", version))
+        answer["error"]["node_version"] = version or "unknown"
+        return answer
     except NodeError as exc:
-        reason = UNREACHABLE_RATE_LIMITED if isinstance(exc, NodeRateLimitedError) else getattr(exc, "reason", "")
+        reason = getattr(exc, "reason", "")
         answer = _probe_error(KIND_UNREACHABLE, str(exc), reason)
         answer["error"]["advice"] = unreachable_advice(
             reason, url, connected=isinstance(exc, NodeTimeoutError), stalled=isinstance(exc, NodeStalledError)
@@ -344,8 +290,8 @@ def _log_line(raw: object) -> dict[str, str]:
 def _in_app_time(ts: object, node_time: str) -> str:
     """A node log line's moment in this app's time zone (as the app's own log reads), ISO 8601 with its offset.
 
-    ``ts`` is epoch seconds; a node older than ``ts`` sends only ``time`` with its own offset, read instead. A time
-    that can't be read, or lies outside the years a ``datetime`` holds, is passed on as the node wrote it.
+    ``ts`` is epoch seconds; without it, ``time`` with its own offset is read instead. A time that can't be read, or
+    lies outside the years a ``datetime`` holds, is passed on as the node wrote it.
     """
     when = None
     if isinstance(ts, int | float) and not isinstance(ts, bool):
@@ -366,18 +312,6 @@ def _in_app_time(ts: object, node_time: str) -> str:
         return node_time
 
 
-def _json_body() -> dict:
-    data = request.get_json(silent=True)
-    return data if isinstance(data, dict) else {}
-
-
-def _local_cores() -> int:
-    try:
-        return len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):  # macOS and Windows have no affinity call
-        return os.cpu_count() or 1
-
-
 def _this_app() -> dict[str, Any]:
     """The Nodes page's first row: this app's own machine, which isn't a node and is kept out of ``nodes``.
 
@@ -385,24 +319,23 @@ def _this_app() -> dict[str, Any]:
         ``{"gpus", "cpu": {"cores"}, "busy", "used_by": {"groups"}}``: the GPUs the Workers settings offer, the CPU
         cores this app may use, the files its own workers are running and the worker groups with a member here.
     """
-    from ._helpers import _ensure_gpu_cache
-    from .api_jobs import _get_shared_worker_pool
+    from ...gpu.cache import ensure_gpu_cache
+    from ...jobs import shared_pool
 
     gpus = [
         {key: gpu.get(key) for key in ("device", "name", "type", "status", "error")}
-        for gpu in _ensure_gpu_cache()
+        for gpu in ensure_gpu_cache()
         if isinstance(gpu, dict)
     ]
-    pool = _get_shared_worker_pool()
+    pool = shared_pool.get_shared_worker_pool()
     snapshots = pool.member_snapshots() if pool is not None else []
     busy = sum(row.get("running", 0) for row in snapshots if not row.get("node"))
     groups = [
         {"id": str(group.get("id") or ""), "name": str(group.get("name") or "")}
-        for group in get_settings_manager().get("worker_groups") or []
-        if isinstance(group, dict)
-        and any(isinstance(member, dict) and not member.get("node") for member in group.get("members") or [])
+        for group in get_settings_manager().worker_groups
+        if any(not member.get("node") for member in group["members"])
     ]
-    return {"gpus": gpus, "cpu": {"cores": _local_cores()}, "busy": busy, "used_by": {"groups": groups}}
+    return {"gpus": gpus, "cpu": {"cores": available_cores()}, "busy": busy, "used_by": {"groups": groups}}
 
 
 def _list_body() -> dict[str, Any]:
@@ -410,7 +343,7 @@ def _list_body() -> dict[str, Any]:
     rows = [
         _node_row(record, registry.details(record["id"])) for record in get_settings_manager().nodes if record.get("id")
     ]
-    return {"nodes": rows, "this_app": _this_app(), "app_version": _app_version()}
+    return {"nodes": rows, "this_app": _this_app(), "app_version": app_version()}
 
 
 @api.route("/nodes", methods=["GET"])
@@ -439,7 +372,7 @@ def check_all_nodes():
 @api_token_required
 def probe_node():
     """Add node step 1: what answers at this address with this key. Nothing is saved."""
-    data = _json_body()
+    data = read_json_object()
     url, err = normalise_url(data.get("url"))
     if url is None:
         return jsonify({"error": err}), 400
@@ -470,7 +403,8 @@ def probe_node():
 
 
 def _media_setup(servers: list[dict]) -> dict[str, int]:
-    """How many media servers are on and how many libraries they list, so an empty list of rows can say which is missing.
+    """How many media servers are on and how many libraries they list, so an empty list of rows can say which is
+    missing.
 
     Args:
         servers: The stored ``media_servers`` list.
@@ -503,7 +437,7 @@ def _already_added(twin: dict) -> tuple[Any, int]:
 @api_token_required
 def create_node():
     """Add a node. 409 when the node answering at that address is already added."""
-    data = _json_body()
+    data = read_json_object()
     sm = get_settings_manager()
     record, err = validate_node({**data, "node_uid": None}, existing=None, others=sm.nodes)
     if record is None:
@@ -535,7 +469,7 @@ def update_node(node_id: str):
 
     With ``edit_tag`` (the row's, as the dialog opened it), a node saved elsewhere since is a 409, not overwritten.
     """
-    body = _json_body()
+    body = read_json_object()
     data = {k: v for k, v in body.items() if k in ("name", "url", "key", "enabled", "path_mappings")}
     loaded_tag = body.get("edit_tag")
     sm = get_settings_manager()
@@ -642,15 +576,19 @@ def test_node_access(node_id: str):
     no_address = _no_address(record)
     if no_address:
         return no_address
-    data = _json_body()
-    stored = record.get("path_mappings") or []
-    rows, err = normalise_mappings(data["path_mappings"]) if "path_mappings" in data else (stored, "")
-    if rows is None:
-        return jsonify({"error": err}), 400
-    mappings = [protocol.PathMapping.from_json(r) for r in rows]
+    data = read_json_object(may_be_empty=True)
+    if "path_mappings" in data:
+        rows, err = normalise_mappings(data["path_mappings"])
+        if rows is None:
+            return jsonify({"error": err}), 400
+        mappings = [protocol.PathMapping.from_json(r) for r in rows]
+    else:
+        # Saved rows can be hand-edited: the incomplete ones are skipped here as they are everywhere else.
+        rows = record.get("path_mappings") or []
+        mappings = node_mappings(record)
     try:
         result = run_test_access(
-            _make_client(record["url"], record["key"]),
+            make_client(record["url"], record["key"]),
             mappings,
             sm.get("media_servers") or [],
             node_name=str(record.get("name") or "This node"),
@@ -658,6 +596,9 @@ def test_node_access(node_id: str):
     except NodeError as exc:
         return jsonify({"error": f"Couldn't ask {record.get('name')}: {exc}"}), 502
     result["media_setup"] = _media_setup(sm.get("media_servers") or [])
+    # The page sorts and words the libraries by this, so it can't disagree with the node's status.
+    for library in result["libraries"]:
+        library["outcome"] = library_outcome(library)
     # The registry keeps a test of rows not saved yet aside, for when exactly those rows are saved.
     get_registry().record_access_result(node_id, result, tested_mappings=rows, tested_url=record["url"])
     return jsonify(result)
@@ -689,8 +630,8 @@ def node_health(node_id: str):
     envelope = node_readiness(
         details,
         key=str(record.get("key") or ""),
-        worker_groups=sm.get("worker_groups"),
-        app_version=_app_version(),
+        worker_groups=sm.worker_groups,
+        app_version=app_version(),
         app_build=protocol.build_sha(),
         node_uid=str(record.get("node_uid") or ""),
     )
@@ -712,13 +653,13 @@ def node_log(node_id: str):
     except ValueError:
         return jsonify({"error": "lines must be a number"}), 400
     try:
-        answer = _make_client(record["url"], record["key"]).log(lines)
+        answer = make_client(record["url"], record["key"]).log(lines)
     except NodeError as exc:
         if isinstance(exc, NodeProtocolError) and exc.node is None:
             # An older Plex helper (the check found one here) has no log to share, which is how it is, not a failure
             # (the page logged a 502 for it). Anything else refusing without a node block isn't a node at all.
             view = get_registry().view(node_id)
-            if view is not None and view.legacy:
+            if view is not None and view.state == STATE_UPDATE_NEEDED:
                 message = (
                     "This Plex database node is an older release and can't share its log. "
                     "Update it to see its log here."

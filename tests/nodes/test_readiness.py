@@ -6,16 +6,16 @@ import dataclasses
 
 import pytest
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
+from media_preview_generator.nodes import mappings as nm
 from media_preview_generator.nodes import registry as reg
-from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER
+from media_preview_generator.nodes.protocol import ROLE_PLEX_DB, ROLE_WORKER, PathMapping
 from media_preview_generator.nodes.readiness import UPDATE_DOCS_URL, node_readiness, to_fix
-from media_preview_generator.nodes.server.plex_db import AGENT_VERSION
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport
 
 GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok"}
 
 
-def _details(state=reg.STATE_READY, *, roles=(ROLE_WORKER,), gpus=(GPU,), legacy=False, access=None, reason=""):
+def _details(state=reg.STATE_READY, *, roles=(ROLE_WORKER,), gpus=(GPU,), access=None, reason=""):
     view = reg.NodeView(
         id="n1",
         name="nuc",
@@ -27,7 +27,6 @@ def _details(state=reg.STATE_READY, *, roles=(ROLE_WORKER,), gpus=(GPU,), legacy
         roles=roles,
         gpus=gpus,
         cpu_cores=8,
-        legacy=legacy,
         last_seen=1.0,
     )
     return reg.NodeDetails(
@@ -59,7 +58,7 @@ def test_a_ready_worker_that_is_untested_and_unused_has_only_recommendations():
     assert envelope["overall_ok"] is True
     assert [s["id"] for s in envelope["sections"]] == ["node_connection", "node_media_access", "node_workers"]
     for section in envelope["sections"]:
-        assert set(section) == {"id", "title", "docs_anchor", "ok", "severity", "checks"}
+        assert set(section) == {"id", "title", "ok", "severity", "checks"}
     assert _section(envelope, "node_connection")["ok"] is True
     untested = _check(envelope, "node_access_untested")
     assert (untested["ok"], untested["severity"], untested["label"]) == (False, "recommended", "Run Test access")
@@ -70,23 +69,46 @@ def test_a_ready_worker_that_is_untested_and_unused_has_only_recommendations():
     assert _check(envelope, "node_gpu_cuda:0")["ok"] is True
 
 
-@pytest.mark.parametrize(
-    ("state", "failing"),
-    [
-        (reg.STATE_OFFLINE, "node_reachable"),
-        (reg.STATE_KEY_REFUSED, "node_key"),
-        (reg.STATE_UPDATE_NEEDED, "node_version"),
-        (reg.STATE_NO_FFMPEG, "node_ffmpeg"),
-        (reg.STATE_TEMP_PROBLEM, "node_temp"),
-        (reg.STATE_DUPLICATE, "node_duplicate"),
-    ],
-)
-def test_connection_problems_are_must_fix(state, failing):
+# What each node state shows besides recommendations: (row id, severity, whether the row gives the state's reason).
+STATE_ROWS = {
+    reg.STATE_READY: [],
+    reg.STATE_CONNECTING: [("node_checking", "info", False)],
+    reg.STATE_DISABLED: [("node_disabled", "info", False)],
+    reg.STATE_OFFLINE: [("node_reachable", "critical", True)],
+    reg.STATE_KEY_REFUSED: [("node_key", "critical", True)],
+    reg.STATE_UPDATE_NEEDED: [("node_version", "critical", True)],
+    reg.STATE_NO_FFMPEG: [("node_ffmpeg", "critical", True)],
+    reg.STATE_TEMP_PROBLEM: [("node_temp", "critical", True)],
+    reg.STATE_DUPLICATE: [("node_duplicate", "critical", True)],
+    reg.STATE_ACCESS_PROBLEM: [("node_access_problem", "critical", True)],
+    reg.STATE_GPU_LOST: [("node_gpu_lost", "critical", True)],
+}
+
+
+@pytest.mark.parametrize("state", sorted(value for name, value in vars(reg).items() if name.startswith("STATE_")))
+def test_every_node_state_shows_its_own_row(state):
+    """A node still being checked fell through to "isn't answering": a new state must name its row here."""
     envelope = _envelope(_details(state, reason="why"))
-    row = _check(envelope, failing)
-    assert (row["ok"], row["severity"], row["reason"]) == (False, "critical", "why")
-    assert envelope["overall_ok"] is False
-    assert _section(envelope, "node_connection")["severity"] == "critical"
+    shown = [
+        (c["id"], c["severity"], c["reason"] == "why")
+        for s in envelope["sections"]
+        for c in s["checks"]
+        if c["ok"] is False and c["severity"] != "recommended"
+    ]
+    assert shown == STATE_ROWS[state]
+    must_fix = [row for row in shown if row[1] == "critical"]
+    assert envelope["overall_ok"] is (not must_fix)
+    assert [s["severity"] for s in envelope["sections"]].count("critical") == len(must_fix)
+
+
+def test_a_node_still_being_checked_is_one_neutral_note_and_nothing_else():
+    """It read "nuc isn't answering" (must fix, Check the address) for up to 40 s after every save or app restart."""
+    envelope = _envelope(_details(reg.STATE_CONNECTING, reason="Checking the node"))
+    assert [c["id"] for s in envelope["sections"] for c in s["checks"]] == ["node_checking"]
+    row = _check(envelope, "node_checking")
+    assert (row["label"], row["ok"], row["informational"]) == ("Checking the node", False, True)
+    assert not {"fix_tab", "fix_label", "fix_where", "help_url"} & set(row)
+    assert to_fix(envelope) == {"must_fix": 0, "recommended": 0}
 
 
 def test_a_worker_node_without_ffmpeg_says_so_and_the_fix_is_on_the_node():
@@ -213,6 +235,8 @@ def test_no_explanation_carries_library_data():
             {**library, "checked": 1, "ok": False, "suggestion": {"from": evil, "to": evil}},
             {**library, "checked": 0, "ok": False},
             {**library, "checked": 0, "ok": False, "empty": True},
+            {**library, "checked": 0, "ok": False, "mapped": False},
+            {**library, "checked": 1, "ok": False, "unreadable": True},
         ]
     }
     envelope = _envelope(_details(access=access))
@@ -271,6 +295,88 @@ def test_a_skipped_library_with_two_folders_counts_once():
     assert (row["label"], row["reason"]) == ("1 library skipped: this app can't open it", "Home · Kids")
 
 
+class _SeesEverything:
+    """A node that finds every file Test access asks it for."""
+
+    def access_check(self, mappings, files):
+        return {"results": [{"path": f["path"], "ok": True} for f in files], "nearby": {}}
+
+
+def _tested(tmp_path, rows: list[str], *, videos: tuple[str, ...]) -> dict:
+    """What Test access itself answers for Home's Movies and Anime libraries, with a mapping for each of ``rows``."""
+    for video in videos:
+        path = tmp_path / video
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    server = {
+        "id": "p1",
+        "type": "plex",
+        "name": "Home",
+        "url": "http://plex:32400",
+        "libraries": [
+            {"id": str(i), "name": name, "remote_paths": [str(tmp_path / name)]}
+            for i, name in enumerate(("Movies", "Anime"))
+        ],
+    }
+    mappings = [PathMapping(str(tmp_path / row), f"/mnt/{row}") for row in rows]
+    return nm.run_test_access(_SeesEverything(), mappings, [server], node_name="nuc")
+
+
+def test_a_library_not_mapped_on_the_node_is_not_one_this_app_cant_open(tmp_path):
+    """Anime, left unmapped on purpose, read "skipped: this app can't open it" with a link to fix it on Servers."""
+    access = _tested(tmp_path, ["Movies"], videos=("Movies/a.mkv", "Anime/b.mkv"))
+    envelope = _envelope(_details(access=access))
+    rows = _section(envelope, "node_media_access")["checks"]
+    assert [(r["id"], r["ok"]) for r in rows] == [("node_access_0", True), ("node_access_unmapped", False)]
+    note = rows[1]
+    assert (note["label"], note["severity"], note["informational"], note["reason"]) == (
+        "1 library is not mapped on this node",
+        "info",
+        True,
+        "Home · Anime",
+    )
+    assert not {"help_url", "help_label", "fix_tab", "fix_where"} & set(note)
+    assert envelope["overall_ok"] is True
+
+
+def test_unmapped_libraries_share_one_note_and_a_library_with_two_folders_counts_once():
+    unmapped = [
+        {"server": "Home", "library": library, "app_root": root, "mapped": False, "checked": 0, "ok": False,
+         "files": [], "error": "Not mapped on nuc. Other workers take its files.", "empty": False,
+         "unreadable": False}
+        for library, root in (("Anime", "/a"), ("Anime", "/a-old"), ("Kids", "/k"))
+    ]  # fmt: skip
+    note = _check(_envelope(_details(access={"libraries": unmapped})), "node_access_unmapped")
+    assert (note["label"], note["reason"]) == ("2 libraries are not mapped on this node", "Home · Anime, Home · Kids")
+
+
+@pytest.mark.parametrize(
+    ("videos", "checked"), [((), 0), (("Movies/A/a.mkv",), 1)], ids=["no_file_sampled", "other_folder_gave_files"]
+)
+def test_a_mapped_folder_this_app_cant_open_is_a_must_fix_on_this_apps_side(tmp_path, videos, checked):
+    """Test access fails for it, but Setup Health showed a neutral note, or blamed the node when another folder of
+    the library gave files."""
+    access = _tested(tmp_path, ["Movies/A", "Movies/B", "Anime"], videos=(*videos, "Anime/b.mkv"))
+    movies = access["libraries"][0]
+    assert (movies["checked"], movies["unreadable"]) == (checked, True)
+    assert reg.access_passed(access) is False
+
+    envelope = _envelope(_details(access=access))
+
+    rows = _section(envelope, "node_media_access")["checks"]
+    assert [r["id"] for r in rows] == ["node_access_0", "node_access_1"]
+    row = rows[0]
+    assert (row["ok"], row["severity"], row["label"]) == (
+        False,
+        "critical",
+        "Home · Movies: this app can't read one of its mapped folders",
+    )
+    assert row["reason"] == movies["error"] and row["reason"].startswith("This app can't open ")
+    assert (row["fix_tab"], row["fix_label"]) == ("media", "Open Media")
+    assert not {"suggestion", "help_url"} & set(row)
+    assert envelope["overall_ok"] is False
+
+
 def test_an_empty_library_is_not_a_problem():
     access = {
         "libraries": [
@@ -320,12 +426,6 @@ def test_passing_rows_carry_no_fix_pointer():
         row = _check(envelope, check_id)
         assert row["ok"] is True
         assert not {"fix_tab", "fix_where", "fix_label", "help_url", "suggestion"} & set(row), check_id
-
-
-def test_an_access_problem_is_must_fix():
-    envelope = _envelope(_details(reg.STATE_ACCESS_PROBLEM, reason="3 files"))
-    row = _check(envelope, "node_access_problem")
-    assert (row["ok"], row["severity"], row["reason"]) == (False, "critical", "3 files")
 
 
 def test_a_node_used_by_a_group_member_passes_and_a_failed_gpu_is_must_fix():
@@ -443,7 +543,7 @@ def test_a_plex_database_refusal_talks_about_the_node_not_this_app(report, row_i
 
 
 def test_a_plex_database_nodes_version_row_shows_its_plex_database_version():
-    """The row explains the Plex database role's minimum, so it shows that role's version, not the package's."""
+    """The row is about the Plex database role, so it shows that role's version, not the package's."""
     details = _details(roles=(ROLE_PLEX_DB,), gpus=())
     info = {
         "node": {"id": "x", "name": "plex-box", "version": "0.0.0.dev0", "build": "", "roles": [ROLE_PLEX_DB]},
@@ -454,48 +554,30 @@ def test_a_plex_database_nodes_version_row_shows_its_plex_database_version():
         file_checks=_report(Capability.READY, "", db_path="/d", fs_type="ext4", lock_holder=True),
     )
     row = next(c for s in envelope["sections"] for c in s["checks"] if c["id"] == "node_version")
-    assert "of its Plex database role" in row["explanation"]
+    assert "node's Plex database role" in row["explanation"]
     assert row["current"] == "1.2.0"
 
 
-def test_a_legacy_helper_is_recommended_an_update_and_gets_the_plex_database_rows():
+def test_an_old_helper_fails_its_version_row_and_gets_the_plex_database_rows():
+    reason = "nuc's Plex database role is version 1.1.2; this app needs 1.3.0 or newer. Update the node."
     envelope = _envelope(
-        _details(roles=(ROLE_PLEX_DB,), gpus=(), legacy=True),
-        file_checks=_report(Capability.READY, "", db_path="/d", lock_holder=True),
-    )
-    legacy = _check(envelope, "node_legacy_helper")
-    assert (legacy["ok"], legacy["severity"], legacy["fix_where"]) == (False, "recommended", "node")
-    # The exact image and tag to update to, and where the steps are.
-    assert legacy["reason"] == f"Update its image to ghcr.io/stevezau/plex-marker-agent:{AGENT_VERSION}."
-    assert legacy["docs_url"] == UPDATE_DOCS_URL
-    assert [s["id"] for s in envelope["sections"]] == ["node_connection", "node_plex_db"]
-    assert envelope["overall_ok"] is True
-
-
-def test_an_older_helper_at_a_node_that_saved_an_id_fails_its_version_row_and_isnt_said_to_keep_working():
-    # A rollback to the released helper: every Plex database request is refused, so Setup Health can't say it's fine.
-    envelope = node_readiness(
-        _details(reg.STATE_UPDATE_NEEDED, roles=(ROLE_PLEX_DB,), gpus=(), legacy=True, reason=reg.no_id_reason("nuc")),
-        key="k",
-        worker_groups=[],
-        app_version="9.9.9",
-        node_uid="uid-1",
-        file_checks=_report(
-            Capability.AGENT_UNAVAILABLE, "it speaks protocol 1 and this app needs 2. Update the node."
-        ),
+        _details(reg.STATE_UPDATE_NEEDED, roles=(ROLE_PLEX_DB,), gpus=(), reason=reason),
+        file_checks=_report(Capability.AGENT_UNAVAILABLE, reason),
     )
     row = _check(envelope, "node_version")
-    assert (row["ok"], row["severity"], row["label"]) == (False, "critical", "The node needs an update")
-    # Both rows give the same advice, naming the node: the protocol numbers the node refused with said only half.
-    assert row["reason"] == reg.no_id_reason("nuc")
-    assert _check(envelope, "plex_db_reachable")["reason"] == reg.no_id_reason("nuc")
-    assert not any(c["id"] == "node_legacy_helper" for s in envelope["sections"] for c in s["checks"])
+    assert (row["ok"], row["severity"], row["label"], row["reason"]) == (
+        False,
+        "critical",
+        "The node needs an update",
+        reason,
+    )
+    assert [s["id"] for s in envelope["sections"]] == ["node_connection", "node_plex_db"]
     assert envelope["overall_ok"] is False
 
 
 def test_a_refusal_of_the_plex_database_check_is_the_nodes_own_words_when_no_id_was_saved():
     envelope = node_readiness(
-        _details(roles=(ROLE_PLEX_DB,), gpus=(), legacy=True),
+        _details(roles=(ROLE_PLEX_DB,), gpus=()),
         key="k",
         worker_groups=[],
         app_version="9.9.9",
@@ -505,15 +587,14 @@ def test_a_refusal_of_the_plex_database_check_is_the_nodes_own_words_when_no_id_
     assert _check(envelope, "plex_db_reachable")["reason"] == "The node refused this app's key."
 
 
-@pytest.mark.parametrize("legacy", [False, True], ids=["plex-db-node", "old-plex-helper"])
-def test_a_plex_database_nodes_version_row_says_new_enough_not_matching(legacy):
+def test_a_plex_database_nodes_version_row_says_new_enough_not_matching():
     envelope = _envelope(
-        _details(roles=(ROLE_PLEX_DB,), gpus=(), legacy=legacy),
+        _details(roles=(ROLE_PLEX_DB,), gpus=()),
         file_checks=_report(Capability.READY, "", db_path="/d", lock_holder=True),
     )
     row = _check(envelope, "node_version")
     assert (row["ok"], row["label"]) == (True, "The node's version is new enough")
-    assert "1.0.0 or newer" in row["explanation"]
+    assert "doesn't have to match" in row["explanation"] and "or newer" not in row["explanation"]
 
 
 def test_a_worker_on_another_build_of_the_same_version_shows_both_short_commits():
@@ -551,7 +632,8 @@ def test_a_worker_newer_than_this_app_says_to_update_this_app_not_the_node():
     # It said "The node needs an update", "Fix on the node" and recommended the node go back to this app's version.
     reason = "nuc runs version 9.9.10 and this app runs 9.9.9. Update this app to 9.9.10."
     details = _details(reg.STATE_UPDATE_NEEDED, reason=reason)
-    details = dataclasses.replace(details, view=dataclasses.replace(details.view, version="9.9.10"))
+    view = dataclasses.replace(details.view, version="9.9.10", cause=reg.UPDATE_APP_BEHIND)
+    details = dataclasses.replace(details, view=view)
     row = _check(_envelope(details), "node_version")
     assert (row["ok"], row["label"], row["reason"], row["current"]) == (
         False,
@@ -561,6 +643,53 @@ def test_a_worker_newer_than_this_app_says_to_update_this_app_not_the_node():
     )
     assert not row.get("recommended")
     assert not {"fix_where", "docs_url", "help_label"} & row.keys()
+
+
+def test_a_plex_database_node_ahead_of_this_app_says_to_update_this_app():
+    """Its version doesn't say which side is behind (the check does), so this asked for the node to be updated."""
+    details = _details(reg.STATE_UPDATE_NEEDED, roles=(ROLE_PLEX_DB,), gpus=(), reason="Update this app.")
+    details = dataclasses.replace(details, view=dataclasses.replace(details.view, cause=reg.UPDATE_APP_BEHIND))
+    row = _check(_envelope(details, file_checks=lambda *a: None), "node_version")
+    assert (row["label"], row.get("fix_where")) == ("This app needs an update", None)
+
+
+def test_the_check_interval_says_an_offline_node_is_checked_less_often():
+    """ "Checked every 30 seconds" was shown to someone who had just fixed a node checked every 5 minutes."""
+    row = _check(_envelope(_offline(reg.OFFLINE_UNREACHABLE)), "node_reachable")
+
+    assert row["explanation"] == (
+        "The app checks every node every 30 seconds, less often while a node is offline (up to 5 minutes)."
+    )
+
+
+def test_an_answer_this_app_cant_read_isnt_labelled_as_no_answer():
+    assert _check(_envelope(_offline(reg.OFFLINE_UNREADABLE)), "node_reachable")["label"] == (
+        "This app can't read nuc's answer"
+    )
+
+
+@pytest.mark.parametrize(
+    ("device", "label"),
+    [("cuda:1", "nuc's workers on cuda:1 are paused"), ("cuda:0", "nuc lost GPU cuda:1")],
+    ids=["a_member_uses_it", "no_member_uses_it"],
+)
+def test_one_gpu_gone_of_two_says_which_workers_are_paused(device, label):
+    """The other GPU keeps working, so "GPU workers are paused" would be wrong, and its row can't explain the loss."""
+    groups = [{"id": "g", "members": [{"id": "m1", "node": "n1", "resource": "gpu", "device": device}]}]
+    details = _details(reg.STATE_GPU_LOST, gpus=(GPU,), reason="why")
+    details = dataclasses.replace(details, lost_gpus=("cuda:1",))
+    assert _check(_envelope(details, groups=groups), "node_gpu_lost")["label"] == label
+
+
+def test_the_gpu_and_access_rows_say_the_times_the_checks_run_at(monkeypatch):
+    from media_preview_generator.nodes import readiness
+    from media_preview_generator.nodes.server import info
+
+    monkeypatch.setattr(info, "GPU_RECHECK_S", 420.0)
+    monkeypatch.setattr(readiness, "ACCESS_PROBLEM_RECHECK_S", 540.0)
+    assert "every 7 minutes" in _check(_envelope(_details()), "node_gpu_cuda:0")["explanation"]
+    paused = _envelope(_details(reg.STATE_ACCESS_PROBLEM, reason="why"))
+    assert "every 9 minutes" in _check(paused, "node_access_problem")["explanation"]
 
 
 def test_a_worker_nodes_version_row_says_it_matches():
@@ -633,14 +762,14 @@ def test_a_lost_gpu_the_node_still_lists_as_failed_is_one_row_not_two():
 def test_a_node_that_needs_an_update_links_the_steps():
     row = _check(_envelope(_details(reg.STATE_UPDATE_NEEDED)), "node_version")
     assert (row["docs_url"], row["help_label"]) == (UPDATE_DOCS_URL, "How to update a node")
-    assert UPDATE_DOCS_URL.endswith("docs/guides.md#updating-a-node")
+    assert UPDATE_DOCS_URL == "https://mediapreviewgenerator.dev/guides/#updating-a-node"
     assert "docs_url" not in _check(_envelope(_details()), "node_version")
 
 
 def test_the_count_to_fix_uses_the_last_plex_database_check_without_asking_the_node(monkeypatch):
     """A node that can't write Plex's database showed Ready on its card: the count left the database rows out."""
-    from media_preview_generator.markers.publishers import plex_remote
     from media_preview_generator.nodes import readiness
+    from media_preview_generator.plex_db import remote
 
     monkeypatch.setattr(readiness, "_last_reports", {})
     details = _details(roles=(ROLE_PLEX_DB,), gpus=())
@@ -662,7 +791,7 @@ def test_the_count_to_fix_uses_the_last_plex_database_check_without_asking_the_n
         def file_checks(self, *, deadline):
             return CapabilityReport(Capability.MISCONFIGURED, "can't write", {"db_path": "/d", "unwritable": ["/d"]})
 
-    monkeypatch.setattr(plex_remote, "RemotePlexDb", FakeRemote)
+    monkeypatch.setattr(remote, "RemotePlexDb", FakeRemote)
     node_readiness(details, key="k", worker_groups=[], app_version="9.9.9", file_checks=readiness._default_file_checks)
 
     assert count() == {"must_fix": 1, "recommended": 0}

@@ -9,26 +9,37 @@ import errno
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
-from unittest.mock import patch
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
+from loguru import logger
 
+from media_preview_generator import utils
 from media_preview_generator.utils import (
+    JOB_LOG_SKIP,
     cause_chain,
-    format_display_title,
+    get_config_dir,
     is_docker_environment,
-    is_windows,
+    is_inside,
+    log_swallowed,
     niced,
+    normalise_server_path,
+    parse_bool,
+    parse_utc,
     redact_secrets,
     redacted_traceback,
     sanitize_path,
     scratch_dir,
     setup_working_directory,
 )
+from tests.helpers.waiting import wait_for
 
 
 class TestRedactSecrets:
@@ -116,83 +127,106 @@ class TestRedactSecrets:
         assert "in fetch" in text and "X-Plex-Token=****" in text and "abc123" not in text
 
 
-class TestFormatDisplayTitle:
-    """Test display title formatting."""
+class TestLogSwallowed:
+    def test_a_swallowed_failure_logs_its_traceback_for_the_app_log_only(self):
+        records = []
+        handler = logger.add(lambda message: records.append(message.record), level="DEBUG", format="{message}")
+        try:
+            try:
+                raise KeyError("?X-Plex-Token=abc123")
+            except KeyError as exc:
+                log_swallowed("WARNING", "Couldn't read {}: {!r}", "Home", exc, exc=exc)
+        finally:
+            logger.remove(handler)
 
-    def test_format_display_title_episode_short(self):
-        """Test episode title that fits within width."""
-        title = "Breaking Bad S01E01"
-        result = format_display_title(title, "episode", title_max_width=30)
+        message, trace = records
+        assert (message["level"].name, JOB_LOG_SKIP in message["extra"]) == ("WARNING", False)
+        assert message["message"].startswith("Couldn't read Home: KeyError(")
+        assert (trace["level"].name, trace["extra"][JOB_LOG_SKIP]) == ("DEBUG", True)
+        assert "Traceback (most recent call last):" in trace["message"] and "abc123" not in trace["message"]
+        # Both are credited to the caller, not to the helper.
+        caller = "test_a_swallowed_failure_logs_its_traceback_for_the_app_log_only"
+        assert (message["function"], trace["function"]) == (caller, caller)
 
-        # Should not be truncated
-        assert "Breaking Bad" in result
-        assert "S01E01" in result
-        # Should be padded to exact width
-        assert len(result) == 30
 
-    def test_format_display_title_episode_long(self):
-        """Test episode title truncation."""
-        title = "A Very Long Show Name That Exceeds The Width S01E01"
-        result = format_display_title(title, "episode", title_max_width=30)
+class TestIsInside:
+    @pytest.mark.parametrize(
+        ("path", "folder", "inside"),
+        [
+            ("/plex", "/plex", True),
+            ("/plex/a/b", "/plex", True),
+            ("/plex", "/", True),
+            ("/plex2/a", "/plex", False),
+            ("/other", "/plex", False),
+            ("/media", "/media/tv", False),
+            ("plex/a", "/plex", False),
+        ],
+        ids=["itself", "below", "under-root", "same-prefix", "elsewhere", "parent", "relative"],
+    )
+    def test_whether_a_path_is_in_a_folder(self, path, folder, inside):
+        assert is_inside(path, folder) is inside
 
-        # Should preserve S01E01
-        assert "S01E01" in result
-        # Should be truncated
-        assert "..." in result
-        # Length should not exceed max
-        assert len(result) <= 30
+    def test_neither_path_has_to_exist_or_be_resolved(self, tmp_path):
+        """The node compares a mapped path with a row's folder that isn't there."""
+        (tmp_path / "real").mkdir()
+        (tmp_path / "link").symlink_to(tmp_path / "real")
 
-    def test_format_display_title_movie(self):
-        """Test movie title formatting.
+        assert is_inside(str(tmp_path / "link" / "missing"), str(tmp_path / "link")) is True
+        assert is_inside(str(tmp_path / "link" / "missing"), str(tmp_path / "real")) is False
 
-        Pin the exact padded string. The original ``or`` clause
-        (``"Shawshank" in result or title in result``) was too permissive:
-        a regression that returned ``"Shawshank XXXXXXX..."`` would still
-        satisfy the first arm even though the title was corrupted.
 
-        ``title_max_width=30`` and ``len(title)=24``, so the helper appends
-        6 trailing spaces (utils.py:104-107) — assert the literal output.
-        """
-        title = "The Shawshank Redemption"
-        result = format_display_title(title, "movie", title_max_width=30)
+class TestParseUtc:
+    @pytest.mark.parametrize(
+        "text",
+        ["2026-10-04T10:00:00", "2026-10-04T10:00:00Z", "2026-10-04T10:00:00+00:00", "2026-10-04T21:00:00+11:00"],
+        ids=["no-zone", "z", "utc-offset", "other-offset"],
+    )
+    def test_is_the_same_moment_in_utc_when_the_text_is_readable(self, text):
+        when = parse_utc(text)
 
-        # 24 chars + 6 padding spaces = 30
-        assert result == "The Shawshank Redemption      ", f"unexpected formatted title: {result!r}"
-        assert len(result) == 30
+        assert when == datetime(2026, 10, 4, 10, tzinfo=UTC)
+        assert when.tzinfo is UTC
 
-    def test_format_display_title_movie_long(self):
-        """Test long movie title truncation."""
-        title = "A Very Long Movie Title That Definitely Exceeds The Maximum Width"
-        result = format_display_title(title, "movie", title_max_width=30)
-
-        # Should be truncated
-        assert "..." in result
-        # Should not exceed max
-        assert len(result) <= 30
-
-    def test_format_display_title_preserves_season_episode(self):
-        """Test that season/episode is always preserved."""
-        title = "Super Long Show Name That Goes On And On S05E12"
-        result = format_display_title(title, "episode", title_max_width=25)
-
-        # Must preserve the season/episode
-        assert "S05E12" in result
+    @pytest.mark.parametrize(
+        "raw",
+        [None, "", "soon", 1_700_000_000, "0001-01-01T00:00:00+14:00"],
+        ids=["missing", "empty", "not-a-time", "not-text", "before-datetime-min"],
+    )
+    def test_is_none_when_the_value_cannot_be_read(self, raw):
+        assert parse_utc(raw) is None
 
 
 class TestSanitizePath:
     """Test path sanitization."""
 
     @patch("os.name", "nt")
-    def test_sanitize_path_windows(self):
-        """Test Windows path conversion."""
-        path = "/data/movies/test.mkv"
-        result = sanitize_path(path)
-
-        # Should convert to backslashes
-        assert "\\" in result
-        assert "/" not in result
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("/data/movies/test.mkv", "\\data\\movies\\test.mkv"),
+            ("/data\\movies/test.mkv", "\\data\\movies\\test.mkv"),
+            ("//server/share/videos/movie.mkv", "\\\\server\\share\\videos\\movie.mkv"),
+        ],
+        ids=["forward-slashes", "mixed-slashes", "unc"],
+    )
+    def test_sanitize_path_turns_slashes_into_backslashes_when_on_windows(self, path, expected):
+        assert sanitize_path(path) == expected
 
     @patch("os.name", "posix")
+    @pytest.mark.parametrize(
+        ("sent", "expected"),
+        [
+            (" /media/movies/./x.mkv ", "/media/movies/x.mkv"),
+            ("/media/movies/a\\..\\..\\..\\srv\\x.mkv", "/srv/x.mkv"),
+            ("/media/movies/x\0.mkv", ""),
+            ("  ", ""),
+            (None, ""),
+        ],
+        ids=["dot-and-spaces", "backslash-dot-dot", "nul-byte", "blank", "missing"],
+    )
+    def test_normalise_server_path(self, sent, expected):
+        assert normalise_server_path(sent) == expected
+
     def test_sanitize_path_unix(self):
         """Unix paths remain unchanged: no slash conversion, normpath is idempotent."""
         # Real os.path.normpath under POSIX leaves an already-normalised path
@@ -215,10 +249,6 @@ class TestSanitizePath:
         assert sanitize_path("/data/movies/../movies/test.mkv") == "/data/movies/test.mkv"
 
     @patch("os.name", "nt")
-    def test_sanitize_path_unc_keeps_its_double_backslash_when_on_windows(self):
-        assert sanitize_path("//server/share/videos/movie.mkv") == "\\\\server\\share\\videos\\movie.mkv"
-
-    @patch("os.name", "nt")
     def test_sanitize_path_collapses_dot_segments_with_ntpath_rules_when_on_windows(self):
         import ntpath
 
@@ -234,170 +264,13 @@ class TestSanitizePath:
         ],
     )
     def test_a_path_mapping_with_windows_prefixes_resolves_then_sanitizes(self, server_path, local_path, expected):
-        from media_preview_generator.config import path_to_canonical_local
+        from media_preview_generator.path_mapping import path_to_canonical_local
 
         prefix = server_path.rsplit("/Movies", 1)[0]
         mappings = [{"plex_prefix": prefix, "local_prefix": "C:/Media", "webhook_prefixes": []}]
         canonical = path_to_canonical_local(server_path, mappings)
         assert canonical == local_path
         assert sanitize_path(canonical) == expected
-
-    @patch("os.name", "nt")
-    def test_sanitize_path_windows_mixed(self):
-        """Test Windows handles mixed slashes."""
-        path = "/data\\movies/test.mkv"
-        result = sanitize_path(path)
-
-        # All slashes should be backslashes
-        assert "/" not in result
-        assert "\\" in result
-
-
-class TestSafeResolveWithin:
-    """Security tests for ``_safe_resolve_within`` — the actual path-traversal
-    boundary that webhook + API routes call before opening user-supplied paths.
-
-    ``sanitize_path`` (above) is a cosmetic separator-conversion helper only.
-    The security contract is enforced here:
-    - rejects null-byte injection (PEP 446 / CWE-158)
-    - rejects ``..`` escapes after normpath collapse
-    - rejects absolute paths that point outside ``allowed_root``
-    - rejects symlink escapes (realpath resolves links before the guard)
-    - allows exact-root match
-    - allows root=='/' (catch-all)
-
-    These tests existed nowhere before audit batch 4 — the function had
-    zero coverage despite being the project's primary defence against
-    directory traversal.
-    """
-
-    def test_null_byte_injection_returns_none(self, tmp_path):
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        result = _safe_resolve_within(f"{tmp_path}/foo\x00.mkv", str(tmp_path))
-        assert result is None, "null-byte must short-circuit BEFORE realpath"
-
-    def test_dotdot_traversal_rejected(self, tmp_path):
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        # /tmp/pytest-of-data/.../allowed/../../../etc/passwd → /etc/passwd
-        result = _safe_resolve_within(f"{tmp_path}/../../../../../../etc/passwd", str(tmp_path))
-        assert result is None, "dot-dot traversal must be rejected"
-
-    def test_absolute_path_outside_root_rejected(self, tmp_path):
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        result = _safe_resolve_within("/etc/passwd", str(tmp_path))
-        assert result is None, "absolute path outside root must be rejected"
-
-    def test_symlink_escape_rejected(self, tmp_path):
-        """Symlinks pointing outside ``allowed_root`` must be rejected after realpath."""
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        outside = tmp_path.parent / "outside-target"
-        outside.mkdir()
-        (outside / "secret.txt").write_text("secret")
-
-        link = tmp_path / "evil-link"
-        link.symlink_to(outside)
-
-        # The link itself is INSIDE allowed_root, but realpath resolves it
-        # to /tmp/outside-target which is NOT — must be rejected.
-        result = _safe_resolve_within(str(link / "secret.txt"), str(tmp_path))
-        assert result is None, "symlink escape must be caught by realpath guard"
-
-    def test_path_inside_root_allowed(self, tmp_path):
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        target = tmp_path / "subdir" / "file.mkv"
-        target.parent.mkdir()
-        target.touch()
-
-        result = _safe_resolve_within(str(target), str(tmp_path))
-        assert result is not None
-        assert result == str(target.resolve()), "valid in-root path must resolve to its realpath"
-
-    def test_exact_root_match_allowed(self, tmp_path):
-        """Exact root match returns the resolved root path (not just non-None).
-
-        The old ``is not None`` check passed for any non-None return, so a
-        regression that returned ``""`` or ``"/"`` would slip through.
-        Production returns ``os.path.realpath(allowed_root)`` when input
-        equals root (_helpers.py:84-85) — pin that contract.
-        """
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        result = _safe_resolve_within(str(tmp_path), str(tmp_path))
-        assert result == os.path.realpath(str(tmp_path)), f"exact root match must return realpath(root); got {result!r}"
-
-    def test_root_equals_filesystem_root_allows_anything(self, tmp_path):
-        """When ``allowed_root='/'`` the guard is a no-op (intentional —
-        operators who want unconstrained file access set MEDIA_ROOT='/')."""
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        target = tmp_path / "x.mkv"
-        target.touch()
-        assert _safe_resolve_within(str(target), "/") == os.path.realpath(str(target))
-
-    def test_relative_path_is_resolved_against_cwd_before_the_check(self, tmp_path, monkeypatch):
-        """A relative path is normalised and anchored at the CWD; a ``..`` that stays inside the root is fine."""
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        sub = tmp_path / "sub"
-        sub.mkdir()
-        (sub / "x.mkv").touch()
-        monkeypatch.chdir(tmp_path)
-
-        assert _safe_resolve_within("sub/../sub/x.mkv", str(tmp_path)) == os.path.realpath(str(sub / "x.mkv"))
-        assert _safe_resolve_within("../outside.mkv", str(tmp_path)) is None
-
-    def test_prefix_confusion_with_sibling_path_rejected(self, tmp_path):
-        """A path that shares the allowed_root's name as a PREFIX but is in
-        a sibling directory must be rejected.
-
-        Classic security boundary bug — without the trailing separator
-        in the startswith check (``root_real + os.sep`` at _helpers.py
-        line 88), an allowed_root of ``/data`` would let ``/data-attacker``
-        through because ``"/data-attacker".startswith("/data")`` is True.
-        Production correctly appends the os.sep to defeat this; the
-        test pins it so a refactor that drops the sep is caught loudly.
-        """
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        # Build sibling: tmp_path is /tmp/.../X; sibling is /tmp/.../X-evil
-        sibling = tmp_path.parent / (tmp_path.name + "-evil")
-        sibling.mkdir()
-        (sibling / "secret.txt").write_text("secret")
-
-        # /tmp/.../X-evil/secret.txt is OUTSIDE /tmp/.../X — must reject
-        # despite the shared name prefix.
-        result = _safe_resolve_within(str(sibling / "secret.txt"), str(tmp_path))
-        assert result is None, (
-            f"prefix confusion: {sibling}/secret.txt was allowed under {tmp_path} — "
-            "the trailing-separator guard at _helpers.py is missing or broken"
-        )
-
-    def test_nonexistent_path_inside_root_still_resolves(self, tmp_path):
-        """A path that doesn't exist on disk yet must still resolve when it
-        WOULD be inside allowed_root — webhook routes are called for
-        files Sonarr/Radarr just downloaded, and the BIF write path
-        always references not-yet-existing output filenames.
-
-        ``os.path.realpath`` of a nonexistent path returns the path
-        as-given (with .. collapsed). The startswith guard should still
-        pass cleanly. A regression that started requiring the path to
-        exist would break every fresh-download webhook.
-        """
-        from media_preview_generator.web.routes._helpers import _safe_resolve_within
-
-        not_yet = tmp_path / "subdir" / "fresh_download.mkv"
-        # Don't create it — that's the whole point.
-        result = _safe_resolve_within(str(not_yet), str(tmp_path))
-        assert result is not None, (
-            "a nonexistent in-root path must still resolve — Sonarr webhook fires before "
-            "the file lands locally; we still need to map+queue it"
-        )
-        assert str(not_yet) in result or str(not_yet.parent) in result
 
 
 class TestNodeHints:
@@ -417,7 +290,7 @@ class TestNodeHints:
         "gpu_details_hint": "this node's Overview tab on the app's Nodes page",
         "log_viewer_hint": "this node's Log tab on the app's Nodes page",
         "working_folder_hint": ("the node's temp folder", "choose another folder (NODE_TEMP_DIR)"),
-        "debug_logging_hint": "set LOG_LEVEL=DEBUG on the node and read its docker logs",
+        "debug_logging_hint": "set LOG_LEVEL=DEBUG on the node and read its console output (docker logs, or the node's log files on a Mac)",
     }
 
     @pytest.mark.parametrize("hint", sorted(APP))
@@ -430,60 +303,15 @@ class TestNodeHints:
         monkeypatch.setenv("MODE", "node")
         assert getattr(utils, hint)() == self.NODE[hint]
 
-    def test_a_node_says_its_temp_folder_is_where_an_io_error_may_come_from(self, monkeypatch):
-        from media_preview_generator.processing import generator
-
-        monkeypatch.setenv("MODE", "node")
-
-        advice = generator.gpu_fallback_advice(generator.FALLBACK_IO_ERROR)
-
-        assert "the node's temp folder isn't full" in advice and "Settings" not in advice
-
-    def test_a_folder_its_user_may_not_write_names_whose_user_to_let_in(self, monkeypatch):
-        from media_preview_generator.processing import generator
-
-        refused = generator.WorkingFolderError(errno.EACCES, "Permission denied", "/scratch/task/frames")
-        monkeypatch.setenv("MODE", "node")
-
-        assert generator.working_folder_failure(refused) == (
-            "Couldn't write the thumbnails: the node's temp folder /scratch/task/frames can't be written to "
-            "(Permission denied). Let the node's user write to it (in Docker, check PUID and PGID), or choose another "
-            "folder (NODE_TEMP_DIR)."
-        )
-        monkeypatch.delenv("MODE")
-        assert "Let the app's user write to it" in generator.working_folder_failure(refused)
-
-    @pytest.mark.parametrize("kind", ["codec", "hwaccel", "signal", "stopped_part_way"])
-    def test_a_nodes_gpu_to_cpu_retry_advice_names_no_screen_of_the_apps_own_devices(self, monkeypatch, kind):
-        # A node's GPUs and CPU are worker-group members in the app; the app's GPU tuning doesn't list them.
-        from media_preview_generator.processing import generator
-
-        monkeypatch.setenv("MODE", "node")
-
-        advice = generator.gpu_fallback_advice(kind)
-
-        assert "Processing options" not in advice and "Settings → CPU" not in advice, advice
-        assert "the app's" in advice or "this node's" in advice, advice
-
-    def test_the_apps_retry_advice_names_screens_it_has(self, monkeypatch):
-        from media_preview_generator.processing import generator
-
-        monkeypatch.delenv("MODE", raising=False)
-
-        assert "under Settings → Workers." in generator.gpu_fallback_advice(generator.FALLBACK_CODEC)
-        assert "under Settings → Processing options → GPU device tuning." in generator.gpu_fallback_advice(
-            generator.FALLBACK_HWACCEL
-        )
-
     def test_the_apps_gpu_hints_name_a_heading_the_settings_page_shows(self, monkeypatch):
         """The GPU section's heading is "GPU device tuning"; only its anchor is still gpu-configuration."""
         from pathlib import Path
 
         from media_preview_generator import utils
-        from media_preview_generator.processing import generator
+        from media_preview_generator.processing import ffmpeg_exits
 
         templates = Path(utils.__file__).parent / "web" / "templates"
-        menu = (templates / "base.html").read_text()
+        menu = (templates / "_settings_nav.html").read_text()
         headings = {
             heading.strip()
             for heading in re.findall(
@@ -495,36 +323,11 @@ class TestNodeHints:
         for text in (
             utils.gpu_settings_hint(),
             utils.gpu_details_hint(),
-            generator.gpu_fallback_advice(generator.FALLBACK_HWACCEL),
+            ffmpeg_exits.gpu_fallback_advice(ffmpeg_exits.FALLBACK_HWACCEL),
         ):
             found = re.search(r"Settings → ([^→]+) → ([^.,)]+)", text)
             assert found is not None, text
             assert f"'{found.group(1).strip()}'" in menu and found.group(2).strip() in headings, text
-
-    @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EROFS, errno.EACCES])
-    def test_the_apps_working_folder_failure_names_no_settings_screen(self, monkeypatch, code):
-        """Nothing in the app's Settings sets its working folder, so the fix is a bigger or writable disk for it."""
-        from media_preview_generator.processing import generator
-
-        monkeypatch.delenv("MODE", raising=False)
-
-        message = generator.working_folder_failure(generator.WorkingFolderError(code, "x", "/tmp/job/frames"))
-
-        assert "Settings" not in message, message
-        assert message.endswith(", or mount a bigger, writable disk at the container's temp folder."), message
-
-    def test_a_working_folder_elsewhere_gets_its_bigger_disk_where_it_is(self, monkeypatch):
-        """TMP_FOLDER=/transcode puts the frames on /transcode: a disk at the container's temp folder changes nothing."""
-        from media_preview_generator.processing import generator
-
-        monkeypatch.delenv("MODE", raising=False)
-        monkeypatch.setattr(tempfile, "gettempdir", lambda: "/tmp")
-        full = generator.WorkingFolderError(errno.ENOSPC, "No space left on device", "/transcode/frame_cache/frames-0")
-
-        message = generator.working_folder_failure(full, "/transcode")
-
-        assert "container's temp folder" not in message, message
-        assert message.endswith("Free up space there, or mount a bigger, writable disk at /transcode."), message
 
     @pytest.mark.parametrize("tmp_folder", [None, "/tmp", "/tmp/"])
     def test_the_default_working_folder_keeps_the_containers_temp_folder(self, monkeypatch, tmp_folder):
@@ -708,17 +511,13 @@ class TestDiesWithCaller:
         )  # fmt: skip
         try:
             pid = int(started.stdout.readline().strip())
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline and not _is_the_child(pid):
-                time.sleep(0.02)  # setpriv becomes the child (same pid) once it has set the signal
-            assert _is_the_child(pid)
+            # setpriv becomes the child (same pid) once it has set the signal
+            wait_for(lambda: _is_the_child(pid), what="the child to start")
             started.kill()  # SIGKILL: the node gets no chance to stop its FFmpeg itself
             started.wait(10)
         finally:
             started.stdout.close()
-        deadline = time.monotonic() + 10
-        while _running(pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
+        wait_for(lambda: not _running(pid), what="the child to die with its parent")
         still_running = _running(pid)
         if still_running:
             os.kill(pid, signal.SIGKILL)
@@ -761,17 +560,12 @@ class TestDiesWithParent:
         started = subprocess.Popen([sys.executable, "-c", parent], cwd=repo, stdout=subprocess.PIPE, text=True)
         try:
             pid = int(started.stdout.readline().strip())
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline and not _is_the_child(pid):
-                time.sleep(0.02)
-            assert _is_the_child(pid)
+            wait_for(lambda: _is_the_child(pid), what="the child to start")
             started.kill()
             started.wait(10)
         finally:
             started.stdout.close()
-        deadline = time.monotonic() + 10
-        while _running(pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
+        wait_for(lambda: not _running(pid), what="the child to die with its parent")
         still_running = _running(pid)
         if still_running:
             os.kill(pid, signal.SIGKILL)
@@ -779,22 +573,71 @@ class TestDiesWithParent:
         assert not still_running
 
 
-class TestIsWindows:
-    """Test Windows platform detection."""
+class TestGetConfigDir:
+    @pytest.mark.parametrize(
+        ("value", "folder"),
+        [(None, "/config"), ("", "/config"), ("  ", "/config"), ("/srv/mpg", "/srv/mpg")],
+        ids=["unset", "empty", "blank", "set"],
+    )
+    def test_a_blank_variable_means_the_default_folder(self, monkeypatch, value, folder):
+        if value is None:
+            monkeypatch.delenv("CONFIG_DIR", raising=False)
+        else:
+            monkeypatch.setenv("CONFIG_DIR", value)
 
-    @patch("os.name", "nt")
-    def test_is_windows_on_windows(self):
-        """Test detection on Windows platform."""
-        result = is_windows()
-        assert result is True
+        assert get_config_dir() == folder
 
-    @patch("os.name", "posix")
-    def test_is_windows_on_posix(self):
-        """Test detection on POSIX platform (Linux/macOS)."""
-        result = is_windows()
-        assert result is False
+    def test_every_store_in_it_reads_a_blank_variable_the_same_way(self, monkeypatch):
+        # Taken as it is, a blank value put these files in whatever folder the app was started from.
+        from media_preview_generator.library_health.markers_db import markers_db_path
+        from media_preview_generator.loudness import plex_db, undecodable
+        from media_preview_generator.voice import written
+        from media_preview_generator.web import webhook_history
+
+        monkeypatch.setenv("CONFIG_DIR", " ")
+
+        paths = [
+            markers_db_path(),
+            plex_db.write_log_path(),
+            undecodable.db_path(),
+            written.db_path(),
+            str(webhook_history._history_file_path()),
+        ]
+
+        assert paths == [
+            "/config/markers.db",
+            "/config/loudness-writes.jsonl",
+            "/config/loudness.db",
+            "/config/voice.db",
+            "/config/webhook_history.json",
+        ]
 
 
+class TestParseBool:
+    @pytest.mark.parametrize("default", [True, False])
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (True, True),
+            (False, False),
+            (1, True),
+            (0, False),
+            ("true", True),
+            ("FALSE", False),
+            (" on ", True),
+            ("off", False),
+        ],
+    )
+    def test_a_known_value_beats_the_default(self, value, expected, default):
+        assert parse_bool(value, default) is expected
+
+    @pytest.mark.parametrize("default", [True, False])
+    @pytest.mark.parametrize("value", [None, "", "ture", 2, [], {}])
+    def test_anything_else_is_the_default(self, value, default):
+        assert parse_bool(value, default) is default
+
+
+@pytest.mark.usefixtures("real_container_markers")
 class TestIsDockerEnvironment:
     """Test Docker environment detection."""
 
@@ -825,13 +668,20 @@ class TestIsDockerEnvironment:
             assert result is True
 
     @patch("os.path.exists")
-    def test_is_docker_environment_hostname(self, mock_exists):
-        """Test detection via hostname containing 'docker'."""
+    def test_is_docker_environment_podman_marker_file(self, mock_exists):
+        """Podman leaves /run/.containerenv instead of /.dockerenv."""
+        mock_exists.side_effect = lambda path: path == "/run/.containerenv"
+
+        with patch.dict("os.environ", {}, clear=True):
+            assert is_docker_environment() is True
+
+    @patch("os.path.exists")
+    def test_is_docker_environment_ignores_the_host_name(self, mock_exists):
+        """A machine that is merely named like Docker isn't a container."""
         mock_exists.return_value = False
 
-        with patch.dict("os.environ", {"HOSTNAME": "my-docker-container-123"}, clear=True):
-            result = is_docker_environment()
-            assert result is True
+        with patch.dict("os.environ", {"HOSTNAME": "docker-01"}, clear=True):
+            assert is_docker_environment() is False
 
     @patch("os.path.exists")
     def test_is_docker_environment_not_docker(self, mock_exists):
@@ -948,15 +798,58 @@ class TestAtomicJsonSaveWithBackup:
         assert len(baks) == 4
 
     def test_prunes_oldest_beyond_retention(self, tmp_path, monkeypatch, advancing_clock):
-        """CONFIG_BACKUP_KEEP caps how many history entries are kept."""
-        from media_preview_generator.utils import atomic_json_save_with_backup
+        """CONFIG_BACKUP_KEEP caps how many history entries are kept, the newest ones."""
+        import json as _json
 
+        from media_preview_generator.utils import atomic_json_save_with_backup
+        from media_preview_generator.web.settings_manager import reset_settings_manager
+
+        reset_settings_manager()  # a config_backup_keep left by an earlier test would win over the variable
         monkeypatch.setenv("CONFIG_BACKUP_KEEP", "3")
         target = tmp_path / "config.json"
         for v in range(6):
             atomic_json_save_with_backup(str(target), {"v": v})
         baks = self._list_timestamped_baks(tmp_path, "config.json")
-        assert len(baks) == 3
+        assert [_json.loads(bak.read_text())["v"] for bak in baks] == [2, 3, 4]
+
+    @pytest.mark.parametrize(
+        ("setting", "env", "expected"),
+        [
+            (5, "3", 5),
+            (None, "3", 3),
+            ("", "3", 3),
+            (None, None, 10),
+            ("lots", "3", 10),
+            (0, None, 1),
+            (500, None, 100),
+        ],
+        ids=["setting-wins", "variable", "blank-setting", "default", "not-a-number", "too-low", "too-high"],
+    )
+    def test_backup_retention_reads_the_setting_then_the_variable_within_1_to_100(
+        self, monkeypatch, setting, env, expected
+    ):
+        from media_preview_generator import utils
+
+        manager = None if setting is None else MagicMock(get=MagicMock(return_value=setting))
+        monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: manager)
+        if env is None:
+            monkeypatch.delenv("CONFIG_BACKUP_KEEP", raising=False)
+        else:
+            monkeypatch.setenv("CONFIG_BACKUP_KEEP", env)
+
+        assert utils.backup_retention() == expected
+
+    def test_a_backup_limit_that_cannot_be_read_is_warned_about(self, monkeypatch, loguru_caplog):
+        from media_preview_generator import utils
+
+        manager = MagicMock(get=MagicMock(side_effect=OSError("disk")))
+        monkeypatch.setattr("media_preview_generator.web.settings_manager.peek_settings_manager", lambda: manager)
+        monkeypatch.delenv("CONFIG_BACKUP_KEEP", raising=False)
+
+        assert utils.backup_retention() == 10
+
+        (record,) = [r for r in loguru_caplog.records if r.levelname == "WARNING"]
+        assert "config_backup_keep" in record.getMessage()
 
     def test_legacy_single_bak_is_not_disturbed(self, tmp_path):
         """A legacy plain .bak from an older app version stays alongside the new
@@ -980,7 +873,7 @@ class TestAtomicJsonSaveWithBackup:
         though the count cap is nowhere near exceeded."""
         import time
 
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = tmp_path / "config.json"
         target.write_text("{}")
@@ -992,7 +885,7 @@ class TestAtomicJsonSaveWithBackup:
         old_mtime = time.time() - (30 * 86400)
         os.utime(str(old_bak), (old_mtime, old_mtime))
 
-        _prune_old_backups(str(target), keep=10, max_age_days=7)
+        prune_old_backups(str(target), keep=10, max_age_days=7)
 
         assert not old_bak.exists(), "30-day-old backup should be pruned at max_age_days=7"
         assert recent_bak.exists(), "recent backup must survive"
@@ -1002,7 +895,7 @@ class TestAtomicJsonSaveWithBackup:
         existing installs (default 0) keep behaving exactly as before."""
         import time
 
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = tmp_path / "config.json"
         target.write_text("{}")
@@ -1011,12 +904,12 @@ class TestAtomicJsonSaveWithBackup:
         old_mtime = time.time() - (1000 * 86400)  # ~3 years
         os.utime(str(ancient), (old_mtime, old_mtime))
 
-        _prune_old_backups(str(target), keep=10, max_age_days=0)
+        prune_old_backups(str(target), keep=10, max_age_days=0)
 
         assert ancient.exists()
 
     # What a deploy script and older app versions leave next to settings.json. They sort AFTER the app's own
-    # digit-led names, so pruning "the oldest by name" used to delete the app's backups first and then these.
+    # digit-led names, so pruning "the oldest by name" would take the app's backups first and then these.
     _FOREIGN_BAKS = ("settings.json.pre-312.bak", "settings.json.pre-upgrade.bak", "settings.json.bak")
     _OWN_BAKS = tuple(f"settings.json.2026090{day}-120000.bak" for day in range(1, 9))
 
@@ -1058,34 +951,34 @@ class TestAtomicJsonSaveWithBackup:
         assert timestamped_backups(str(target)) == [str(tmp_path / name) for name in self._OWN_BAKS]
 
     def test_prune_keeps_the_newest_own_backups_and_never_deletes_foreign_ones(self, tmp_path):
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = self._seed_baks(tmp_path, self._OWN_BAKS + self._FOREIGN_BAKS)
 
-        _prune_old_backups(str(target), keep=3)
+        prune_old_backups(str(target), keep=3)
 
         assert self._bak_names(tmp_path) == sorted(self._OWN_BAKS[-3:] + self._FOREIGN_BAKS)
 
     def test_prune_does_not_count_foreign_backups_towards_the_limit(self, tmp_path):
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = self._seed_baks(tmp_path, self._OWN_BAKS[:2] + self._FOREIGN_BAKS)
 
-        _prune_old_backups(str(target), keep=3)  # 2 own + 3 foreign: 5 files, but only 2 count
+        prune_old_backups(str(target), keep=3)  # 2 own + 3 foreign: 5 files, but only 2 count
 
         assert self._bak_names(tmp_path) == sorted(self._OWN_BAKS[:2] + self._FOREIGN_BAKS)
 
     def test_prune_by_age_never_deletes_foreign_backups(self, tmp_path):
         import time
 
-        from media_preview_generator.utils import _prune_old_backups
+        from media_preview_generator.utils import prune_old_backups
 
         target = self._seed_baks(tmp_path, self._OWN_BAKS[:1] + self._FOREIGN_BAKS)
         old_mtime = time.time() - (30 * 86400)
         for name in self._OWN_BAKS[:1] + self._FOREIGN_BAKS:
             os.utime(str(tmp_path / name), (old_mtime, old_mtime))
 
-        _prune_old_backups(str(target), keep=10, max_age_days=7)
+        prune_old_backups(str(target), keep=10, max_age_days=7)
 
         assert self._bak_names(tmp_path) == sorted(self._FOREIGN_BAKS)
 
@@ -1094,7 +987,7 @@ class TestAtomicJsonSaveWithBackup:
 
         from media_preview_generator import utils
 
-        monkeypatch.setattr(utils, "_backup_retention", lambda: 3)
+        monkeypatch.setattr(utils, "backup_retention", lambda: 3)
         target = self._seed_baks(tmp_path, self._OWN_BAKS + self._FOREIGN_BAKS)
 
         utils.atomic_json_save_with_backup(str(target), {"v": "new"})
@@ -1131,14 +1024,14 @@ class TestAtomicJsonSaveWithBackup:
 
     @pytest.mark.parametrize("untouched_days", [0, 30], ids=["just-edited", "untouched-for-a-month"])
     def test_a_fresh_backup_is_not_pruned_by_age_however_old_the_file_was(self, tmp_path, monkeypatch, untouched_days):
-        """With ``config_backup_max_age_days`` set, the backup of a file last modified before the cutoff was deleted
-        in the same save: the copy carried the file's modified time, and pruning is by the backup's."""
+        """With ``config_backup_max_age_days`` set, the backup of a file last modified before the cutoff must outlive
+        the save that made it: pruning goes by the backup's age, not by the modified time copied from the file."""
         import json as _json
         import pathlib
 
         from media_preview_generator import utils
 
-        monkeypatch.setattr(utils, "_backup_max_age_days", lambda: 7)
+        monkeypatch.setattr(utils, "backup_max_age_days", lambda: 7)
         target = tmp_path / "config.json"
         target.write_text('{"v": "before"}')
         modified = time.time() - untouched_days * 86400
@@ -1162,7 +1055,39 @@ class TestAtomicJsonSaveWithBackup:
         assert timestamped_backups(str(target)) == [written]
         assert (tmp_path / os.path.basename(written)).read_text() == '{"v": 1}'
 
-    def test_backup_failure_does_not_block_primary_write(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("save", ["backup_file", "atomic_json_save_with_backup"])
+    def test_a_copy_that_fails_half_way_leaves_nothing_under_a_backup_name(self, tmp_path, monkeypatch, save):
+        import pathlib
+        import shutil as _shutil
+
+        from media_preview_generator import utils
+
+        target = tmp_path / "config.json"
+        target.write_text('{"v": 1, "padding": "xxxxxxxxxxxxxxxx"}')
+
+        def disk_full(src, dst, **kwargs):
+            pathlib.Path(dst).write_text('{"v"')
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(_shutil, "copy2", disk_full)
+        if save == "backup_file":
+            with pytest.raises(OSError):
+                utils.backup_file(str(target))
+        else:
+            utils.atomic_json_save_with_backup(str(target), {"v": 2})
+
+        assert [p.name for p in tmp_path.iterdir()] == ["config.json"]
+
+    def test_a_backup_keeps_the_files_mode(self, tmp_path):
+        from media_preview_generator.utils import backup_file
+
+        target = tmp_path / "config.json"
+        target.write_text("{}")
+        target.chmod(0o640)
+
+        assert os.stat(backup_file(str(target))).st_mode & 0o777 == 0o640
+
+    def test_backup_failure_does_not_block_primary_write(self, tmp_path, monkeypatch, loguru_caplog):
         """If shutil.copy2 raises, the primary write still happens."""
         import json as _json
         import shutil as _shutil
@@ -1179,6 +1104,8 @@ class TestAtomicJsonSaveWithBackup:
         # This should NOT raise — backup is best-effort.
         utils.atomic_json_save_with_backup(str(target), {"v": 2})
         assert _json.loads(target.read_text())["v"] == 2
+        assert f"Couldn't back up {target}" in loguru_caplog.text
+        assert "fake disk error" in loguru_caplog.text
 
 
 class TestScratchDir:
@@ -1194,12 +1121,12 @@ class TestScratchDir:
         # <system temp>/mpg-node for the ones a killed node left behind.
         import tempfile
 
-        from media_preview_generator.nodes.server.tasks import default_temp_root
+        from media_preview_generator.utils import node_temp_root
 
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
         monkeypatch.setenv("MODE", "node")
         monkeypatch.setenv("NODE_TEMP_DIR", "")
-        assert scratch_dir() == default_temp_root() == str(tmp_path / "mpg-node")
+        assert scratch_dir() == node_temp_root() == str(tmp_path / "mpg-node")
         monkeypatch.delenv("MODE")
         monkeypatch.setenv("NODE_TEMP_DIR", "/elsewhere")  # a node's setting: the app has no use for it
         assert scratch_dir() == str(tmp_path)
@@ -1250,3 +1177,108 @@ class TestNiced:
             patch("media_preview_generator.utils.shutil.which", return_value="C:/msys/nice.exe"),
         ):
             assert niced(self.ARGS, 10) == self.ARGS
+
+
+class TestAppBackups:
+    def test_newest_first_by_modified_time_with_the_legacy_backup_and_no_user_copies(self, tmp_path):
+        live = str(tmp_path / "settings.json")
+        names = {".20260101-000000.bak": 300, ".bak": 200, ".20260201-000000.bak": 100, ".mine.bak": 400}
+        for suffix, mtime in names.items():
+            Path(live + suffix).write_text("{}")
+            os.utime(live + suffix, (mtime, mtime))
+
+        assert utils.app_backups(live) == [
+            (live + ".20260101-000000.bak", 300),
+            (live + ".bak", 200),
+            (live + ".20260201-000000.bak", 100),
+        ]
+
+    def test_a_missing_backup_is_left_out(self, tmp_path):
+        assert utils.app_backups(str(tmp_path / "settings.json")) == []
+
+
+class TestAvailableCores:
+    """The host has 8 cores; a container's --cpus limit is read from cgroup v2 or v1."""
+
+    @pytest.fixture(autouse=True)
+    def eight_cores(self, monkeypatch):
+        monkeypatch.setattr(utils.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+
+    @pytest.mark.parametrize(
+        ("cpu_max", "cores"),
+        [("50000 100000\n", 1), ("200000 100000\n", 2), ("250000 100000\n", 3), ("max 100000\n", 8), ("junk", 8)],
+    )
+    def test_cgroup_v2_cpu_max_caps_the_count(self, tmp_path, cpu_max, cores):
+        (tmp_path / "cpu.max").write_text(cpu_max)
+
+        assert utils.available_cores(str(tmp_path)) == cores
+
+    @pytest.mark.parametrize(("quota", "cores"), [("200000", 2), ("50000", 1), ("-1", 8), ("junk", 8)])
+    def test_cgroup_v1_quota_caps_the_count(self, tmp_path, quota, cores):
+        (tmp_path / "cpu").mkdir()
+        (tmp_path / "cpu" / "cpu.cfs_quota_us").write_text(f"{quota}\n")
+        (tmp_path / "cpu" / "cpu.cfs_period_us").write_text("100000\n")
+
+        assert utils.available_cores(str(tmp_path)) == cores
+
+    def test_without_an_affinity_call_it_is_the_cpu_count(self, tmp_path, monkeypatch):
+        monkeypatch.delattr(utils.os, "sched_getaffinity", raising=False)  # macOS and Windows
+        monkeypatch.setattr(utils.os, "cpu_count", lambda: 6)
+
+        assert utils.available_cores(str(tmp_path / "no-cgroup")) == 6
+
+
+class TestAtomicWriteBytes:
+    def test_writes_the_exact_bytes_and_syncs_before_the_rename(self, tmp_path, monkeypatch):
+        from media_preview_generator import utils
+
+        calls = []
+        real_replace = os.replace
+        monkeypatch.setattr(utils.os, "fsync", lambda fd: calls.append("fsync"))
+        monkeypatch.setattr(utils.os, "replace", lambda src, dst: (calls.append("replace"), real_replace(src, dst)))
+
+        utils.atomic_write_bytes(str(tmp_path / "blob"), b"\x00\xff")
+
+        assert (tmp_path / "blob").read_bytes() == b"\x00\xff"
+        assert calls[:2] == ["fsync", "replace"]
+
+    def test_a_failed_write_keeps_the_old_file_and_no_temp(self, tmp_path, monkeypatch):
+        from media_preview_generator import utils
+
+        (tmp_path / "blob").write_bytes(b"old")
+
+        def no_space(fd):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(utils.os, "fsync", no_space)
+        with pytest.raises(OSError):
+            utils.atomic_write_bytes(str(tmp_path / "blob"), b"new")
+
+        assert [p.name for p in tmp_path.iterdir()] == ["blob"]
+        assert (tmp_path / "blob").read_bytes() == b"old"
+
+    @pytest.mark.parametrize("required", [True, False])
+    def test_a_folder_that_cannot_be_synced_fails_only_when_the_caller_needs_it(self, tmp_path, monkeypatch, required):
+        from media_preview_generator import utils
+
+        real_fsync = os.fsync
+
+        def refuse_folders(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            real_fsync(fd)
+
+        monkeypatch.setattr(utils.os, "fsync", refuse_folders)
+
+        if required:
+            with pytest.raises(OSError):
+                utils.atomic_write_bytes(str(tmp_path / "blob"), b"new", require_folder_sync=True)
+        else:
+            utils.atomic_write_bytes(str(tmp_path / "blob"), b"new")
+        assert (tmp_path / "blob").read_bytes() == b"new"
+
+    def test_does_not_create_a_missing_folder(self, tmp_path):
+        from media_preview_generator import utils
+
+        with pytest.raises(FileNotFoundError):
+            utils.atomic_write_bytes(str(tmp_path / "gone" / "blob"), b"x")

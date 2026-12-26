@@ -1,6 +1,7 @@
 """Durable loudness resume must retain verified results without trusting UI history."""
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -10,14 +11,18 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import ledger as ledger_mod
+from media_preview_generator.audio_jobs import nice_level
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.audio_jobs.kind import read_source
+from media_preview_generator.audio_jobs.ledger import CompletionLedger
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.jobs.checkpoints import item_descriptor, write_checkpoint
-from media_preview_generator.loudness import job, resume
-from media_preview_generator.loudness.resume import CompletionLedger, source_fingerprint
+from media_preview_generator.loudness import job
 from media_preview_generator.processing.types import ProcessableItem
-from media_preview_generator.web.jobs import JobStatus
-from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from media_preview_generator.web.job_models import Job, JobStatus
+from tests.conftest import CTIME_ONLY_CHANGES, RECORDED_SOURCE_CHANGES, change_ctime_only, change_source
+from tests.helpers.waiting import wait_for
 
 from .conftest import Lifecycle
 
@@ -55,7 +60,7 @@ def restore(ledger, selected, check=None):
 @pytest.mark.parametrize("key", ["loudness_written", "loudness_up_to_date"])
 def test_committed_result_survives_reopen_and_keeps_original_provenance(tmp_path, selected, key):
     first = CompletionLedger(tmp_path, "resume", **KEYS)
-    first.record(selected, outcome(key), source_fingerprint(selected))
+    first.record(selected, outcome(key), read_source(selected.canonical_path))
     first.close()
     reopened = CompletionLedger(tmp_path, "resume", **KEYS)
     try:
@@ -69,16 +74,25 @@ def test_committed_result_survives_reopen_and_keeps_original_provenance(tmp_path
         reopened.close()
 
 
-@pytest.mark.parametrize("change", ["replacement", "native_cleared", "server_pin", "item_identity", "during_check"])
+@pytest.mark.parametrize(
+    "change",
+    ["replacement", "native_cleared", "check_waiting", "other_servers", "server_pin", "item_identity", "during_check"],
+)
 def test_saved_result_requires_current_source_and_native_readiness(tmp_path, selected, change):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    ledger.record(selected, outcome(), source_fingerprint(selected))
+    ledger.record(selected, outcome(), read_source(selected.canonical_path))
     checked = selected
     check = MagicMock(return_value=outcome("loudness_up_to_date"))
     if change == "replacement":
         Path(selected.canonical_path).write_bytes(b"replacement release")
     elif change == "native_cleared":
         check.return_value = None
+    elif change == "check_waiting":
+        check.return_value = outcome("loudness_waiting")
+    elif change == "other_servers":
+        current = outcome("loudness_up_to_date")
+        current.publisher_rows.append({**current.publisher_rows[0], "server_id": "second"})
+        check.return_value = current
     elif change == "server_pin":
         checked = replace(selected, server_id="other")
     elif change == "item_identity":
@@ -103,7 +117,7 @@ def test_saved_result_requires_current_source_and_native_readiness(tmp_path, sel
 def test_saved_result_survives_a_metadata_only_source_change(tmp_path, selected, how, when):
     """A hard link, chmod or *arr re-import moves the change time, not the audio that was analysed."""
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    before = source_fingerprint(selected)
+    before = read_source(selected.canonical_path)
     if when == "during_analysis":
         change_ctime_only(selected.canonical_path, how)
     ledger.record(selected, outcome(), before)
@@ -125,10 +139,22 @@ def test_saved_result_survives_a_metadata_only_source_change(tmp_path, selected,
         ledger.close()
 
 
-@pytest.mark.parametrize("how", SOURCE_CHANGES)
+def test_saved_result_is_reused_after_a_remount_gives_the_file_a_new_inode(tmp_path, selected):
+    ledger = CompletionLedger(tmp_path, "resume", **KEYS)
+    ledger.record(selected, outcome(), read_source(selected.canonical_path))
+    change_source(selected.canonical_path, "inode")
+    try:
+        remaining, state = restore(ledger, selected)
+        assert remaining == []
+        assert state["successful"] == 1
+    finally:
+        ledger.close()
+
+
+@pytest.mark.parametrize("how", RECORDED_SOURCE_CHANGES)
 def test_saved_result_is_not_reused_after_a_real_source_change(tmp_path, selected, how):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    ledger.record(selected, outcome(), source_fingerprint(selected))
+    ledger.record(selected, outcome(), read_source(selected.canonical_path))
     change_source(selected.canonical_path, how)
     try:
         remaining, state = restore(ledger, selected)
@@ -141,7 +167,7 @@ def test_saved_result_is_not_reused_after_a_real_source_change(tmp_path, selecte
 @pytest.mark.parametrize("damage", ["json", "version", "servers", "status", "server_type", "missing_status"])
 def test_malformed_private_row_fails_closed_without_credit(tmp_path, selected, damage):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    ledger.record(selected, outcome(), source_fingerprint(selected))
+    ledger.record(selected, outcome(), read_source(selected.canonical_path))
     payload = json.loads(ledger._conn.execute("SELECT payload FROM completions").fetchone()[0])
     if damage == "version":
         payload["version"] = 99
@@ -170,7 +196,7 @@ def test_failed_sqlite_commit_does_not_create_a_resume_success(tmp_path, selecte
         "CREATE TRIGGER fail_write BEFORE INSERT ON completions BEGIN SELECT RAISE(ABORT, 'write failed'); END"
     )
     with pytest.raises(RuntimeError, match="Could not save job progress"):
-        ledger.record(selected, outcome(), source_fingerprint(selected))
+        ledger.record(selected, outcome(), read_source(selected.canonical_path))
     assert ledger.error
     assert ledger._conn.execute("SELECT COUNT(*) FROM completions").fetchone()[0] == 0
     ledger.close()
@@ -203,7 +229,18 @@ def test_restarted_job_restores_written_counts_without_relying_on_display_histor
     assert lifecycle.analyses == [(first, 1), (second, 1), (second, 1)]
 
 
-def test_partial_stream_failure_resumes_only_missing_stream(lifecycle: Lifecycle):
+def _saved_outcomes(lifecycle: Lifecycle, job_id: str) -> dict[str, str]:
+    """Each file's outcome as saved in the job's ledger, which must exist."""
+    path = ledger_mod._path(lifecycle.manager.config_dir, job_id)
+    assert Path(path).exists()
+    with sqlite3.connect(path) as conn:
+        return {
+            path: json.loads(payload)["outcome"]
+            for path, payload in conn.execute("SELECT path, payload FROM completions")
+        }
+
+
+def test_partial_stream_failure_resumes_only_missing_stream(crash_keeps_ledger, lifecycle: Lifecycle):
     lifecycle.api_ready = True
     path = lifecycle.add_file("partial.mkv", tracks=2)
     lifecycle.corrupt.add((path, 2))
@@ -211,6 +248,7 @@ def test_partial_stream_failure_resumes_only_missing_stream(lifecycle: Lifecycle
     assert lifecycle.rows(parent)[path]["outcome"] == job.FAILED
     assert {key: count for key, count in parent.progress.outcome.items() if count} == {job.FAILED: 1}
     assert parent.status is JobStatus.FAILED
+    assert _saved_outcomes(lifecycle, parent.id) == {path: job.FAILED}
     lifecycle.corrupt.clear()
     parent.status = JobStatus.PENDING
     parent.completed_at = None
@@ -260,12 +298,13 @@ def test_failed_ledger_write_fails_the_job_before_success_is_credited(lifecycle:
     assert lifecycle.analyses == [(path, 1)]
 
 
-def test_cleared_native_metadata_reanalyzes_saved_file(lifecycle: Lifecycle):
+def test_cleared_native_metadata_reanalyzes_saved_file(crash_keeps_ledger, lifecycle: Lifecycle):
     lifecycle.api_ready = True
     path = lifecycle.add_file("cleared.mkv")
     parent = lifecycle.start([path])
     with sqlite3.connect(lifecycle.database) as conn:
         conn.execute("UPDATE media_streams SET extra_data=NULL")
+    assert _saved_outcomes(lifecycle, parent.id) == {path: job.WRITTEN}
     parent.status = JobStatus.PENDING
     parent.completed_at = None
 
@@ -309,7 +348,7 @@ def test_retry_restores_committed_result_when_crash_preceded_files_callback(
     # Native data and the private commit survived; Files/UI accounting did not.
     ledger = CompletionLedger(lifecycle.manager.config_dir, child.id, **KEYS)
     ledger.save_selection([item], [], {})
-    ledger.record(item, outcome(), source_fingerprint(item))
+    ledger.record(item, outcome(), read_source(item.canonical_path))
     ledger.close()
 
     lifecycle.retry(child)
@@ -330,8 +369,11 @@ def test_retry_restores_committed_result_when_crash_preceded_files_callback(
         assert Path(lifecycle.manager._file_results_path(entry.id)).read_bytes() == history[entry.id]
 
 
-@pytest.mark.parametrize("change", ["native_cleared", "replacement"])
-def test_parked_resume_revalidates_completed_files_outside_checkpoint(lifecycle: Lifecycle, change):
+def _parked_with_one_file_left(lifecycle: Lifecycle) -> tuple[Job, str, str, Path]:
+    """A job parked after its first file was written, with that file, the one left and the job's saved checkpoint.
+
+    Needs ``crash_keeps_ledger``: a parked job never reaches the ledger cleanup this one's first run went through.
+    """
     lifecycle.api_ready = True
     first = lifecycle.add_file("parked-finished.mkv")
     second = lifecycle.add_file("parked-remaining.mkv")
@@ -343,14 +385,21 @@ def test_parked_resume_revalidates_completed_files_outside_checkpoint(lifecycle:
         "state": {"successful": 1, "failed": 0, "total_items": 2, "outcome_counts": {job.WRITTEN: 1}},
     }
     reference = write_checkpoint(lifecycle.manager.config_dir, parent.id, snapshot)
+    # Pending first: the job manager drops the checkpoint of a job saved while finished.
+    parent.status = JobStatus.PENDING
+    parent.completed_at = None
     lifecycle.manager.merge_job_config(parent.id, {"parked_checkpoint": reference})
+    return parent, first, second, Path(lifecycle.manager.config_dir) / "job_checkpoints" / reference
+
+
+@pytest.mark.parametrize("change", ["native_cleared", "replacement"])
+def test_parked_resume_revalidates_completed_files_outside_checkpoint(crash_keeps_ledger, lifecycle: Lifecycle, change):
+    parent, first, _second, _checkpoint = _parked_with_one_file_left(lifecycle)
     if change == "native_cleared":
         with sqlite3.connect(lifecycle.database) as conn:
             conn.execute("UPDATE media_streams SET extra_data=NULL WHERE media_part_id=1")
     else:
         Path(first).write_bytes(b"replacement source not yet indexed by Plex")
-    parent.status = JobStatus.PENDING
-    parent.completed_at = None
 
     job.run_loudness_job(parent.id)
 
@@ -367,6 +416,23 @@ def test_parked_resume_revalidates_completed_files_outside_checkpoint(lifecycle:
         assert child.config["file_paths"] == [first]
 
 
+@pytest.mark.parametrize("damage", ["missing", "damaged"])
+def test_parked_job_resumes_from_its_ledger_when_its_checkpoint_cant_be_read(
+    crash_keeps_ledger, lifecycle: Lifecycle, damage
+):
+    parent, first, second, checkpoint = _parked_with_one_file_left(lifecycle)
+    if damage == "missing":
+        checkpoint.unlink()
+    else:
+        checkpoint.write_text("{")
+
+    job.run_loudness_job(parent.id)
+
+    assert parent.status is JobStatus.COMPLETED, parent.error
+    assert parent.progress.outcome[job.WRITTEN] == 2
+    assert lifecycle.analyses == [(first, 1), (second, 1), (second, 1)]
+
+
 @pytest.mark.parametrize("finish", ["resume", "cancel"])
 def test_global_pause_between_native_resume_checks_waits_for_resume_or_cancel(
     crash_keeps_ledger,
@@ -374,13 +440,13 @@ def test_global_pause_between_native_resume_checks_waits_for_resume_or_cancel(
     monkeypatch,
     finish,
 ):
-    monkeypatch.setattr(resume, "RESTORE_CHECK_THREADS", 1)  # one at a time: the pause is seen between two checks
+    monkeypatch.setattr(ledger_mod, "RESTORE_CHECK_THREADS", 1)  # one at a time: the pause is seen between two checks
     lifecycle.api_ready = True
     paths = [lifecycle.add_file("pause-first.mkv"), lifecycle.add_file("pause-second.mkv")]
     parent = lifecycle.start(paths)
     parent.status = JobStatus.PENDING
     parent.completed_at = None
-    settings = job.get_settings_manager()
+    settings = nice_level.get_settings_manager()
     gate = audio_runner.get_job_gate()
     checked = []
     paused = threading.Event()
@@ -399,10 +465,7 @@ def test_global_pause_between_native_resume_checks_waits_for_resume_or_cancel(
     runner.start()
     try:
         assert paused.wait(2)
-        deadline = time.monotonic() + 2
-        while gate.snapshot()[0] and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert gate.snapshot()[0] == 0, "a validation wait must not hold a start-up slot"
+        wait_for(lambda: gate.snapshot()[0] == 0, what="a validation wait to hold no start-up slot")
         assert checked == paths[:1], "no file is checked while processing is paused"
         if finish == "cancel":
             lifecycle.manager.request_cancellation(parent.id)
@@ -424,15 +487,20 @@ def test_global_pause_between_native_resume_checks_waits_for_resume_or_cancel(
         runner.join(3)
 
 
-def test_saved_files_are_rechecked_side_by_side_and_judged_in_order(tmp_path):
+def _many_saved(tmp_path, count=200):
     ledger = CompletionLedger(tmp_path, "resume", **KEYS)
     items = []
-    for n in range(20):
+    for n in range(count):
         source = tmp_path / f"source{n}.mkv"
         source.write_bytes(b"audio %d" % n)
         item = ProcessableItem(str(source), "plex", {"plex": str(n)})
-        ledger.record(item, outcome(), source_fingerprint(item))
+        ledger.record(item, outcome(), read_source(item.canonical_path))
         items.append(item)
+    return ledger, items
+
+
+def test_saved_files_are_rechecked_side_by_side_and_judged_in_order(tmp_path):
+    ledger, items = _many_saved(tmp_path, count=20)
     running, peak, lock = 0, 0, threading.Lock()
     release = threading.Event()
 
@@ -458,18 +526,6 @@ def test_saved_files_are_rechecked_side_by_side_and_judged_in_order(tmp_path):
     assert state["successful"] == 19
 
 
-def _many_saved(tmp_path, count=200):
-    ledger = CompletionLedger(tmp_path, "resume", **KEYS)
-    items = []
-    for n in range(count):
-        source = tmp_path / f"source{n}.mkv"
-        source.write_bytes(b"audio %d" % n)
-        item = ProcessableItem(str(source), "plex", {"plex": str(n)})
-        ledger.record(item, outcome(), source_fingerprint(item))
-        items.append(item)
-    return ledger, items
-
-
 def test_cancelling_a_resume_stops_within_one_check_per_thread(tmp_path):
     ledger, items = _many_saved(tmp_path)
     cancelled = threading.Event()
@@ -478,7 +534,7 @@ def test_cancelling_a_resume_stops_within_one_check_per_thread(tmp_path):
     def check(item):
         with lock:
             started.append(item)
-            if len(started) >= resume.RESTORE_CHECK_THREADS:
+            if len(started) >= ledger_mod.RESTORE_CHECK_THREADS:
                 cancelled.set()
         time.sleep(0.05)
         return outcome("loudness_up_to_date")
@@ -489,20 +545,20 @@ def test_cancelling_a_resume_stops_within_one_check_per_thread(tmp_path):
     finally:
         ledger.close()
 
-    assert len(started) <= 2 * resume.RESTORE_CHECK_THREADS
+    assert len(started) <= 2 * ledger_mod.RESTORE_CHECK_THREADS
 
 
 @pytest.mark.parametrize("finish", ["resume", "cancel"])
 def test_eight_threads_stop_at_a_cancel_and_wait_out_a_pause(
     crash_keeps_ledger, lifecycle: Lifecycle, monkeypatch, finish
 ):
-    threads = resume.RESTORE_CHECK_THREADS
+    threads = ledger_mod.RESTORE_CHECK_THREADS
     lifecycle.api_ready = True
     paths = [lifecycle.add_file(f"many-{n}.mkv") for n in range(3 * threads)]
     parent = lifecycle.start(paths)
     parent.status = JobStatus.PENDING
     parent.completed_at = None
-    settings = job.get_settings_manager()
+    settings = nice_level.get_settings_manager()
     in_flight, checked, guard = threading.Event(), [], threading.Lock()
     hold = threading.Event()
     original = job.check_item
@@ -512,10 +568,10 @@ def test_eight_threads_stop_at_a_cancel_and_wait_out_a_pause(
             checked.append(item.canonical_path)
             if len(checked) == threads:
                 in_flight.set()
+            if finish == "resume" and len(checked) == 1:
+                settings.processing_paused = True  # seen by every check not yet started
         if finish == "cancel":
             hold.wait(3)  # every thread is inside a check when the cancel arrives
-        elif len(checked) == 1:
-            settings.processing_paused = True  # seen by every check not yet started
         return original(item, **kwargs)
 
     monkeypatch.setattr(job, "check_item", check)
@@ -527,9 +583,7 @@ def test_eight_threads_stop_at_a_cancel_and_wait_out_a_pause(
             lifecycle.manager.request_cancellation(parent.id)
             hold.set()
         else:
-            deadline = time.monotonic() + 3
-            while not checked and time.monotonic() < deadline:
-                time.sleep(0.01)
+            wait_for(lambda: checked, what="the first check")
             time.sleep(0.3)
             assert 1 <= len(checked) < len(paths), "no new check starts while processing is paused"
             assert runner.is_alive()
@@ -552,13 +606,11 @@ def test_eight_threads_stop_at_a_cancel_and_wait_out_a_pause(
 def _make_ledger(config_dir, job_id, age_s=3600):
     ledger = CompletionLedger(config_dir, job_id, **KEYS)
     ledger.close()
-    path = resume._path(config_dir, job_id)
+    path = ledger_mod._path(config_dir, job_id)
     old = time.time() - age_s
     for suffix in ("", "-wal", "-shm"):
         candidate = Path(f"{path}{suffix}")
         if candidate.exists():
-            import os
-
             os.utime(candidate, (old, old))
     return path
 
@@ -568,7 +620,7 @@ def test_sweep_removes_finished_ledgers_but_keeps_needed_and_recent_ones(tmp_pat
     running = _make_ledger(tmp_path, "running")
     just_written = _make_ledger(tmp_path, "settling", age_s=0)
 
-    removed = resume.delete_unneeded_ledgers(tmp_path, {"running"})
+    removed = ledger_mod.delete_unneeded_ledgers(tmp_path, {"running"})
 
     assert removed == 1
     assert not finished.exists()
@@ -577,7 +629,7 @@ def test_sweep_removes_finished_ledgers_but_keeps_needed_and_recent_ones(tmp_pat
 
 
 def test_sweep_without_a_ledger_folder_is_a_no_op(tmp_path):
-    assert resume.delete_unneeded_ledgers(tmp_path, set()) == 0
+    assert ledger_mod.delete_unneeded_ledgers(tmp_path, set()) == 0
 
 
 def test_retention_sweep_keeps_running_and_pending_jobs(tmp_path):

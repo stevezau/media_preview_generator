@@ -1,19 +1,55 @@
-{# The Settings sidebar and its phone picker, shared by the Settings page and the Nodes page, which is listed under
-   Workers in it. ``here`` is "settings" (links are this page's sections) or "nodes" (links go back to Settings). #}
+{# The Settings sections. The sidebar and phone picker here (Settings and Nodes pages) and the navbar menu (base.html)
+   are all drawn from ``sections``; an entry without an ``id`` is the Nodes page, listed under Workers. ``purpose`` is
+   the menu's line under the name, ``detail`` completes its screen-reader label. ``here`` is "settings" (links are this
+   page's sections) or "nodes" (links go back to Settings). #}
+{% set sections = [
+    ('Run', [
+        {'id': 'section-workers', 'name': 'Workers', 'icon': 'cpu',
+         'purpose': 'Groups, job permissions and availability',
+         'detail': 'groups, job permissions and availability'},
+        {'name': 'Nodes', 'icon': 'pc-display-horizontal',
+         'purpose': 'Other machines that lend a GPU, CPU or Plex database',
+         'detail': 'other machines that lend this app their GPU, CPU or Plex database'},
+        {'id': 'section-worker-quiet-hours', 'name': 'Pause schedule', 'icon': 'moon-stars', 'pause_dot': true,
+         'purpose': 'Times when all processing pauses',
+         'detail': 'times when all processing pauses'},
+        {'id': 'section-processing', 'name': 'Processing options', 'icon': 'speedometer2',
+         'purpose': 'Job limits, device tuning, thumbnails',
+         'detail': 'job limits, device tuning and thumbnails'},
+        {'id': 'section-markers', 'name': 'Intro & Credits', 'icon': 'skip-forward', 'css': 'nav-violet',
+         'purpose': 'Intro and credits markers',
+         'detail': 'intro and credits markers'},
+    ]),
+    ('System', [
+        {'id': 'section-logging', 'name': 'Logging', 'icon': 'journal-text',
+         'purpose': 'Level, log files, job history',
+         'detail': 'log level, log files and job history'},
+        {'id': 'section-auth', 'name': 'Authentication', 'icon': 'key',
+         'purpose': 'The access token that signs in to this app',
+         'detail': 'the access token that signs in to this app'},
+        {'id': 'section-backups', 'name': 'Backups', 'icon': 'clock-history',
+         'purpose': 'Earlier copies of the config files',
+         'detail': 'earlier copies of the config files'},
+    ]),
+    ('Info', [
+        {'id': 'section-about', 'name': 'About', 'icon': 'info-circle',
+         'purpose': 'Version and project links',
+         'detail': 'version and project links'},
+    ]),
+] %}
+
 {% macro settings_mobile_nav(here) %}
 {# On Settings an option is a section id; elsewhere it is the Settings URL of that section. #}
 {% set base = '' if here == 'settings' else url_for('main.settings') ~ '#' %}
 <div class="settings-mobile-nav">
     <select id="settingsMobileSection" class="form-select" aria-label="Settings section">
-        <option value="{{ base }}section-workers">Workers</option>
-        <option value="{{ url_for('main.nodes_page') }}"{% if here == 'nodes' %} selected{% endif %}>Nodes</option>
-        <option value="{{ base }}section-worker-quiet-hours">Pause schedule</option>
-        <option value="{{ base }}section-processing">Processing options</option>
-        <option value="{{ base }}section-markers">Intro &amp; Credits</option>
-        <option value="{{ base }}section-logging">Logging</option>
-        <option value="{{ base }}section-auth">Authentication</option>
-        <option value="{{ base }}section-backups">Backups</option>
-        <option value="{{ base }}section-about">About</option>
+        {% for group, entries in sections %}{% for entry in entries %}
+        {% if entry.id %}
+        <option value="{{ base }}{{ entry.id }}">{{ entry.name }}</option>
+        {% else %}
+        <option value="{{ url_for('main.nodes_page') }}"{% if here == 'nodes' %} selected{% endif %}>{{ entry.name }}</option>
+        {% endif %}
+        {% endfor %}{% endfor %}
     </select>
     <div id="settingsMobileSectionFeedback" class="visually-hidden" aria-live="polite">Showing {{ 'Nodes' if here == 'nodes' else 'Workers' }}</div>
 </div>
@@ -22,18 +58,16 @@
 {% macro settings_sidebar(here) %}
 {% set base = '' if here == 'settings' else url_for('main.settings') %}
 <nav id="settings-sidebar" class="settings-sidebar d-none d-lg-block" aria-label="Settings sections">
-    <div class="settings-nav-group">Run</div>
-    <a class="nav-link" href="{{ base }}#section-workers"><i class="bi bi-cpu" aria-hidden="true"></i>Workers</a>
+    {% for group, entries in sections %}
+    <div class="settings-nav-group">{{ group }}</div>
+    {% for entry in entries %}
+    {% if entry.id %}
+    <a class="nav-link{% if entry.css %} {{ entry.css }}{% endif %}" href="{{ base }}#{{ entry.id }}"><i class="bi bi-{{ entry.icon }}" aria-hidden="true"></i>{{ entry.name }}{% if entry.pause_dot %}<span class="dot ok nav-state-dot" id="settingsNavPauseDot" title="Pause schedule is on" hidden></span>{% endif %}</a>
+    {% else %}
     {# The Nodes page, not a section of Settings: worker groups pick their node devices from it. #}
-    <a class="nav-link{% if here == 'nodes' %} active{% endif %}" href="{{ url_for('main.nodes_page') }}"{% if here == 'nodes' %} aria-current="page"{% endif %} title="Other machines that lend a GPU, CPU or Plex database"><i class="bi bi-pc-display-horizontal" aria-hidden="true"></i>Nodes</a>
-    <a class="nav-link" href="{{ base }}#section-worker-quiet-hours"><i class="bi bi-moon-stars" aria-hidden="true"></i>Pause schedule<span class="nav-state-dot" id="settingsNavPauseDot" title="Pause schedule is on" hidden></span></a>
-    <a class="nav-link" href="{{ base }}#section-processing"><i class="bi bi-speedometer2" aria-hidden="true"></i>Processing</a>
-    <a class="nav-link nav-violet" href="{{ base }}#section-markers"><i class="bi bi-skip-forward" aria-hidden="true"></i>Intro &amp; Credits</a>
-    <div class="settings-nav-group">System</div>
-    <a class="nav-link" href="{{ base }}#section-logging"><i class="bi bi-journal-text" aria-hidden="true"></i>Logging</a>
-    <a class="nav-link" href="{{ base }}#section-auth"><i class="bi bi-key" aria-hidden="true"></i>Authentication</a>
-    <a class="nav-link" href="{{ base }}#section-backups"><i class="bi bi-clock-history" aria-hidden="true"></i>Backups</a>
-    <div class="settings-nav-group">Info</div>
-    <a class="nav-link" href="{{ base }}#section-about"><i class="bi bi-info-circle" aria-hidden="true"></i>About</a>
+    <a class="nav-link{% if here == 'nodes' %} active{% endif %}" href="{{ url_for('main.nodes_page') }}"{% if here == 'nodes' %} aria-current="page"{% endif %} title="{{ entry.purpose }}"><i class="bi bi-{{ entry.icon }}" aria-hidden="true"></i>{{ entry.name }}</a>
+    {% endif %}
+    {% endfor %}
+    {% endfor %}
 </nav>
 {% endmacro %}

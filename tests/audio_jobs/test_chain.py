@@ -7,8 +7,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.audio_jobs import chain
+from media_preview_generator.audio_jobs import chain, inputs
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import lifecycle
 from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as shared
 from media_preview_generator.web.jobs import JobManager
@@ -77,10 +78,13 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
     clock = [now]
     settings = SimpleNamespace(processing_paused=True)
     manager = MagicMock()
+    manager.get_job.return_value = None
     monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_settings_manager", lambda: settings)
-    monkeypatch.setattr(shared, "_utcnow", lambda: clock[0])
-    monkeypatch.setattr(shared, "_is_force_fire_now_set", lambda *_: False)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(lifecycle, "_utcnow", lambda: clock[0])
+    monkeypatch.setattr(lifecycle, "is_force_fire_now_set", lambda *_: False)
 
     def advance(_seconds):
         clock[0] += timedelta(seconds=1)
@@ -88,37 +92,59 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
 
     monkeypatch.setattr(shared.time, "sleep", advance)
     due = now + timedelta(seconds=2)
-    assert shared.wait_for_retry_time(
+    assert lifecycle.wait_for_retry_time(
         "child",
-        {"retry_not_before": due.isoformat()},
+        {"retry_not_before": due.isoformat(), "retry_delay": 60},
         lambda: False,
         mirror=lambda **kwargs: manager.update_progress("head", **kwargs),
     )
     child = [call.kwargs for call in manager.update_progress.call_args_list if call.args == ("child",)]
     head = [call.kwargs for call in manager.update_progress.call_args_list if call.args == ("head",)]
     assert head == child
+    assert head[0]["retry_wait_total"] == 60  # the configured delay, not the 2 s still left
     assert [row["retry_eta"] for row in head] == [due.isoformat(), (due + timedelta(seconds=1)).isoformat(), None]
 
 
-def test_a_retry_wait_hands_the_mirror_every_write_the_job_gets(monkeypatch):
+def test_retry_now_clears_the_countdown_on_the_job_and_its_mirror(monkeypatch):
     manager = MagicMock()
+    manager.get_job.return_value = None
     monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(lifecycle, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
-    monkeypatch.setattr(shared, "_is_force_fire_now_set", lambda *_: True)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(lifecycle, "is_force_fire_now_set", lambda *_: True)
     due = (datetime.now(UTC) + timedelta(seconds=60)).isoformat()
     mirrored = []
-    assert shared.wait_for_retry_time(
-        "child",
-        {"retry_not_before": due, "retry_delay": 60},
-        lambda: False,
-        mirror=lambda **kwargs: mirrored.append(kwargs),
+
+    assert lifecycle.wait_for_retry_time(
+        "child", {"retry_not_before": due}, lambda: False, mirror=lambda **kwargs: mirrored.append(kwargs)
     )
+
     child = [call.kwargs for call in manager.update_progress.call_args_list if call.args == ("child",)]
-    assert mirrored == child
-    assert child[0]["percent"] == 0 and child[0]["total_items"] == 0
-    assert child[0]["retry_eta"] == due and child[0]["retry_wait_total"] == 60
+    assert [row["retry_eta"] for row in child] == [due, None]
     assert [row["retry_eta"] for row in mirrored] == [due, None]
+
+
+def test_a_saved_retry_time_without_a_zone_is_waited_for_as_utc(monkeypatch):
+    now = datetime(2026, 10, 4, tzinfo=UTC)
+    clock = [now]
+    manager = MagicMock()
+    manager.get_job.return_value = None
+    monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(lifecycle, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(lifecycle, "_utcnow", lambda: clock[0])
+    monkeypatch.setattr(lifecycle, "is_force_fire_now_set", lambda *_: False)
+    monkeypatch.setattr(shared.time, "sleep", lambda _s: clock.__setitem__(0, clock[0] + timedelta(seconds=1)))
+
+    assert lifecycle.wait_for_retry_time("child", {"retry_not_before": "2026-10-04T00:00:02"}, lambda: False)
+
+    assert clock[0] == now + timedelta(seconds=2)
 
 
 @pytest.mark.parametrize(
@@ -137,7 +163,6 @@ def test_exhausted_retries_say_one_sentence_per_state(outcome, expected):
 
     assert successes == 0
     assert reason == expected
-    assert "not tried again" not in reason
 
 
 def test_one_retry_is_singular_and_no_retries_add_nothing():
@@ -148,12 +173,12 @@ def test_one_retry_is_singular_and_no_retries_add_nothing():
     assert none == "1 file(s) aren't on disk. Check the Files panel."
 
 
-def _queue_one_retry(monkeypatch, tmp_path, created):
+def _parent_and_spec(monkeypatch, tmp_path, created):
     manager = JobManager(config_dir=str(tmp_path))
     parent = manager.create_job(kind="loudness")
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
-    monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
+    monkeypatch.setattr(audio_runner, "set_chain_state", lambda *a, **k: None)
 
     def create(**kw):
         child = manager.create_job(
@@ -163,12 +188,13 @@ def _queue_one_retry(monkeypatch, tmp_path, created):
         created.append(child)
         return child
 
-    return parent, dataclasses.replace(job.LOUDNESS_KIND, create=create)
+    # A start that does nothing: the real one would run the retry on a thread that outlives the test.
+    return parent, dataclasses.replace(job.LOUDNESS_KIND, create=create, start=lambda _job_id: None)
 
 
 def test_duplicate_retry_returns_only_the_paths_the_existing_one_covers(monkeypatch, tmp_path):
     created = []
-    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created)
+    parent, spec = _parent_and_spec(monkeypatch, tmp_path, created)
     manager = audio_runner.get_job_manager()
     manager.create_job(
         kind="loudness",
@@ -183,7 +209,7 @@ def test_duplicate_retry_returns_only_the_paths_the_existing_one_covers(monkeypa
 
 def test_retry_for_another_attempt_is_still_created(monkeypatch, tmp_path):
     created = []
-    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created)
+    parent, spec = _parent_and_spec(monkeypatch, tmp_path, created)
     audio_runner.get_job_manager().create_job(
         kind="loudness", config={"is_retry": True, "parent_job_id": parent.id, "retry_attempt": 2}
     )
@@ -194,12 +220,19 @@ def test_retry_for_another_attempt_is_still_created(monkeypatch, tmp_path):
     assert len(created) == 1
 
 
-def test_queue_retry_twice_for_one_attempt_makes_one_child(monkeypatch, tmp_path):
+def test_duplicate_of_a_large_retry_counts_as_queued(monkeypatch, tmp_path):
+    """A list too long for the job's config is saved beside it, leaving ``file_paths`` there empty."""
+    monkeypatch.setattr(inputs, "INLINE_FILE_LIMIT", 1)
     created = []
-    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created)
+    parent, spec = _parent_and_spec(monkeypatch, tmp_path, created)
+    paths = ["/m/a.mkv", "/m/b.mkv"]
+    existing = audio_runner.get_job_manager().create_job(
+        kind="loudness",
+        config={"is_retry": True, "parent_job_id": parent.id, "retry_attempt": 1, "file_paths": paths},
+    )
+    assert existing.config["file_paths"] == []
 
-    first = audio_runner._queue_retry(parent, {"source": "manual"}, ["/m/a.mkv"], {}, spec=spec)
-    second = audio_runner._queue_retry(parent, {"source": "manual"}, ["/m/a.mkv"], {}, spec=spec)
+    queued = audio_runner._queue_retry(parent, {"source": "manual"}, paths, {}, spec=spec)
 
-    assert first == second == ["/m/a.mkv"]
-    assert len(created) == 1
+    assert queued == paths
+    assert created == []

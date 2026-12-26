@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from media_preview_generator.voice.detector import speech_seconds, speech_segments
 
 W = 512
@@ -15,6 +17,11 @@ def test_starts_at_half():
 def test_hysteresis_band_keeps_speech():
     # 0.36 is neither a start nor an end: the segment runs on to the quiet window after it.
     assert speech_segments([0.9, 0.36, 0.36, 0.1, 0.1]) == [(0, 4 * W)]
+
+
+@pytest.mark.parametrize(("prob", "windows"), [(0.34, 2), (0.35, 3)], ids=["below ends it", "at it goes on"])
+def test_speech_ends_only_below_the_end_threshold(prob, windows):
+    assert speech_segments([0.9, prob, prob]) == [(0, windows * W)]
 
 
 def test_band_does_not_start_speech():

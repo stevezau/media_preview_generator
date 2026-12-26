@@ -12,7 +12,9 @@ from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.servers.base import Library
 from media_preview_generator.web import jobs
-from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
+from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
+from media_preview_generator.web.jobs import JobManager
+from tests.helpers.waiting import wait_for
 
 from .conftest import Lifecycle
 
@@ -87,7 +89,7 @@ def test_verified_retry_replaces_parent_file_and_outcome_counts(lifecycle: Lifec
 
 
 def test_successful_retry_updates_counts_when_initial_files_panel_was_capped(lifecycle: Lifecycle) -> None:
-    lifecycle.manager._FILE_RESULTS_PER_OUTCOME_CAP = 1
+    lifecycle.manager.FILE_RESULTS_PER_OUTCOME_CAP = 1
     paths = [lifecycle.add_file("first.mkv"), lifecycle.add_file("second.mkv")]
     parent = lifecycle.start(paths)
     (child,) = lifecycle.children(parent)
@@ -101,7 +103,7 @@ def test_successful_retry_updates_counts_when_initial_files_panel_was_capped(lif
 
 
 def test_retry_preserves_success_totals_omitted_by_files_panel_cap(lifecycle: Lifecycle) -> None:
-    lifecycle.manager._FILE_RESULTS_PER_OUTCOME_CAP = 1
+    lifecycle.manager.FILE_RESULTS_PER_OUTCOME_CAP = 1
     completed = [lifecycle.add_file("first.mkv"), lifecycle.add_file("second.mkv")]
     waiting = lifecycle.add_file("waiting.mkv")
     lifecycle.verified_paths.update(completed)
@@ -190,7 +192,7 @@ def test_pending_retry_is_revived_without_restarting_its_chain_head(
     try:
         revived = restored.requeue_interrupted_jobs()
         assert [entry.id for entry in revived] == [child.id]
-        assert [entry.id for entry in restored.interrupted_retry_chains()] == [parent.id]
+        assert [entry.id for entry in restored.consume_interrupted_retry_chains()] == [parent.id]
         lifecycle.manager = restored
         for module in (audio_runner, shared_runner, jobs):
             monkeypatch.setattr(module, "get_job_manager", lambda: restored)
@@ -211,7 +213,7 @@ def test_retry_failure_before_listing_closes_parent_chain(
     path = lifecycle.add_file("waiting.mkv")
     parent = lifecycle.start([path])
     (child,) = lifecycle.children(parent)
-    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: None)
+    monkeypatch.setattr(audio_runner, "build_multi_server_registry", lambda: None)
     lifecycle.retry(child)
     assert child.status is JobStatus.FAILED
     assert parent.status is JobStatus.FAILED
@@ -237,7 +239,7 @@ def test_retry_with_missing_parent_stops_before_processing(lifecycle: Lifecycle)
 def test_retry_keeps_sender_path_for_mapping_on_next_attempt(lifecycle: Lifecycle) -> None:
     path = lifecycle.add_file("waiting.mkv")
     sender = "/sender/waiting.mkv"
-    cfg = audio_runner._build_multi_server_registry().get_config("plex")
+    cfg = audio_runner.build_multi_server_registry().get_config("plex")
     cfg.path_mappings = [{"remote_prefix": "/sender", "local_prefix": str(lifecycle.media)}]
     cfg.libraries = [Library(id="1", name="Movies", remote_paths=("/sender",), kind="movie", enabled=True)]
     with sqlite3.connect(lifecycle.database) as conn:
@@ -272,7 +274,7 @@ def test_large_remapped_retry_survives_restart_without_omitting_waiting_files(
     monkeypatch.setattr(inputs, "INLINE_FILE_LIMIT", 4)
     paths = [lifecycle.add_file(f"waiting-{index:03}.mkv") for index in range(inputs.INLINE_FILE_LIMIT + 1)]
     senders = [f"/sender/{Path(path).name}" for path in paths]
-    cfg = audio_runner._build_multi_server_registry().get_config("plex")
+    cfg = audio_runner.build_multi_server_registry().get_config("plex")
     cfg.path_mappings = [{"remote_prefix": "/sender", "local_prefix": str(lifecycle.media)}]
     cfg.libraries = [Library(id="1", name="Movies", remote_paths=("/sender",), kind="movie", enabled=True)]
     with sqlite3.connect(lifecycle.database) as conn:
@@ -314,7 +316,6 @@ def test_large_remapped_retry_survives_restart_without_omitting_waiting_files(
 @pytest.mark.parametrize("restart", [False, True], ids=["same-process", "restart"])
 def test_capacity_closure_parks_same_job_and_resumes_only_unfinished_work(lifecycle, monkeypatch, restart):
     import threading
-    import time
 
     from media_preview_generator.jobs import group_runtime
 
@@ -359,10 +360,9 @@ def test_capacity_closure_parks_same_job_and_resumes_only_unfinished_work(lifecy
     )
     runner.start()
     try:
-        deadline = time.monotonic() + 8
-        while not parent.config.get("parked_checkpoint") and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert parent.config.get("parked_checkpoint"), parent.to_dict()
+        wait_for(
+            lambda: parent.config.get("parked_checkpoint"), what=lambda: f"the job to park, got {parent.to_dict()}"
+        )
         assert parent.status is JobStatus.PENDING
         assert parent.progress.processed_items == 1
         assert lifecycle.manager.get_running_jobs() == []

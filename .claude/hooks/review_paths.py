@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Which reviewers a change needs: the only place that says which reviewer a path needs.
 
-scripts/ai_review.py reads it from the base checkout, so a pull request can't change its own routing. Run
+scripts/ai_review.py reads it from the gate checkout, so a pull request can't change its own routing. Run
 `python .claude/hooks/review_paths.py [BASE]` to print the reviewers the current branch needs, one per line
 (BASE defaults to origin/dev; "(opus)" follows safety-review when CI runs it on opus). The diff is the branch's
-commits since the merge base plus uncommitted and untracked changes. Stdlib only.
+commits since the merge base plus uncommitted and untracked changes. `--pr N` prints the same for a pull request
+from the file list GitHub holds, so nothing of it is checked out. Stdlib only (`--pr` also needs `gh`).
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import stat
 import subprocess
@@ -19,23 +22,39 @@ from pathlib import Path
 # Agent instruction files in any folder, matched on the lowercase basename.
 AGENT_INSTRUCTION_NAMES = {"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"}
 PACKAGE = "media_preview_generator"
-# Paths that write previews, route files to servers, take untrusted input, migrate settings, handle auth, run
-# concurrent workers or build the image: safety-review reviews them.
+# Paths that write previews or Plex's database, route files to servers, take untrusted input, migrate settings, handle
+# auth, run concurrent workers, install a node, or build or start an image: safety-review reviews them.
 SAFETY_PATHS = (
     f"{PACKAGE}/output/",
     f"{PACKAGE}/processing/",
     f"{PACKAGE}/servers/",
     f"{PACKAGE}/markers/publishers/",
+    f"{PACKAGE}/loudness/",
+    f"{PACKAGE}/voice/",
+    f"{PACKAGE}/audio_jobs/",
+    f"{PACKAGE}/plex_db/",
+    f"{PACKAGE}/nodes/",
     f"{PACKAGE}/web/webhooks.py",
     f"{PACKAGE}/utils.py",
     f"{PACKAGE}/upgrade.py",
     f"{PACKAGE}/web/settings_manager.py",
     f"{PACKAGE}/web/auth.py",
-    f"{PACKAGE}/web/webhook_router.py",
+    f"{PACKAGE}/web/webhook_",
+    f"{PACKAGE}/web/plex_webhook_registration.py",
+    f"{PACKAGE}/web/plex_libraries.py",
+    f"{PACKAGE}/web/server_entry.py",
+    f"{PACKAGE}/web/settings_backups.py",
+    f"{PACKAGE}/web/system_info.py",
     f"{PACKAGE}/web/routes/",
+    f"{PACKAGE}/allowed_paths.py",
+    f"{PACKAGE}/path_mapping.py",
     f"{PACKAGE}/gpu/",
     f"{PACKAGE}/jobs/",
     "Dockerfile",
+    "docker/",
+    "docker-init-",
+    "nodes/",
+    "wrapper.sh",
 )
 # The subset of SAFETY_PATHS where a mistake corrupts a library or opens a hole, so CI runs safety-review on opus.
 # servers/, markers/publishers/ and web/routes/ stay on the model in the agent file.
@@ -44,19 +63,42 @@ OPUS_SAFETY_PATHS = (
     f"{PACKAGE}/processing/",
     f"{PACKAGE}/gpu/",
     f"{PACKAGE}/jobs/",
+    f"{PACKAGE}/loudness/plex_db.py",
+    f"{PACKAGE}/loudness/undo.py",
+    f"{PACKAGE}/voice/plex_db.py",
+    f"{PACKAGE}/audio_jobs/fingerprint.py",
+    f"{PACKAGE}/plex_db/",
+    f"{PACKAGE}/nodes/server/",
     f"{PACKAGE}/upgrade.py",
     f"{PACKAGE}/web/settings_manager.py",
     f"{PACKAGE}/web/auth.py",
     f"{PACKAGE}/web/webhooks.py",
-    f"{PACKAGE}/web/webhook_router.py",
+    f"{PACKAGE}/web/webhook_",
+    f"{PACKAGE}/allowed_paths.py",
     f"{PACKAGE}/utils.py",
     "Dockerfile",
 )
-DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
+# User text, as .claude/rules/writing.md lists it; needs_docs_review adds the README files.
+DOCS_PATHS = (
+    "docs/",
+    "unraid-templates/",
+    "CONTRIBUTING.md",
+    "DOCKERHUB_README.md",
+    "SECURITY.md",
+    "AI_POLICY.md",
+    "ca_profile.xml",
+    "docker-compose.example.yml",
+    f"{PACKAGE}/web/templates/",
+    f"{PACKAGE}/web/static/",
+)
+# Folders whose README files users read. The other READMEs (tests, .claude, docker) are for developers.
+USER_README_FOLDERS = ("emby-plugin/", "jellyfin-plugin/", "nodes/")
 # Cross-module duplication and key mismatches are what per-file reviewers miss; about 400 lines is where one
 # reviewer reading file by file stops seeing the whole change.
 ARCH_MAX_LINES = 400
 UNTRACKED_CHUNK = 1 << 16
+# GitHub lists at most this many files of a pull request, so a list this long may be cut.
+PULL_REQUEST_FILES_LIMIT = 3000
 
 
 def area_of(path: str) -> str | None:
@@ -71,8 +113,14 @@ def area_of(path: str) -> str | None:
     return None if area in {"__init__", "__main__"} else area
 
 
+def is_readme(path: str) -> bool:
+    """True for README.md and its variants (README-worker.md), in any letter case."""
+    name = path.lower().rsplit("/", 1)[-1]
+    return name.startswith("readme") and name.endswith(".md")
+
+
 def needs_code_review(path: str) -> bool:
-    """True for every file except prose: `.md` under docs/ and README.md files.
+    """True for every file except prose: `.md` under docs/ and README files.
 
     Agent instruction files (AGENTS.md, CLAUDE.md, GEMINI.md and the like, in any folder) and everything under
     `.claude/` and `.agents/` are behaviour, not prose, so they get one even when they end in `.md`.
@@ -81,8 +129,16 @@ def needs_code_review(path: str) -> bool:
     name = lower.rsplit("/", 1)[-1]
     if lower.startswith((".claude/", ".agents/")) or name in AGENT_INSTRUCTION_NAMES:
         return True
-    is_prose = (lower.startswith("docs/") and lower.endswith(".md")) or name == "readme.md"
+    is_prose = (lower.startswith("docs/") and lower.endswith(".md")) or is_readme(path)
     return not is_prose
+
+
+def needs_docs_review(path: str) -> bool:
+    """True for text a user reads: DOCS_PATHS, the root README, the READMEs in USER_README_FOLDERS and the nodes'
+    compose files."""
+    is_user_readme = is_readme(path) and path.startswith(USER_README_FOLDERS)
+    is_node_compose = path.startswith("nodes/") and path.endswith("/docker-compose.yml")
+    return path.startswith(DOCS_PATHS) or path == "README.md" or is_user_readme or is_node_compose
 
 
 def safety_review_needs_opus(paths: list[str]) -> bool:
@@ -100,9 +156,9 @@ def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
     needed = []
     if any(needs_code_review(path) for path in paths):
         needed.append("code-review")
-    if any(path.startswith(SAFETY_PATHS) for path in paths):
+    if any(path.startswith(SAFETY_PATHS) and needs_code_review(path) for path in paths):
         needed.append("safety-review")
-    if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in paths):
+    if any(needs_docs_review(path) for path in paths):
         needed.append("docs-review")
     areas = {area for path in paths if (area := area_of(path))}
     lines = sum(added + deleted for path, added, deleted in changes if path.startswith(f"{PACKAGE}/"))
@@ -202,12 +258,42 @@ def branch_changes(repo: Path, base: str) -> list[tuple[str, int, int]] | None:
     return [*changes, *untracked_changes(repo)]
 
 
+def pull_request_changes(number: int) -> list[tuple[str, int, int]] | None:
+    """The files of a pull request as (path, added, deleted); None when GitHub's list can't be read in full.
+
+    A renamed file counts under its old path too, as `--no-renames` does for a branch, so moving a file out of a
+    safety path still gets its reviewer. GitHub counts no lines for a binary file.
+    """
+    command = [
+        *("gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{number}/files?per_page=100"),
+        *("--jq", ".[] | [.filename, .previous_filename, .additions, .deletions] | @json"),
+    ]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = [json.loads(line) for line in done.stdout.splitlines()] if done.returncode == 0 else []
+    if not 0 < len(rows) < PULL_REQUEST_FILES_LIMIT:
+        return None
+    moved_from = [(previous, 0, 0) for _, previous, _, _ in rows if previous]
+    return [(path, added, deleted) for path, _, added, deleted in rows] + moved_from
+
+
 def main(argv: list[str]) -> int:
-    base = argv[0] if argv else "origin/dev"
-    repo = Path((git(Path.cwd(), "rev-parse", "--show-toplevel") or ".").strip()).resolve()
-    changes = branch_changes(repo, base)
+    parser = argparse.ArgumentParser(description="Print the reviewers a change needs, one per line.")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("base", nargs="?", default="origin/dev", help="the branch to diff against (origin/dev)")
+    source.add_argument("--pr", type=int, metavar="N", help="a pull request number, read through gh")
+    args = parser.parse_args(argv)
+    if args.pr is not None:
+        changes = pull_request_changes(args.pr)
+        problem = f"Can't read every file of pull request {args.pr} through gh: pick the reviewers by hand."
+    else:
+        repo = Path((git(Path.cwd(), "rev-parse", "--show-toplevel") or ".").strip()).resolve()
+        changes = branch_changes(repo, args.base)
+        problem = f"Can't diff against {args.base}: run git fetch first."
     if changes is None:
-        print(f"Can't diff against {base}: run git fetch first.", file=sys.stderr)
+        print(problem, file=sys.stderr)
         return 1
     for reviewer in reviewers_for(changes):
         opus = reviewer == "safety-review" and safety_review_needs_opus([path for path, _, _ in changes])

@@ -23,13 +23,13 @@ from media_preview_generator.loudness import job, undecodable
 from media_preview_generator.loudness.analyze import ANALYSIS_VERSION
 from media_preview_generator.loudness.guard import create_loudness_db
 from media_preview_generator.loudness.plex_db import VERSION_FIELD
-from media_preview_generator.markers.publishers.plex_db import encode_extra_data, plex_db_path
 from media_preview_generator.output import plex_hash
 from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.plex_db.codec import encode_extra_data
+from media_preview_generator.plex_db.locks import plex_db_path
 from media_preview_generator.processing.types import ProcessableItem
-
-from .test_job import _cfg
-from .test_plex_db import FIELDS, FIX, PLEX_ITEM_TRIGGERS
+from tests.loudness.job_helpers import _cfg
+from tests.loudness.plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS
 
 FILES = 10
 PLEX_DIR = "/data/kids"
@@ -110,7 +110,7 @@ def library(tmp_path, monkeypatch):
         reads.counts["plex http metadata"] += 1
         return metadata[url]
 
-    server._connect.return_value.query.side_effect = query
+    server.query.side_effect = query
     cfg = _cfg(paths[0])
     cfg.output = {"plex_config_folder": str(folder)}
     guarded = create_loudness_db(cfg, server)
@@ -162,8 +162,8 @@ def test_checking_done_files_makes_only_the_reads_it_needs(library, monkeypatch)
 
     assert [o.outcome_key for o in outcomes] == [job.UP_TO_DATE] * FILES
     counts = reads.counts
-    # Before: share stat 6 (now 3), open 1, fstat 2; Plex db connect 1, statements 8; loudness.db connect 1, statements 2;
-    # Plex API /identity 2, metadata 1 - all per file.
+    # Before: share stat 6 (now 3), open 1, fstat 2; Plex db connect 1, statements 8; loudness.db connect 1, statements
+    # 2; Plex API /identity 2, metadata 1 - all per file.
     assert counts["share stat"] <= 3 * FILES  # the first look, and a re-stat before and after Plex's API check
     assert counts["share open"] <= FILES  # one 64 KB head read each; a library scan makes none (below)
     assert counts["share fstat"] <= 2 * FILES
@@ -229,9 +229,20 @@ def test_library_scan_size_mismatch_still_waits(library):
 def test_worker_hashes_before_writing_even_on_a_library_scan(library):
     ctx, items, _reads = library
     ctx.trust_server_hash = True
-    with patch.object(job, "calculate_plex_hash", wraps=calculate_plex_hash) as hashed:
-        job.process_item(items[0], ctx=ctx)
-    assert hashed.called
+    database = ctx._dbs["plex1"]._path()
+    with sqlite3.connect(database) as conn:
+        conn.execute("UPDATE media_streams SET extra_data = NULL WHERE id = 1")
+    # Same size, other bytes: only the hash can tell it apart.
+    source = Path(items[0].canonical_path)
+    source.write_bytes(b"y" * source.stat().st_size)
+
+    with patch.object(job.analyze, "run", return_value=FIELDS) as run:
+        outcome = job.process_item(items[0], ctx=ctx)
+
+    assert outcome.outcome_key == job.WAITING, outcome.message
+    run.assert_not_called()
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT extra_data FROM media_streams WHERE id = 1").fetchone()[0] is None
 
 
 def test_concurrent_checks_give_the_same_outcomes(library):

@@ -1,0 +1,104 @@
+interactions:
+- request:
+    body: null
+    headers:
+      Accept:
+      - application/json
+      Accept-Encoding:
+      - gzip, deflate, br
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '0'
+      User-Agent:
+      - python-requests/2.33.0
+      X-Emby-Token:
+      - FAKE_EMBY_TOKEN
+    method: POST
+    uri: http://fake-server/MediaPreviewBridge/Trickplay/MPG_FAKE_ITEM_ID_99999?intervalMs=5000&saveWithMedia=true&width=320
+  response:
+    body:
+      string: ''
+    headers:
+      Content-Length:
+      - '0'
+      Date:
+      - Wed, 06 May 2026 03:32:05 GMT
+      Server:
+      - Kestrel
+      X-Response-Time-ms:
+      - '0.675'
+    status:
+      code: 404
+      message: Not Found
+- request:
+    body: null
+    headers:
+      Accept:
+      - application/json
+      Accept-Encoding:
+      - gzip, deflate, br
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '0'
+      User-Agent:
+      - python-requests/2.33.0
+      X-Emby-Token:
+      - FAKE_EMBY_TOKEN
+    method: POST
+    uri: http://fake-server/Items/MPG_FAKE_ITEM_ID_99999/Refresh
+  response:
+    body:
+      string: '{"type": "https://tools.ietf.org/html/rfc9110#section-15.5.1", "title":
+        "FAKE", "status": 400, "errors": {"itemId": ["The value ''MPG_FAKE_ITEM_ID_99999''
+        is not valid."]}, "traceId": "00-518a0bcaaed974a88ebc2f153966b9bc-ef03e79a7d5bf7be-00"}'
+    headers:
+      Content-Type:
+      - application/json; charset=utf-8
+      Date:
+      - Wed, 06 May 2026 03:32:05 GMT
+      Server:
+      - Kestrel
+      Transfer-Encoding:
+      - chunked
+      Vary:
+      - Accept-Encoding
+      X-Response-Time-ms:
+      - '1.7568'
+      content-length:
+      - '275'
+    status:
+      code: 400
+      message: Bad Request
+- request:
+    body: null
+    headers:
+      Accept:
+      - application/json
+      Accept-Encoding:
+      - gzip, deflate, br
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '0'
+      User-Agent:
+      - python-requests/2.33.0
+      X-Emby-Token:
+      - FAKE_EMBY_TOKEN
+    method: POST
+    uri: http://fake-server/Library/Refresh
+  response:
+    body:
+      string: ''
+    headers:
+      Date:
+      - Wed, 06 May 2026 03:32:05 GMT
+      Server:
+      - Kestrel
+      X-Response-Time-ms:
+      - '0.872'
+    status:
+      code: 204
+      message: No Content
+version: 1

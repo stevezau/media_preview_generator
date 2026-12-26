@@ -1,7 +1,7 @@
 """Prose cards at the credits start: an epilogue's sentences on black glued onto the roll.
 
-Rule J reads boxes, not words, so an epilogue card on black ("Robert Hanssen is now serving a life sentence...") that
-touches the roll is its first card, and the start lands on it (A Beautiful Imperfection, Accused, Breach: 11-71 s
+The roll rule reads boxes, not words, so an epilogue card on black ("Robert Hanssen is now serving a life sentence...")
+that touches the roll is its first card, and the start lands on it (A Beautiful Imperfection, Accused, Breach: 11-71 s
 early). The detector reads the card the start lands on: 1 fps frames after the start split into cards
 (:func:`cards`), each card read once at full size (``textrec``), and while a card reads as prose (:func:`is_prose`) the
 start moves on to the next card (:func:`past_prose`). Pure: the detector decodes and reads.
@@ -14,8 +14,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
-from . import credit_words, rule_j
-from .rule_j import Row, boxes_of, inside
+from . import credit_words, roll_rule
+from .roll_rule import Row, boxes_of, inside
 
 # The card the start lands on is found in this much of the file from the start (1 fps): the longest card measured stays
 # 20 s (A Beautiful Imperfection's epilogue, its sentences appearing one by one).
@@ -23,10 +23,17 @@ FIRST_CARD_WINDOW_S = 30.0
 # How far after the start the cards are read: twice the longest epilogue measured (Gandhari's cards run 46 s from the
 # start to the first credit card). A start whose cards are still prose there stays where it was.
 CARD_WINDOW_S = 90.0
-# A card is read at this many times 320x180 (1280x720): through the app's own decode it calls every one of M2's 84
+# A tail whose 320x180 frames give no answer is read once more at this many times the size, 640x360
+# (``detector.find_credits``). Small credit cards can box nothing at 320x180 ("PRODUCER / DIRECTOR", "COLORIST" read as
+# 4-11 boxes a frame at 640x360, none at 320x180), and the roll is then no run at all, or story captions become the last
+# run and are refused. So is the rest of the file after a 320x180 answer that ends in a scene (a roll invisible at
+# 320x180 may follow it); an answer that runs to the end of the file is never read again and stays exactly as it was,
+# unless it came from a short run at the end (``roll_rule.short_end_run_only``).
+RETRY_SCALE = 2
+# A card is read at this many times 320x180 (1280x720): through the app's own decode it calls every one of 84 measured
 # cards as 1920x1080 does (10 of 11 epilogue cards prose, 1 of 41 first credit cards), at under half the CPU time.
 READ_SCALE = 4
-# Prose (M2): a sentence (ending in a full stop at the end of a line), or a line of this many words or more, most of
+# Prose: a sentence (ending in a full stop at the end of a line), or a line of this many words or more, most of
 # them starting lower-case.
 PROSE_WORDS = 7
 # ... where a sentence runs from the last line-end full stop and holds at least this many words, and its full stop
@@ -67,7 +74,7 @@ class Card:
         last_s: Its last second.
         read_s: The second it is read at: the middle one of those holding the most boxes, when the whole card is on
             screen (its lines can appear one after another, and fade).
-        dark: Its read second is dark (rule J's dark frame): a card on black.
+        dark: Its read second is dark (the roll rule's dark frame): a card on black.
     """
 
     first_s: float
@@ -77,7 +84,7 @@ class Card:
 
 
 def _within(boxes: Sequence, holders: Sequence) -> bool:
-    return all(any(inside(box, holder) >= rule_j.OVERLAY_CONTAINMENT for holder in holders) for box in boxes)
+    return all(any(inside(box, holder) >= roll_rule.OVERLAY_CONTAINMENT for holder in holders) for box in boxes)
 
 
 def _continues(before: Sequence, after: Sequence) -> bool:
@@ -105,7 +112,7 @@ def cards(rows: Sequence[Row], start_s: float) -> list[Card]:
             most = max(len(boxes_of(row)) for row in current)
             fullest = [row for row in current if len(boxes_of(row)) == most]
             read = fullest[len(fullest) // 2]
-            found.append(Card(current[0][0], current[-1][0], read[0], read[2] < rule_j.RULE_J.dark))
+            found.append(Card(current[0][0], current[-1][0], read[0], read[2] < roll_rule.ROLL_RULE.dark))
             current.clear()
 
     for row in sorted((row for row in rows if row[0] >= start_s), key=lambda row: row[0]):
@@ -126,7 +133,7 @@ def _ends_a_sentence(token: str) -> bool:
 
 
 def is_prose(lines: Sequence[str]) -> bool:
-    """Whether a card's text reads as prose (M2: 10 of 11 epilogue cards, 1 of 41 first credit cards, itself an
+    """Whether a card's text reads as prose (measured: 10 of 11 epilogue cards, 1 of 41 first credit cards, itself an
     epilogue's sentence): a sentence of at least ``SENTENCE_WORDS`` words and ``SENTENCE_WORDS_PER_LINE`` to a line, or
     a line of at least ``PROSE_WORDS`` words, more than half of them starting lower-case.
 
@@ -170,8 +177,10 @@ def is_sentence(lines: Sequence[str]) -> bool:
         lines: The card's lines as read, top to bottom.
 
     Returns:
-        True for a sentence.
+        True for a sentence; never for a roll of names (:func:`is_roll`), whose full stops trip the prose test.
     """
+    if is_roll(lines):
+        return False
     if is_prose(lines):
         return True
     if credit_words.has_role(lines) or credit_words.names_in(lines):
@@ -182,8 +191,8 @@ def is_sentence(lines: Sequence[str]) -> bool:
 def is_billing(lines: Sequence[str]) -> bool:
     """Whether a card bills names: names in capitals (``credit_words.billed_names``) and nothing else but a studio's
     presenting words or a code ("CHRIS PRATT"; "NINTENDO TEAM" over five names; "COLUMBIA PICTURES" over "PRESENTS").
-    A lower third's caption ("U.S. RYDER CUP RANK #10"), a dedication ("EN MEMORIA DE") or a sentence makes it no billing
-    card.
+    A lower third's caption ("U.S. RYDER CUP RANK #10"), a dedication ("EN MEMORIA DE") or a sentence makes it no
+    billing card.
 
     Args:
         lines: The card's lines as read, top to bottom.
@@ -210,13 +219,16 @@ def is_roll(lines: Sequence[str]) -> bool:
     if sum(line == line.lower() for line in lines) * 2 > len(lines):
         names += credit_words.lower_name_lines(lines)
     names += credit_words.cjk_name_lines(lines)
+    # Names, not lines holding one: a crew card whose bullets are read as spaces keeps few name lines among many it
+    # lists several on. Counting lines lost such a card and kept out nothing on 394 measured cards.
     return names >= ROLL_NAME_LINES and 2 * names > len(lines)
 
 
 def card_kind(lines: Sequence[str]) -> CardKind:
     """What a card is by its words: a roll (``ROLL_NAME_LINES``) first, then prose (an epilogue's sentences), then a
-    credit (a role on it, or two or more name lines), else something else (a title, a logo, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign:
-    ``SIGN_LINES`` lines of everyday words in capitals, "IF YOU PLAN" / "TO SHOPLIFT" / "BIG THANKS").
+    credit (a role on it, or two or more name lines), else something else (a title, a logo, a document:
+    ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign: ``SIGN_LINES`` lines of everyday words in capitals, "IF YOU
+    PLAN" / "TO SHOPLIFT" / "BIG THANKS").
 
     Args:
         lines: The card's lines as read, top to bottom.
@@ -259,10 +271,14 @@ def past_prose(
     Returns:
         The first second of the first card after the prose ones, or None to keep the start.
     """
-    if first is None or not first.dark or not is_prose(read(first)):
+
+    def prose(card: Card) -> bool:
+        return card_kind(read(card)) is CardKind.PROSE
+
+    if first is None or not first.dark or not prose(first):
         return None
     for card in rest():
-        if _moving(card) or not is_prose(read(card)):
+        if _moving(card) or not prose(card):
             return card.first_s
     return None
 

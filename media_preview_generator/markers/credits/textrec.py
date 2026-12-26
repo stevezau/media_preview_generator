@@ -1,12 +1,13 @@
 # The crop, pre- and post-processing below are adapted from rapidocr_onnxruntime 1.4.4 (ch_ppocr_rec/text_recognize.py,
 # ch_ppocr_rec/utils.py and utils.py's get_rotate_crop_image): Copyright (c) 2020 PaddlePaddle Authors, Licensed under
 # the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). See PP-OCRv5-rec-NOTICE.txt.
-"""Reading a credits card's words: PP-OCRv5's recognition models (Latin, then Chinese/Japanese and Korean) on ONNX Runtime.
+"""Reading a credits card's words with PP-OCRv5's recognition models (Latin, Chinese/Japanese, Korean) on ONNX Runtime.
 
 Each line the detection model boxes on a full-size frame is cropped, scaled to 48 px tall and read by greedy CTC over
-the model's own character list (stored in the model file). A line the Latin model is unsure of is read again by the Chinese and Japanese
-model and the Korean one, when the helper has them (``SCRIPT_MODELS``). Only the credits detector's card reading uses it, on the
-few frames at a credits start, in the same helper process and on the same device as the detection model.
+the model's own character list (stored in the model file). A line the Latin model is unsure of is read again by the
+Chinese and Japanese model and the Korean one, when the helper has them (``SCRIPT_MODELS``). Only the credits detector's
+card reading uses it, on the few frames at a credits start, in the same helper process and on the same device as the
+detection model.
 
 Imported only by the text detection helper process and tests: never by the web app.
 """
@@ -15,14 +16,13 @@ from __future__ import annotations
 
 import math
 import os
-import re
 from collections.abc import Sequence
 
 import cv2
 import numpy as np
 import onnxruntime as ort
 
-from . import textdet
+from . import credit_words, textdet
 from .textdet import TextDetector, session_options, verify_pinned
 
 MODEL_FILE = "latin_PP-OCRv5_rec_mobile.onnx"
@@ -46,8 +46,6 @@ SCRIPT_MIN_CONFIDENCE = 0.8
 # each one (twice more when the script models are asked) takes the CPU helper its whole request timeout; the card rules
 # judge a frame by the share of its lines that are names or prose, which 60 lines decide as well as 550.
 MAX_LINES = 60
-# Han, kana and Hangul.
-SCRIPT_CHARS = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 
 
 def _options(intra_op_threads: int) -> ort.SessionOptions:
@@ -167,11 +165,29 @@ def ctc_decode(pred: np.ndarray, chars: list[str]) -> tuple[str, float]:
     return text, float(prob[keep].mean()) if keep.any() else 0.0
 
 
+def _over_each_other(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two boxes cover each other sideways by more than half the narrower one's width: they are on two lines."""
+    shared = min(a[:, 0].max(), b[:, 0].max()) - max(a[:, 0].min(), b[:, 0].min())
+    return bool(shared > min(np.ptp(a[:, 0]), np.ptp(b[:, 0])) / 2)
+
+
 def reading_order(quads: np.ndarray) -> list[int]:
-    """The boxes top to bottom, then left to right (indices), as the research read them (M2)."""
-    return sorted(
-        range(len(quads)), key=lambda i: (round(float(quads[i][:, 1].mean()) / 8), float(quads[i][:, 0].min()))
-    )
+    """The boxes top to bottom, then left to right (indices).
+
+    A box joins the line above while its centre is within half a box height (the smaller of the two) of the line's
+    first box and it lies beside the line's boxes, not under one.
+    """
+    lines: list[list[int]] = []
+    for i in sorted(range(len(quads)), key=lambda i: float(quads[i][:, 1].mean())):
+        if lines:
+            first = quads[lines[-1][0]]
+            reach = min(np.ptp(first[:, 1]), np.ptp(quads[i][:, 1])) / 2
+            below = float(quads[i][:, 1].mean() - first[:, 1].mean())
+            if below <= reach and not any(_over_each_other(quads[i], quads[j]) for j in lines[-1]):
+                lines[-1].append(i)
+                continue
+        lines.append([i])
+    return [i for line in lines for i in sorted(line, key=lambda i: float(quads[i][:, 0].min()))]
 
 
 class TextReader:
@@ -193,13 +209,6 @@ class TextReader:
         self._chars = characters(session)
         self._scripts = [(script, script.get_inputs()[0].name, characters(script)) for script in scripts]
 
-    def read_line(self, image: np.ndarray) -> tuple[str, float]:
-        """One cropped line's text and mean confidence (image (h, w, 3) uint8), by the Latin model."""
-        tensor = preprocess(image)
-        if tensor is None:
-            return "", 0.0
-        return ctc_decode(self._session.run(None, {self._input: tensor})[0][0], self._chars)
-
     def _read(self, image: np.ndarray) -> str | None:
         """One cropped line's text: the Latin model's when it is sure, else the surest script model's reading at
         ``SCRIPT_MIN_CONFIDENCE`` or more that holds a Han, kana or Hangul character, else None."""
@@ -214,7 +223,7 @@ class TextReader:
             text, confidence = self._script_line(script, tensor)
             if (
                 confidence >= SCRIPT_MIN_CONFIDENCE
-                and SCRIPT_CHARS.search(text)
+                and credit_words.is_cjk(text)
                 and (best is None or confidence > best[0])
             ):
                 best = (confidence, text.strip())

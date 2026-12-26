@@ -1,12 +1,6 @@
 """The rules a marker type puts on its sections."""
 
-from media_preview_generator.markers.models import (
-    MAX_CREDITS_SPANS,
-    Marker,
-    MarkerType,
-    ordered_spans,
-    spans_problem,
-)
+from media_preview_generator.marker_types import MAX_CREDITS_SPANS, Marker, MarkerType, ordered_spans, spans_problem
 
 
 def _m(mtype: MarkerType, start_s: int, end_s: int) -> Marker:
@@ -45,6 +39,16 @@ class TestSpanRules:
             spans_problem(MarkerType.CREDITS, [_m(MarkerType.CREDITS, 10, 5)])
             == "a credits section ends before it starts"
         )
+
+    def test_a_span_with_no_length_is_a_problem(self):
+        assert (
+            spans_problem(MarkerType.CREDITS, [_m(MarkerType.CREDITS, 10, 10)])
+            == "a credits section ends before it starts"
+        )
+
+    def test_spans_given_latest_first_are_not_an_overlap(self):
+        spans = [_m(MarkerType.CREDITS, 50, 60), _m(MarkerType.CREDITS, 10, 20)]
+        assert spans_problem(MarkerType.CREDITS, spans) is None
 
     def test_ordered_spans_sorts_by_start(self):
         late, early = _m(MarkerType.CREDITS, 50, 60), _m(MarkerType.CREDITS, 10, 20)

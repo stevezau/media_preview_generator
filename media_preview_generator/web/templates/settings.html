@@ -4,6 +4,7 @@
 {% block title %}Settings - Media Preview Generator{% endblock %}
 
 {% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings_sidebar.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/pages/settings.css') }}">
 {% endblock %}
 
@@ -26,28 +27,31 @@
         {{ settings_sidebar("settings") }}
 
         <div class="settings-content">
+        {% include "_settings_load_error.html" %}
         <div class="card section-card" id="section-workers">
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-cpu sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Workers</span><span class="sec-desc">Groups decide which hardware runs which task types, and when.</span></div>
             </div>
-            <div class="card-body"><div id="workerGroupSettings">
+            <div class="card-body"><div id="workerGroupSettings" data-no-autosave>
                 <div class="wg-skeleton" aria-hidden="true"><span></span><span></span></div>
                 <p class="visually-hidden">Loading worker groups…</p>
             </div></div>
         </div>
+        {# The pause schedule saves itself. #}
+        <div data-no-autosave>
         {% include '_worker_quiet_hours.html' %}
+        </div>
 
         <!-- Processing options -->
-        <div class="card section-card" id="section-processing">
+        <div class="card section-card" id="section-processing" data-settings-form>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-speedometer2 sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Processing options</span><span class="sec-desc">How jobs run, how files are scanned and what thumbnails look like.</span></div>
             </div>
             <div class="card-body">
 
-                <!-- Job execution: global controls that apply to every job this app runs. The labels once lived under
-                     Automation → Triggers, so the stored keys keep their webhook_* names. -->
+                <!-- Job execution: global controls that apply to every job this app runs. -->
                 <h3 class="settings-subheading"><i class="bi bi-layers" aria-hidden="true"></i>Job execution</h3>
 
                 <div class="setting-row">
@@ -55,7 +59,7 @@
                         <label for="incomingJobPriority" class="sr-title">Incoming job priority
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Priority for jobs started when new media lands: webhooks and Recently added scans." data-explain-title="Incoming job priority" data-explain-template="infoIncomingPriorityTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Webhook and Recently added jobs. High puts new imports first.</div>
+                        <div class="sr-hint">High puts new imports first.</div>
                     </div>
                     <div class="sr-control">
                         <select class="form-select" id="incomingJobPriority">
@@ -71,7 +75,7 @@
                         <label for="loudnessNiceLevel" class="sr-title">Loudness analysis priority
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How much CPU loudness analysis gives way to previews and Intro &amp; Credits detection when the CPU is busy." data-explain-title="Loudness analysis priority" data-explain-template="infoLoudnessNiceTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">0 to 19. Higher lets previews and Intro &amp; Credits go first when the CPU is busy. Default 10.</div>
+                        <div class="sr-hint">0 to 19. Default 10.</div>
                     </div>
                     <div class="sr-control">
                         <input type="number" class="form-control has-stepper" id="loudnessNiceLevel" min="0" max="19" step="1" value="10">
@@ -79,6 +83,7 @@
                 </div>
 
                 <div class="results-version-line mb-3" data-feature="loudness" hidden></div>
+                <div class="results-version-line mb-3" data-feature="voice" hidden></div>
 
                 <!-- Routing rules: one row per rule in jobs.routing.RULES, so a new rule shows here with no edit to this page. -->
                 <h3 class="settings-subheading" id="routing-rules"><i class="bi bi-signpost-split" aria-hidden="true"></i>Routing rules
@@ -139,15 +144,15 @@
 
                 <div class="setting-row">
                     <div class="sr-label">
-                        <label for="autoRequeueOnRestart" class="sr-title">Auto-requeue interrupted jobs
+                        <label for="autoRequeueOnRestart" class="sr-title">Restart interrupted jobs
                             <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                                     data-bs-toggle="tooltip" data-bs-placement="top"
                                     title="What happens to running and Pending jobs when the app restarts."
-                                    data-explain-title="Auto-requeue interrupted jobs"
+                                    data-explain-title="Restart interrupted jobs"
                                     data-explain-template="infoAutoRequeueTpl"
-                                    aria-label="Explain auto-requeue interrupted jobs"><i class="bi bi-info-circle"></i></button>
+                                    aria-label="Explain restart interrupted jobs"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Re-queue interrupted jobs after a restart. Older ones are marked failed.</div>
+                        <div class="sr-hint">Starts interrupted jobs again after the app restarts. Older ones are marked failed.</div>
                     </div>
                     <div class="sr-control">
                         <div class="form-check form-switch">
@@ -158,8 +163,8 @@
 
                 <div class="setting-row" id="requeueMaxAgeGroup">
                     <div class="sr-label">
-                        <label for="requeueMaxAge" class="sr-title">Max requeue age
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How old an interrupted job can be and still restart." data-explain-title="Max requeue age" data-explain-template="infoRequeueMaxAgeTpl"><i class="bi bi-info-circle"></i></button>
+                        <label for="requeueMaxAge" class="sr-title">Max restart age
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How old an interrupted job can be and still restart." data-explain-title="Max restart age" data-explain-template="infoRequeueMaxAgeTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                         <div class="sr-hint">Jobs last active more than this long before the app stopped aren't restarted.</div>
                     </div>
@@ -174,7 +179,7 @@
                 <!-- GPU device tuning -->
                 <h3 class="settings-subheading" id="gpu-configuration"><i class="bi bi-gpu-card" aria-hidden="true"></i>GPU device tuning
                     <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Per-GPU FFmpeg tuning. Worker counts live in Worker groups."><i class="bi bi-info-circle"></i></button>
-                    <button type="button" class="btn btn-sm btn-icon ms-auto" id="gpuRescanBtn" onclick="rescanGPUs()" aria-label="Rescan GPUs" title="Rescan GPUs"><i class="bi bi-arrow-clockwise"></i></button>
+                    <button type="button" class="ibtn ms-auto" id="gpuRescanBtn" onclick="rescanGPUs()" aria-label="Rescan GPUs" title="Rescan GPUs"><i class="bi bi-arrow-clockwise"></i></button>
                 </h3>
                 <div id="gpuConfigContainer">
                     <div class="hint-line" id="gpuDetecting">
@@ -191,9 +196,9 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="scanWorkers" class="sr-title">Files checked at once
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How many files a job checks at once for an existing preview. 0 = Auto." data-explain-title="Files checked at once" data-explain-template="infoScanWorkersTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What is checked, and when to lower the number." data-explain-title="Files checked at once" data-explain-template="infoScanWorkersTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint"><strong>0 = Auto</strong> (recommended).<span id="scanWorkersAutoHint" class="faint-note"></span></div>
+                        <div class="sr-hint"><strong>0 = Auto</strong> (recommended). Auto uses at least 32 checks.</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -211,7 +216,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="thumbnailInterval" class="sr-title">Thumbnail interval
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Lower gives finer scrubbing in your player." data-explain-title="Thumbnail interval" data-explain-template="infoThumbnailIntervalTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About thumbnail interval" data-explain-title="Thumbnail interval" data-explain-template="infoThumbnailIntervalTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                         <div class="sr-hint">Seconds between thumbnails.</div>
                     </div>
@@ -244,7 +249,7 @@
                     <div class="sr-label">
                         <label for="thumbnailQuality" class="sr-title">Thumbnail quality
                             <small class="fw-normal">(lower = sharper)</small>
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="JPEG quality of each thumbnail. Lower is sharper: 2 is sharpest, 10 is smallest. Default 4." data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About thumbnail quality" data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                     </div>
                     <div class="sr-control">
@@ -263,9 +268,9 @@
                             <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                                     data-bs-toggle="tooltip" data-bs-placement="top"
                                     title="How HDR brightness is mapped to SDR."
-                                    data-explain-title="HDR Tone Mapping"
+                                    data-explain-title="HDR tone mapping"
                                     data-explain-template="tonemapHelpTpl"
-                                    aria-label="Explain HDR Tone Mapping">
+                                    aria-label="Explain HDR tone mapping">
                                 <i class="bi bi-info-circle"></i>
                             </button>
                         </label>
@@ -290,7 +295,7 @@
                     <p>Hable is the Plex default. If thumbnails look too dark, try Reinhard. The list shows how each option looks.</p>
                 </template>
 
-                <!-- Frame cache across servers: per-knob detail lives in the ⓘ tooltips. -->
+                <!-- Frame cache across servers: the heading's ⓘ explains both settings. -->
                 <h3 class="settings-subheading"><i class="bi bi-hdd-stack" aria-hidden="true"></i>Frame cache across servers
                     <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                             data-bs-toggle="tooltip" data-bs-placement="top"
@@ -305,14 +310,14 @@
                 <template id="infoSmartCachingTpl">
                     <p>When this app extracts frames from a file, it caches them. If another server sends a webhook for the same file, this app reuses the cached frames instead of running FFmpeg again. This matters when Plex, Jellyfin and Emby all see the same media.</p>
 
-                    <p>The same file is recognised by its file ID (inode) and size, not its path, so bind mounts and hard links match. Network mounts may not match, because file IDs vary by filesystem. Then each server processes the file again.</p>
+                    <p>Frames are reused when the same path comes in again and the file hasn't changed.</p>
 
                     <ul>
                         <li><strong>Cache window</strong>: how long cached frames stay valid. Default 1 hour.</li>
                         <li><strong>Max cache size</strong>: when full, the oldest frames are deleted first. Default 2 GB.</li>
                     </ul>
 
-                    <p>With the frame cache off, every webhook runs FFmpeg again. A re-encoded file is a new file, so it is processed normally.</p>
+                    <p>With the frame cache off, frames are kept for 10 minutes only, so retries and webhooks that arrive together still share one FFmpeg run. A re-encoded file is a new file, so it is processed normally.</p>
                 </template>
                 <div class="hint-line d-none" id="frameReuseMultiServerHint">
                     <i class="bi bi-info-circle" aria-hidden="true"></i>
@@ -321,9 +326,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseEnabled" class="sr-title">Enable frame cache
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="On: another server's webhook for the same file reuses the result within the cache window. Off: every webhook runs FFmpeg."><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Decode once, publish to every server.</div>
                     </div>
                     <div class="sr-control">
                         <div class="form-check form-switch">
@@ -334,7 +337,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseTtlMinutes" class="sr-title">Cache window
-
                         </label>
                         <div class="sr-hint">Minutes cached results are kept. Longer reuses more but uses more disk. Default 60.</div>
                     </div>
@@ -349,7 +351,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseMaxDiskMb" class="sr-title">Max cache size
-
                         </label>
                         <div class="sr-hint">Oldest results go first when full. Default 2048 MB (2 GB).</div>
                     </div>
@@ -365,8 +366,8 @@
         </div>
 
         <!-- Intro & Credits: detection settings shared by every server (a file is detected once). Each server's
-             switch lives in Servers → Edit → Intro & Credits, its libraries in Servers → Edit → Libraries. -->
-        <div class="card section-card section-violet" id="section-markers">
+             switch lives in Servers → Edit → Processing, its libraries in Servers → Edit → Libraries. -->
+        <div class="card section-card section-violet" id="section-markers" data-settings-form>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-skip-forward sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Intro &amp; Credits</span><span class="sec-desc">Shared by every server. Turn on per server in
@@ -377,7 +378,7 @@
                 <h3 class="settings-subheading"><i class="bi bi-bullseye" aria-hidden="true"></i>What to detect</h3>
                 <div class="detect-strip">
                     <div class="detect-tile">
-                        <span class="cap intro" aria-hidden="true"><i class="bi bi-skip-forward"></i></span>
+                        <span class="cap" data-kind="intro_credits" aria-hidden="true"><i class="bi bi-skip-forward"></i></span>
                         <div class="detect-text">
                             <label for="markersDetectIntro">Intros</label>
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Found from chapters, online databases, and by matching the theme tune across a season."><i class="bi bi-info-circle"></i></button>
@@ -388,7 +389,7 @@
                         </div>
                     </div>
                     <div class="detect-tile">
-                        <span class="cap intro" aria-hidden="true"><i class="bi bi-skip-end"></i></span>
+                        <span class="cap" data-kind="intro_credits" aria-hidden="true"><i class="bi bi-skip-end"></i></span>
                         <div class="detect-text">
                             <label for="markersDetectCredits">Credits</label>
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Found from chapters, online databases, and the on-screen credit roll."><i class="bi bi-info-circle"></i></button>
@@ -399,7 +400,7 @@
                         </div>
                     </div>
                     <div class="detect-tile">
-                        <span class="cap intro" aria-hidden="true"><i class="bi bi-arrow-counterclockwise"></i></span>
+                        <span class="cap" data-kind="intro_credits" aria-hidden="true"><i class="bi bi-arrow-counterclockwise"></i></span>
                         <div class="detect-text">
                             <label for="markersDetectRecap">Recaps</label>
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Only Jellyfin shows a Skip Recap button. Needs chapters or an online source."><i class="bi bi-info-circle"></i></button>
@@ -445,7 +446,7 @@
                             <div class="markers-source-note" id="markersTheIntroDbUsage">—</div>
                         </div>
                         <div class="markers-source-controls">
-                            <button type="button" class="btn btn-sm btn-icon markers-key-toggle" aria-expanded="false" aria-controls="markersTheIntroDbKeyRow" aria-label="TheIntroDB API key" title="API key"><i class="bi bi-key"></i></button>
+                            <button type="button" class="ibtn markers-key-toggle" aria-expanded="false" aria-controls="markersTheIntroDbKeyRow" aria-label="TheIntroDB API key" title="API key"><i class="bi bi-key"></i></button>
                             <div class="form-check form-switch markers-switch">
                                 <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use TheIntroDB">
                             </div>
@@ -524,12 +525,9 @@
                         <span class="markers-source-num" aria-hidden="true"></span>
                         <div class="markers-source-body">
                             <span class="markers-source-name">Matching audio across a season</span>
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Finds the theme tune a season&#39;s episodes share, so shows no database has still get intros. Used on its own unless another source disagrees." data-explain-title="Matching audio across a season" data-explain-template="infoSeasonAudioTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About matching audio across a season" data-explain-title="Matching audio across a season" data-explain-template="infoSeasonAudioTpl"><i class="bi bi-info-circle"></i></button>
                             <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 markers-source-unavailable" hidden>Not available</span>
                             <div class="markers-source-note">Matches a season's shared theme · CPU</div>
-<template id="infoSeasonAudioTpl">
-    <p>Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU.</p>
-</template>
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
                         </div>
                         <div class="markers-source-controls">
@@ -550,9 +548,6 @@
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Reads the credit roll on screen near the end of the file. Used on its own for credits, and to correct a credits chapter&#39;s start." data-explain-title="On-screen credit text" data-explain-template="infoCreditTextTpl"><i class="bi bi-info-circle"></i></button>
                             <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 markers-source-unavailable" hidden>Not available</span>
                             <div class="markers-source-note">Reads the end of the file · GPU or CPU</div>
-<template id="infoCreditTextTpl">
-    <p>Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU.</p>
-</template>
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
                         </div>
                         <div class="markers-source-controls">
@@ -585,8 +580,8 @@
                     </li>
                 </ol>
 
-                <!-- Each card, and the modal's detail below, mirrors markers/decide.py at APP_PUBLISH_WHEN ("medium")
-                     and pipeline.py's source order; change both together. -->
+                <!-- Each card, and the modal's detail below, mirrors markers/decide.py and
+                     pipeline.py's source order; change both together. -->
                 <details class="fold" id="markersHowItDecides">
                     <summary>
                         <i class="bi bi-diagram-3 fold-ico" aria-hidden="true"></i>
@@ -594,7 +589,7 @@
                         <i class="bi bi-chevron-down chev" aria-hidden="true"></i>
                     </summary>
                     <div class="fold-body">
-                        <p class="sr-hint mb-2">Every file goes through the same four steps, once for intros and once for credits. One type can be sent when the other is not found.</p>
+                        <p class="sr-hint mb-2">Four steps per file, once for intros and once for credits. One type can be sent without the other.</p>
                         <ol class="markers-steps list-unstyled mb-2">
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">1</span><div class="markers-step-title">Ask the sources, in your order</div>
@@ -652,10 +647,10 @@
                         <li>Credits with no end run to the end of the file. Online credits that overshoot the end by up to 5&nbsp;s are cut there.</li>
                         <li>When two sources agree against an intro chapter, season audio settles it. If it backs neither side, another intro chapter that a source agrees with is used, or else only the part they all share, if it is at least 20&nbsp;seconds and no server has its own marker.</li>
                         <li>When season audio finds an opening of 10 to 20 seconds at the very start of the file, the show&#39;s name on screen, IntroDB, TheIntroDB or the show&#39;s other episodes have to confirm it.</li>
-                        <li>A server&#39;s own marker can only move credits later, never lengthen them.</li>
+                        <li>A server&#39;s own marker can move the start of credits later. Credits a server marks again after a scene are added.</li>
                         <li>Your locks and adjustments always win, even over a type that&#39;s turned off or “Keep Plex&#39;s”.</li>
                         <li>A replaced file of the same length keeps the old marker only when nothing answers for that type, and not when a newer check read the new file and found nothing.</li>
-                        <li>After an app update, files are checked again at low priority. A marker already sent stays while one of its sources still agrees.</li>
+                        <li>An app update never redoes files on its own. When it improves results, the bell offers <strong>Redo them</strong> or <strong>Keep</strong>. A marker already sent that only the new rules would leave out stays until a new or changed answer disagrees with it.</li>
                     </ul>
                 </template>
 
@@ -701,7 +696,7 @@
         </div>
 
         <!-- Logging -->
-        <div class="card section-card" id="section-logging">
+        <div class="card section-card" id="section-logging" data-settings-form>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-journal-text sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Logging</span><span class="sec-desc">What gets written, and how long it is kept.</span></div>
@@ -710,7 +705,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logLevel" class="sr-title">Log level
-
                         </label>
                         <div class="sr-hint">INFO for daily use, DEBUG for bug reports. WARNING and above show only problems.</div>
                     </div>
@@ -722,19 +716,13 @@
                             <option value="ERROR">ERROR</option>
                             <option value="CRITICAL">CRITICAL</option>
                         </select>
-                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" onclick="applyLogLevel()">
-                            <i class="bi bi-arrow-repeat me-1"></i>Apply now
-                        </button>
                     </div>
                 </div>
 
-                <h3 class="settings-subheading"><i class="bi bi-file-earmark-text" aria-hidden="true"></i>System log file
-                    <span class="chip-note"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Rotation and retention apply on next restart</span>
-                </h3>
+                <h3 class="settings-subheading"><i class="bi bi-file-earmark-text" aria-hidden="true"></i>System log file</h3>
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logRotationSize" class="sr-title">Rotation size
-
                         </label>
                         <div class="sr-hint">The log file is compressed and a new one starts at this size (<code>/config/logs/app.log</code>).</div>
                     </div>
@@ -748,9 +736,8 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logRetentionCount" class="sr-title">Retention
-
                         </label>
-                        <div class="sr-hint">Rotated files to keep. Older ones are deleted. The <a href="/logs">Logs</a> page reads them.</div>
+                        <div class="sr-hint">Rotated files to keep. Older ones are deleted.</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -764,7 +751,6 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="jobHistoryDays" class="sr-title">Keep history for
-
                         </label>
                         <div class="sr-hint">Finished jobs and their logs in <code>/config/logs/jobs/</code> are deleted after this.</div>
                     </div>
@@ -779,7 +765,7 @@
         </div>
 
         <!-- Authentication Token -->
-        <div class="card section-card" id="section-auth">
+        <div class="card section-card" id="section-auth" data-no-autosave>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-key sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Authentication</span><span class="sec-desc">The access token that signs browsers in to this app.</span></div>
@@ -794,7 +780,7 @@
                     <div class="sr-control">
                         <div class="secret-field">
                             <input type="password" class="form-control" id="customAuthToken" autocomplete="new-password" placeholder="At least 8 characters">
-                            <button type="button" class="btn btn-sm btn-icon" data-toggle-secret aria-label="Show token" title="Show token"><i class="bi bi-eye"></i></button>
+                            <button type="button" class="ibtn" data-toggle-secret aria-pressed="false" aria-label="Show token" title="Show token"><i class="bi bi-eye"></i></button>
                         </div>
                     </div>
                 </div>
@@ -803,14 +789,14 @@
                     <div class="sr-control">
                         <div class="secret-field">
                             <input type="password" class="form-control" id="customAuthTokenConfirm" autocomplete="new-password" placeholder="Repeat the token">
-                            <button type="button" class="btn btn-sm btn-icon" data-toggle-secret aria-label="Show confirmation" title="Show confirmation"><i class="bi bi-eye"></i></button>
+                            <button type="button" class="ibtn" data-toggle-secret aria-pressed="false" aria-label="Show confirmation" title="Show confirmation"><i class="bi bi-eye"></i></button>
                         </div>
                     </div>
                 </div>
                 <div class="form-actions">
                     <div id="customTokenResult" class="small"></div>
                     <button type="button" class="btn btn-outline-secondary" onclick="setCustomToken()">
-                        <i class="bi bi-check-lg me-1"></i>Set
+                        <i class="bi bi-check-lg me-1" aria-hidden="true"></i>Set
                     </button>
                 </div>
 
@@ -823,7 +809,7 @@
                         </div>
                         <div class="form-actions form-actions-start">
                             <button type="button" class="btn btn-outline-danger" onclick="regenerateToken()">
-                                <i class="bi bi-arrow-repeat me-1"></i>Regenerate token
+                                <i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Regenerate token
                             </button>
                         </div>
 
@@ -837,11 +823,11 @@
                             <div class="token-panel-row">
                                 <input type="text" id="newTokenValue" class="form-control font-monospace" readonly aria-label="New token">
                                 <button type="button" class="btn btn-primary" id="newTokenCopyBtn">
-                                    <i class="bi bi-clipboard me-1"></i>Copy
+                                    <i class="bi bi-clipboard me-1" aria-hidden="true"></i>Copy
                                 </button>
                             </div>
                             <button type="button" class="btn btn-sm btn-outline-danger" id="newTokenLogoutBtn">
-                                <i class="bi bi-box-arrow-right me-1"></i>I&rsquo;ve copied it, sign me out
+                                <i class="bi bi-box-arrow-right me-1" aria-hidden="true"></i>I&rsquo;ve copied it, sign me out
                             </button>
                         </div>
                     </div>
@@ -850,12 +836,12 @@
         </div>
 
         <!-- Backups -->
-        <div class="card section-card" id="section-backups">
+        <div class="card section-card" id="section-backups" data-no-autosave>
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-clock-history sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Backups</span><span class="sec-desc">Every save leaves a timestamped copy of your config files.
                     <button type="button" class="info-icon info-icon-more" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About backups" data-explain-title="Backups" data-explain-template="infoBackupsTpl" aria-label="Explain backups"><i class="bi bi-info-circle"></i></button></span></div>
-                <button type="button" class="btn btn-sm btn-icon ms-auto" id="refreshBackupsBtn" aria-label="Refresh backups" title="Refresh"><i class="bi bi-arrow-clockwise"></i></button>
+                <button type="button" class="ibtn ms-auto" id="refreshBackupsBtn" aria-label="Refresh backups" title="Refresh"><i class="bi bi-arrow-clockwise"></i></button>
             </div>
             <div class="card-body">
                 <div class="mb-3" id="fullBackupBlock">
@@ -917,7 +903,7 @@
         <div class="card section-card" id="section-about">
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-info-circle sec-ico" aria-hidden="true"></i>
-                <div class="sec-title"><span class="sec-name">About</span><span class="sec-desc">Previews, Intro &amp; Credits, loudness analysis and chapter thumbnails for your servers.</span></div>
+                <div class="sec-title"><span class="sec-name">About</span><span class="sec-desc">Previews, Intro &amp; Credits, loudness analysis, voice activity and chapter thumbnails for your servers.</span></div>
             </div>
             <div class="card-body">
                 <div class="version-row">
@@ -925,7 +911,7 @@
                     <span class="version-value" id="currentVersion">
                         <span class="spinner-border spinner-border-sm text-muted" role="status"></span>
                     </span>
-                    <span class="state-pill" id="updateStatusPill" hidden></span>
+                    <span class="pill" id="updateStatusPill" hidden></span>
                     <span class="flex-fill"></span>
                     <a class="btn btn-sm btn-outline-secondary" href="https://github.com/stevezau/media_preview_generator" target="_blank" rel="noopener"><i class="bi bi-github me-1"></i>View on GitHub</a>
                     <a class="btn btn-sm btn-outline-secondary" href="https://github.com/stevezau/media_preview_generator/releases/latest" target="_blank" rel="noopener"><i class="bi bi-journal-richtext me-1"></i>Release notes</a>
@@ -947,17 +933,22 @@
 </div>
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
+<template id="infoSeasonAudioTpl">
+    <p>Finds intros for shows no database has. Used on its own unless another source disagrees.</p>
+</template>
+<template id="infoCreditTextTpl">
+    <p>A GPU worker uses its GPU when a check shows it reads the same text as the CPU. Otherwise the CPU reads it. Slower on 4K without a GPU.</p>
+</template>
 <template id="infoRequeueMaxAgeTpl">
     <p>Time the app was stopped doesn't count. A job that isn't restarted is marked failed, and you can run it again from the Dashboard.</p>
     <p>Choose between 5 minutes and 24 hours.</p>
 </template>
 <template id="infoIncomingPriorityTpl">
-    <p>Priority for jobs this app starts when new media lands: webhooks (Sonarr, Radarr, Plex, Emby, Jellyfin) and Recently added scans.</p>
-    <p>High lets a new episode go ahead of a running full-library job, both in the queue and file by file. Schedules with their own priority keep it.</p>
-    <p>Manual jobs and scheduled full-library jobs keep the priority you give them, so <strong>High</strong> is what lets new imports overtake a long job.</p>
+    <p>High lets a new episode go ahead of a running full-library job, both in the queue and file by file.</p>
+    <p>Manual jobs, Whole library schedules and schedules with their own priority don't use this setting.</p>
 </template>
 <template id="infoLoudnessNiceTpl">
-    <p>Loudness analysis decodes every audio track of a file, which keeps a CPU core busy for minutes. This sets how readily it gives up the CPU when previews or Intro &amp; Credits detection need it.</p>
+    <p>Loudness analysis decodes every audio track of a file, which keeps a CPU core busy for minutes.</p>
     <p>Loudness's share when it and one preview compete for the same busy core:</p>
     <ul>
         <li><strong>0</strong>: even split, same priority as previews.</li>
@@ -974,25 +965,23 @@
 </template>
 <template id="infoRetryPolicyTpl">
     <p>Retry defaults for every job.</p>
-    <p>A file the server can't find (still indexing, or a temporary API error) is retried this many times, with this delay, before the job is marked failed.</p>
+    <p>A file the server can't find (still indexing, or a temporary API error) is retried this many times, with this delay. When the retries run out, the job completes with warnings, or is marked failed if none of its files succeeded.</p>
 </template>
 <template id="infoRetryDelayTpl">
     <p>Every wait is multiplied by this value ÷ 30. Values under 15 s act as 15 s.</p>
     <p>60 s doubles every wait. Retries after the fifth wait 1 h each (at 30 s).</p>
 </template>
 <template id="infoAutoRequeueTpl">
-    <p>When the app restarts, interrupted jobs that were running or Pending start again.
-        The age limit applies to unpaused interrupted work. Jobs held by Pause all or a per-job pause
+    <p>The age limit applies to unpaused interrupted work. Jobs held by Pause all or a per-job pause
         keep their place regardless of age and wait for the hold to clear. With this off,
         interrupted jobs are marked failed; saved waits for worker capacity still survive.
         Use Re-run job to run a failed job again.</p>
-    <p>Max requeue age is how old the last activity of unpaused interrupted work can be (5 minutes to 24 hours). Paused jobs are exempt.</p>
+    <p>Max restart age is how old the last activity of unpaused interrupted work can be (5 minutes to 24 hours). Paused jobs are exempt.</p>
 </template>
 <template id="infoScanWorkersTpl">
     <p>During a job, how many files are checked in parallel for an existing preview.</p>
     <p>Checking is light disk work and adds no FFmpeg or GPU load. Only the worker counts control how many previews generate at once.</p>
     <p>Higher values speed up skipping already-done files on large libraries. Lower it if a single spinning HDD struggles.</p>
-    <p>0 = Auto, which uses at least 32 checks. Worker groups determine processing capacity.</p>
 </template>
 <template id="infoThumbnailIntervalTpl">
     <p>Lower values give finer scrubbing in your player. Below 10 seconds, a note under the setting explains why some files take longer.</p>
@@ -1005,732 +994,8 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/plex-auth.js') }}"></script>
 <script src="{{ url_for('static', filename='js/gpu_config_panel.js') }}"></script>
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-    // Tooltip init is handled centrally by app.js (_initBootstrapTooltips on
-    // DOMContentLoaded). The per-GPU panel still inits its own tooltips
-    // when it renders dynamically — see gpu_config_panel.js.
-
-    // Wrap every numeric input flagged .has-stepper with −/+ buttons.
-    if (window.MPGShared && window.MPGShared.attachSteppersTo) {
-        window.MPGShared.attachSteppersTo(document);
-    }
-
-    // Fire all API calls concurrently to avoid a sequential waterfall.
-    // GPU rendering needs window._gpuConfig from settings, so we start
-    // the GPU status fetch in parallel but render after both resolve.
-    const gpuPromise = fetchGpuStatus();
-    Promise.all([
-        loadSettings().then(() => renderGpuFromFetch(gpuPromise)).then(updateScanWorkersAutoHint),
-        loadVersionInfo(),
-    ]);
-
-    // Keep the "Auto resolves to N" hint live as the inputs that feed the
-    // formula change. GPU worker edits happen inside #gpuConfigList (rendered
-    // by gpu_config_panel.js), so delegate from the container.
-    ['scanWorkers'].forEach((id) => {
-        document.getElementById(id)?.addEventListener('input', updateScanWorkersAutoHint);
-    });
-    const gpuList = document.getElementById('gpuConfigList');
-    gpuList?.addEventListener('input', updateScanWorkersAutoHint);
-    gpuList?.addEventListener('change', updateScanWorkersAutoHint);
-
-    // Mirrors JobDispatcher._resolve_scan_workers: Auto (0) → max(32,
-    // processing workers), where processing workers = enabled GPU workers +
-    // CPU threads. Shows what Auto lands on right now; clears when an explicit
-    // value is set.
-    function updateScanWorkersAutoHint() {
-        const hintEl = document.getElementById('scanWorkersAutoHint');
-        if (!hintEl) return;
-        const raw = parseInt(document.getElementById('scanWorkers').value, 10);
-        if (raw && raw > 0) {
-            hintEl.textContent = '';
-            return;
-        }
-        hintEl.textContent = ' Auto uses at least 32 checks.';
-    }
-
-    // Auto-save: all stateful inputs/selects inside .settings-content
-    // kick the shared debounced save helper.
-    if (typeof window.bindAutoSave === 'function') {
-        window.bindAutoSave({
-            containerSelector: '.settings-content',
-            saveFn: saveAllSettings,
-            indicatorId: 'saveStatusIndicator',
-            skipSelectors: ['#workerGroupSettings input', '#workerGroupSettings select', '#section-worker-quiet-hours input'],
-        });
-    }
-
-    _wireMarkersSettings();
-    loadMarkersUsage();
-    loadMarkersLocalSources();
-
-    // Quality slider display
-    document.getElementById('thumbnailQuality').addEventListener('input', function() {
-        document.getElementById('qualityValue').textContent = this.value;
-    });
-
-    // Issue #238 — wire the slow-path notice. The helper itself lives at module
-    // scope (see _refreshThumbnailIntervalNotice below) so loadSettings() can
-    // call it after restoring the saved value.
-    document.getElementById('thumbnailInterval').addEventListener('input', _refreshThumbnailIntervalNotice);
-    _refreshThumbnailIntervalNotice();
-
-    // Tonemap algorithm description
-    document.getElementById('tonemapAlgorithm').addEventListener('change', updateTonemapDescription);
-
-    // Job Execution live-value bindings (moved from Automation → Triggers).
-    document.getElementById('webhookRetryDelay').addEventListener('input', function() {
-        document.getElementById('retryDelayValue').textContent = this.value;
-    });
-    document.getElementById('requeueMaxAge').addEventListener('input', function() {
-        document.getElementById('requeueMaxAgeValue').textContent = _formatMinutesShort(this.value);
-    });
-    document.getElementById('autoRequeueOnRestart').addEventListener('change', function() {
-        document.getElementById('requeueMaxAgeGroup').style.opacity = this.checked ? '1' : '0.5';
-        document.getElementById('requeueMaxAge').disabled = !this.checked;
-    });
-});
-
-// Issue #238 — show or hide the slow-path notice based on the current value
-// in the Thumbnail Interval input. <10s shows the notice; ≥10s hides it.
-// Defined at module scope (rather than inside DOMContentLoaded) so
-// ``loadSettings()`` can call it after restoring the saved value.
-function _refreshThumbnailIntervalNotice() {
-    var input = document.getElementById('thumbnailInterval');
-    var notice = document.getElementById('thumbnailIntervalSlowPathNotice');
-    var valueSpan = document.getElementById('thumbnailIntervalNoticeValue');
-    if (!input || !notice) return;
-    var v = parseInt(input.value, 10);
-    if (Number.isFinite(v) && v < 10) {
-        if (valueSpan) valueSpan.textContent = String(v);
-        notice.classList.remove('d-none');
-    } else {
-        notice.classList.add('d-none');
-    }
-}
-
-// Format a minute count as a short human-readable string (45 → "45m",
-// 720 → "12h"). Used by the Max requeue age slider so the live value reads
-// in user-friendly units instead of raw minutes.
-function _formatMinutesShort(mins) {
-    var n = Math.max(0, Math.round(Number(mins) || 0));
-    if (n < 60) return n + 'm';
-    if (n < 1440) {
-        var hours = Math.floor(n / 60);
-        var rem = n % 60;
-        return rem === 0 ? hours + 'h' : hours + 'h ' + rem + 'm';
-    }
-    var days = Math.floor(n / 1440);
-    var hoursPart = Math.round((n % 1440) / 60);
-    if (hoursPart === 24) { days += 1; hoursPart = 0; }
-    return hoursPart === 0 ? days + 'd' : days + 'd ' + hoursPart + 'h';
-}
-
-const tonemapDescriptions = {
-    hable: 'Preserves dark and bright details with a filmic look. Good all-round choice.',
-    reinhard: 'Produces the brightest thumbnails, closest to how SDR content looks. Try it if your HDR thumbnails look too dark.',
-    mobius: 'Keeps colours accurate and natural while still being brighter than Hable. A good middle ground.',
-    clip: 'Keeps colours accurate for normal brightness, but very bright highlights get cut off.',
-    gamma: 'Makes everything noticeably brighter, but can wash out colours and reduce contrast.',
-    linear: 'Simple brightness stretch. Can look flat or washed out on some content.',
-};
-
-function updateTonemapDescription() {
-    const algo = document.getElementById('tonemapAlgorithm').value;
-    document.getElementById('tonemapDescription').textContent = tonemapDescriptions[algo] || '';
-}
-
-// Programmatic edits (dynamic rows, GPU detection, etc.) call markDirty
-// to tell auto-save a change happened.  With the auto-save helper, we just
-// kick the shared per-container debounce chain.
-function markDirty() {
-    if (typeof window.autoSaveFlush === 'function') {
-        window.autoSaveFlush('.settings-content');
-    }
-}
-
-async function loadSettings() {
-    try {
-        const settings = await new SettingsManager().get();
-
-        // Store gpu_config for the GPU panel
-        window._gpuConfig = settings.gpu_config || [];
-        document.getElementById('scanWorkers').value = settings.scan_workers ?? 0;
-        document.getElementById('thumbnailInterval').value = settings.thumbnail_interval || 10;
-        // Issue #238 — keep the slow-path notice in sync with the loaded value.
-        // Defined inside DOMContentLoaded; reference it via window so the call
-        // site works regardless of script-load ordering.
-        if (typeof _refreshThumbnailIntervalNotice === 'function') {
-            _refreshThumbnailIntervalNotice();
-        }
-        document.getElementById('thumbnailQuality').value = settings.thumbnail_quality || 4;
-        document.getElementById('qualityValue').textContent = settings.thumbnail_quality || 4;
-        document.getElementById('tonemapAlgorithm').value = settings.tonemap_algorithm || 'hable';
-        updateTonemapDescription();
-
-        // Logging settings
-        document.getElementById('logLevel').value = settings.log_level || 'INFO';
-        document.getElementById('logRotationSize').value = parseInt(settings.log_rotation_size) || 10;
-        document.getElementById('logRetentionCount').value = settings.log_retention_count || 5;
-        document.getElementById('jobHistoryDays').value = settings.job_history_days ?? 30;
-
-        // Frame reuse (cross-server cache) — defaults match the v11 schema migration.
-        const fr = settings.frame_reuse || {};
-        document.getElementById('frameReuseEnabled').checked = fr.enabled !== false;
-        document.getElementById('frameReuseTtlMinutes').value = fr.ttl_minutes ?? 60;
-        document.getElementById('frameReuseMaxDiskMb').value = fr.max_cache_disk_mb ?? 2048;
-
-        // Job Execution — global retry / restart-recovery
-        // controls. Keys retain the original `webhook_*` names from when
-        // these lived in the webhook settings panel; the semantics are now
-        // global (all job types fall back to these defaults).
-        const incomingPriority = [1, 2, 3].includes(parseInt(settings.incoming_job_priority, 10))
-            ? parseInt(settings.incoming_job_priority, 10)
-            : 1;
-        document.getElementById('incomingJobPriority').value = String(incomingPriority);
-
-        // 0 is a real level (no nice): only a missing or unreadable one falls back to the default.
-        const niceLevel = parseInt(settings.loudness_nice_level, 10);
-        document.getElementById('loudnessNiceLevel').value = Number.isNaN(niceLevel) ? 10 : Math.min(19, Math.max(0, niceLevel));
-        const routingRules = settings.routing_rules || {};
-        document.querySelectorAll('[data-routing-rule]').forEach((input) => {
-            input.checked = routingRules[input.dataset.routingRule] === true;
-        });
-
-        // 0 is a real setting (retries off): only a missing or unreadable count falls back to the default.
-        const retryCount = parseInt(settings.webhook_retry_count, 10);
-        document.getElementById('webhookRetryCount').value = Number.isNaN(retryCount) ? 5 : Math.min(10, Math.max(0, retryCount));
-        document.getElementById('webhookRetryDelay').value = settings.webhook_retry_delay || 30;
-        document.getElementById('retryDelayValue').textContent = settings.webhook_retry_delay || 30;
-
-        const autoRequeue = settings.auto_requeue_on_restart !== false;
-        document.getElementById('autoRequeueOnRestart').checked = autoRequeue;
-        const maxAge = Math.min(1440, Math.max(5, parseInt(settings.requeue_max_age_minutes, 10) || 720));
-        document.getElementById('requeueMaxAge').value = maxAge;
-        document.getElementById('requeueMaxAgeValue').textContent = _formatMinutesShort(maxAge);
-        document.getElementById('requeueMaxAgeGroup').style.opacity = autoRequeue ? '1' : '0.5';
-        document.getElementById('requeueMaxAge').disabled = !autoRequeue;
-
-        _applyMarkersSettings(settings.markers);
-
-        // Show the multi-server hint when ≥2 enabled servers exist so users see
-        // the most-relevant context for this setting.
-        try {
-            const servers = (settings.media_servers || []).filter(
-                (s) => s && s.enabled !== false,
-            );
-            if (servers.length >= 2) {
-                document.getElementById('frameReuseServerCount').textContent = servers.length;
-                document.getElementById('frameReuseMultiServerHint').classList.remove('d-none');
-            }
-        } catch (_) {
-            /* hint is best-effort; don't block save on a render glitch */
-        }
-    } catch (error) {
-        console.error('Failed to load settings:', error);
-        showFailure('load settings', error);
-    }
-}
-
-// ---------- Intro & Credits ----------------------------------------------------
-
-function _markersSourceItems() {
-    return Array.from(document.querySelectorAll('#markersSourceList .markers-source'));
-}
-
-function _applyMarkersSettings(markers) {
-    const block = markers && typeof markers === 'object' ? markers : {};
-    const detect = block.detect || {};
-    document.getElementById('markersDetectIntro').checked = detect.intro !== false;
-    document.getElementById('markersDetectCredits').checked = detect.credits !== false;
-    document.getElementById('markersDetectRecap').checked = detect.recap === true;
-    const creditsWindow = block.credits_window || {};
-    document.getElementById('markersCreditsWindowTv').value = creditsWindow.tv_s == null ? '' : String(creditsWindow.tv_s);
-    document.getElementById('markersCreditsWindowMovie').value = creditsWindow.movie_s == null ? '' : String(creditsWindow.movie_s);
-
-    if (!Array.isArray(block.sources)) return;
-    const list = document.getElementById('markersSourceList');
-    const byId = new Map(_markersSourceItems().map((li) => [li.dataset.id, li]));
-    const ordered = [];
-    block.sources.forEach((source) => {
-        const li = source && byId.get(String(source.id));
-        if (!li || ordered.includes(li)) return;
-        ordered.push(li);
-        li.querySelector('.markers-source-enabled').checked = source.enabled !== false;
-        if (li.dataset.id === 'theintrodb') {
-            // The API only ever sends "****" for a stored key; the real key never reaches the page.
-            li.dataset.hasKey = source.api_key ? '1' : '0';
-            document.getElementById('markersTheIntroDbKey').value = '';
-            document.getElementById('markersShare').checked = source.share === true;
-            const mode = source.share_mode === 'mine' ? 'mine' : 'sure';
-            li.dataset.shareStored = source.share === true || mode === 'mine' ? '1' : '0';
-            document.getElementById(mode === 'mine' ? 'markersShareModeMine' : 'markersShareModeSure').checked = true;
-        }
-    });
-    byId.forEach((li) => { if (!ordered.includes(li)) ordered.push(li); });
-    ordered.forEach((li) => list.appendChild(li));
-    _refreshMarkersSourceControls();
-}
-
-// "" is Automatic, sent as null.
-function _creditsWindowValue(id) {
-    const value = document.getElementById(id).value;
-    return value === '' ? null : Number(value);
-}
-
-function _collectMarkersSettings() {
-    return {
-        detect: {
-            intro: document.getElementById('markersDetectIntro').checked,
-            credits: document.getElementById('markersDetectCredits').checked,
-            recap: document.getElementById('markersDetectRecap').checked,
-        },
-        credits_window: {
-            tv_s: _creditsWindowValue('markersCreditsWindowTv'),
-            movie_s: _creditsWindowValue('markersCreditsWindowMovie'),
-        },
-        sources: _markersSourceItems().map((li) => {
-            const entry = { id: li.dataset.id, enabled: li.querySelector('.markers-source-enabled').checked };
-            if (li.dataset.id === 'theintrodb') {
-                const typed = document.getElementById('markersTheIntroDbKey').value.trim();
-                // "****" tells the server to keep the stored key; "" clears it.
-                entry.api_key = typed || (li.dataset.hasKey === '1' ? '****' : '');
-                // An omitted field keeps the stored value, so a stored choice is always sent back, even when it
-                // is now the default; a saved default is left out.
-                const share = document.getElementById('markersShare').checked;
-                const mine = document.getElementById('markersShareModeMine').checked;
-                if (share || mine) li.dataset.shareStored = '1';
-                if (share || li.dataset.shareStored === '1') entry.share = share;
-                if (mine || li.dataset.shareStored === '1') entry.share_mode = mine ? 'mine' : 'sure';
-            }
-            return entry;
-        }),
-    };
-}
-
-function _refreshMarkersSourceControls() {
-    const items = _markersSourceItems();
-    items.forEach((li, index) => {
-        li.querySelector('.markers-source-up').disabled = index === 0;
-        li.querySelector('.markers-source-down').disabled = index === items.length - 1;
-    });
-    const theintrodb = document.querySelector('#markersSourceList .markers-source[data-id="theintrodb"]');
-    const keyInput = document.getElementById('markersTheIntroDbKey');
-    const hasKey = theintrodb && theintrodb.dataset.hasKey === '1';
-    keyInput.placeholder = hasKey ? '****' : '(optional)';
-    document.getElementById('markersTheIntroDbClearKey').classList.toggle('d-none', !(hasKey || keyInput.value));
-    document.querySelector('.markers-key-toggle').classList.toggle('has-key', Boolean(hasKey || keyInput.value));
-    const hasUsableKey = Boolean(hasKey || keyInput.value.trim());
-    const sourceOn = Boolean(theintrodb && theintrodb.querySelector('.markers-source-enabled').checked);
-    const canShare = hasUsableKey && sourceOn;
-    document.getElementById('markersShare').disabled = !canShare;
-    document.querySelectorAll('#markersShareMode input').forEach((input) => { input.disabled = !canShare; });
-    const needs = document.getElementById('markersShareNeedsKey');
-    needs.hidden = canShare;
-    needs.textContent = hasUsableKey ? 'Turn on TheIntroDB above to share.' : 'Add your own free TheIntroDB key above to share.';
-    // A stored key is shown right away (masked); an empty one stays folded behind the key button.
-    const keyRow = document.getElementById('markersTheIntroDbKeyRow');
-    if (hasKey && keyRow.hidden && !keyRow.dataset.userToggled) {
-        keyRow.hidden = false;
-        document.querySelector('.markers-key-toggle').setAttribute('aria-expanded', 'true');
-    }
-}
-
-function _markersOrderChanged() {
-    _refreshMarkersSourceControls();
-    // Autosave only listens to form controls, so the list announces a reorder itself.
-    document.getElementById('markersSourceList').dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-function _moveMarkersSource(button) {
-    const li = button.closest('.markers-source');
-    const list = li.parentElement;
-    const up = button.classList.contains('markers-source-up');
-    // Move the neighbour rather than this row so the focused button stays in the document and keeps focus.
-    if (up && li.previousElementSibling) list.insertBefore(li.previousElementSibling, li.nextElementSibling);
-    else if (!up && li.nextElementSibling) list.insertBefore(li.nextElementSibling, li);
-    else return;
-    _markersOrderChanged();
-    if (button.disabled) li.querySelector(up ? '.markers-source-down' : '.markers-source-up').focus();
-}
-
-function _wireMarkersSettings() {
-    const list = document.getElementById('markersSourceList');
-    const keyInput = document.getElementById('markersTheIntroDbKey');
-    let dragged = null;
-    let orderBeforeDrag = '';
-    const currentOrder = () => _markersSourceItems().map((li) => li.dataset.id).join(',');
-
-    list.addEventListener('change', (event) => {
-        if (event.target === list) markDirty();
-    });
-    list.addEventListener('click', (event) => {
-        const button = event.target.closest('.markers-source-up, .markers-source-down');
-        if (button) _moveMarkersSource(button);
-    });
-    list.addEventListener('dragstart', (event) => {
-        const grip = event.target.closest && event.target.closest('.markers-source-grip');
-        if (!grip) return;
-        dragged = grip.closest('.markers-source');
-        orderBeforeDrag = currentOrder();
-        dragged.classList.add('dragging');
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('text/plain', dragged.dataset.id);
-        event.dataTransfer.setDragImage(dragged, 16, 16);
-    });
-    list.addEventListener('dragover', (event) => {
-        if (!dragged) return;
-        event.preventDefault();
-        const over = event.target.closest && event.target.closest('.markers-source');
-        if (!over || over === dragged) return;
-        const rect = over.getBoundingClientRect();
-        const after = event.clientY > rect.top + rect.height / 2;
-        list.insertBefore(dragged, after ? over.nextElementSibling : over);
-    });
-    list.addEventListener('drop', (event) => {
-        if (dragged) event.preventDefault();
-    });
-    list.addEventListener('dragend', () => {
-        if (!dragged) return;
-        dragged.classList.remove('dragging');
-        dragged = null;
-        if (currentOrder() !== orderBeforeDrag) _markersOrderChanged();
-    });
-
-    keyInput.addEventListener('input', _refreshMarkersSourceControls);
-    document.querySelector('#markersSourceList .markers-source[data-id="theintrodb"] .markers-source-enabled')
-        .addEventListener('change', _refreshMarkersSourceControls);
-    const keyToggle = document.querySelector('.markers-key-toggle');
-    keyToggle.addEventListener('click', () => {
-        const row = document.getElementById('markersTheIntroDbKeyRow');
-        row.dataset.userToggled = '1';
-        row.hidden = !row.hidden;
-        keyToggle.setAttribute('aria-expanded', String(!row.hidden));
-        if (!row.hidden) keyInput.focus();
-    });
-    document.getElementById('markersTheIntroDbClearKey').addEventListener('click', () => {
-        document.querySelector('#markersSourceList .markers-source[data-id="theintrodb"]').dataset.hasKey = '0';
-        keyInput.value = '';
-        _refreshMarkersSourceControls();
-        markDirty();
-    });
-    _refreshMarkersSourceControls();
-}
-
-// Shared by every online source's usage line (today only TheIntroDB shows one): once a LOW-priority lookup would be
-// refused, say so plainly instead of a number that would otherwise look like slow, ordinary usage.
-function _formatSourceUsageLine(usage, sourceName) {
-    if (!usage) return '—';
-    if (usage.low_priority_exhausted) {
-        if (usage.resets_at) {
-            const resets = new Date(usage.resets_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-            return `Daily limit reached. Lookups resume at ${resets}`;
-        }
-        return `Daily limit reached. Lookups resume when ${sourceName} resets its daily limit.`;
-    }
-    const used = usage.used;
-    return Number.isFinite(used) ? `${used} of today's lookups used · limit set by ${sourceName}` : '—';
-}
-
-async function loadMarkersUsage() {
-    const line = document.getElementById('markersTheIntroDbUsage');
-    try {
-        const response = await fetch('/api/markers/sources/usage');
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        line.textContent = _formatSourceUsageLine(data && data.theintrodb, 'TheIntroDB');
-        const sharing = data && data.sharing;
-        const counts = document.getElementById('markersShareCounts');
-        if (sharing && Number.isFinite(sharing.sent_today)) {
-            counts.textContent = `${sharing.sent_today} sent today · ${sharing.waiting} waiting · ${sharing.already_there} already on TheIntroDB`;
-            counts.hidden = false;
-        } else {
-            counts.hidden = true;
-        }
-    } catch (_error) {
-        line.textContent = '—';
-    }
-}
-
-async function loadMarkersLocalSources() {
-    const rows = ['season_audio', 'credits_text']
-        .map((id) => [id, document.querySelector(`#markersSourceList .markers-source[data-id="${id}"]`)])
-        .filter(([, row]) => row);
-    if (!rows.length) return;
-    try {
-        const response = await fetch('/api/markers/sources/local');
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        rows.forEach(([id, row]) => {
-            const status = data && data[id];
-            if (!status || typeof status.available !== 'boolean') return;
-            // The switch keeps the stored choice: a job in another container (or after an image update) may run it.
-            row.querySelector('.markers-source-unavailable').hidden = status.available;
-            const reason = row.querySelector('.markers-source-reason');
-            reason.textContent = status.available ? '' : String(status.message || '');
-            reason.hidden = status.available;
-        });
-    } catch (_error) {
-        // Unknown: leave the rows as they are.
-    }
-}
-
-function fetchGpuStatus() {
-    return fetch('/api/system/status').then(r => r.json());
-}
-
-async function renderGpuFromFetch(gpuPromise) {
-    try {
-        const data = await gpuPromise;
-        document.getElementById('gpuDetecting').classList.add('d-none');
-
-        if (data.gpus && data.gpus.length > 0) {
-            renderGpuConfigPanel(data.gpus, window._gpuConfig || []);
-            renderGpuCheckUnfinished(data.gpu_check_unfinished);
-        } else {
-            document.getElementById('gpuConfigList').innerHTML =
-                '<div class="hint-line"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>' +
-                `<span>${escapeHtml(data.gpu_check_unfinished || 'No GPU detected. CPU processing will be used.')}</span></div>`;
-        }
-    } catch (error) {
-        document.getElementById('gpuDetecting').classList.add('d-none');
-        document.getElementById('gpuConfigList').innerHTML =
-            '<div class="hint-line hint-bad"><i class="bi bi-x-circle" aria-hidden="true"></i>' +
-            "<span>Couldn't detect GPUs. Check the Logs page, then use Rescan GPUs.</span></div>";
-    }
-}
-
-// Kept for the rescan button which doesn't need parallel loading.
-async function loadGpuInfo() {
-    return renderGpuFromFetch(fetchGpuStatus());
-}
-
-// renderGpuConfigPanel / collectGpuConfig / toggleGpuRow / onGpuWorkersChange
-// live in static/js/gpu_config_panel.js (loaded above) so the setup wizard
-// can reuse the same per-GPU panel instead of inventing its own widgets.
-
-async function rescanGPUs() {
-    const btn = document.getElementById('gpuRescanBtn');
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
-    try {
-        const response = await fetch('/api/system/rescan-gpus', { method: 'POST' });
-        const data = await response.json();
-        if (data.gpus && data.gpus.length > 0) {
-            renderGpuConfigPanel(data.gpus, collectGpuConfig());
-            renderGpuCheckUnfinished(data.gpu_check_unfinished);
-            window.WorkerGroups.refreshHardware();
-            const ok = data.gpus.filter(g => g.status !== 'failed').length;
-            const failed = data.gpus.filter(g => g.status === 'failed').length;
-            const msg = data.gpu_check_unfinished ? data.gpu_check_unfinished : failed > 0
-                ? `${ok} working, ${failed} failed`
-                : `Detected ${ok} GPU(s)`;
-            showToast('GPU Scan', msg, data.gpu_check_unfinished || failed > 0 ? 'warning' : 'success');
-        } else {
-            showToast('GPU Scan', data.gpu_check_unfinished || 'No GPUs detected', 'warning');
-        }
-    } catch (error) {
-        showFailure('rescan GPUs', error);
-    }
-    btn.disabled = false;
-    btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
-}
-
-async function loadVersionInfo() {
-    try {
-        const response = await fetch('/api/system/version');
-        const data = await response.json();
-
-        document.getElementById('currentVersion').textContent = data.current_version || 'unknown';
-
-        if (data.latest_version) {
-            document.getElementById('latestVersion').textContent = data.latest_version;
-        } else {
-            document.getElementById('latestVersion').innerHTML =
-                '<span class="text-muted">unavailable</span>';
-        }
-
-        const pill = document.getElementById('updateStatusPill');
-        const setPill = (text, tone) => {
-            pill.className = 'state-pill ' + tone;
-            pill.innerHTML = '<span class="dot"></span>';
-            pill.append(text);
-            pill.hidden = false;
-        };
-        // An unreleased build is not "behind" the latest release, so it never gets the warning colour.
-        if (data.install_type === 'local_docker' || data.install_type === 'pr_build') {
-            setPill('dev build', '');
-        } else if (data.update_available) {
-            setPill('Update ' + data.latest_version, 'warn');
-            const msg = `Version ${data.latest_version} is available (you have ${data.current_version}).`;
-            document.getElementById('updateMessage').textContent = msg;
-            document.getElementById('updateAlert').classList.remove('d-none');
-        } else if (data.latest_version) {
-            setPill('Up to date', 'ok');
-        }
-    } catch (error) {
-        document.getElementById('currentVersion').textContent = 'unavailable';
-        document.getElementById('latestVersion').innerHTML =
-            '<span class="text-muted">unavailable</span>';
-    }
-}
-
-async function saveAllSettings() {
-    const settings = {
-        gpu_config: collectGpuConfig(),
-        scan_workers: parseInt(document.getElementById('scanWorkers').value) || 0,
-        thumbnail_interval: parseInt(document.getElementById('thumbnailInterval').value),
-        thumbnail_quality: parseInt(document.getElementById('thumbnailQuality').value),
-        tonemap_algorithm: document.getElementById('tonemapAlgorithm').value,
-        log_level: document.getElementById('logLevel').value,
-        log_rotation_size: document.getElementById('logRotationSize').value + ' MB',
-        log_retention_count: parseInt(document.getElementById('logRetentionCount').value),
-        job_history_days: parseInt(document.getElementById('jobHistoryDays').value),
-        frame_reuse: {
-            enabled: document.getElementById('frameReuseEnabled').checked,
-            ttl_minutes: parseInt(document.getElementById('frameReuseTtlMinutes').value, 10) || 60,
-            max_cache_disk_mb: parseInt(document.getElementById('frameReuseMaxDiskMb').value, 10) || 2048,
-        },
-        incoming_job_priority: parseInt(document.getElementById('incomingJobPriority').value, 10) || 1,
-        loudness_nice_level: (() => {
-            const level = parseInt(document.getElementById('loudnessNiceLevel').value, 10);
-            return Number.isNaN(level) ? 10 : Math.min(19, Math.max(0, level));
-        })(),
-        routing_rules: Object.fromEntries(
-            Array.from(document.querySelectorAll('[data-routing-rule]'), (input) => [input.dataset.routingRule, input.checked]),
-        ),
-        webhook_retry_count: Math.min(
-            10,
-            Math.max(0, parseInt(document.getElementById('webhookRetryCount').value, 10) || 0),
-        ),
-        webhook_retry_delay: parseInt(document.getElementById('webhookRetryDelay').value, 10) || 30,
-        auto_requeue_on_restart: document.getElementById('autoRequeueOnRestart').checked,
-        requeue_max_age_minutes: parseInt(document.getElementById('requeueMaxAge').value, 10) || 720,
-        markers: _collectMarkersSettings(),
-    };
-
-    const result = await new SettingsManager().save(settings);
-
-    if (result && result.warning) {
-        // Surface non-fatal clamps/validation notes as a toast in addition
-        // to the Saved indicator.
-        showToast('Warning', result.warning, 'warning');
-    }
-}
-
-async function regenerateToken() {
-    if (!await window.appConfirm('Regenerate the access token? Every open session (including this one) will be signed out.', { title: 'Regenerate token', confirmText: 'Regenerate' })) {
-        return;
-    }
-
-    try {
-        const response = await fetch('/api/token/regenerate', { method: 'POST' });
-        const data = await response.json();
-
-        if (data.success) {
-            // Show the new token inline (selectable + with a copy button)
-            // instead of a popup that disappears on dismiss. The user has
-            // to explicitly click "log me out" once they've copied it.
-            const panel = document.getElementById('newTokenPanel');
-            document.getElementById('newTokenValue').value = data.token;
-            panel.classList.remove('d-none');
-            panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            document.getElementById('newTokenCopyBtn').onclick = async () => {
-                try {
-                    await navigator.clipboard.writeText(data.token);
-                    showToast('Copied', 'New access token copied to clipboard.', 'success');
-                } catch (_) {
-                    document.getElementById('newTokenValue').select();
-                }
-            };
-            document.getElementById('newTokenLogoutBtn').onclick = () => {
-                window.location.href = '/login';
-            };
-        } else {
-            showFailure('regenerate the token', data.error);
-        }
-    } catch (error) {
-        showFailure('regenerate the token', error);
-    }
-}
-
-// Settings → Web Authentication → "Set custom token" form.
-// Posts to /api/token/set, surfaces server-side errors inline (env var locked,
-// length, mismatch). On success the server already cleared the session, so
-// just send the user to /login to enter the new token.
-async function setCustomToken() {
-    const tok = document.getElementById('customAuthToken').value;
-    const conf = document.getElementById('customAuthTokenConfirm').value;
-    const result = document.getElementById('customTokenResult');
-    result.className = 'small mb-3';
-    result.textContent = '';
-
-    if (!tok) {
-        result.classList.add('text-danger');
-        result.textContent = 'Enter an access token first.';
-        return;
-    }
-    if (tok.length < 8) {
-        result.classList.add('text-danger');
-        result.textContent = 'The access token must be at least 8 characters.';
-        return;
-    }
-    if (tok !== conf) {
-        result.classList.add('text-danger');
-        result.textContent = 'The two access tokens do not match.';
-        return;
-    }
-    if (!await window.appConfirm('Set the new access token? Every open session (including this one) will be signed out.', { title: 'Set access token', confirmText: 'Set token' })) {
-        return;
-    }
-    try {
-        const response = await fetch('/api/token/set', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-            body: JSON.stringify({ token: tok, confirm_token: conf }),
-        });
-        const data = await response.json();
-        if (data.success) {
-            // No popup — they entered the new token themselves and the
-            // login screen confirms it worked. Just redirect.
-            window.location.href = '/login';
-        } else {
-            result.classList.add('text-danger');
-            result.textContent = data.error || "Couldn't set the token.";
-        }
-    } catch (error) {
-        result.classList.add('text-danger');
-        result.textContent = "Couldn't set the token: " + (error && error.message ? error.message : 'the app did not answer.');
-    }
-}
-
-async function applyLogLevel() {
-    const level = document.getElementById('logLevel').value;
-    try {
-        const response = await fetch('/api/settings/log-level', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ log_level: level })
-        });
-        const data = await response.json();
-        if (data.success) {
-            showToast('Log level updated', `Log level set to ${data.log_level}`, 'success');
-        } else {
-            showFailure('update the log level', data.error);
-        }
-    } catch (error) {
-        showFailure('update the log level', error);
-    }
-}
-
-</script>
-<script src="{{ url_for('static', filename='js/week_graph.js') }}"></script>
+<script src="{{ url_for('static', filename='js/settings_page.js') }}"></script>
 <script src="{{ url_for('static', filename='js/settings_ui.js') }}"></script>
 <script src="{{ url_for('static', filename='js/results_versions.js') }}"></script>
 {% endblock %}

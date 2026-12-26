@@ -12,6 +12,7 @@ jobs:
   jellyfin:
     name: Jellyfin ${{ matrix.abi }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -30,10 +31,14 @@ jobs:
       - name: Build
         working-directory: jellyfin-plugin
         run: dotnet build -c Release -p:JellyfinAbi=${{ matrix.abi }}
+      - name: Test
+        working-directory: jellyfin-plugin
+        run: dotnet test tests -c Release -p:JellyfinAbi=${{ matrix.abi }}
 
   emby:
     name: Emby ${{ matrix.abi }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:

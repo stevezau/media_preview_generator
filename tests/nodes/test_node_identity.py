@@ -13,12 +13,9 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.nodes.server import identity, nodelog
+from tests.helpers.skips import posix_not_root
 
-
-@pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
-    for name in ("NODE_KEY", "AGENT_TOKEN", "NODE_NAME", "CONFIG_DIR"):
-        monkeypatch.delenv(name, raising=False)
+pytestmark = pytest.mark.usefixtures("clean_node_env")
 
 
 @pytest.fixture
@@ -37,14 +34,13 @@ class TestNodeJson:
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
         stored = json.loads(path.read_text())
         assert stored == {"id": me.id, "key": me.key, "announced": True}
-        assert len(me.id) == 32 and me.key_generated and me.key_source == "node.json"
+        assert len(me.id) == 32 and me.key_source == "node.json"
 
     def test_same_id_and_key_on_the_next_start(self, tmp_path):
         first = identity.load_identity(str(tmp_path))
         second = identity.load_identity(str(tmp_path))
 
         assert (second.id, second.key) == (first.id, first.key)
-        assert not second.key_generated
 
     def test_config_dir_env_is_the_default(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "cfg"))
@@ -74,7 +70,7 @@ class TestNodeJson:
         with pytest.raises(SystemExit, match="isn't a node identity file; restore it from a backup"):
             identity.load_identity(str(tmp_path))
 
-    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
+    @posix_not_root
     def test_a_node_json_made_under_another_puid_names_both_users_and_doesnt_suggest_deleting_it(
         self, tmp_path, monkeypatch
     ):
@@ -123,7 +119,7 @@ class TestNodeJson:
         assert f"make the config folder writable for {says} and restart." in message
         assert never not in message
 
-    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
+    @posix_not_root
     def test_an_unreadable_node_json_on_the_plex_database_image_doesnt_name_puid(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")  # the container's wording; a Mac or Windows node names its user
         identity.load_identity(str(tmp_path))

@@ -1,7 +1,7 @@
 """Test-only endpoint to reset Flask in-memory + on-disk state.
 
 ONLY registered when the ``MPG_TEST_RESET`` environment variable is
-set (the e2e test harness sets this in ``tests/e2e/conftest.py``).
+``1`` (the e2e test harness sets this in ``tests/e2e/conftest.py``).
 Production builds never load this module's routes.
 
 The endpoint exists to make the e2e test suite's wizard subprocess
@@ -16,23 +16,29 @@ With this endpoint:
   * Stop the APScheduler background thread cleanly
   * Cancel JobManager's retention timer
   * Reset all four global singletons to None (lazy re-init next call)
-  * Delete config_dir state files (jobs.db, scheduler.db, settings.json,
-    setup_state.json, auth.json)
+  * Close the marker and library health stores
+  * Delete config_dir state files (jobs.db, scheduler.db, markers.db,
+    library_health.db, schedules.json and its backups, settings.json,
+    setup_state.json, webhook_history.json)
   * Optionally write a posted ``{"settings": {...}}`` body as the new settings.json
   * Return 200 — next request re-initialises everything from scratch
 """
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import time
+from collections.abc import Callable
 from typing import Any
 
 from flask import jsonify, request
 from loguru import logger
 
-from . import api
+from ...utils import get_config_dir
+from . import api, reset_routes_enabled
+from ._helpers import read_json_object
 
 
 @api.route("/__test/version-cache", methods=["POST"])
@@ -42,110 +48,79 @@ def __test_version_cache():
     The navbar's update dot comes from this cache, and the real check asks GitHub, so e2e tests
     pin the answer here instead.
     """
-    if not os.environ.get("MPG_TEST_RESET"):
+    if not reset_routes_enabled():
         return jsonify({"error": "test reset is disabled"}), 403
 
-    from . import api_system
+    from .. import system_info
 
     result = request.get_json(force=True)
-    with api_system._version_cache_lock:  # noqa: SLF001
-        api_system._version_cache["result"] = result  # noqa: SLF001
-        api_system._version_cache["fetched_at"] = time.monotonic()  # noqa: SLF001
+    with system_info.version_cache_lock:
+        system_info.version_cache["result"] = result
+        system_info.version_cache["fetched_at"] = time.monotonic()
     return jsonify(result), 200
 
 
-@api.route("/__test/reset", methods=["POST"])
-def __test_reset() -> Any:
-    """Nuke all in-memory + on-disk state, then seed the posted ``settings`` if any. Test-only."""
-    # Hard gate: refuse to do anything unless the env var that's
-    # required to even REGISTER this endpoint is still set. Double
-    # check so a misconfigured prod build that somehow loaded this
-    # module still can't execute the reset.
-    if not os.environ.get("MPG_TEST_RESET"):
-        return jsonify({"error": "test reset is disabled"}), 403
-
-    body = request.get_json(silent=True) or {}
-    seed_settings = body.get("settings")
-    if seed_settings is not None and not isinstance(seed_settings, dict):
-        return jsonify({"error": "settings must be an object"}), 400
-
-    cleared: list[str] = []
-    errors: list[str] = []
-
-    # 1. Stop scheduler — APScheduler runs a background thread with
-    #    its own SQLite jobstore. Shut it down so we can re-create.
-    #    Critical: ScheduleManager.start() is only called from
-    #    create_app() at app boot. If we leave the singleton as None,
-    #    the NEXT test's first API call triggers get_schedule_manager()
-    #    which constructs a fresh instance but never starts it →
-    #    schedule-dependent tests fail silently.
-    #    Solution: stop the old one, construct a fresh instance,
-    #    explicitly call start() so it's running for the next test.
+def _step(label: str, action: Callable[[], None], cleared: list[str], errors: list[str], *, done: str = "") -> None:
+    """Run one part of the reset: record ``done`` (or ``label``) as cleared, or why it failed, and go on."""
     try:
-        from .. import scheduler as sched_mod
-
-        with sched_mod._schedule_lock:  # noqa: SLF001
-            if sched_mod._schedule_manager is not None:  # noqa: SLF001
-                try:
-                    # ScheduleManager.stop() calls shutdown(wait=False) —
-                    # fire-and-forget, fine for process teardown but
-                    # leaks APScheduler background threads + SQLAlchemy
-                    # connections across rapid reset cycles. Each reset
-                    # was queueing a new thread before the previous one
-                    # exited; after ~40 resets per worker the Flask
-                    # subprocess ran out of thread/FD budget and
-                    # Playwright crashed the worker mid-test.
-                    # shutdown(wait=True) blocks until the old thread
-                    # is gone before we let `_schedule_manager = None`
-                    # release the only reference.
-                    sched_mod._schedule_manager.scheduler.shutdown(wait=True)  # noqa: SLF001
-                except Exception as exc:
-                    errors.append(f"scheduler.shutdown: {type(exc).__name__}: {exc}")
-            # Drop scheduler.db so the new instance reads a clean
-            # jobstore — done as part of file cleanup below.
-            sched_mod._schedule_manager = None  # noqa: SLF001
-        cleared.append("ScheduleManager")
+        action()
+        cleared.append(done or label)
     except Exception as exc:
-        errors.append(f"ScheduleManager: {type(exc).__name__}: {exc}")
+        errors.append(f"{label}: {type(exc).__name__}: {exc}")
 
-    # 2. Close JobManager (retention timer + jobs.db) + clear singleton.
-    try:
-        from .. import jobs as jobs_mod
 
-        with jobs_mod._job_lock:  # noqa: SLF001
-            jm = jobs_mod._job_manager  # noqa: SLF001
-            if jm is not None:
-                try:
-                    jm.close()
-                except Exception as exc:
-                    errors.append(f"jobmanager.close: {type(exc).__name__}: {exc}")
-            jobs_mod._job_manager = None  # noqa: SLF001
-        cleared.append("JobManager")
-    except Exception as exc:
-        errors.append(f"JobManager: {type(exc).__name__}: {exc}")
+def _stop_scheduler(errors: list[str]) -> None:
+    from .. import scheduler as sched_mod
 
-    # 3. Reset SettingsManager (already has a public helper).
-    try:
-        from ..settings_manager import reset_settings_manager
+    with sched_mod.schedule_lock:
+        if sched_mod.schedule_manager is not None:
+            try:
+                # ScheduleManager.stop() doesn't wait, which leaks APScheduler threads and SQLAlchemy connections
+                # across rapid resets: after ~40 per worker the Flask subprocess ran out of threads and Playwright
+                # crashed the worker mid-test. Wait for the old thread before dropping the only reference.
+                sched_mod.schedule_manager.scheduler.shutdown(wait=True)
+            except Exception as exc:
+                errors.append(f"scheduler.shutdown: {type(exc).__name__}: {exc}")
+        sched_mod.schedule_manager = None
 
-        reset_settings_manager()
-        cleared.append("SettingsManager")
-    except Exception as exc:
-        errors.append(f"SettingsManager: {type(exc).__name__}: {exc}")
 
-    # 4. Reset JobGate.
-    try:
-        from ..job_gate import reset_job_gate
+def _close_job_manager(errors: list[str]) -> None:
+    """Close the job manager (its retention timer and jobs.db) and drop the singleton."""
+    from .. import jobs as jobs_mod
 
-        reset_job_gate()
-        cleared.append("JobGate")
-    except Exception as exc:
-        errors.append(f"JobGate: {type(exc).__name__}: {exc}")
+    with jobs_mod.job_lock:
+        jm = jobs_mod.job_manager
+        if jm is not None:
+            try:
+                jm.close()
+            except Exception as exc:
+                errors.append(f"jobmanager.close: {type(exc).__name__}: {exc}")
+        jobs_mod.job_manager = None
 
-    # 5. Delete on-disk state files from CONFIG_DIR. Each wizard test
-    #    expects a pristine first-run state; the reset endpoint
-    #    nukes everything that persists between requests.
-    config_dir = os.environ.get("CONFIG_DIR", "/config")
+
+def _reset_settings() -> None:
+    from ..settings_manager import reset_settings_manager
+
+    reset_settings_manager()
+
+
+def _reset_gate() -> None:
+    from ..job_gate import reset_job_gate
+
+    reset_job_gate()
+
+
+def _close_stores() -> None:
+    """Close the stores that hold a database open, so their files can be deleted and are reopened empty."""
+    from ...library_health.store import reset_health_store
+    from ...markers.store import reset_marker_store
+
+    reset_marker_store()
+    reset_health_store()
+
+
+def _delete_state_files(config_dir: str, errors: list[str]) -> list[str]:
+    """Delete everything in ``config_dir`` that persists between requests; the names that were there."""
     files_to_delete = (
         "jobs.db",
         "jobs.db-shm",
@@ -153,93 +128,130 @@ def __test_reset() -> Any:
         "scheduler.db",
         "scheduler.db-shm",
         "scheduler.db-wal",
+        "markers.db",
+        "markers.db-shm",
+        "markers.db-wal",
+        "library_health.db",
+        "library_health.db-shm",
+        "library_health.db-wal",
         "settings.json",
         "setup_state.json",
-        # NOT auth.json — the Flask session cookie used by the test
-        # client is signed with the Flask secret key (which doesn't
-        # change), so the cookie stays valid across resets. Deleting
-        # auth.json was forcing the session_cookie_wizard fixture to
-        # re-POST /login per test, which tripped Flask-Limiter's rate
-        # limit (HTTP 429) within seconds.
+        # Not auth.json: the test client's session cookie is signed with the Flask secret, which doesn't change, so it
+        # stays valid across resets. Deleting it made every test sign in again and trip the sign-in rate limit.
         "webhook_history.json",
     )
-    files_deleted: list[str] = []
-    for name in files_to_delete:
+    # The schedule manager reloads schedules.json, and restores from a backup of it when it is missing.
+    schedule_files = tuple(glob.glob("schedules.json*", root_dir=config_dir))
+    deleted: list[str] = []
+    for name in files_to_delete + schedule_files:
         path = os.path.join(config_dir, name)
         if os.path.exists(path):
             try:
                 os.remove(path)
-                files_deleted.append(name)
+                deleted.append(name)
             except OSError as exc:
                 errors.append(f"unlink {name}: {exc}")
+    return deleted
 
-    # 6. Re-start scheduler so the next test gets a working one.
-    #    Equivalent to what create_app() does at boot: construct +
-    #    start. Done AFTER file cleanup so the new instance reads
-    #    a clean schedule jobstore.
-    try:
-        from .. import scheduler as sched_mod
-        from ..app import run_scheduled_job
 
-        sched = sched_mod.get_schedule_manager(config_dir=config_dir)
-        # create_app wires this before start(); without it a "run now" on the new scheduler starts no job.
-        sched.set_run_job_callback(run_scheduled_job)
-        sched.start()
-        cleared.append("ScheduleManager:restarted")
-    except Exception as exc:
-        errors.append(f"ScheduleManager.start: {type(exc).__name__}: {exc}")
+def _start_scheduler(config_dir: str) -> None:
+    """Build and start a scheduler as app start does: one built lazily by the next request is never started."""
+    from .. import scheduler as sched_mod
+    from ..app import run_scheduled_job
 
-    # 7. Drop webhook debounce timers, batches and dedup tables so one test's pending webhook can't fire in the next.
-    try:
-        from ..webhooks import _history_lock, _webhook_history, reset_webhook_debounce
+    sched = sched_mod.get_schedule_manager(config_dir=config_dir)
+    # create_app wires this before start(); without it a "run now" on the new scheduler starts no job.
+    sched.set_run_job_callback(run_scheduled_job)
+    sched.start()
 
-        reset_webhook_debounce()
-        with _history_lock:
-            _webhook_history.clear()
-        cleared.append("WebhookState")
-    except Exception as exc:
-        errors.append(f"WebhookState: {type(exc).__name__}: {exc}")
 
-    # Notifications dismissed "for this session" live in process memory, so they outlive the settings file.
-    try:
-        from ..notifications import reset_session
+def _drop_webhook_state() -> None:
+    """Drop webhook debounce timers, batches and history, so one test's pending webhook can't fire in the next."""
+    from ..webhook_batching import reset_webhook_debounce
+    from ..webhook_history import history_lock, webhook_history
 
-        reset_session()
-        cleared.append("NotificationSession")
-    except Exception as exc:
-        errors.append(f"NotificationSession: {type(exc).__name__}: {exc}")
+    reset_webhook_debounce()
+    with history_lock:
+        webhook_history.clear()
 
-    # 8. Seed settings last. Anything above that touched the settings manager made it write defaults, so the file
-    #    goes in and the singleton is dropped to re-read it on the next call.
+
+def _reset_notification_session() -> None:
+    """Notifications dismissed "for this session" live in process memory, so they outlive the settings file."""
+    from ..notifications import reset_session
+
+    reset_session()
+
+
+def _seed_settings(config_dir: str, seed: dict) -> None:
+    from ...results_versions.state import sync_versions
+    from ...upgrade import run_migrations
+    from ..settings_manager import get_settings_manager, reset_settings_manager
+
+    with open(os.path.join(config_dir, "settings.json"), "w", encoding="utf-8") as fh:
+        json.dump(seed, fh)
+    reset_settings_manager()
+    # The same start-up steps as create_app: pending migrations, then the results-versions offers that depend on the
+    # stored settings.
+    run_migrations(get_settings_manager(config_dir))
+    sync_versions()
+
+
+def _rebuild_job_manager(config_dir: str) -> None:
+    """With the app's SocketIO, as create_app builds it: one built lazily emits no job events to connected clients."""
+    from ..app import socketio
+    from ..jobs import get_job_manager
+
+    get_job_manager(config_dir=config_dir, socketio=socketio)
+
+
+@api.route("/__test/reset", methods=["POST"])
+def __test_reset() -> Any:
+    """Nuke all in-memory + on-disk state, then seed the posted ``settings`` if any. Test-only."""
+    # Checked again here, so an app that somehow loaded this module still can't run the reset.
+    if not reset_routes_enabled():
+        return jsonify({"error": "test reset is disabled"}), 403
+
+    seed_settings = read_json_object(may_be_empty=True).get("settings")
+    if seed_settings is not None and not isinstance(seed_settings, dict):
+        return jsonify({"error": "settings must be an object"}), 400
+
+    cleared: list[str] = []
+    errors: list[str] = []
+    _step("ScheduleManager", lambda: _stop_scheduler(errors), cleared, errors)
+    _step("JobManager", lambda: _close_job_manager(errors), cleared, errors)
+    _step("SettingsManager", _reset_settings, cleared, errors)
+    _step("JobGate", _reset_gate, cleared, errors)
+    _step("Stores", _close_stores, cleared, errors)
+
+    config_dir = get_config_dir()
+    files_deleted = _delete_state_files(config_dir, errors)
+
+    # After the file clean-up, so the new scheduler reads a clean jobstore.
+    _step(
+        "ScheduleManager.start",
+        lambda: _start_scheduler(config_dir),
+        cleared,
+        errors,
+        done="ScheduleManager:restarted",
+    )
+    _step("WebhookState", _drop_webhook_state, cleared, errors)
+    _step("NotificationSession", _reset_notification_session, cleared, errors)
+    # Seeded after those: anything above that touched the settings manager made it write defaults.
     if seed_settings is not None:
-        try:
-            from ..settings_manager import reset_settings_manager
-
-            with open(os.path.join(config_dir, "settings.json"), "w", encoding="utf-8") as fh:
-                json.dump(seed_settings, fh)
-            reset_settings_manager()
-            # Same start-up steps as create_app: pending migrations, then the results-versions offers that
-            # depend on the stored settings.
-            from ...results_versions.state import sync_versions
-            from ...upgrade import run_migrations
-            from ..settings_manager import get_settings_manager
-
-            run_migrations(get_settings_manager(config_dir))
-            sync_versions()
-            cleared.append("SettingsManager:seeded")
-        except Exception as exc:
-            errors.append(f"seed settings: {type(exc).__name__}: {exc}")
-
-    # 9. The JobManager is rebuilt with the app's SocketIO, as create_app does; one built lazily without it emits no
-    #    job events to connected clients.
-    try:
-        from ..app import socketio
-        from ..jobs import get_job_manager
-
-        get_job_manager(config_dir=config_dir, socketio=socketio)
-        cleared.append("JobManager:rebuilt")
-    except Exception as exc:
-        errors.append(f"JobManager rebuild: {type(exc).__name__}: {exc}")
+        _step(
+            "seed settings",
+            lambda: _seed_settings(config_dir, seed_settings),
+            cleared,
+            errors,
+            done="SettingsManager:seeded",
+        )
+    _step(
+        "JobManager rebuild",
+        lambda: _rebuild_job_manager(config_dir),
+        cleared,
+        errors,
+        done="JobManager:rebuilt",
+    )
 
     logger.debug(
         "__test_reset: cleared={} files_deleted={} errors={}",

@@ -11,14 +11,16 @@ Jekyll::Hooks.register :site, :pre_render do |site|
   site.pages.replace(pages + index)
 end
 
+# Sections come from page.content, the converted page without its layout: page.output also holds the pager and the
+# footer, which would end up in the page's last section.
 Jekyll::Hooks.register :pages, :post_render do |page|
   next unless page.output_ext == ".html"
 
   sections = []
-  matches = page.output.to_enum(:scan, /<h([23])\s+id="([^"]+)"[^>]*>(.*?)<\/h\1>/mi).map { Regexp.last_match }
+  matches = page.content.to_enum(:scan, /<h([23])\s+id="([^"]+)"[^>]*>(.*?)<\/h\1>/mi).map { Regexp.last_match }
   matches.each_with_index do |match, index|
-    finish = matches[index + 1]&.begin(0) || page.output.length
-    body = page.output[match.end(0)...finish]
+    finish = matches[index + 1]&.begin(0) || page.content.length
+    body = page.content[match.end(0)...finish]
     clean = lambda do |html|
       CGI.unescapeHTML(html.gsub(/<[^>]*>/, " ")).gsub(/\s+/, " ").strip
     end

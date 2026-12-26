@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from enum import Enum
 
-from .decide import DecisionStatus
-from .models import Marker, MarkerType
+from ..job_kinds import PARTLY_FAILED
+from ..marker_types import Marker, MarkerType
+from .decide_model import DecisionStatus
+from .decision_rules import Rule
 
 
 class FileOutcome(str, Enum):
@@ -20,9 +22,10 @@ class FileOutcome(str, Enum):
     NO_OWNERS = "markers_no_owners"
     FILE_NOT_FOUND = "skipped_file_not_found"
     # Previews' outcome for a file a newer one replaced in its folder
-    # (``processing.multi_server.source_replaced_reason``): no retry can find it, so none is queued.
+    # (``processing.preview_sources.source_replaced_reason``): no retry can find it, so none is queued.
     SOURCE_GONE = "skipped_source_gone"
     FAILED = "failed"
+    PARTLY_FAILED = PARTLY_FAILED
 
 
 OUTCOME_KEYS: tuple[str, ...] = tuple(o.value for o in FileOutcome)
@@ -39,34 +42,31 @@ class ServerStatus(str, Enum):
     FAILED = "failed"
 
 
-def file_outcome(statuses: set[str], *, waiting_to_retry: bool = False) -> FileOutcome:
+def file_outcome(statuses: set[str]) -> FileOutcome:
     """Fold one file's per-server statuses into its job outcome.
 
     The file shows what still needs something, most urgent first, so a finished server never hides an unfinished one.
     First match wins:
 
-    1. Any server failed → failed: a broken write or check, even when another server took the markers.
-    2. A server waiting with a retry queued (it hasn't indexed the file yet, Plex Pass is unconfirmed, or another job
-       held the file) → waiting: the job runs the file again.
-    3. Any other server waiting → waiting, even when a server was written or is up to date.
-    4. Any server written → published: the job changed what a server shows.
-    5. Any server up to date → up to date.
-    6. Any server with nothing to publish, or no rows → no markers.
-    7. Every server skipped (no publisher, plugin missing, turned off) → skipped.
+    1. Any server failed → partly failed when another server has the markers (written or up to date), else failed.
+    2. Any server waiting → waiting, even when a server was written or is up to date.
+    3. Any server written → published: the job changed what a server shows.
+    4. Any server up to date → up to date.
+    5. Any server with nothing to publish, or no rows → no markers.
+    6. Every server skipped (no publisher, plugin missing, turned off) → skipped.
 
     Retry and verify jobs are queued from the per-server rows, not from this outcome.
 
     Args:
         statuses: ``ServerStatus`` values of the file's rows.
-        waiting_to_retry: Whether a waiting row has a reason the job retries (``RETRY_REASON_CODES``).
 
     Returns:
         The file outcome counted on the job.
     """
     if ServerStatus.FAILED.value in statuses:
+        if statuses & {ServerStatus.WRITTEN.value, ServerStatus.UP_TO_DATE.value}:
+            return FileOutcome.PARTLY_FAILED
         return FileOutcome.FAILED
-    if waiting_to_retry and ServerStatus.WAITING.value in statuses:
-        return FileOutcome.WAITING
     for status, outcome in (
         (ServerStatus.WAITING, FileOutcome.WAITING),
         (ServerStatus.WRITTEN, FileOutcome.PUBLISHED),
@@ -82,21 +82,17 @@ def file_outcome(statuses: set[str], *, waiting_to_retry: bool = False) -> FileO
 # ``reason_code`` of the waiting rows the job retries later; other rows carry no code.
 # The server hasn't indexed the file yet (no item id, or the item isn't there).
 NOT_IN_LIBRARY = "not_in_library"
+# The server couldn't be asked whether it has the file (no answer, an error): the row's message says why.
+LOOKUP_FAILED = "lookup_failed"
 # Plex answered its database checks but not the Plex Pass check (restarting, an HTTP blip).
 PLEX_PASS_UNKNOWN = "plex_pass_unknown"
 # Another job kept running the file past a worker's wait for it (``pipeline.WORKER_FILE_WAIT_S``): nothing was done.
 FILE_BUSY = "file_busy"
-# A row may still carry ``versions_unchecked`` (a Plex item waited for its other versions, no longer produced); it
-# isn't listed here, so such a row reads as any other waiting row and gets no retry of its own.
-RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FILE_BUSY})
+RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, LOOKUP_FAILED, PLEX_PASS_UNKNOWN, FILE_BUSY})
 # ``reason_code`` of a failed row the job retries: the write gave up waiting for Plex's database (another program, or
 # another task of this app, held it past the wait). The row stays failed, and so does the file once the retries run out.
 PLEX_DB_BUSY = "plex_db_busy"
 
-
-# Start of the waiting rows written when a Plex item still waited for every version to agree on a type. No longer
-# produced; ``MarkerStore.files_waiting_for_other_versions`` finds those rows by it.
-VERSIONS_WAITING = "Waiting for this item's other versions to agree on"
 
 # Skipped-file message for trailers and other extras (``external_ids.is_extra``).
 EXTRAS_NOT_CHECKED = "Extras aren't checked for markers"
@@ -138,23 +134,20 @@ def kept_own_reason(vendors: Iterable[str]) -> str:
     """
     names = list(dict.fromkeys(vendors))
     owners = " and ".join(f"{name}'s" for name in names)
-    return f"kept {owners} own marker{'s' if len(names) > 1 else ''}"
+    return Rule.KEPT_OWN.phrase.format(owners=owners, plural="s" if len(names) > 1 else "")
 
 
-def is_kept_own(status: DecisionStatus, reason: str | None) -> bool:
-    """Whether a stored decision is the kept status (``kept_own_reason``), not detection turned off.
+def is_kept_own(status: DecisionStatus, rule: Rule | None) -> bool:
+    """Whether a decision is the kept status (``kept_own_reason``), not detection turned off.
 
     Args:
         status: The decision's status.
-        reason: Its reason.
+        rule: Its rule.
 
     Returns:
         True for a type a run left to every server's own marker.
     """
-    text = reason or ""
-    return (
-        status is DecisionStatus.DISABLED and text.startswith("kept ") and text.endswith(("own marker", "own markers"))
-    )
+    return status is DecisionStatus.DISABLED and rule is Rule.KEPT_OWN
 
 
 def with_kept_note(message: str, note: str) -> str:
@@ -174,11 +167,11 @@ def with_sentence(message: str, sentence: str) -> str:
 def replaced_own_note(replaced_types: Iterable[MarkerType], vendor: str) -> str:
     """Row wording for a locked marker that replaced the server's own although the server keeps its own.
 
-    The Inspector writes the same sentence itself (``web/static/js/inspector.js`` ``savedMessage``) because the save route hands it
-    the replaced types, not this message — change both together.
+    The Inspector writes the same sentence itself (``web/static/js/inspector.js`` ``savedMessage``)
+    because the save route hands it the replaced types, not this message — change both together.
 
     Args:
-        replaced_types: The types whose own markers the server lost (``MarkerPublisher.last_replaced_own_types``).
+        replaced_types: The types whose own markers the server lost (``PublishResult.replaced_own``).
         vendor: The server's brand as users know it (``Plex``, ``Emby``).
 
     Returns:
@@ -195,7 +188,7 @@ def replaced_stale_note(replaced_types: Iterable[MarkerType], vendor: str) -> st
     """Row wording for the server's own markers ours replaced because they were made for an earlier file.
 
     Args:
-        replaced_types: Those types (``MarkerPublisher.last_replaced_stale_types``).
+        replaced_types: Those types (``PublishResult.replaced_stale``).
         vendor: The server's brand as users know it (``Plex``).
 
     Returns:

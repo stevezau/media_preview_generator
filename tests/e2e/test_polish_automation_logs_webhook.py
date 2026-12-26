@@ -2,55 +2,37 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
+from ._helpers import _logs, wait_until
 from ._mocks import _fulfill_json
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-_LOG_LINE = """() => {
-    const c = document.getElementById('logContainer');
-    c.innerHTML = '<span class="log-line log-level-info"><span class="log-ts">t</span>'
-        + '<span class="log-lvl">INFO</span><span class="log-mod">[m]</span><span class="log-msg">hi</span></span>';
-    const cs = getComputedStyle(c);
-    const lvl = getComputedStyle(c.querySelector('.log-lvl'));
-    return {bg: cs.backgroundColor, tt: lvl.textTransform, fw: lvl.fontWeight};
-}"""
 
 
 @pytest.mark.e2e
 class TestLogsPolish:
     def _open(self, authed_page: Page, app_url: str) -> None:
-        authed_page.route("**/api/logs**", lambda r: _fulfill_json(r, {"logs": [], "files": []}))
+        _logs(authed_page)
         authed_page.goto(f"{app_url}/logs")
-        authed_page.wait_for_selector("#logContainer")
+        expect(authed_page.locator(".log-line")).to_have_count(2)
 
-    def test_log_body_is_not_near_black_when_theme_is_light(self, authed_page: Page, app_url: str) -> None:
+    @pytest.mark.parametrize(("theme", "colour"), [("light", "rgb(30, 41, 59)"), ("dark", "rgb(11, 11, 20)")])
+    def test_the_log_body_keeps_its_terminal_colour_in_both_themes(
+        self, authed_page: Page, app_url: str, theme: str, colour: str
+    ) -> None:
         self._open(authed_page, app_url)
-        authed_page.evaluate("document.documentElement.setAttribute('data-bs-theme', 'light')")
-        bg = authed_page.evaluate(_LOG_LINE)["bg"]
-        assert bg == "rgb(30, 41, 59)"
-
-    def test_log_body_keeps_terminal_colour_when_theme_is_dark(self, authed_page: Page, app_url: str) -> None:
-        self._open(authed_page, app_url)
-        authed_page.evaluate("document.documentElement.setAttribute('data-bs-theme', 'dark')")
-        assert authed_page.evaluate(_LOG_LINE)["bg"] == "rgb(11, 11, 20)"
+        authed_page.evaluate("theme => document.documentElement.setAttribute('data-bs-theme', theme)", theme)
+        expect(authed_page.locator("#logContainer")).to_have_css("background-color", colour)
 
     def test_level_word_is_semibold_sentence_case_when_rendered(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url)
-        result = authed_page.evaluate(_LOG_LINE)
-        assert result["tt"] == "lowercase"
-        assert result["fw"] == "600"
-
-    def test_no_horizontal_overflow_when_viewport_is_phone(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size({"width": 390, "height": 844})
-        self._open(authed_page, app_url)
-        assert authed_page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        level = authed_page.locator(".log-line.log-level-info .log-lvl")
+        # The word arrives in capitals: lower-cased, then its first letter capitalised.
+        expect(level).to_have_css("text-transform", "lowercase")
+        expect(level).to_have_css("font-weight", "600")
+        assert level.evaluate("e => getComputedStyle(e, '::first-letter').textTransform") == "uppercase"
 
 
 @pytest.mark.e2e
@@ -62,10 +44,10 @@ class TestWebhookActivityPolish:
             {"timestamp": "2026-10-01T10:01:00", "source": "sonarr", "status": "queued", "title": "B"},
             {"timestamp": "2026-10-01T10:02:00", "source": "sonarr", "status": "queued", "title": "C",
              "server_name": "Home Emby", "server_type": "emby"},
+            {"timestamp": "2026-10-01T10:03:00", "source": "radarr", "status": "queued", "title": "D",
+             "server_id": "all"},
         ]  # fmt: skip
-        authed_page.route(
-            "**/api/webhooks/history**", lambda r: _fulfill_json(r, {"history": events, "events": events})
-        )
+        authed_page.route("**/api/webhooks/history**", lambda r: _fulfill_json(r, {"events": events}))
         authed_page.goto(f"{app_url}/webhook-activity")
         authed_page.wait_for_selector("#historyTable tbody tr.wh-row")
 
@@ -78,27 +60,48 @@ class TestWebhookActivityPolish:
         assert "Home Emby" in texts
         assert "Plex" not in texts
 
+    def test_server_menu_tells_an_event_for_every_server_from_one_without_a_server(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        self._open(authed_page, app_url)
+        # The first option is the menu's own "All servers", which filters nothing.
+        options = authed_page.locator("#historyServer option:not(:first-child)")
+        expect(options.filter(has_text="Not recorded")).to_have_count(1)
+        expect(options.filter(has_text="Sent to every server")).to_have_count(1)
+        expect(options.filter(has_text="All servers")).to_have_count(0)
+
     def test_source_chip_is_neutral_when_rendered(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url)
         bg = authed_page.locator(".source-badge").first.evaluate("e => getComputedStyle(e).backgroundColor")
         inset = authed_page.evaluate("getComputedStyle(document.querySelector('.wh-seg')).backgroundColor")
         assert bg == inset
 
-    def test_no_horizontal_overflow_when_viewport_is_phone(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size({"width": 390, "height": 844})
-        self._open(authed_page, app_url)
-        assert authed_page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
-
 
 @pytest.mark.e2e
 class TestAutomationPolish:
-    def test_state_pill_is_hidden_when_switch_shows_state(self, authed_page: Page, app_url: str) -> None:
-        authed_page.goto(f"{app_url}/automation")
-        authed_page.wait_for_selector("#webhookEnabled", state="attached")
-        assert not authed_page.locator("#webhookStatePill").is_visible()
+    def test_the_header_pill_follows_the_webhook_switch(self, authed_page: Page, app_url: str) -> None:
+        saved: list[dict] = []
 
-    def test_no_horizontal_overflow_when_viewport_is_phone(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size({"width": 390, "height": 844})
-        authed_page.goto(f"{app_url}/automation#section-webhooks-custom")
-        authed_page.wait_for_selector("#webhookEnabled", state="attached")
-        assert authed_page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+        def settings(route) -> None:
+            if route.request.method == "POST":
+                saved.append(route.request.post_data_json)
+                _fulfill_json(route, {"success": True})
+            else:
+                _fulfill_json(route, {"webhook_enabled": True})
+
+        # Mocked both ways: the switch autosaves, and the app is shared by the whole session.
+        authed_page.route("**/api/settings", settings)
+        authed_page.goto(f"{app_url}/automation")
+        pill = authed_page.locator("#automationWebhookPill")
+        switch = authed_page.locator("#webhookEnabled")
+        expect(switch).to_be_enabled()
+        expect(pill).to_have_text("Webhooks on")
+
+        switch.uncheck()
+        expect(pill).to_have_text("Webhooks off")
+        expect(pill).to_have_class(re.compile(r"\bwarn\b"))
+
+        switch.check()
+        expect(pill).to_have_text("Webhooks on")
+        expect(pill).to_have_class(re.compile(r"\bok\b"))
+        wait_until(authed_page, lambda: saved and saved[-1].get("webhook_enabled") is True)

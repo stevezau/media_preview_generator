@@ -5,13 +5,12 @@
 (function () {
     'use strict';
 
-    // Jellyfin and Emby restart after a plugin install, so the status is checked again once it's likely back.
-    const INSTALL_RECHECK_MS = 20000;
     // Mirrors markers.settings.is_sports_library so the column shows before the status check returns; the status
     // response's default_selected replaces it when it arrives.
     const SPORTS_NAME_RE = /\bsports?\b/i;
-    const EMBY_MANUAL_GUIDE_URL = 'https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#emby-the-media-preview-bridge-for-emby-plugin';
     const RESTARTING = { jellyfin: 'Jellyfin', emby: 'Emby' };
+    // Capability states that mean the install hasn't taken effect yet.
+    const PLUGIN_PENDING_STATES = ['unreachable', 'unknown', 'needs_plugin', 'plugin_outdated'];
     const EMBY_NO_PREMIERE_NOTE = "Viewers can't skip intros: this Emby server has no Emby Premiere key. Skip Credits (Up Next) still works.";
 
     const $ = (sel, el) => (el || document).querySelector(sel);
@@ -21,8 +20,9 @@
         server: null,
         status: null,
         loadSeq: 0,
-        // Library id → the Intro & Credits switch as the user last left it; empty until they flip one.
-        libraryChoices: new Map(),
+        // Numbers each status check, so an answer to an older one is dropped.
+        statusSeq: 0,
+        statusFailed: false,
         // Library id → default_selected from the status check (null until it answers).
         statusDefaults: null,
         pendingConfirmation: null,
@@ -83,7 +83,7 @@
     function isPlexDbNode(node) {
         if (!node) return false;
         const roles = Array.isArray(node.roles) ? node.roles : [];
-        return !roles.length || roles.includes('plex_db') || !!node.legacy;
+        return !roles.length || roles.includes('plex_db');
     }
 
     function dbNodeOptionText(name, node) {
@@ -92,11 +92,9 @@
 
     // ---------- status block ---------------------------------------------------
 
-    // `detailHtml` (authored literal HTML) makes a click open it in the info modal; _initBootstrapTooltips (below, on
-    // render) adds "Click for more." and the pointer, as for every other ⓘ.
+    // _initBootstrapTooltips (below, on render) adds "Click for more." where there is a detail to open.
     function infoIcon(title, detailHtml) {
-        const detail = detailHtml ? ` data-explain-html="${escapeHtml(detailHtml)}"` : '';
-        return `<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(title)}"${detail}><i class="bi bi-info-circle"></i></button>`;
+        return window.MPGShared.infoIcon(title, { detailHtml, className: 'ms-1' });
     }
 
     function badge(tone, text, extraClass) {
@@ -117,16 +115,10 @@
         return `<div class="markers-kv small">${rows.join('')}</div>`;
     }
 
-    // The same-host-path advice may already be in the message; the hint is only added when it isn't.
-    const SAME_HOST_ADVICE_RE = /same[ -]host path|unraid/i;
-
     function warningLine(capability) {
         if (!capability.message) return '';
-        const rawHint = (capability.details || {}).hint;
-        const hint = rawHint && !SAME_HOST_ADVICE_RE.test(capability.message) ? rawHint : '';
         return `<div class="alert alert-warning small text-break py-2 mb-0 mt-3" role="status">
             <i class="bi bi-exclamation-triangle me-1"></i>${escapeHtml(capability.message)}
-            ${hint ? `<div class="mt-1">${escapeHtml(hint)}</div>` : ''}
         </div>`;
     }
 
@@ -145,11 +137,12 @@
         return values.some((v) => v != null && v !== 'never');
     }
 
-    // The status payload has no "local" flag. For needs_local_db: lock_holder is absent (network/unrecognised
-    // filesystem) or anything but false → network share; lock_holder === false → local disk, wrong path.
-    function plexDbOnNetworkShare(capability) {
+    // What is wrong with the database's disk, or '' for a local one. With needs_local_db, lock_holder === false is a
+    // local disk at the wrong path.
+    function plexDbDiskProblem(capability) {
         const details = capability.details || {};
-        return capability.state === 'needs_local_db' && details.lock_holder !== false;
+        if (capability.state !== 'needs_local_db' || details.lock_holder === false) return '';
+        return details.network_filesystem ? 'network share' : 'unrecognised disk';
     }
 
     function dirname(path) {
@@ -195,8 +188,9 @@
         if (details.plex_pass === true) rows.push(kvRow('Plex Pass', badge('ok', 'Active')));
         if (details.plex_pass === false) rows.push(kvRow('Plex Pass', badge('bad', 'Not active')));
         if (details.db_path) {
-            const disk = plexDbOnNetworkShare(capability)
-                ? badge('bad', `network share${details.fs_type ? ` (${details.fs_type})` : ''}`)
+            const problem = plexDbDiskProblem(capability);
+            const disk = problem
+                ? badge('bad', `${problem}${details.fs_type ? ` (${details.fs_type})` : ''}`)
                 : badge('ok', 'local disk');
             const whereTip = agent
                 ? 'The folder of Plex\'s library database, as the Plex database node on the Plex machine sees it.'
@@ -213,7 +207,7 @@
         const detectionTip = infoIcon(
             'Whether Plex finds intros and credits itself.',
             '<p>The setting is in Plex settings → Library → <em>Generate intro / credits video markers</em>.</p>'
-                + '<p>When on, Plex can analyze a file again and replace this app\'s markers. "When Plex has its own markers" below '
+                + '<p>When on, Plex can analyse a file again and replace this app\'s markers. "When Plex has its own markers" below '
                 + 'decides what happens then.</p>',
         );
         if (detectionOn === true) {
@@ -286,7 +280,8 @@
             rows.push(kvRow('Can show', 'Intro · credits'));
         } else {
             rows.push(kvRow('Can show', 'Intro · credits start'
-                + infoIcon('Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after the credits. On 4.11.0.14 or newer, the newest plugin sends the credits end too.')));
+                + infoIcon('Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after the credits.',
+                    '<p>On Emby 4.11.0.14 or newer, the newest plugin sends the credits end too.</p>')));
         }
         // Only a confirmed "no key": null (Emby couldn't be asked, or has no such route) shows nothing.
         if (details.intro_skip_registered === false) {
@@ -308,6 +303,11 @@
         return String(value || '');
     }
 
+    // A route picked in the selector but not saved yet: no check has looked at it.
+    function dbChoiceUnsaved() {
+        return !!tab.server && dbChoiceValue() !== storedDbChoice(tab.server);
+    }
+
     // The status line under the selector: what the last check of the saved route found, and a way to ask again.
     // Nothing shows while this app opens the database itself.
     function renderAgentState(status) {
@@ -321,11 +321,15 @@
         }
         const check = '<button type="button" class="btn btn-sm btn-outline-secondary ms-2 py-0" id="markersAgentCheckBtn">Check again</button>';
         const name = escapeHtml(dbChoiceLabel(choice));
-        if (tab.server && choice !== storedDbChoice(tab.server)) {
+        if (dbChoiceUnsaved()) {
             line.innerHTML = `${badge('off', 'Not set up')} <span class="text-muted">Save to use ${name}, then check.</span>`;
             return;
         }
         const agent = status ? agentDetails(status.capability || {}) : null;
+        if (tab.statusFailed) {
+            line.innerHTML = `${badge('off', 'Not checked')} <span class="text-muted">Couldn't check this server right now.</span>${check}`;
+            return;
+        }
         if (!status) {
             line.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Checking…';
             return;
@@ -406,20 +410,23 @@
         else if (vendor === 'jellyfin') block.innerHTML = renderJellyfinStatus(status);
         else if (vendor === 'emby') block.innerHTML = renderEmbyStatus(status);
         else block.innerHTML = warningLine(status.capability || {});
-        if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips($('#edit-tab-markers'));
+        window._initBootstrapTooltips($('#edit-tab-markers'));
     }
 
     function renderStatusError() {
         const block = $('#markersStatusBlock');
         if (!block) return;
-        block.innerHTML = `<div class="small text-muted"><i class="bi bi-exclamation-circle me-1"></i>Couldn't check this server right now · <a href="#" class="markers-status-retry">Retry</a></div>`;
+        block.innerHTML = `<div class="small text-muted"><i class="bi bi-exclamation-circle me-1"></i>Couldn't check this server right now · <a href="#" class="markers-status-retry">Check again</a></div>`;
     }
 
     // refresh=1 drops the few-seconds-old cached answer first: what "Check again" is for.
     async function fetchStatus(server, { refresh = false } = {}) {
-        const seq = tab.loadSeq;
+        const seq = ++tab.statusSeq;
         const block = $('#markersStatusBlock');
         if (block) block.innerHTML = '<div class="text-muted small"><span class="spinner-border spinner-border-sm me-1"></span>Checking…</div>';
+        tab.status = null;
+        tab.statusFailed = false;
+        if (isPlex(server)) renderAgentState(null);
         let data = null;
         try {
             const query = refresh ? '?refresh=1' : '';
@@ -427,11 +434,14 @@
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             data = await r.json();
         } catch (_e) {
-            if (seq === tab.loadSeq) renderStatusError();
+            if (seq !== tab.statusSeq) return;
+            tab.statusFailed = true;
+            renderStatusError();
+            if (isPlex(server)) renderAgentState(null);
             return;
         }
-        // The user may have opened another server while this was loading.
-        if (seq !== tab.loadSeq) return;
+        // The user may have checked again, or opened another server, while this was loading.
+        if (seq !== tab.statusSeq) return;
         tab.status = data;
         renderStatus(server, data);
         if (isPlex(server)) renderAgentState(data);
@@ -439,7 +449,7 @@
             tab.statusDefaults = new Map(data.libraries
                 .filter((lib) => typeof lib.default_selected === 'boolean')
                 .map((lib) => [String(lib.id), lib.default_selected]));
-            if (!librariesTouched()) renderLibraryColumn();
+            if (!column.touched()) renderLibraryColumn();
         }
     }
 
@@ -447,113 +457,70 @@
         const server = tab.server;
         if (!server) return;
         const seq = tab.loadSeq;
+        const sameDialog = () => seq === tab.loadSeq && !!tab.server;
         const result = $('#markersInstallResult');
         const label = button.textContent;
         button.disabled = true;
         button.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(label)}`;
-        let data = null;
-        let httpStatus = 0;
-        try {
-            const r = await fetch(`/api/servers/${encodeURIComponent(server.id)}/install-plugin`, {
-                method: 'POST',
-            });
-            httpStatus = r.status;
-            data = await r.json();
-        } catch (_e) {
-            data = null;
-        }
-        if (seq !== tab.loadSeq) return;
-        if (!data || !data.ok) {
-            button.disabled = false;
-            button.textContent = label;
-            if (result) {
-                result.className = 'small ms-2 text-danger';
-                const primary = (data && (data.error || data.message)) || `Couldn't install the plugin${httpStatus ? ` (HTTP ${httpStatus})` : ''}.`;
-                if (data && data.manual) {
-                    // Catalog doesn't list the plugin: point at the same manual-install guide the "Not installed"
-                    // row links to.
-                    result.innerHTML = `${escapeHtml(primary)}`
-                        + ` · <a class="markers-manual-install" href="${EMBY_MANUAL_GUIDE_URL}" target="_blank" rel="noopener">Install by hand</a>`;
-                } else {
-                    result.textContent = primary;
-                }
-            }
+        const answer = await installPluginAndWait(server.id, {
+            probe: () => apiGet(`/api/markers/servers/${encodeURIComponent(server.id)}/status?refresh=1`),
+            // While the server restarts it can't be reached; before that it still reports the old plugin.
+            done: (status) => !PLUGIN_PENDING_STATES.includes((status.capability || {}).state),
+            stillWanted: sameDialog,
+            onRestarting: () => {
+                if (!result || !sameDialog()) return;
+                const restarting = RESTARTING[vendorOf(server)] || 'The server';
+                result.className = 'small ms-2 text-muted';
+                result.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(restarting)} is restarting. Checking until it answers…`;
+            },
+        });
+        if (!sameDialog()) return;
+        if (answer.ok) {
+            fetchStatus(server, { refresh: true });
             return;
         }
-        if (result) {
-            const restarting = RESTARTING[vendorOf(server)] || 'The server';
-            result.className = 'small ms-2 text-muted';
-            result.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(restarting)} is restarting. Checking again in 20 s…`;
+        button.disabled = false;
+        button.textContent = label;
+        if (!result) return;
+        result.className = 'small ms-2 text-danger';
+        if (answer.manual) {
+            // Catalog doesn't list the plugin: point at the same manual-install guide the "Not installed" row links to.
+            result.innerHTML = `${escapeHtml(answer.error)}`
+                + ` · <a class="markers-manual-install" href="${EMBY_MANUAL_GUIDE_URL}" target="_blank" rel="noopener">Install by hand</a>`;
+        } else {
+            result.textContent = answer.error;
         }
-        setTimeout(() => {
-            if (seq === tab.loadSeq && tab.server) fetchStatus(tab.server);
-        }, INSTALL_RECHECK_MS);
     }
 
     // ---------- libraries ------------------------------------------------------
 
-    function libraryDomId(libraryId) {
-        return `markersLib-${String(libraryId).replace(/[^A-Za-z0-9_-]/g, '_')}`;
-    }
-
-    function librariesTouched() {
-        return tab.libraryChoices.size > 0;
-    }
-
-    function selectedByDefault(id, name, kind) {
+    function selectedByDefault(row) {
+        const id = String(row.dataset.libId);
         if (tab.statusDefaults && tab.statusDefaults.has(id)) return tab.statusDefaults.get(id);
-        return !(SPORTS_NAME_RE.test(name || '') || ['sport', 'sports'].includes(String(kind || '').toLowerCase()));
+        const kind = String(row.dataset.libKind || '').toLowerCase();
+        return !(SPORTS_NAME_RE.test(row.dataset.libName || '') || ['sport', 'sports'].includes(kind));
     }
 
     // Mirrors markers.settings.library_allowed: a Plex Photo library never gets markers.
-    function supportsMarkers(kind) {
-        return String(kind || '').toLowerCase() !== 'photo';
+    function supportsMarkers(row) {
+        return String(row.dataset.libKind || '').toLowerCase() !== 'photo';
     }
+
+    const column = window.MPGShared.libraryColumn({
+        key: 'markers',
+        label: 'Intro & Credits',
+        supported: supportsMarkers,
+        onByDefault: selectedByDefault,
+        isOn: () => !!tab.server && !!$('#markersEnabled')?.checked,
+    });
 
     // Shows the Libraries tab's Intro & Credits column only while this server's switch is on.
     function syncLibraryColumn() {
-        const on = !!tab.server && !!($('#markersEnabled') || {}).checked;
-        $$('#editLibraryTable .markers-lib-col').forEach((el) => el.classList.toggle('d-none', !on));
+        column.sync();
     }
 
-    // Fills the Intro & Credits cell of every row servers.js rendered. A switch the user flipped keeps its state
-    // across a re-render (Refresh libraries); every other one shows the stored choice, or the default when none.
     function renderLibraryColumn() {
-        const stored = storedMarkers(tab.server).library_ids;
-        const chosen = Array.isArray(stored) ? stored.map(String) : null;
-        $$('#editLibraryList tr[data-lib-id]').forEach((row) => {
-            const cell = row.querySelector('.markers-lib-cell');
-            if (!cell) return;
-            const id = String(row.dataset.libId);
-            if (!supportsMarkers(row.dataset.libKind)) {
-                cell.innerHTML = '<span class="small text-muted" title="Intro & Credits supports movie and TV libraries only">Not supported</span>';
-                return;
-            }
-            const byDefault = selectedByDefault(id, row.dataset.libName, row.dataset.libKind);
-            const checked = tab.libraryChoices.has(id)
-                ? tab.libraryChoices.get(id)
-                : (chosen === null ? byDefault : chosen.includes(id));
-            const label = `Intro & Credits for ${row.dataset.libName || id}`;
-            cell.innerHTML = `<div class="form-check form-switch edit-lib-switch">`
-                + `<input type="checkbox" role="switch" class="form-check-input markers-lib-toggle" id="${escapeHtml(libraryDomId(id))}" data-id="${escapeHtml(id)}" data-default="${byDefault ? '1' : '0'}" aria-label="${escapeHtml(label)}"${checked ? ' checked' : ''}>`
-                + '</div>';
-        });
-        syncLibraryColumn();
-    }
-
-    function readLibraryIds(server) {
-        const stored = storedMarkers(server).library_ids;
-        const unsupported = new Set($$('#editLibraryList tr[data-lib-id]')
-            .filter((row) => !supportsMarkers(row.dataset.libKind))
-            .map((row) => String(row.dataset.libId)));
-        const storedIds = Array.isArray(stored) ? stored.map(String).filter((id) => !unsupported.has(id)) : null;
-        const toggles = $$('#editLibraryList .markers-lib-toggle');
-        // Untouched switches keep the stored choice exactly (an explicit list equal to the defaults stays a list).
-        if (!librariesTouched() || !toggles.length) return storedIds;
-        const ticked = toggles.filter((el) => el.checked).map((el) => el.dataset.id);
-        const defaults = toggles.filter((el) => el.dataset.default === '1').map((el) => el.dataset.id);
-        const sameAsDefault = ticked.length === defaults.length && ticked.every((id) => defaults.includes(id));
-        return sameAsDefault ? null : ticked;
+        column.render(storedMarkers(tab.server).library_ids);
     }
 
     // ---------- public surface for servers.js ------------------------------------
@@ -561,7 +528,8 @@
     function loadMarkersTab(server) {
         tab.server = server;
         tab.status = null;
-        tab.libraryChoices = new Map();
+        tab.statusFailed = false;
+        column.forget();
         tab.statusDefaults = null;
         tab.loadSeq += 1;
         const markers = storedMarkers(server);
@@ -607,7 +575,7 @@
         if (!tab.server || !server || tab.server.id !== server.id) return { ...storedMarkers(server) };
         const out = {
             enabled: !!($('#markersEnabled') || {}).checked,
-            library_ids: readLibraryIds(server),
+            library_ids: column.read(storedMarkers(server).library_ids),
         };
         if (isPlex(server)) {
             const picked = document.querySelector('input[name="markersPlexRedetect"]:checked');
@@ -642,12 +610,16 @@
             && !server._markersConfirmedAt;
     }
 
+    // What the last check found about the disk, which it can only say for the saved route.
     function confirmLocalText() {
+        if (dbChoiceUnsaved()) return 'The disk is checked after you save.';
         const capability = (tab.status && tab.status.capability) || {};
-        if (!(capability.details || {}).db_path) return '';
-        return plexDbOnNetworkShare(capability)
-            ? 'Checked: network share. Marker writes stay off.'
-            : 'Checked: local disk';
+        const details = capability.details || {};
+        if (!details.db_path) return '';
+        const problem = plexDbDiskProblem(capability);
+        if (!problem) return 'Checked: local disk';
+        const type = problem === 'unrecognised disk' && details.fs_type ? ` (${details.fs_type})` : '';
+        return `Checked: ${problem}${type}. Marker writes stay off.`;
     }
 
     const CONFIRM_SAME_MACHINE_TEXT = 'This app must run on the same machine as Plex.';
@@ -683,17 +655,10 @@
         tab.pendingConfirmation = new Promise((resolve) => {
             let accepted = false;
             const okBtn = $('#markersPlexConfirmOk');
-            const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
-            // Bootstrap has no public API for stacked modals: the Edit dialog's focus trap would pull focus (and
-            // Escape) back behind this one, so it is paused while this modal is open. Private API (Bootstrap
-            // 5.3.2, see base.html); test_escape_closes_only_the_confirmation catches a break on upgrade.
-            const editDialog = window.bootstrap.Modal.getInstance($('#editServerModal'));
-            const editFocusTrap = editDialog && editDialog._focustrap;
-            if (editFocusTrap) editFocusTrap.deactivate();
             const onOk = () => {
                 accepted = true;
                 if (target) target._markersConfirmedAt = new Date().toISOString();
-                modal.hide();
+                hideModalSafely(modalEl);
             };
             const onShown = () => {
                 const backdrops = $$('.modal-backdrop');
@@ -707,10 +672,7 @@
                 if (toggle) toggle.checked = accepted;
                 syncLibraryColumn();
                 // Bootstrap drops body.modal-open when any modal closes; the Edit dialog is still open.
-                if ($('#editServerModal.show')) {
-                    document.body.classList.add('modal-open');
-                    if (editFocusTrap) editFocusTrap.activate();
-                }
+                if ($('#editServerModal.show')) document.body.classList.add('modal-open');
                 tab.pendingConfirmation = null;
                 resolve(accepted);
             };
@@ -719,21 +681,9 @@
             modalEl.addEventListener('hidden.bs.modal', onHidden);
             // Stacked over the Edit dialog: this modal and (once shown) its backdrop sit above it.
             modalEl.style.zIndex = '1065';
-            modal.show();
+            openModal(modalEl);
         });
         return tab.pendingConfirmation;
-    }
-
-    // The same section switch as the rail and the phone strip (servers.js exports it); the direct call is the
-    // fallback for a page that loaded this file without servers.js.
-    function showLibrariesTab() {
-        const shared = window.MPGShared && window.MPGShared.activateSection;
-        if (shared) {
-            shared('edit-tab-libraries');
-            return;
-        }
-        const trigger = $('#editServerModal [data-bs-target="#edit-tab-libraries"]');
-        if (trigger && window.bootstrap && window.bootstrap.Tab) window.bootstrap.Tab.getOrCreateInstance(trigger).show();
     }
 
     function wire() {
@@ -758,21 +708,7 @@
                 if (tab.server && markersNeedsPlexConfirmation(tab.server)) confirmPlexMarkers(tab.server);
             });
         }
-        const list = $('#editLibraryList');
-        if (list) {
-            list.addEventListener('change', (event) => {
-                const el = event.target;
-                if (el.classList.contains('markers-lib-toggle')) tab.libraryChoices.set(el.dataset.id, el.checked);
-            });
-        }
-        const pointer = $('#markersLibrariesPointer');
-        if (pointer) {
-            pointer.addEventListener('click', (event) => {
-                if (!event.target.closest('.markers-libraries-link')) return;
-                event.preventDefault();
-                showLibrariesTab();
-            });
-        }
+        column.wire();
         const block = $('#markersStatusBlock');
         if (block) {
             block.addEventListener('click', (event) => {

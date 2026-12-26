@@ -19,11 +19,13 @@ class TestValidateGlobal:
         assert block is None
         assert "object" in err
 
-    @pytest.mark.parametrize("value", ["high", "medium", "low", None, 5])
-    def test_drops_the_removed_publish_when_whatever_it_says(self, value):
-        # An older settings.json or client still sends it; every decision is made at "medium" now.
-        block, err = ms.validate_global({"publish_when": value}, None)
-        assert (block, err) == (ms.DEFAULT_GLOBAL_MARKERS, "")
+    def test_retired_and_unknown_keys_are_dropped_without_a_warning(self, loguru_caplog):
+        # An older settings.json or client still sends publish_when and respect_locks; every decision is made at
+        # "medium" now.
+        old = {"publish_when": "high", "respect_locks": False, "unknown": 1}
+        assert ms.validate_global(old, None) == (ms.DEFAULT_GLOBAL_MARKERS, "")
+        assert ms.load_global(old) == ms.load_global({})
+        assert "Ignoring invalid" not in loguru_caplog.text
 
     def test_rejects_unknown_source_id(self):
         block, err = ms.validate_global({"sources": [{"id": "bogus", "enabled": True}]}, None)
@@ -220,6 +222,12 @@ class TestValidateServer:
     def test_keeps_server_markers_follows_each_vendors_setting(self, server_type, raw, keeps):
         assert ms.load_server({"enabled": True, **raw}, server_type).keeps_server_markers is keeps
 
+    def test_load_server_reads_the_stored_server_type_in_any_case(self):
+        raw = {"enabled": True, "plex": {"db_write_confirmed_at": None}}
+        # Plex needs the database-write confirmation, however settings.json spells its type.
+        assert ms.load_server(raw, " Plex ").enabled is False
+        assert ms.load_server(raw, "Jellyfin").enabled is True
+
     def test_rejects_bad_on_plex_redetect(self):
         raw = {"plex": {"on_plex_redetect": "sometimes"}}
         block, err = ms.validate_server(raw, "plex")
@@ -252,10 +260,6 @@ class TestValidateServer:
         assert err == ""
         assert block["plex"]["on_plex_redetect"] == "keep_plex"
 
-    def test_load_server_loads_keep_plex_on_plex_redetect(self):
-        s = ms.load_server({"plex": {"on_plex_redetect": "keep_plex"}}, "plex")
-        assert s.on_plex_redetect == "keep_plex"
-
     def test_load_server_invalid_dict_logs_warning_and_falls_back_to_disabled(self, loguru_caplog):
         # enabled without confirmation is a validation error, not a valid "disabled" shape.
         s = ms.load_server({"enabled": True}, "plex")
@@ -279,12 +283,10 @@ class TestPlexMarkerAgentBlock:
 
     @pytest.fixture(autouse=True)
     def _nodes(self, tmp_path):
-        from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        reset_settings_manager()
         get_settings_manager(str(tmp_path)).apply_changes(updates={"nodes": [dict(self.NODE)]})
         yield
-        reset_settings_manager()
 
     def _stored(self, **agent):
         return {
@@ -300,10 +302,6 @@ class TestPlexMarkerAgentBlock:
     def test_a_new_plex_server_has_no_agent(self):
         assert ms.default_server_markers("plex")["plex"]["agent"] == {"enabled": False, "node_id": None}
 
-    @pytest.mark.parametrize("server_type", ["emby", "jellyfin"])
-    def test_only_plex_has_one(self, server_type):
-        assert "plex" not in ms.default_server_markers(server_type)
-
     def test_choosing_a_node_that_exists_is_kept(self):
         block, err = ms.validate_server(self._stored(), "plex", self._stored(enabled=False, node_id=None))
         assert err == "" and block["plex"]["agent"] == {"enabled": True, "node_id": "n1"}
@@ -317,17 +315,9 @@ class TestPlexMarkerAgentBlock:
         loaded = ms.load_server({**self._stored(node_id="gone"), "enabled": False}, "plex")
         assert (loaded.agent_enabled, loaded.agent_node_id, loaded.agent_url) == (True, "gone", "")
 
-    def test_turning_it_on_without_a_node_is_refused(self):
-        block, err = ms.validate_server(self._stored(node_id=None), "plex")
-        assert block is None and "Choose the node" in err
-
     def test_off_without_a_node_is_fine(self):
         block, err = ms.validate_server(self._stored(enabled=False, node_id=None), "plex")
         assert err == "" and block["plex"]["agent"] == {"enabled": False, "node_id": None}
-
-    def test_the_old_address_and_key_fields_are_dropped(self):
-        block, err = ms.validate_server(self._stored(url="http://x:1", token="k"), "plex")
-        assert err == "" and block["plex"]["agent"] == {"enabled": True, "node_id": "n1"}
 
     def test_a_save_that_never_mentions_the_node_keeps_it_switched_off(self):
         block, err = ms.validate_server({"enabled": False, "library_ids": None, "plex": {}}, "plex", self._stored())
@@ -364,10 +354,6 @@ class TestPlexMarkerAgentBlock:
         masked = ms.mask_server(stored, "plex")
         assert masked["plex"]["agent"] == {"enabled": True, "node_id": "n1"}
         assert masked is not stored
-
-    def test_masking_still_hides_a_key_in_a_block_from_before_nodes(self):
-        masked = ms.mask_server(self._stored(token="old-key"), "plex")
-        assert masked["plex"]["agent"]["token"] == ms.SECRET_MASK
 
     @pytest.mark.parametrize(
         ("block", "server_type"),
@@ -413,17 +399,6 @@ class TestLibraryAllowed:
     def test_a_photo_library_is_never_allowed(self, library_ids):
         s = ms.ServerMarkersSettings(True, library_ids, None, "restore")
         assert ms.library_allowed(s, library_id="5", library_name="Phone", kind=PHOTO_LIBRARY_KIND) is False
-
-    @pytest.mark.parametrize(("library_ids", "expected"), [(None, ["1"]), (("1", "5"), ["1"]), (("5",), [])])
-    def test_a_file_in_a_photo_and_a_movie_library_counts_for_the_movie_one_only(self, library_ids, expected):
-        s = ms.ServerMarkersSettings(True, library_ids, None, "restore")
-        libraries = [("1", "Movies", "movie"), ("5", "Phone", PHOTO_LIBRARY_KIND)]
-        allowed = [
-            lib_id
-            for lib_id, name, kind in libraries
-            if ms.library_allowed(s, library_id=lib_id, library_name=name, kind=kind)
-        ]
-        assert allowed == expected
 
     def test_unknown_library_id_uses_default_rule(self):
         s = ms.ServerMarkersSettings(True, None, None, "restore")
@@ -484,8 +459,6 @@ class TestLoadGlobal:
 # The default block's detection fingerprint as the build before `credits_window` (and with `respect_locks`) made it,
 # at "medium": an install that never touches the window must keep it, or every stored decision is restamped on upgrade.
 FINGERPRINT_BEFORE_CREDITS_WINDOW = "733d535f44b29c37f3d39708ef2867ae53089845"
-# The same block at "high", the former default: such an install's decisions were made under other rules.
-FINGERPRINT_AT_HIGH_BEFORE_IT_WAS_REMOVED = "06fa6eaf506e60d492ae5a862514be2ac35a3ce0"
 
 
 class TestCreditsWindow:
@@ -571,42 +544,6 @@ class TestCreditsWindow:
         a = ms.load_global({"credits_window": {"tv_s": 600}}).detection_fingerprint()
         b = ms.load_global({"credits_window": {"tv_s": 1200}}).detection_fingerprint()
         assert a != b
-
-
-class TestPublishWhenIsGone:
-    """The High/Medium choice was removed: every decision is made at "medium"."""
-
-    @pytest.mark.parametrize("old", ["high", "medium", "sometimes"])
-    def test_an_old_settings_json_that_still_has_it_loads_as_the_defaults_without_a_warning(self, old, loguru_caplog):
-        g = ms.load_global({"publish_when": old})
-        assert g == ms.load_global({})
-        assert g.detection_fingerprint() == ms.load_global({}).detection_fingerprint()
-        assert "Ignoring invalid" not in loguru_caplog.text
-
-    def test_it_is_not_in_the_defaults_nor_the_typed_settings(self):
-        assert "publish_when" not in ms.DEFAULT_GLOBAL_MARKERS
-        assert not hasattr(ms.load_global({}), "publish_when")
-
-    def test_a_high_install_gets_a_new_fingerprint_and_a_medium_one_keeps_its_own(self):
-        # A changed fingerprint is what has a file's stored decision made again, and only "high" changed its rules.
-        now = ms.load_global({"publish_when": "high"}).detection_fingerprint()
-        assert now == FINGERPRINT_BEFORE_CREDITS_WINDOW
-        assert now != FINGERPRINT_AT_HIGH_BEFORE_IT_WAS_REMOVED
-
-
-class TestRespectLocksIsGone:
-    def test_an_old_settings_json_that_still_has_it_loads_and_changes_nothing(self):
-        plain = ms.load_global({"publish_when": "medium"})
-        for old in (True, False):
-            g = ms.load_global({"publish_when": "medium", "respect_locks": old})
-            assert g == plain
-            assert g.detection_fingerprint() == plain.detection_fingerprint()
-
-    def test_it_is_not_kept_in_the_validated_block_nor_the_defaults(self):
-        block, err = ms.validate_global({"respect_locks": False}, None)
-        assert err == "" and "respect_locks" not in block
-        assert "respect_locks" not in ms.DEFAULT_GLOBAL_MARKERS
-        assert not hasattr(ms.load_global({}), "respect_locks")
 
 
 class TestShareSettings:

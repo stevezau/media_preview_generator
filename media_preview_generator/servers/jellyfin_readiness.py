@@ -1,0 +1,1056 @@
+"""Jellyfin's Setup Health: recommended library options, trickplay sizes and the previews readiness card."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from loguru import logger
+
+from ..config import PREVIEW_WIDTH, resolve_frame_interval
+from ..utils import redact_secrets
+from ._embyish_health import LibraryRead, RecommendedSetting, library_options
+from ._readiness import has_no_critical_failure
+from .jellyfin_plugin import JellyfinPlugin
+from .jellyfin_trickplay_tasks import NO_PLUGIN_PICKUP, SCAN_EXTRACTION_FLAG, JellyfinTrickplayTasks
+
+
+class JellyfinReadiness(JellyfinPlugin, JellyfinTrickplayTasks):
+    """Setup Health for a Jellyfin server."""
+
+    # ------------------------------------------------------------------
+    # Per-library settings health check
+    # ------------------------------------------------------------------
+    #
+    # Surface every Jellyfin library option that affects whether our
+    # published trickplay actually shows up + whether new files get
+    # auto-discovered. The Edit-Server modal renders these as a
+    # checklist with a single "Fix all" button — users shouldn't need
+    # to memorise four flag names spread across two Jellyfin admin
+    # pages, especially when getting any one wrong silently breaks
+    # the pipeline.
+
+    def _recommended_settings(self) -> tuple[RecommendedSetting, ...]:
+        """Settings + rationale, parameterised by plugin presence.
+
+        ``ExtractTrickplayImagesDuringLibraryScan`` is the only flag
+        whose recommendation depends on plugin state:
+
+        * Plugin installed (Mode A) — recommend ``False``. The plugin
+          activates our tiles instantly via ``SaveTrickplayInfo``;
+          Jellyfin's scan-time extraction is wasted CPU.
+        * Plugin absent (Mode B) — recommend ``True``. Without the
+          plugin we rely on ``/Library/Media/Updated`` triggering
+          ``TrickplayProvider`` for adoption, and that path is gated
+          by this flag (``TrickplayProvider.cs`` L94-108).
+
+        All other flags are identical in both modes. Order matters —
+        the UI renders them top-to-bottom and critical issues should
+        land first.
+        """
+        plugin = self.plugin_installed()
+        plugin_installed = bool(plugin)
+        scan_ext_recommended = not plugin_installed
+        scan_ext_severity = "recommended" if plugin_installed else "critical"
+        scan_ext_rationale = (
+            "With the Media Preview Bridge plugin installed, this app registers "
+            "previews right away and Jellyfin making its own during scans is wasted "
+            "CPU. Turn it off."
+            if plugin_installed
+            else "Without the plugin, Jellyfin needs this on for a library scan to pick up "
+            "a new video's previews. With it off, they wait for Jellyfin's daily "
+            "3 AM task. Turn it on."
+        )
+
+        # Off-media flips SaveTrickplayWithMedia: the app writes into
+        # Jellyfin's data folder (<config>/data/trickplay/...) instead of
+        # beside the media, so Jellyfin must be told to read from there.
+        off_media = self._off_media()
+        if off_media:
+            save_with_media_label = "Store trickplay in Jellyfin's data folder (off the media drive)"
+            save_with_media_rationale = (
+                "This server saves previews in Jellyfin's data folder "
+                "('<config>/data/trickplay/'). Jellyfin has to be set to read from there instead "
+                "of next to the media file, so this setting must be off."
+            )
+        else:
+            save_with_media_label = "Look for trickplay next to the media file"
+            save_with_media_rationale = (
+                "Makes Jellyfin look in '<media>.trickplay/', where this app saves previews, "
+                "instead of '<config>/data/trickplay/'."
+            )
+
+        settings = (
+            RecommendedSetting(
+                "EnableTrickplayImageExtraction",
+                "Trickplay enabled in Jellyfin",
+                True,
+                "critical",
+                "Without this, Jellyfin ignores this app's previews and deletes them on the next "
+                "library refresh. Keep it on.",
+            ),
+            RecommendedSetting(
+                "SaveTrickplayWithMedia",
+                save_with_media_label,
+                not off_media,
+                "critical",
+                save_with_media_rationale,
+            ),
+            RecommendedSetting(
+                SCAN_EXTRACTION_FLAG,
+                "Jellyfin scan-time extraction",
+                scan_ext_recommended,
+                scan_ext_severity,
+                scan_ext_rationale,
+            ),
+            RecommendedSetting(
+                "EnableRealtimeMonitor",
+                "Auto-detect new files (real-time monitoring)",
+                True,
+                "recommended",
+                "Without this, new files from Sonarr or Radarr are only noticed at Jellyfin's next scan, "
+                'so they stay "not in library yet" longer.',
+            ),
+        )
+        # Which value is right depends on the plugin, so there is no advice while nobody can say whether it is there.
+        return tuple(s for s in settings if plugin is not None or s.flag != SCAN_EXTRACTION_FLAG)
+
+    def apply_recommended_settings(self, flags: list[str] | None = None) -> dict[str, str]:
+        """``EmbyishHealthClient.apply_recommended_settings``, refused while the plugin's state is unknown.
+
+        Returns:
+            As the base method; a single ``"_global"`` entry and no change when scan-time extraction is asked for and
+            the server didn't say whether the plugin is installed.
+        """
+        if (flags is None or SCAN_EXTRACTION_FLAG in flags) and self.plugin_installed() is None:
+            return {
+                "_global": (
+                    "Couldn't tell whether the Media Preview Bridge plugin is installed: Jellyfin didn't answer. "
+                    "Nothing was changed. Try again when Jellyfin is running."
+                )
+            }
+        return super().apply_recommended_settings(flags)
+
+    # ------------------------------------------------------------------
+    # UX metadata for per-check toggles + tooltips
+    # ------------------------------------------------------------------
+    #
+    # The Previews readiness card's per-row ⓘ tooltips + docs anchors
+    # + enable/disable confirm dialogs are all driven by this table.
+    # Keeping the metadata next to the flag definition means the API
+    # payload, the tooltip, the doc anchor and the destructive-confirm
+    # blob can never drift apart.
+
+    # Confirm dialogs are rendered by the page verbatim: phrase and body come from the server.
+    _CONFIRM_UNINSTALL_PLUGIN: dict[str, str] = {
+        "kind": "button",
+        "phrase": "",
+        "body": (
+            "Removes the Media Preview Bridge plugin and restarts Jellyfin (about 30 seconds). "
+            "New previews then wait for Jellyfin's next library scan or the 3 AM daily task "
+            "before they appear in the player. Existing previews stay on disk, and you can "
+            "install the plugin again at any time."
+        ),
+    }
+
+    # Keys: see ``EmbyishHealthClient._FLAG_METADATA``. A key ending in ``_with_plugin``, ``_no_plugin`` or
+    # ``_off_media`` stands in for the plain one where the text depends on the server's state (``_flag_texts``).
+    _FLAG_METADATA: dict[str, dict[str, Any]] = {
+        "EnableTrickplayImageExtraction": {
+            "check_id": "enable_trickplay",
+            "tooltip": "Jellyfin's master trickplay switch",
+            "explanation": (
+                "<p>Jellyfin's main trickplay switch. When it is on, Jellyfin shows the previews this app "
+                "saves in <code>&lt;media&gt;.trickplay/</code> in its web and mobile players.</p>"
+                "<p>Keep it on. When it is off, Jellyfin ignores those previews and deletes the "
+                "<code>.trickplay/</code> folders on the next library refresh or Refresh Metadata. Turning "
+                "it back on doesn't restore them, so you have to generate the previews again.</p>"
+            ),
+            "enable_body": (
+                "Turns on Jellyfin's main trickplay switch. Jellyfin shows this app's previews and "
+                "no longer deletes them on its next refresh."
+            ),
+            "disable_body": (
+                "Jellyfin will delete the .trickplay/ folders on its next library refresh. All "
+                "previews this app made are removed, and you have to generate them again. "
+                "Type the phrase below to confirm."
+            ),
+            "disable_kind": "type",
+            "disable_phrase": "disable trickplay",
+        },
+        "SaveTrickplayWithMedia": {
+            "check_id": "save_trickplay_with_media",
+            "tooltip": "Look for trickplay next to the media file",
+            "explanation": (
+                "<p>Where Jellyfin looks for previews. On means next to the video file, in "
+                "<code>&lt;media&gt;.trickplay/</code>, which is where this app saves them. Off means in "
+                "Jellyfin's config folder, <code>&lt;config&gt;/data/trickplay/</code>.</p>"
+                "<p>Keep it on unless this server saves previews in Jellyfin's data folder. When it is "
+                "off, Jellyfin can't find the previews this app saved next to your videos. They stay on "
+                "disk and show again when you turn it back on.</p>"
+            ),
+            "enable_body": (
+                "Jellyfin will look for previews next to each media file, where this app saves them, so "
+                "they show again."
+            ),
+            "disable_body": (
+                "Jellyfin will stop looking for previews next to your media files. The previews stay "
+                "on disk but Jellyfin can't see them until you turn this back on."
+            ),
+            "tooltip_off_media": "Where Jellyfin looks for trickplay",
+            "explanation_off_media": (
+                "<p>Where Jellyfin looks for previews. Off means in Jellyfin's data folder, "
+                "<code>&lt;config&gt;/data/trickplay/</code>, which is where this app saves them for this server. "
+                "On means next to the video file.</p>"
+                "<p>Keep it off. When it is on, Jellyfin can't find the previews this app saved in its data "
+                "folder. They stay on disk and show again when you turn it off.</p>"
+            ),
+            "enable_body_off_media": (
+                "Jellyfin will look for previews next to each media file. This app saves this server's previews "
+                "in Jellyfin's data folder, so Jellyfin can't see them until you turn this off again."
+            ),
+            "disable_body_off_media": (
+                "Jellyfin will look for previews in its data folder, where this app saves them for this server, "
+                "so they show again."
+            ),
+        },
+        "ExtractTrickplayImagesDuringLibraryScan": {
+            "check_id": "scan_extraction",
+            "tooltip": "Jellyfin scan-time trickplay generation",
+            # The recommendation flips with plugin state — explanation text
+            # covers BOTH modes so the popover is informative in either state.
+            "explanation": (
+                "<p>Whether Jellyfin runs its own trickplay generation during library scans. When it "
+                "finds previews next to a video, it adds them to its database without running FFmpeg.</p>"
+                "<ul>"
+                "<li>With the Media Preview Bridge plugin installed, turn it off. The plugin registers this "
+                "app's previews right away, so Jellyfin's own pass is wasted CPU.</li>"
+                "<li>Without the plugin, turn it on. Otherwise Jellyfin only picks up new previews when its "
+                "3 AM daily task runs.</li>"
+                "</ul>"
+                "<p>The wrong choice costs CPU during scans or delays previews. It never deletes "
+                "anything.</p>"
+            ),
+            "enable_body": (
+                "Jellyfin will run its own trickplay generation during library scans. Without the "
+                "Media Preview Bridge plugin this is how Jellyfin picks up this app's previews, so keep "
+                "it on. With the plugin installed it duplicates work and wastes CPU."
+            ),
+            "disable_body_no_plugin": (
+                "Without the Media Preview Bridge plugin and without this setting, Jellyfin only picks "
+                "up this app's previews at 3 AM, when its daily task runs. New files have no preview "
+                "until then. Nothing is deleted."
+            ),
+            "disable_body_with_plugin": (
+                "With the plugin installed, Jellyfin's own pass is wasted CPU. Turning it off stops "
+                "that, and the plugin still registers previews right away."
+            ),
+        },
+        "EnableRealtimeMonitor": {
+            "check_id": "realtime_monitor",
+            "tooltip": "Auto-detect new files (real-time monitoring)",
+            "explanation": (
+                "<p>Jellyfin watches the library's folders and picks up new, moved and renamed files "
+                "right away instead of waiting for the next scheduled scan.</p>"
+                "<p>Turn it on. A file imported by Sonarr or Radarr then shows up in Jellyfin within "
+                "seconds and this app can make its preview right after. With it off, both wait for the "
+                "next scan.</p>"
+            ),
+            "enable_body": (
+                "Jellyfin will watch the library folders and detect new files right away, so previews "
+                "start sooner after a Sonarr or Radarr import."
+            ),
+            "disable_body": (
+                "Jellyfin will stop watching for new files. Files imported by Sonarr or Radarr won't "
+                "show up in Jellyfin, or get previews, until a manual scan runs. You can turn it back on."
+            ),
+        },
+    }
+
+    @classmethod
+    def destructive_confirm_phrase(cls, flag: str, value: Any) -> str | None:
+        """Return the typed-phrase required to set ``flag`` to ``value``, or None.
+
+        The ``/health-check/apply`` route asks this to enforce the dialog's guardrail server-side: a request that
+        skips the page still has to carry the phrase. ``_FLAG_METADATA`` marks the changes that delete data with
+        ``disable_kind`` "type"; the dialog shows the same phrase.
+        """
+        meta = cls._FLAG_METADATA.get(flag, {})
+        if value is False and meta.get("disable_kind") == "type":
+            return meta["disable_phrase"]
+        return None
+
+    def _flag_texts(self, flag: str) -> dict[str, Any]:
+        """The texts that fit this server: scan extraction depends on the plugin, the location on off-media."""
+        texts = super()._flag_texts(flag)
+        if flag == SCAN_EXTRACTION_FLAG:
+            plugin = "with_plugin" if self.plugin_installed() else "no_plugin"
+            return {**texts, "disable_body": texts[f"disable_body_{plugin}"]}
+        if flag == "SaveTrickplayWithMedia" and self._off_media():
+            return {**texts, **{k.removesuffix("_off_media"): v for k, v in texts.items() if k.endswith("_off_media")}}
+        return texts
+
+    # ------------------------------------------------------------------
+    # Unified "Previews readiness" probe + auto-fix
+    # ------------------------------------------------------------------
+
+    def _adapter_geometry(self) -> dict[str, int]:
+        """The trickplay geometry the adapter writes for this server.
+
+        The width is fixed, the interval is the global one and the tile grid comes from the adapter.
+        """
+        # Imported here: output.base imports servers.base, and the servers package imports this module.
+        from ..output.jellyfin_trickplay import TILE_H, TILE_W
+
+        return {
+            "width": PREVIEW_WIDTH,
+            "tile_w": TILE_W,
+            "tile_h": TILE_H,
+            "interval_ms": resolve_frame_interval() * 1000,
+        }
+
+    def fetch_trickplay_options(self) -> dict[str, Any] | None:
+        """Return the server-wide ``TrickplayOptions`` sub-dict.
+
+        Jellyfin 10.11 stores trickplay options as a NESTED property
+        inside ``/System/Configuration`` (``.TrickplayOptions``) —
+        there's no sub-path for it. Probed live against Jellyfin
+        10.11.8: ``GET /System/Configuration/trickplay`` returns 404,
+        ``GET /System/Configuration`` returns the whole config dict
+        with ``TrickplayOptions`` as one field.
+
+        Returns ``None`` when the endpoint fails (older Jellyfin,
+        permission denied, server unreachable). Callers should treat
+        ``None`` as "can't probe, render the row as unknown" rather
+        than as a correctness claim.
+        """
+        try:
+            response = self._request("GET", "/System/Configuration")
+            response.raise_for_status()
+            data = response.json()
+        except Exception as exc:
+            logger.debug(
+                "Could not fetch /System/Configuration on {!r}: {}",
+                self.name,
+                exc,
+            )
+            return None
+        if not isinstance(data, dict):
+            return None
+        tp = data.get("TrickplayOptions")
+        return tp if isinstance(tp, dict) else None
+
+    def sync_trickplay_options(self) -> dict[str, Any]:
+        """Ensure server-wide TrickplayOptions matches our adapter's geometry.
+
+        Jellyfin's adoption code
+        (``TrickplayManager.RefreshTrickplayDataInternal``)
+        synthesises the ``TrickplayInfo`` DB row from server-wide
+        ``TrickplayOptions`` verbatim — not measured from tiles. A
+        mismatch (e.g. server ``TileWidth=8`` vs our adapter's 10)
+        silently breaks client rendering: adoption "succeeds" but the
+        scrubber pulls the wrong pixel range per tile.
+
+        Fetch-merge-POST pattern. ``/System/Configuration`` is a
+        wholesale replace (verified — Jellyfin stores the full config
+        dict and replaces it atomically). We:
+
+        1. GET the complete ``/System/Configuration`` dict.
+        2. Rewrite ONLY ``TrickplayOptions.TileWidth``, ``TileHeight``, ``Interval``.
+        3. Extend ``WidthResolutions`` to include our adapter's width
+           (never replace — a user wanting additional widths keeps them).
+        4. POST the complete mutated dict back.
+
+        Returns ``{"ok": bool, "error": str, "before": {...}, "after": {...}}``
+        so the UI can show what changed. ``before`` / ``after`` are the
+        ``TrickplayOptions`` sub-dicts, not the whole config.
+        """
+        geometry = self._adapter_geometry()
+        try:
+            response = self._request("GET", "/System/Configuration")
+            response.raise_for_status()
+            full_config = response.json()
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"Could not read /System/Configuration: {redact_secrets(str(exc))}",
+                "before": None,
+                "after": None,
+            }
+        if not isinstance(full_config, dict):
+            return {
+                "ok": False,
+                "error": "Unexpected /System/Configuration response shape",
+                "before": None,
+                "after": None,
+            }
+
+        before_tp = full_config.get("TrickplayOptions")
+        if not isinstance(before_tp, dict):
+            return {
+                "ok": False,
+                "error": "Server config has no TrickplayOptions block",
+                "before": None,
+                "after": None,
+            }
+
+        after_tp = dict(before_tp)
+        after_tp["TileWidth"] = geometry["tile_w"]
+        after_tp["TileHeight"] = geometry["tile_h"]
+        after_tp["Interval"] = geometry["interval_ms"]
+
+        existing_widths = list(after_tp.get("WidthResolutions") or [])
+        if geometry["width"] not in existing_widths:
+            # Jellyfin renders resolutions in the order stored — keep
+            # ours first so the default player width matches our tiles.
+            existing_widths.insert(0, geometry["width"])
+        after_tp["WidthResolutions"] = existing_widths
+
+        mutated_config = dict(full_config)
+        mutated_config["TrickplayOptions"] = after_tp
+
+        try:
+            update = self._request("POST", "/System/Configuration", json_body=mutated_config)
+            update.raise_for_status()
+        except Exception as exc:
+            return {"ok": False, "error": redact_secrets(str(exc)), "before": before_tp, "after": after_tp}
+        return {"ok": True, "error": "", "before": before_tp, "after": after_tp}
+
+    def _check_trickplay_options(self) -> dict[str, Any]:
+        """Compare server-wide ``TrickplayOptions`` with our adapter geometry."""
+        ours = self._adapter_geometry()
+        server = self.fetch_trickplay_options()
+        if server is None:
+            return {
+                "ok": False,
+                "server": None,
+                "ours": ours,
+                "reason": "Could not read server TrickplayOptions",
+            }
+        mismatches: list[str] = []
+        if int(server.get("TileWidth") or 0) != ours["tile_w"]:
+            mismatches.append(f"TileWidth={server.get('TileWidth')!r} (this app uses {ours['tile_w']})")
+        if int(server.get("TileHeight") or 0) != ours["tile_h"]:
+            mismatches.append(f"TileHeight={server.get('TileHeight')!r} (this app uses {ours['tile_h']})")
+        if int(server.get("Interval") or 0) != ours["interval_ms"]:
+            mismatches.append(f"Interval={server.get('Interval')!r}ms (this app uses {ours['interval_ms']}ms)")
+        widths = [int(w) for w in (server.get("WidthResolutions") or [])]
+        if ours["width"] not in widths:
+            mismatches.append(f"WidthResolutions missing {ours['width']} (has {widths})")
+        return {
+            "ok": not mismatches,
+            "server": server,
+            "ours": ours,
+            "reason": "; ".join(mismatches) if mismatches else "",
+        }
+
+    def _parse_version_tuple(self, version: str) -> tuple[int, ...]:
+        """Parse ``"10.11.2"`` → ``(10, 11, 2)``; defensive against garbage."""
+        parts: list[int] = []
+        for raw in str(version).split("."):
+            try:
+                parts.append(int(raw.split("-")[0].split("+")[0]))
+            except (ValueError, TypeError):
+                break
+            if len(parts) >= 3:
+                break
+        return tuple(parts)
+
+    def _check_min_version(self, version_value: str) -> tuple[bool, str]:
+        """Whether ``version_value`` supports ``SaveTrickplayWithMedia`` (10.10+); ``(ok, reason)``."""
+        parsed = self._parse_version_tuple(version_value)
+        if parsed and parsed < (10, 10):
+            return False, (
+                f"Jellyfin {version_value} is older than 10.10 and can't read previews saved next to your "
+                "videos. Update Jellyfin to 10.10 or newer."
+            )
+        return True, ""
+
+    def previews_readiness(self) -> dict[str, Any]:
+        """Unified readiness payload for the Previews readiness card.
+
+        Probes the connection, version, plugin, config folder (off-media),
+        library flags, server-wide TrickplayOptions and daily task, and
+        emits them as ``sections`` the frontend renders in order. Each
+        check carries explicit enable/disable ``actions`` blobs so the
+        UI toggles are data-driven.
+
+        Returns the envelope documented on
+        :meth:`MediaServer.previews_readiness`. Key sections Jellyfin
+        emits: ``connection`` (implicit — via version probe), ``version``,
+        ``plugin``, ``library_settings``, ``server_options``,
+        ``vendor_extraction``. (Path mappings are a Plex-only concept —
+        Jellyfin's webhook plugin reports paths the way Jellyfin sees
+        them, so no mapping section is emitted here.)
+
+        Intro & Credits adds no second plugin section: with the feature
+        on, the plugin is required, so the existing ``plugin_installed``
+        row escalates to critical and a ``markers_plugin_outdated`` row
+        joins it when the installed build can't take markers. With the
+        feature off, one ``markers`` row says so.
+        """
+        # Probe plugin first — all downstream checks depend on its state.
+        plugin = self.check_plugin_installed()
+        plugin_installed = bool(plugin.get("installed"))
+        # None when the server gave no answer: nothing is then advised about what depends on the plugin.
+        plugin_answer = None if plugin.get("unknown") else plugin_installed
+        # Fetch library options up-front so the plugin section can decide
+        # whether plugin absence is a real break (any library in Mode A —
+        # ``ExtractTrickplayImagesDuringLibraryScan = false`` — requires
+        # the plugin to adopt our tiles; without it, scrubbing previews
+        # never render). The library sections below reuse the same read.
+        libraries = self._read_libraries()
+        mode_a_library_names = self._mode_a_library_names(libraries)
+        # Off-media mode requires the plugin unconditionally: the app writes
+        # tiles into Jellyfin's data folder and the plugin is the only thing
+        # that registers them there with the correct ThumbnailCount.
+        off_media = self._off_media()
+        # Intro & Credits needs the plugin too, and unconditionally: it is the only route markers have into
+        # Jellyfin. So the switch being on makes this same row required, instead of adding a second plugin row
+        # the install controls wouldn't key on Built from the facts the Intro & Credits
+        # tab already asked for, never a second probe.
+        from ..markers import readiness as markers_readiness
+
+        marker_facts = markers_readiness.marker_facts(self, self._config)
+        markers_on = marker_facts.on
+        plugin_required = bool(mode_a_library_names) or off_media or markers_on
+
+        sections = self._connection_version_sections()
+        sections.extend(
+            self._plugin_sections(
+                plugin,
+                plugin_installed,
+                plugin_required,
+                mode_a_library_names,
+                off_media,
+                marker_facts,
+                libraries_unread=libraries.error is not None,
+            )
+        )
+
+        if off_media:
+            sections.append(self._config_folder_section())
+
+        sections.append(self._library_settings_section(libraries))
+        sections.append(self._server_options_section())
+        sections.append(self._vendor_extraction_section(plugin_answer, libraries))
+
+        scheduled_section = self._scheduled_trickplay_section(plugin_installed)
+        if scheduled_section is not None:
+            sections.append(scheduled_section)
+
+        return {
+            "vendor": "jellyfin",
+            "overall_ok": has_no_critical_failure(sections),
+            "sections": sections,
+        }
+
+    def _mode_a_library_names(self, libraries: LibraryRead) -> list[str]:
+        """Names of the video libraries with scan-time trickplay extraction off (Mode A), in library order."""
+        return [
+            str(raw.get("Name") or "").strip() or "library"
+            for _lib_id, raw in libraries.folders
+            if library_options(raw).get("ExtractTrickplayImagesDuringLibraryScan") is False
+        ]
+
+    def _connection_version_sections(self) -> list[dict[str, Any]]:
+        """Build the ``connection`` and ``version`` sections."""
+        version_value, connection_reason = self._probe_system_version()
+        version_ok = True
+        version_reason = ""
+        if not connection_reason:
+            version_ok, version_reason = self._check_min_version(version_value)
+
+        sections = [self._connection_section(connection_reason)]
+        sections.append(
+            {
+                "id": "version",
+                "title": "Server version",
+                "ok": version_ok,
+                "severity": "critical",
+                "checks": [
+                    {
+                        "id": "server_version",
+                        "label": f"Jellyfin {version_value}" if version_value else "Jellyfin version",
+                        "tooltip": "Jellyfin 10.10+ required",
+                        "explanation": (
+                            "<p>This app needs Jellyfin 10.10 or newer. Jellyfin 10.10 added the setting that "
+                            "lets it read previews saved next to your videos.</p>"
+                            "<p>On Jellyfin 10.9 and older, Jellyfin only reads previews from "
+                            "<code>&lt;config&gt;/data/trickplay/</code>, so the previews this app saves never "
+                            "show. Update Jellyfin through your package manager or container image.</p>"
+                        ),
+                        "ok": version_ok,
+                        "severity": "critical",
+                        "current": version_value or "unknown",
+                        "recommended": "10.10+",
+                        "actions": {},
+                        "reason": version_reason,
+                        "meta": {},
+                    }
+                ],
+            }
+        )
+        return sections
+
+    def _plugin_sections(
+        self,
+        plugin: dict[str, Any],
+        plugin_installed: bool,
+        plugin_required: bool,
+        mode_a_library_names: list[str],
+        off_media: bool,
+        marker_facts: Any,
+        *,
+        libraries_unread: bool,
+    ) -> list[dict[str, Any]]:
+        """Build the ``plugin`` section (plus the Intro & Credits off section when markers are disabled).
+
+        Args:
+            plugin: Result of :meth:`check_plugin_installed`.
+            plugin_installed: Whether the plugin is installed.
+            plugin_required: Whether Mode A libraries, off-media or markers need the plugin.
+            mode_a_library_names: Libraries with scan-time extraction disabled.
+            off_media: Whether off-media trickplay is on for this server.
+            marker_facts: Intro & Credits facts for this server.
+            libraries_unread: The libraries couldn't be read, so whether they need the plugin isn't known.
+
+        Returns:
+            The sections.
+        """
+        from ..markers import readiness as markers_readiness
+
+        markers_on = marker_facts.on
+        sections: list[dict[str, Any]] = []
+        # --- Plugin section ------------------------------------------
+        # User-facing labels avoid "Mode A/B" jargon — users don't know
+        # what the modes mean and the row label is the first thing they
+        # see. "Instant activation" vs. "Activates at the next scan or daily task" is
+        # self-explanatory.
+        need_unknown = libraries_unread and not plugin_required
+        if plugin_installed:
+            plugin_mode = "Instant activation"
+        elif need_unknown:
+            plugin_mode = "Plugin not installed"
+        elif plugin_required:
+            # Plugin absent while something needs it (a library with
+            # scan-extraction disabled, off-media trickplay, or Intro &
+            # Credits) — the "next scan" fallback doesn't apply here, so
+            # saying "Activates at the next scan or daily task" would contradict the red
+            # critical row below.
+            plugin_mode = "Plugin required: not installed"
+        else:
+            plugin_mode = "Activates at the next scan or daily task"
+        if plugin_installed:
+            plugin_actions = {
+                "disable": {
+                    "action": "uninstall_plugin",
+                    "args": {},
+                    "confirm": self._CONFIRM_UNINSTALL_PLUGIN,
+                }
+            }
+        else:
+            plugin_actions = {
+                "enable": {
+                    "action": "install_plugin",
+                    "args": {},
+                    "confirm": {
+                        "kind": "button",
+                        "phrase": "",
+                        "body": (
+                            "Adds the Media Preview Bridge plugin to Jellyfin and restarts the "
+                            "server. Previews you generate after install will appear right away "
+                            "in Jellyfin clients instead of waiting for the next library scan "
+                            "or the 3 AM scheduled task. Takes ~30 seconds for Jellyfin to "
+                            "restart and re-index. You can remove it later with Disable (override)."
+                        ),
+                    },
+                }
+            }
+        # Plugin-absence is only a valid "Mode B choice" when every library
+        # has scan-extraction enabled (so Jellyfin itself adopts our tiles
+        # on the next scan) AND this server isn't being sent intro and
+        # credits markers. If any library is configured for Mode A —
+        # ``ExtractTrickplayImagesDuringLibraryScan=false`` — only the
+        # daily task registers the tiles; with markers on, nothing carries
+        # them either. In those states the row is a real failure, not
+        # advisory.
+        plugin_ok = plugin_installed or not plugin_required
+        if plugin_installed:
+            # With Intro & Credits on the plugin is required either way, so the passing row is a passing
+            # REQUIRED row rather than an info row servers.js would drop from the card entirely.
+            plugin_severity = "critical" if markers_on else "info"
+            plugin_reason = plugin.get("error") or ""
+            plugin_current = plugin.get("version") or "installed"
+        elif plugin_required:
+            plugin_severity = "critical"
+            probe_error = plugin.get("error") or ""
+            why: list[str] = []
+            if markers_on:
+                why.append(markers_readiness.PLUGIN_MISSING_REASON)
+            if off_media:
+                # Off-media has no media-adjacent fallback: only the plugin
+                # can register tiles in Jellyfin's data folder correctly.
+                why.append(
+                    "Plugin required because this server stores trickplay off the media "
+                    "drive (in Jellyfin's data folder). Only the Media Preview Bridge "
+                    "plugin can register those previews with the correct thumbnail count: "
+                    "without it, scrubbing previews will not render. Install the plugin, "
+                    "or turn off 'Store trickplay off the media drive' for this server."
+                )
+            elif mode_a_library_names:
+                libs = ", ".join(mode_a_library_names)
+                why.append(
+                    f"The plugin is required because scan-time extraction is off on: {libs}. "
+                    "Without the plugin, their new previews wait for Jellyfin's daily 3 AM task, "
+                    "and never appear if that task has no schedule. Install the plugin, or turn "
+                    "scan-time extraction back on for those libraries."
+                )
+            plugin_reason = " ".join(why) + (f" Probe: {probe_error}" if probe_error else "")
+            plugin_current = "not installed"
+        else:
+            plugin_severity = "info"
+            plugin_reason = plugin.get("error") or ""
+            plugin_current = "not installed"
+            if need_unknown:
+                plugin_reason = "Couldn't read the libraries, so this app can't tell whether they need the plugin."
+        plugin_recommended = "installed" if plugin_required or need_unknown else "installed (optional)"
+        plugin_tooltip = (
+            "Plugin that registers new previews right away"
+            if need_unknown
+            else "Optional plugin for instant preview activation"
+        )
+        plugin_checks: list[dict[str, Any]] = [
+            {
+                "id": "plugin_installed",
+                "label": plugin_mode,
+                "tooltip": markers_readiness.JELLYFIN_PLUGIN_TOOLTIP if markers_on else plugin_tooltip,
+                "explanation": (
+                    "<p>The Media Preview Bridge plugin lets this app register each new preview with "
+                    "Jellyfin as soon as it is made.</p>"
+                    "<ul>"
+                    "<li>With the plugin, new previews appear in the player right after they are made.</li>"
+                    f"<li>{NO_PLUGIN_PICKUP}</li>"
+                    "</ul>"
+                    "<p>The plugin is required when scan-time extraction is off in any library. Install the "
+                    "plugin or turn scan-time extraction back on for those libraries.</p>"
+                    "<p>Installing or removing the plugin restarts Jellyfin (about 30 seconds). Existing "
+                    "previews stay on disk.</p>"
+                    + (
+                        "<p>This server is set to receive Intro &amp; Credits markers, and the plugin is the "
+                        "only way they reach Jellyfin. Without it the markers are saved in this app and wait.</p>"
+                        if markers_on
+                        else ""
+                    )
+                ),
+                "ok": plugin_ok,
+                "severity": plugin_severity,
+                "current": plugin_current,
+                "recommended": plugin_recommended,
+                "actions": plugin_actions,
+                "reason": plugin_reason,
+                "meta": {
+                    "version": plugin.get("version") or "",
+                    "mode_a_libraries": list(mode_a_library_names),
+                    "plugin_required": plugin_required,
+                },
+            }
+        ]
+        # "Too old for markers" is its own row: the installed plugin works for previews, so the row above
+        # stays passing (one plugin section, whose first check keeps the ``current``
+        # convention the install controls read).
+        outdated_check = markers_readiness.outdated_plugin_check(marker_facts, vendor="jellyfin", offer_update=True)
+        if outdated_check is not None:
+            plugin_checks.append(outdated_check)
+        # The section summary follows its own checks: a section that fails only on the recommended "too old"
+        # row must not summarise itself as critical (the list-page glyph trusts this line when checks is empty).
+        plugin_section_ok = plugin_ok and outdated_check is None
+        if any(check["ok"] is False and check["severity"] == "critical" for check in plugin_checks):
+            plugin_section_severity = "critical"
+        elif not plugin_section_ok:
+            plugin_section_severity = "recommended"
+        else:
+            plugin_section_severity = plugin_severity
+        sections.append(
+            {
+                "id": "plugin",
+                "title": "Media Preview Bridge plugin",
+                "ok": plugin_section_ok,
+                "severity": plugin_section_severity,
+                "checks": plugin_checks,
+            }
+        )
+        if marker_facts.enabled is False:
+            sections.append(markers_readiness.off_section())
+        elif marker_facts.check_failed:
+            sections.append(markers_readiness.unchecked_section(marker_facts.check_failed))
+        return sections
+
+    def _config_folder_section(self) -> dict[str, Any]:
+        """Build the off-media ``jellyfin_config_folder`` section (read-only mount probe).
+
+        Returns:
+            The section dict.
+        """
+        # --- Off-media config-dir mount (off-media only) -------------
+        # In off-media mode this app writes tiles into Jellyfin's config dir,
+        # so that dir must be mounted into THIS container read-write. Mirror
+        # Plex's config-folder probe exactly: a pure read-only check —
+        # os.access(W_OK) only, never a test-write/tempfile/chmod.
+        config_folder = str((self._config.output or {}).get("jellyfin_config_folder") or "").strip()
+        folder_ok = True
+        folder_current = "unset"
+        folder_reason: str | None = None
+        if config_folder:
+            exists = os.path.isdir(config_folder)
+            writable = exists and os.access(config_folder, os.W_OK)
+            # "Right folder" check — mirrors Plex's Media/localhost probe.
+            # A real Jellyfin config dir holds the data/ folder off-media
+            # trickplay writes into (<config>/<trickplay_root>/…), plus
+            # plugins/ and config/. Pointing this at a media folder or an
+            # unrelated path is the common mistake — catch it here rather
+            # than silently writing tiles Jellyfin will never find. Shared
+            # with the inline field validator via looks_like_jellyfin_config_dir
+            # so the two can never disagree. (It can't catch pointing one
+            # level too deep, e.g. <config>/data, since that still nests
+            # data/ + plugins/ — only a wrong/unrelated root is rejected.)
+            from ..output.jellyfin_trickplay import (
+                jellyfin_config_data_marker,
+                looks_like_jellyfin_config_dir,
+                normalize_trickplay_root,
+            )
+
+            _root = self.offmedia_trickplay_root or "data/trickplay"
+            refused_root = ""
+            try:
+                normalize_trickplay_root(_root)
+            except ValueError as exc:
+                refused_root = f"{exc}, so this app writes no previews for this server."
+            data_marker = jellyfin_config_data_marker(_root)
+            looks_like_jellyfin = looks_like_jellyfin_config_dir(config_folder, _root)
+            if refused_root:
+                folder_ok = False
+                folder_current = "wrong trickplay folder"
+                folder_reason = refused_root
+            elif not exists:
+                folder_ok = False
+                folder_current = "missing"
+                folder_reason = (
+                    f"{config_folder!r} does not exist in this container. Verify the "
+                    "Jellyfin config dir is bind-mounted here at this path."
+                )
+            elif not writable:
+                folder_ok = False
+                folder_current = "read-only"
+                folder_reason = (
+                    f"{config_folder!r} is not writable by this process. "
+                    "Check the Docker mount (not :ro) and PUID/PGID permissions."
+                )
+            elif not looks_like_jellyfin:
+                folder_ok = False
+                folder_current = "wrong folder"
+                folder_reason = (
+                    f"{config_folder!r} exists and is writable, but it doesn't look like "
+                    f"Jellyfin's config directory: none of '{data_marker}/', 'plugins/', 'config/' "
+                    "(or other standard Jellyfin files) are inside it. Point this at the folder "
+                    "Jellyfin uses as its config dir (the one mounted into Jellyfin as /config, "
+                    f"containing '{data_marker}/'), not a media folder or unrelated path."
+                )
+            else:
+                folder_current = "writable"
+        else:
+            folder_ok = False
+            folder_reason = (
+                "Off-media trickplay needs the Jellyfin config folder set to this "
+                "container's read-write mount of Jellyfin's config dir."
+            )
+        return {
+            "id": "jellyfin_config_folder",
+            "title": "Jellyfin config folder (off-media)",
+            "ok": folder_ok,
+            "severity": "critical" if not folder_ok else "info",
+            "checks": [
+                {
+                    "id": "config_folder_writable",
+                    "label": "Config folder mounted read-write and valid",
+                    "tooltip": "Previews saved off the media drive go into Jellyfin's config folder",
+                    "explanation": (
+                        "<p>With Store trickplay off the media drive turned on, this app saves previews in "
+                        "Jellyfin's data folder (<code>&lt;config&gt;/data/trickplay/</code>) instead of next "
+                        "to the media. Jellyfin's config folder must be mounted read-write into this "
+                        "container, and the Jellyfin config folder setting must point at that mount.</p>"
+                        "<p>The check tests that the path exists, that this app can write to it, and that it "
+                        "looks like a Jellyfin config folder (it contains <code>data/</code>, "
+                        "<code>plugins/</code> or <code>config/</code>). It writes no test file.</p>"
+                    ),
+                    "ok": folder_ok,
+                    "severity": "critical" if not folder_ok else "info",
+                    "current": folder_current,
+                    "recommended": "writable",
+                    "actions": {},  # read-only / manual — fix the Docker mount + setting
+                    "reason": folder_reason,
+                    "meta": {"path": config_folder},
+                }
+            ],
+        }
+
+    def _server_options_section(self) -> dict[str, Any]:
+        """Build the ``server_options`` section (server-wide TrickplayOptions geometry)."""
+        # --- Server-wide TrickplayOptions geometry -------------------
+        options_check = self._check_trickplay_options()
+        server_ok = bool(options_check.get("ok"))
+        server_actions: dict[str, Any] = {}
+        if not server_ok:
+            server_actions["enable"] = {
+                "action": "sync_trickplay_options",
+                "args": {},
+                "confirm": {
+                    "kind": "button",
+                    "phrase": "",
+                    "body": (
+                        "Writes this app's tile geometry (TileWidth, TileHeight, Interval, "
+                        "WidthResolutions) back to Jellyfin's server-wide TrickplayOptions so "
+                        "previews show the correct part of each tile. "
+                        "Existing admin-customised fields (like additional resolutions) are "
+                        "kept. No previews are deleted and no restart is "
+                        "required. The change takes effect immediately for newly served previews."
+                    ),
+                },
+            }
+        server_section = {
+            "id": "server_options",
+            "title": "Server trickplay options",
+            "ok": server_ok,
+            "severity": "critical" if not server_ok else "info",
+            "checks": [
+                {
+                    "id": "trickplay_geometry",
+                    "label": "Tile settings match this app",
+                    "tooltip": "Server tile geometry must match what this app writes",
+                    "explanation": (
+                        "<p>Jellyfin has server-wide trickplay settings: tile width, tile height, interval "
+                        "and the list of widths. They must match the previews this app makes.</p>"
+                        "<p>Jellyfin cuts each preview sheet using its own settings, not the sheet itself. "
+                        "If they differ from this app's (for example 8 tiles wide against 10), previews look "
+                        "stretched or show the wrong frame.</p>"
+                        "<p>The Apply recommended button changes only those settings and adds this app's width to the list if "
+                        "it is missing. Your other Jellyfin settings are kept, nothing restarts and no "
+                        "previews are deleted.</p>"
+                    ),
+                    "ok": server_ok,
+                    "severity": "critical" if not server_ok else "info",
+                    "current": options_check.get("server"),
+                    "recommended": options_check.get("ours"),
+                    "actions": server_actions,
+                    "reason": options_check.get("reason") or None,
+                    "meta": {},
+                }
+            ],
+        }
+        return server_section
+
+    def _vendor_extraction_section(self, plugin_installed: bool | None, libraries: LibraryRead) -> dict[str, Any]:
+        """Build the advisory ``vendor_extraction`` section.
+
+        Args:
+            plugin_installed: Whether the Bridge plugin is installed; None when the server didn't say.
+            libraries: The libraries, read once for the whole card.
+
+        Returns:
+            The section dict.
+        """
+        # Same plugin-aware rule as the per-library row in
+        # ``_recommended_settings``: without the plugin, scan-time
+        # extraction is how Jellyfin adopts our tiles, so never offer to
+        # stop it there.
+        if plugin_installed:
+            vendor_recommended = "stopped"
+            vendor_fix_action = "disable"
+            vendor_tooltip = "Stop Jellyfin running its own trickplay generation"
+            vendor_why = (
+                "<p>Turn it off. The Media Preview Bridge plugin registers this app's previews "
+                "right away, so Jellyfin making its own during scans is duplicate CPU work. If you turn "
+                "it on again, both sets land in the same <code>.trickplay/</code> folders and whichever "
+                "registers first wins.</p>"
+            )
+            enable_body = (
+                "Lets Jellyfin make its own previews during library scans again, in all libraries. "
+                "That is duplicate CPU work and loses no data. Only turn it on if you want Jellyfin "
+                "to take over previews and plan to stop using this app for those libraries."
+            )
+        elif plugin_installed is not None:
+            vendor_recommended = "running (no Media Preview Bridge plugin)"
+            vendor_fix_action = "enable"
+            vendor_tooltip = "Keep on: without the plugin, a library scan needs it to pick up previews"
+            vendor_why = (
+                "<p>Keep it on. The Media Preview Bridge plugin isn't installed, so a library scan picks "
+                "up a new video's previews only with this setting on. With it off they wait "
+                "for Jellyfin's 3 AM task. To stop Jellyfin's own extraction, install the plugin "
+                "first.</p>"
+            )
+            enable_body = (
+                "Turns Jellyfin's scan-time trickplay extraction on for every library. Without the "
+                "Media Preview Bridge plugin, this is how a library scan picks up the previews of new "
+                "videos."
+            )
+        else:
+            # Which value is right depends on the plugin, so nothing is recommended or offered.
+            vendor_recommended = None
+            vendor_fix_action = None
+            vendor_tooltip = "Jellyfin's own preview generation during library scans"
+            vendor_why = (
+                "<p>This app couldn't check whether the Media Preview Bridge plugin is installed, so it has no "
+                "advice for this setting. Click Check again.</p>"
+            )
+        vendor_actions: dict[str, Any] = {}
+        if plugin_installed is not None:
+            vendor_actions["enable"] = {
+                "action": "set_vendor_extraction",
+                "args": {"scan_extraction": True},
+                "confirm": {"kind": "button", "phrase": "", "body": enable_body},
+            }
+        if plugin_installed:
+            vendor_actions["disable"] = {
+                "action": "set_vendor_extraction",
+                "args": {"scan_extraction": False},
+                "confirm": {
+                    "kind": "button",
+                    "phrase": "",
+                    "body": (
+                        "Stops Jellyfin making its own trickplay previews during library scans, in all "
+                        "libraries. Existing previews are kept."
+                    ),
+                },
+            }
+
+        state = self._vendor_extraction_state(libraries)
+        # The page hides "info" rows, so a read that failed has to be more than that.
+        severity = "info" if state["ok"] else "recommended"
+        return {
+            "id": "vendor_extraction",
+            "title": "Jellyfin's own preview generation",
+            # Advisory only — the per-library rows carry the real
+            # severity for this flag. When the probe itself fails we
+            # surface that (ok=False, recommended) so the UI doesn't lie
+            # about state we couldn't read.
+            "ok": state["ok"],
+            "severity": severity,
+            "checks": [
+                {
+                    "id": "vendor_extraction_state",
+                    "label": "Jellyfin scan-time extraction",
+                    "tooltip": vendor_tooltip,
+                    "explanation": (
+                        "<p>Whether Jellyfin makes its own trickplay previews during library scans, set for "
+                        "every library at once.</p>" + vendor_why
+                    ),
+                    **state,
+                    "severity": severity,
+                    "recommended": vendor_recommended,
+                    # ``recommended`` is a descriptive string, so the JS
+                    # direction-picker needs this hint to pick the right key.
+                    "fix_action": vendor_fix_action,
+                    "actions": vendor_actions if state["ok"] else {},
+                }
+            ],
+        }

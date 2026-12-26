@@ -9,7 +9,6 @@
 3	PEJ	frame	visible	#editServerModal .btn-close
 4	PEJ	frame	attached	#editServerId
 4	PEJ	frame	attached	#editServerType
-5	PEJ	frame	attached	#editServerSectionSelect
 6	PEJ	frame	visible	#editServerModal .nav-tabs .nav-link[data-bs-target]
 7	PEJ	frame	attached	#editHealthTabMarker
 8	PEJ	frame	visible	#editServerCancel

@@ -2,41 +2,24 @@
 
 import os
 import threading
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.audio_jobs import follow_ups
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
+from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers import triggers
-from media_preview_generator.web.jobs import JobStatus
+from media_preview_generator.voice import job as voice_job
+from media_preview_generator.web.job_models import JobStatus
+from media_preview_generator.web.jobs import JobManager
+from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.markers.fakes import list_marker_files, server_entry
 
 PLEX_CONFIRMED = {"enabled": True, "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00"}}
-
-
-def _server(sid, stype, *, markers=None, enabled=True, libraries=None, path_mappings=None, exclude_paths=None):
-    return {
-        "id": sid,
-        "type": stype,
-        "name": sid.upper(),
-        "enabled": enabled,
-        "markers": markers if markers is not None else {"enabled": True},
-        "libraries": libraries
-        if libraries is not None
-        else [{"id": "1", "name": "TV Shows", "remote_paths": ["/media/tv"], "enabled": True}],
-        "path_mappings": path_mappings or [],
-        "exclude_paths": exclude_paths or [],
-    }
-
-
-@pytest.fixture
-def settings(monkeypatch):
-    state = {"media_servers": []}
-    sm = MagicMock()
-    sm.get.side_effect = lambda key, default=None: state.get(key, default)
-    monkeypatch.setattr(triggers, "get_settings_manager", lambda: sm)
-    return state
 
 
 @pytest.mark.parametrize(
@@ -61,13 +44,13 @@ def test_markers_enabled_anywhere_matrix(servers, expected, settings):
 class TestMarkerOwnedPaths:
     def test_path_on_a_server_with_markers_off_is_not_owned(self, settings):
         # The full ownership matrix lives in test_marker_ownership.py; this row checks the settings wiring.
-        settings["media_servers"] = [_server("jf-1", "jellyfin", markers={"enabled": False})]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin", markers={"enabled": False})]
         assert triggers.marker_owned_paths(["/media/tv/Show/S01E01.mkv"]) == []
 
     def test_sender_path_is_translated_with_any_servers_webhook_prefixes(self, settings):
         # Plex (markers off) carries the Sonarr prefix mapping; Jellyfin (markers on) sees the same local disk.
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "plex-1",
                 "plex",
                 markers={"enabled": False},
@@ -75,13 +58,13 @@ class TestMarkerOwnedPaths:
                     {"remote_prefix": "/plexmedia", "local_prefix": "/media", "webhook_prefixes": ["/data"]}
                 ],
             ),
-            _server("jf-1", "jellyfin"),
+            server_entry("jf-1", "jellyfin"),
         ]
         assert triggers.marker_owned_paths(["/data/tv/Show/S01E01.mkv"]) == ["/data/tv/Show/S01E01.mkv"]
 
     def test_server_view_path_is_translated_with_path_mappings(self, settings):
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "jf-1",
                 "jellyfin",
                 libraries=[{"id": "1", "name": "TV", "remote_paths": ["/jfmedia/tv"], "enabled": True}],
@@ -95,7 +78,7 @@ class TestMarkerOwnedPaths:
         assert triggers.marker_owned_paths(["/media/tv/a.mkv"]) == []
 
     def test_never_touches_the_disk(self, settings):
-        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
         with (
             patch("os.path.exists", side_effect=AssertionError("disk")),
             patch("os.path.isdir", side_effect=AssertionError("disk")),
@@ -182,8 +165,6 @@ class TestCreateIntroCreditsJob:
         assert config["kind"] == "intro_credits" and config["force"] is False
 
     def test_retry_job_config_carries_its_attempt_and_due_time(self, monkeypatch):
-        from datetime import datetime
-
         jm = MagicMock()
         jm.create_job.return_value = MagicMock(id="retry-1")
         monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
@@ -213,8 +194,6 @@ class TestCreateIntroCreditsJob:
         start.assert_called_once_with("retry-1")
 
     def test_verify_job_config_carries_its_due_time_and_no_attempt(self, monkeypatch):
-        from datetime import datetime
-
         jm = MagicMock()
         jm.create_job.return_value = MagicMock(id="verify-1")
         monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
@@ -244,8 +223,6 @@ class TestCreateIntroCreditsJob:
 
     @pytest.mark.parametrize(("delay", "delayed"), [(68_700, True), (0, False)], ids=["delayed", "due-now"])
     def test_a_theintrodb_recheck_carries_its_due_time_only_when_delayed(self, monkeypatch, delay, delayed):
-        from datetime import datetime
-
         jm = MagicMock()
         jm.create_job.return_value = MagicMock(id="recheck-1")
         monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
@@ -286,8 +263,6 @@ class TestCreateIntroCreditsJob:
         assert {k: v for k, v in config.items() if k in chain_keys} == stored
 
     def test_created_job_row_is_an_intro_credits_job(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.jobs import JobManager
-
         jm = JobManager(config_dir=str(tmp_path))
         monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
         with patch.object(triggers, "start_intro_credits_job_async"):
@@ -302,10 +277,8 @@ class TestFollowUpDedupe:
 
     @pytest.fixture
     def jm(self, settings, tmp_path, monkeypatch):
-        from media_preview_generator.web.jobs import JobManager
-
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "jf-1",
                 "jellyfin",
                 path_mappings=[{"remote_prefix": "/jf", "local_prefix": "/media", "webhook_prefixes": ["/data"]}],
@@ -373,7 +346,7 @@ class TestFollowUpDedupe:
 class TestWebhookFollowUp:
     @pytest.fixture
     def env(self, settings, monkeypatch):
-        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
         jm = MagicMock()
         jm.get_job.return_value = MagicMock(library_name="Rick and Morty S01 · 2 files", priority=1)
         jm.get_pending_jobs.return_value = []
@@ -406,7 +379,7 @@ class TestWebhookFollowUp:
 
     @pytest.mark.parametrize(
         "servers",
-        [[], [_server("jf-1", "jellyfin", markers={"enabled": False})], [_server("plex-1", "plex")]],
+        [[], [server_entry("jf-1", "jellyfin", markers={"enabled": False})], [server_entry("plex-1", "plex")]],
     )
     def test_no_follow_up_when_markers_are_off_everywhere(self, env, settings, servers):
         settings["media_servers"] = servers
@@ -442,16 +415,15 @@ class TestWebhookFollowUp:
         assert kwargs["item_id_hints"] == {owned: {"jf-1": "a"}}
         assert kwargs["library_name"] == "Intro & Credits · S01E01.mkv"
 
-    @pytest.mark.parametrize(
-        ("preview", "expected"), [(None, "Intro & Credits · a.mkv"), ("", "Intro & Credits · a.mkv")]
-    )
-    def test_name_falls_back_to_the_file_when_the_preview_job_has_no_name(self, env, preview, expected):
+    @pytest.mark.parametrize(("preview", "priority"), [(None, 3), ("", 2)], ids=["job-gone", "unnamed-job"])
+    def test_name_falls_back_to_the_file_when_the_preview_job_has_no_name(self, env, monkeypatch, preview, priority):
         jm, create = env
-        jm.get_job.return_value = None if preview is None else MagicMock(library_name=preview, priority=3)
+        # A preview job that is gone has no priority to follow, so the incoming-job priority applies.
+        monkeypatch.setattr(follow_ups, "incoming_job_priority", lambda: 3)
+        jm.get_job.return_value = None if preview is None else MagicMock(library_name=preview, priority=2)
         triggers.submit_webhook_follow_up(preview_job_id="p", paths=["/media/tv/a.mkv"], source="plex")
-        assert create.call_args.kwargs["library_name"] == expected
-        # A preview job that is gone gives no priority to follow: NORMAL.
-        assert create.call_args.kwargs["priority"] == (2 if preview is None else 3)
+        assert create.call_args.kwargs["library_name"] == "Intro & Credits · a.mkv"
+        assert create.call_args.kwargs["priority"] == priority
 
     def test_several_owned_files_of_a_partly_owned_batch_are_counted_in_the_name(self, env):
         _jm, create = env
@@ -463,17 +435,14 @@ class TestWebhookFollowUp:
         self, settings, tmp_path, monkeypatch
     ):
         # Previews off on "Anime", Intro & Credits on; Sonarr's /data view maps to this app's <tmp>/media.
-        from types import SimpleNamespace
-
-        from media_preview_generator.markers import job_runner, pipeline
+        from media_preview_generator.markers import pipeline_facts
         from media_preview_generator.servers.registry import ServerRegistry
-        from media_preview_generator.web.jobs import JobManager
 
         episode = tmp_path / "media" / "anime" / "Show" / "Show - S01E01.mkv"
         episode.parent.mkdir(parents=True)
         episode.write_bytes(b"x")
         settings["media_servers"] = [
-            _server(
+            server_entry(
                 "jf-1",
                 "jellyfin",
                 libraries=[{"id": "a", "name": "Anime", "remote_paths": ["/jfmedia/anime"], "enabled": False}],
@@ -497,17 +466,15 @@ class TestWebhookFollowUp:
         assert job_id is not None
 
         registry = ServerRegistry.from_settings(settings["media_servers"])
-        items, _warnings, _sent = job_runner.build_items(jm.get_job(job_id).config, registry=registry)
-        owning = pipeline._owning_servers(items[0], SimpleNamespace(registry=registry))
-        owners = pipeline._marker_owners(owning, items[0].canonical_path)
+        items, _warnings, _sent = list_marker_files(jm.get_job(job_id).config, registry=registry)
+        owning = pipeline_facts.owners_of_item(items[0], SimpleNamespace(registry=registry))
+        owners = pipeline_facts.matching_owners(owning, items[0].canonical_path)
 
         assert items[0].canonical_path == str(episode)
         assert [owner.config.id for owner in owners] == ["jf-1"]
 
     def test_two_webhooks_for_the_same_file_at_once_queue_one_follow_up(self, settings, tmp_path, monkeypatch):
-        from media_preview_generator.web.jobs import JobManager
-
-        settings["media_servers"] = [_server("jf-1", "jellyfin")]
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
         jm = JobManager(config_dir=str(tmp_path))
         monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
         release = threading.Event()
@@ -537,12 +504,85 @@ class TestWebhookFollowUp:
         assert len([j for j in jm.get_all_jobs() if j.kind == JOB_KIND_INTRO_CREDITS]) == 1
 
 
+class TestAJoiningFileGetsItsDelayToo:
+    """A file that joins a waiting webhook job moves its start, so it isn't run before the server has added it."""
+
+    @pytest.mark.parametrize(
+        ("delay", "joins_at", "due_at"),
+        [(60, 58, 118), (60, 90, 150), (60, 580, 600), (900, 100, 900), (0, 58, 60)],
+        ids=["during-the-countdown", "after-it", "capped", "a-long-delay-is-the-cap", "no-delay"],
+    )
+    def test_the_waiting_jobs_start_moves(self, settings, tmp_path, monkeypatch, delay, joins_at, due_at):
+        settings["media_servers"] = [server_entry("jf-1", "jellyfin")]
+        jm = JobManager(config_dir=str(tmp_path))
+        monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda _job_id: None)
+        job_id = triggers.submit_webhook_follow_up(
+            preview_job_id=None, paths=["/media/tv/a.mkv"], source="sonarr", delay_s=60
+        )
+        job = jm.get_job(job_id)
+        created = datetime.fromisoformat(job.created_at)
+        job.config["retry_not_before"] = (created + timedelta(seconds=60)).isoformat()
+        monkeypatch.setattr(follow_ups, "_utcnow", lambda: created + timedelta(seconds=joins_at))
+
+        joined = triggers.submit_webhook_follow_up(
+            preview_job_id=None, paths=["/media/tv/b.mkv"], source="sonarr", delay_s=delay
+        )
+
+        cfg = jm.get_job(job_id).config
+        assert joined == job_id and cfg["file_paths"] == ["/media/tv/a.mkv", "/media/tv/b.mkv"]
+        assert datetime.fromisoformat(cfg["retry_not_before"]) == created + timedelta(seconds=due_at)
+
+
+class TestWebhookJobPriority:
+    """A webhook queues these jobs with no preview job to follow: they take the incoming-job priority, never above
+    Normal."""
+
+    @pytest.fixture
+    def stored_settings(self, tmp_path):
+        yield get_settings_manager(str(tmp_path / "config"))
+
+    @pytest.mark.parametrize(("incoming", "expected"), [(1, 2), (2, 2), (3, 3)], ids=["high", "normal", "low"])
+    def test_follow_ups_take_the_stored_incoming_priority(
+        self, stored_settings, tmp_path, monkeypatch, incoming, expected
+    ):
+        # Loudness and voice activity go to movie and TV libraries only, so the library needs its kind.
+        library = {"id": "1", "name": "TV", "remote_paths": ["/media/tv"], "enabled": True, "kind": "show"}
+        plex = server_entry("plex-1", "plex", markers=PLEX_CONFIRMED, libraries=[library])
+        plex |= {"url": "http://x.invalid", "auth": {}, "loudness": {"enabled": True}, "voice": {"enabled": True}}
+        stored_settings.update({"media_servers": [plex], "incoming_job_priority": incoming})
+        jm = JobManager(config_dir=str(tmp_path / "config"))
+        for module in (triggers, audio_runner):
+            monkeypatch.setattr(module, "get_job_manager", lambda: jm)
+        monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda *_: None)
+        monkeypatch.setattr(loudness_job, "start_loudness_job_async", lambda *_: None)
+        monkeypatch.setattr(voice_job, "start_voice_job_async", lambda *_: None)
+
+        triggers.submit_webhook_jobs(paths=["/media/tv/Show/S01E01.mkv"], source="sonarr", pin=None)
+
+        assert {job.kind: job.priority for job in jm.get_all_jobs()} == {
+            "intro_credits": expected,
+            "loudness": expected,
+            "voice": expected,
+        }
+
+
 class _ReuseRules:
     """What both Inspector triggers (re-detect, season publish) do with a job already there for the same files.
 
     A subclass gives ``case``: ``submit()`` for the trigger, the config of a preview job for the same files and what
     a fresh job's config must hold.
     """
+
+    @pytest.fixture
+    def jm(self, tmp_path, monkeypatch, settings):
+        jm = JobManager(config_dir=str(tmp_path / "config"))
+        monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
+        with patch.object(triggers, "start_intro_credits_job_async"):
+            yield jm
+
+    def _ic_jobs(self, jm):
+        return [j for j in jm.get_all_jobs() if j.kind == JOB_KIND_INTRO_CREDITS]
 
     @pytest.mark.parametrize("state", ["pending", "running", "paused"])
     def test_a_request_while_one_is_queued_or_running_reuses_it(self, jm, case, state):
@@ -576,24 +616,12 @@ class TestRedetect(_ReuseRules):
     PATH = "/media/tv/Show/S01E01.mkv"
 
     @pytest.fixture
-    def jm(self, tmp_path, monkeypatch):
-        from media_preview_generator.web.jobs import JobManager
-
-        jm = JobManager(config_dir=str(tmp_path))
-        monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
-        with patch.object(triggers, "start_intro_credits_job_async"):
-            yield jm
-
-    @pytest.fixture
     def case(self):
         return SimpleNamespace(
             submit=lambda: triggers.submit_redetect(self.PATH),
             preview_config={"source": "inspector", "file_paths": [self.PATH], "force": True},
             fresh_config={"force": True, "file_paths": [self.PATH]},
         )
-
-    def _ic_jobs(self, jm):
-        return [j for j in jm.get_all_jobs() if j.kind == JOB_KIND_INTRO_CREDITS]
 
     def test_first_request_creates_a_forced_high_priority_single_file_job(self, jm):
         job_id = triggers.submit_redetect(self.PATH)
@@ -663,7 +691,6 @@ class TestRedetect(_ReuseRules):
 def _schedule_retry(jm, job_id):
     """Put a job into the state markers/job_runner.py leaves it in when its files still wait: a scheduled retry."""
     jm.upsert_retry_chain_job(
-        canonical_path="",
         basename="",
         attempt=1,
         max_attempts=3,
@@ -678,15 +705,6 @@ def _schedule_retry(jm, job_id):
 class TestSeasonPublish(_ReuseRules):
     """Season view "Publish": one NORMAL-priority, not forced job over the season group's episodes while one is queued
     or running."""
-
-    @pytest.fixture
-    def jm(self, tmp_path, monkeypatch, settings):
-        from media_preview_generator.web.jobs import JobManager
-
-        jm = JobManager(config_dir=str(tmp_path / "config"))
-        monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
-        with patch.object(triggers, "start_intro_credits_job_async"):
-            yield jm
 
     @staticmethod
     def _files(folder, *names):
@@ -707,9 +725,6 @@ class TestSeasonPublish(_ReuseRules):
             preview_config={"source": "inspector_season", "file_paths": season},
             fresh_config={"file_paths": season},
         )
-
-    def _ic_jobs(self, jm):
-        return [j for j in jm.get_all_jobs() if j.kind == JOB_KIND_INTRO_CREDITS]
 
     def test_any_other_episode_of_the_season_clicked_again_returns_the_queued_job(self, jm, season):
         first = triggers.submit_season_publish(season[0])
@@ -755,6 +770,11 @@ class TestSeasonPublish(_ReuseRules):
         (episode,) = self._files(show / folder if folder else show, name)
         assert jm.get_job(triggers.submit_season_publish(episode)).library_name == expected
 
+    def test_job_name_leaves_out_the_show_folders_ids(self, jm, tmp_path):
+        (episode,) = self._files(tmp_path / "tv" / "Show (2020) {tvdb-1}" / "Season 01", "Show - S01E01.mkv")
+        job = jm.get_job(triggers.submit_season_publish(episode))
+        assert job.library_name == "Intro & Credits: Show (2020) · Season 1"
+
     def test_a_finished_job_is_not_reused(self, jm, season):
         first = triggers.submit_season_publish(season[0])
         jm.start_job(first)
@@ -773,7 +793,7 @@ class TestSeasonPublish(_ReuseRules):
         (e8,) = self._files(disks[0] / "Lioness" / "Season 02", "Lioness - S02E08.mkv")
         others = self._files(disks[1] / "Lioness" / "Season 02", "Lioness - S02E01.mkv", "Lioness - S02E02.mkv")
         library = {"id": "1", "name": "TV Shows", "remote_paths": [str(disks[0]), str(disks[1])]}
-        settings["media_servers"] = [_server("plex-1", "plex", markers=PLEX_CONFIRMED, libraries=[library])]
+        settings["media_servers"] = [server_entry("plex-1", "plex", markers=PLEX_CONFIRMED, libraries=[library])]
 
         job = jm.get_job(triggers.submit_season_publish(e8))
 

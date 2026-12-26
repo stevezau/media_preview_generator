@@ -13,48 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.web.settings_manager import get_settings_manager
-
 SPONSOR_URL = "https://ko-fi.com/stevezau"
 STAR_URL = "https://github.com/stevezau/media_preview_generator"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-@pytest.fixture
-def mock_auth_config(tmp_path, monkeypatch):
-    auth_file = str(tmp_path / "auth.json")
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", auth_file)
-    from media_preview_generator.web.settings_manager import reset_settings_manager
-
-    reset_settings_manager()
-    from media_preview_generator.web.routes import clear_gpu_cache
-
-    clear_gpu_cache()
-    return str(tmp_path)
-
-
-@pytest.fixture
-def flask_app(tmp_path, mock_auth_config):
-    from media_preview_generator.web.app import create_app
-
-    app = create_app(config_dir=str(tmp_path))
-    app.config["TESTING"] = True
-    app.config["WTF_CSRF_ENABLED"] = False  # CSRF has its own tests: tests/test_csrf.py
-    return app
-
-
-@pytest.fixture
-def authenticated_client(flask_app):
-    """A test client with a valid session cookie."""
-    from media_preview_generator.web.auth import get_auth_token
-
-    token = get_auth_token()
-    sm = get_settings_manager()
-    sm.set("setup_complete", True)
-
-    client = flask_app.test_client()
-    client.post("/login", data={"token": token}, follow_redirects=False)
-    return client
+SHARED_FLASK_APP = "signed_in"
 
 
 @dataclass
@@ -70,9 +34,7 @@ class _Anchor:
 class _AnchorCollector(HTMLParser):
     """Collects each <a> with its attributes, descendant <i> classes, and text.
 
-    The icon classes matter as much as the href: every rule in the sponsor CSS
-    is keyed on ``.sponsor-cup``, so a link that renders without that class is
-    a silently broken feature, not a cosmetic nit.
+    The icon classes matter as much as the href: the sponsor CSS is keyed on them.
     """
 
     def __init__(self) -> None:
@@ -121,54 +83,22 @@ class TestSponsorLinksInNavbar:
 
         assert [a.attrs.get("id", "") for a in anchors] == ["sponsorLinkBtn"]
 
-    def test_help_menu_has_no_coffee_item_but_keeps_the_repo_link(self, dashboard_html):
-        """The Help dropdown is for help; the cup beside it covers Ko-fi."""
+    def test_help_menu_links_to_the_repo(self, dashboard_html):
         start = dashboard_html.index('aria-labelledby="helpMenuBtn"')
         help_menu = dashboard_html[start : dashboard_html.index("</ul>", start)]
 
-        assert SPONSOR_URL not in help_menu
-        assert "Buy me a coffee" not in help_menu
         assert [a.text for a in _anchors_to(help_menu, STAR_URL)] == ["GitHub repository"]
 
-    def test_no_link_still_points_at_github_sponsors(self, dashboard_html):
-        """Ko-fi replaced GitHub Sponsors as the one place to chip in."""
-        assert "github.com/sponsors" not in dashboard_html
+    def test_the_cup_opens_safely_and_is_styled_and_labelled(self, dashboard_html):
+        """All sponsor CSS keys on ``.sponsor-cup``; the desktop cup is icon-only and the phone menu shows the text."""
+        (cup,) = _sponsor_anchors(dashboard_html)
 
-    @pytest.mark.parametrize("attr,expected", [("target", "_blank"), ("rel", "noopener noreferrer")])
-    def test_every_sponsor_link_opens_safely_in_a_new_tab(self, dashboard_html, attr, expected):
-        """rel=noopener guards against reverse-tabnabbing on target=_blank."""
-        anchors = _sponsor_anchors(dashboard_html)
-        assert anchors, "no sponsor links rendered at all"
-
-        for anchor in anchors:
-            assert anchor.attrs.get(attr) == expected, (
-                f"sponsor link {anchor.attrs.get('id') or anchor.attrs} has {attr}={anchor.attrs.get(attr)!r}"
-            )
-
-    def test_every_sponsor_link_carries_the_styled_cup_icon(self, dashboard_html):
-        """All sponsor CSS keys on .sponsor-cup — losing the class kills the styling."""
-        anchors = _sponsor_anchors(dashboard_html)
-        assert anchors, "no sponsor links rendered at all"
-
-        for anchor in anchors:
-            assert anchor.has_icon("bi", "bi-cup-hot-fill", "sponsor-cup"), (
-                f"sponsor link {anchor.attrs.get('id') or anchor.attrs} is missing its "
-                f"bi-cup-hot-fill/sponsor-cup icon; got {anchor.icon_classes}"
-            )
-
-    def test_every_sponsor_link_is_labelled_in_text_not_just_an_icon(self, dashboard_html):
-        """The phone menu's row needs a visible label."""
-        for anchor in _sponsor_anchors(dashboard_html):
-            assert anchor.text == "Buy me a coffee", (
-                f"sponsor link {anchor.attrs.get('id') or anchor.attrs} has text {anchor.text!r}"
-            )
-
-    def test_navbar_cup_is_labelled_for_screen_readers(self, dashboard_html):
-        """The desktop cup is icon-only, so it needs an accessible name."""
-        cup = next(a for a in _sponsor_anchors(dashboard_html) if a.attrs.get("id") == "sponsorLinkBtn")
-
+        assert cup.attrs.get("target") == "_blank"
+        assert cup.attrs.get("rel") == "noopener noreferrer"
         assert cup.attrs.get("aria-label") == "Buy me a coffee on Ko-fi"
         assert cup.attrs.get("title") == "Buy me a coffee on Ko-fi"
+        assert cup.has_icon("bi", "bi-cup-hot-fill", "sponsor-cup"), cup.icon_classes
+        assert cup.text == "Buy me a coffee"
 
     def test_cup_renders_on_every_page_not_just_the_dashboard(self, authenticated_client):
         """It lives in base.html, so a page that overrides blocks must keep it."""

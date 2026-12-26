@@ -1,7 +1,8 @@
 # Plex database node for Windows
 
 A small program that runs beside Plex Media Server on Windows. It lets Media Preview Generator, running on another
-machine, write into Plex's database: Intro & Credits markers, chapter thumbnails, loudness and Library Health counts.
+machine, write into Plex's database: Intro & Credits markers, chapter thumbnails, loudness,
+voice activity (node 1.3.0 or newer) and Library Health counts.
 
 ## Do you need it?
 
@@ -11,16 +12,15 @@ Yes, when both of these are true:
   by default `%LOCALAPPDATA%\Plex Media Server`).
 - The app runs somewhere else: a NAS, a Linux server, or Docker, including Docker Desktop on the same PC.
 
-Plex has no API for markers, so the app writes them into Plex's SQLite database. SQLite's locks only work between
-programs on the same machine, and over a network share they can corrupt the database. The node makes the write on
-Plex's machine, with the same checks the app runs when it sits beside Plex.
+SQLite's locks only work between programs on one machine. Writing to Plex's database from Docker Desktop or over a
+network share can corrupt it.
 
 No, when:
 
 - The app runs natively on the same PC as Plex. It opens the database itself.
 - Plex runs in Docker Desktop (WSL 2) or another Linux container. Use the [Linux node](../plex-db/) in the same
   Docker setup.
-- Plex's config folder is on a network drive. SQLite can't be shared safely there, and the node refuses it.
+- Plex's config folder is on a network drive. The node refuses it.
 
 ## What you need
 
@@ -31,8 +31,7 @@ No, when:
 
 ## Install
 
-1. Unzip `PlexDbNode-windows.zip` anywhere. It holds `install.ps1`, `uninstall.ps1`, this README and the
-   `PlexDbNode` folder.
+1. Unzip `PlexDbNode-windows.zip` anywhere and keep its files together.
 2. Sign in to Windows as the user Plex runs as. Open PowerShell in the unzipped folder and run:
 
    ```powershell
@@ -79,7 +78,8 @@ The node keeps its id, key, log and loudness undo record in `%LOCALAPPDATA%\Medi
 2. Run `install.ps1` again as the same user, with the options you installed with (`-Port`, `-PlexConfigDir`,
    `-AtStartup`).
 
-It replaces the program and keeps the key and the undo record. The node only has to be new enough, not match the app's version. The app shows **Update needed** when it isn't.
+It replaces the program and keeps the key and the undo record. The node's version doesn't have to match the app's.
+The app shows **Update needed** when the node is too old.
 
 ## Uninstall
 
@@ -104,14 +104,14 @@ Stop Plex, then in PowerShell:
 & "$env:LOCALAPPDATA\Programs\MediaPreviewGenerator\PlexDbNode\PlexDbNode-debug.exe" --undo-loudness --dry-run
 ```
 
-`--dry-run` only counts what would be put back; run it again without `--dry-run` to restore. It finds Plex's database
-from its own record, also when you installed with `-PlexConfigDir`. What it restores and what it leaves alone is in
+`--dry-run` only counts what would be put back. Run it again without `--dry-run` to restore. What it restores and what it leaves alone is in
 [Undoing it](../../docs/plex-loudness-normalization.md#undoing-it).
 
 ## Why it runs as your user
 
-The node has to run as the same Windows user as Plex, because Plex's database files belong to that user. The standard Plex install runs at that user's logon, so by default the node does too. A per-user logon entry needs no administrator rights and can't reach anything that user can't.
-
-A Plex that runs as a service or starts at boot is up before anyone signs in. `-AtStartup` matches it with a scheduled task that starts at boot as the same user, without a stored password (Windows calls this S4U). Such a task can open files on this PC, which is all the node needs, but not network shares. It runs with the user's full administrator rights, as a Plex started at boot does. The task is named after the user, so each user has their own. Uninstalling removes it. A Windows service would run as `SYSTEM` (far more access than the node needs, and a different user from Plex) or need that user's password stored.
+The node runs as the Windows user Plex runs as, because Plex's database files belong to that user. By default it starts
+at that user's logon and needs no administrator rights. With `-AtStartup` it starts at boot through a scheduled task,
+without a stored password. That task has the user's full administrator rights and can't open network shares.
+Uninstalling removes it.
 
 To build the node yourself, see [CONTRIBUTING.md](../../CONTRIBUTING.md#building-the-windows-node).

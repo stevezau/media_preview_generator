@@ -1,24 +1,31 @@
 """Season intro matcher v3: a vectorised port of tests/helpers/season_matcher_reference.py.
 
 For every pair of episodes: the 40 best alignment shifts (inverted index, values within ±2), runs of points whose
-fingerprints differ in ≤ 6 bits with gaps ≤ 3.5 s, at least 8 s long, all non-overlapping runs kept (runs over 120 s are dropped per episode). Per episode: cluster
-its runs within ±4 s, rank by (≥ 15 s, supporting episodes, length), and require support from half of the other
-episodes (at least one). Orders that break ties are the reference's; the tests compare the two run for
-run.
+fingerprints differ in ≤ 6 bits with gaps ≤ 3.5 s, at least 8 s long, all non-overlapping runs kept (runs over
+``MAX_INTRO_S`` are dropped per episode).
+Per episode: cluster its runs within ±4 s, rank by (≥ 15 s, supporting episodes, length), and
+require support from half of the other episodes (at least one). Orders that break ties are the reference's; the tests
+compare the two run for run.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import NamedTuple, cast
 
 import numpy as np
 
 from . import POINT_S
 
+# Which fingerprint points are alike, what a run and a cluster are, and which cluster wins. Measured together on 118
+# episodes with studio chapters: 91 right, 13 wrong, 14 missed. ``TOP_SHIFTS`` and ``VALUE_SHIFTS`` also limit the cost
+# of a pair.
 MAX_BIT_DIFF = 6
 MAX_GAP_S = 3.5
 MIN_RUN_S = 8.0
+# Shorter than the longest intro of any other source (``decide_model.MAX_INTRO_MS``, 300 s). At 300 s, eight of the 40
+# episodes it could change gained the rest of a two-minute opening they cut at 85 s, but in three episodes of one show
+# the song starts under the scene before the titles, and their intros began 8 to 9 s early, in the story.
 MAX_INTRO_S = 120.0
 PREFERRED_MIN_S = 15.0
 CLUSTER_TOLERANCE_S = 4.0
@@ -157,7 +164,7 @@ def file_hits(target: str, files: Sequence[str], runs_between: Callable[[str, st
         runs_between: Runs for ``(earlier, later)``; asked only in that order.
 
     Returns:
-        Each run on the target's side with its partner and the partner's start, runs over 120 s left out.
+        Each run on the target's side with its partner and the partner's start, runs over ``MAX_INTRO_S`` left out.
     """
     k = list(files).index(target)
     hits: list[Hit] = []
@@ -176,35 +183,8 @@ def _too_long(run: Run) -> bool:
     return run.a_end_s - run.a_start_s > MAX_INTRO_S
 
 
-def intro_for(hits: Sequence[Hit], others: int) -> IntroSegment | None:
-    """The best supported intro among one episode's hits.
-
-    Args:
-        hits: From :func:`file_hits`.
-        others: How many other episodes were compared.
-
-    Returns:
-        Median start/end of the winning cluster and its support, or None below the quorum.
-    """
-    tol = CLUSTER_TOLERANCE_S
-    best: IntroSegment | None = None
-    best_key: tuple | None = None
-    for s, e, *_ in hits:
-        cluster = [(s2, e2, p) for s2, e2, p, *_ in hits if abs(s2 - s) <= tol and abs(e2 - e) <= tol]
-        support = len({p for _, _, p in cluster})
-        key = ((e - s) >= PREFERRED_MIN_S, support, e - s)
-        if best_key is None or key > best_key:
-            best_key = key
-            best = IntroSegment(
-                float(np.median([c[0] for c in cluster])), float(np.median([c[1] for c in cluster])), support
-            )
-    if best is not None and best.support < max(1, QUORUM * others):
-        return None
-    return best
-
-
 def meets_quorum(support: int, others: int) -> bool:
-    """Whether a cluster is supported by half of the other episodes (at least one), as :func:`intro_for` requires."""
+    """Whether a cluster is supported by half of the other episodes (at least one)."""
     return support >= max(1, QUORUM * others)
 
 
@@ -280,11 +260,10 @@ def _has_opening_among(
 
 
 def intro_candidates(hits: Sequence[Hit]) -> list[IntroCandidate]:
-    """Every cluster of one episode's hits, in :func:`intro_for`'s ranking order.
+    """Every cluster of one episode's hits, best first.
 
-    One cluster per hit, as :func:`intro_for` builds them (the same cluster can appear once per hit it holds), ranked
-    by that hit's (≥ 15 s, supporting episodes, length), ties in hit order. The first one is :func:`intro_for`'s
-    answer before its quorum check.
+    One cluster per hit (the same cluster can appear once per hit it holds), ranked by that hit's (≥ 15 s, supporting
+    episodes, length), ties in hit order. The season step takes them in this order.
 
     Args:
         hits: From :func:`file_hits`.
@@ -302,25 +281,5 @@ def intro_candidates(hits: Sequence[Hit]) -> list[IntroCandidate]:
             float(np.median([h.start_s for h in cluster])), float(np.median([h.end_s for h in cluster])), support
         )
         ranked.append((((e - s) >= PREFERRED_MIN_S, support, e - s), IntroCandidate(segment, cluster)))
-    ranked.sort(key=lambda pair: pair[0], reverse=True)  # stable: equal keys keep hit order, as intro_for's first max
+    ranked.sort(key=lambda pair: pair[0], reverse=True)  # stable: equal keys keep hit order
     return [candidate for _, candidate in ranked]
-
-
-def season_intros(points: Mapping[str, np.ndarray]) -> dict[str, IntroSegment | None]:
-    """Intros for a whole group at once (used by the tests; the pipeline decides one episode at a time).
-
-    Args:
-        points: Fingerprint per episode key.
-
-    Returns:
-        Intro (or None) per key.
-    """
-    files = sorted(points)
-    cache: dict[tuple[str, str], list[Run]] = {}
-
-    def runs_between(x: str, y: str) -> list[Run]:
-        if (x, y) not in cache:
-            cache[(x, y)] = pair_runs(points[x], points[y])
-        return cache[(x, y)]
-
-    return {f: intro_for(file_hits(f, files, runs_between), len(files) - 1) for f in files}

@@ -9,28 +9,30 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+from importlib.metadata import packages_distributions
+from pathlib import Path
 
-# The app's own dependencies that nodes/plex-db/requirements.txt leaves out.
-NOT_IN_NODE_IMAGE = (
-    "dotenv",
-    "plexapi",
-    "numpy",
-    "cv2",
-    "pymediainfo",
-    "apscheduler",
-    "sqlalchemy",
-    "flask_socketio",
-    "socketio",
-    "engineio",
-    "gunicorn",
-    "onnxruntime",
-    "flask_limiter",
-    "flask_wtf",
-    "flask_cors",
-    "rich",
-    "shapely",
-    "pyclipper",
-)
+from packaging.utils import canonicalize_name
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+NODE_LOCK = REPO_ROOT / "nodes" / "plex-db" / "requirements.lock.txt"
+APP_DISTRIBUTION = "media-preview-generator"
+
+
+def _not_in_node_image() -> frozenset[str]:
+    """Every installed top-level module whose distribution the node image's lock file leaves out."""
+    locked = {
+        canonicalize_name(line.split("==")[0])
+        for line in NODE_LOCK.read_text(encoding="utf-8").splitlines()
+        if "==" in line and not line.startswith((" ", "#"))
+    }
+    shipped = locked | {APP_DISTRIBUTION}
+    return frozenset(
+        module
+        for module, distributions in packages_distributions().items()
+        if module != "media_preview_generator" and not any(canonicalize_name(name) in shipped for name in distributions)
+    )
+
 
 NODE_MODULES = (
     "media_preview_generator.nodes.server.wsgi",
@@ -40,13 +42,15 @@ NODE_MODULES = (
 
 
 def test_the_plex_database_node_imports_without_the_apps_other_dependencies() -> None:
+    blocked = _not_in_node_image()
+    assert "numpy" in blocked and "flask" not in blocked
     script = textwrap.dedent(
         f"""
         import importlib, importlib.abc, sys
 
         class Blocked(importlib.abc.MetaPathFinder):
             def find_spec(self, name, path=None, target=None):
-                if name.split(".")[0] in {NOT_IN_NODE_IMAGE!r}:
+                if name.split(".")[0] in {set(blocked)!r}:
                     raise ModuleNotFoundError(f"No module named {{name!r}} (not in the node image)")
                 return None
 

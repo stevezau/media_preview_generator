@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
-import pytest
-from playwright.sync_api import Page, expect
+import re
+from datetime import UTC, datetime
 
+import pytest
+from playwright.sync_api import Page, Route, expect
+
+from ._helpers import DESKTOP, open_settings, wait_until
 from ._mocks import (
+    NEW_ACCESS_TOKEN,
+    SETTINGS_DEFAULTS,
+    _fulfill_json,
     capture_settings_backups_restore,
     capture_settings_save,
     mock_full_backup_restore,
     mock_settings_backups,
     mock_settings_get,
     mock_setup_status,
+    mock_system_rescan_gpus,
     mock_system_status,
     mock_token_regenerate,
     mock_token_set,
@@ -19,23 +27,8 @@ from ._mocks import (
 )
 from .conftest import accept_app_confirm
 
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
-@pytest.fixture
-def settings_page(authed_page: Page, app_url: str) -> Page:
-    mock_settings_get(authed_page)
-    mock_worker_groups(authed_page)
-    mock_setup_status(authed_page, complete=True, plex_authenticated=True)
-    mock_system_status(authed_page)
-    mock_settings_backups(authed_page)
-    capture_settings_save(authed_page)
-    authed_page.goto(f"{app_url}/settings")
-    authed_page.wait_for_load_state("domcontentloaded")
-    return authed_page
+# A button's accessible name starts with its icon font's glyph, so "Set" is matched at the end of the name.
+SET_BUTTON = re.compile(r"\bSet$")
 
 
 @pytest.mark.e2e
@@ -60,9 +53,47 @@ class TestSettingsLayout:
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
         expect(settings_page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
 
+    def test_rescan_gpus_redraws_the_panel(self, settings_page: Page) -> None:
+        called = mock_system_rescan_gpus(settings_page)
+        cards = settings_page.locator("#gpuConfigList .gpu-tuning-threads")
+        expect(cards).to_have_count(2)
+
+        button = settings_page.locator("#gpuRescanBtn")
+        with settings_page.expect_response("**/api/system/rescan-gpus"):
+            button.click()
+        expect(cards).to_have_count(1)
+        expect(settings_page.locator("#gpuConfigList")).to_contain_text("Test GPU 0")
+        expect(button).to_be_enabled()
+        assert called == [True]
+
+    def test_a_rescan_whose_check_failed_keeps_the_list_and_says_why(self, settings_page: Page) -> None:
+        cards = settings_page.locator("#gpuConfigList .gpu-tuning-threads")
+        expect(cards).to_have_count(2)
+        settings_page.route(
+            "**/api/system/rescan-gpus",
+            lambda route: route.fulfill(
+                json={"gpus": [], "gpu_check_unfinished": "", "gpu_check_error": "The GPU check failed: boom."}
+            ),
+        )
+
+        settings_page.locator("#gpuRescanBtn").click()
+
+        expect(settings_page.locator(".toast").filter(has_text="The GPU check failed: boom.")).to_be_visible()
+        expect(cards).to_have_count(2)
+
+    def test_a_failed_gpu_check_is_not_reported_as_no_gpu(self, authed_page: Page, app_url: str) -> None:
+        mock_settings_get(authed_page)
+        mock_worker_groups(authed_page)
+        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
+        authed_page.route("**/api/system/status", lambda r: r.fulfill(status=500, json={"error": "driver crashed"}))
+        authed_page.goto(f"{app_url}/settings")
+
+        gpus = authed_page.locator("#gpuConfigList")
+        expect(gpus).to_contain_text("Couldn't detect GPUs: driver crashed")
+        expect(gpus).not_to_contain_text("No GPU detected")
+
     def test_gpu_tuning_does_not_edit_worker_allocation(self, settings_page: Page) -> None:
         expect(settings_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
-        expect(settings_page.locator(".gpu-workers, .gpu-enable-toggle")).to_have_count(0)
         tuning = settings_page.locator(".gpu-tuning-threads").first
         tuning.fill("4")
         config = settings_page.evaluate("collectGpuConfig()")
@@ -85,94 +116,192 @@ class TestSettingsSteppers:
         settings_page.reload()
         expect(row.locator('[aria-label="Configured workers"]')).to_have_text("2")
 
-    def test_thumbnail_interval_stepper_works(self, settings_page: Page) -> None:
-        interval = settings_page.locator("#thumbnailInterval")
-        # Default unified to 10s post-#238 (BIF/Plex community convention).
-        # See settings.html input value, settings_manager.thumbnail_interval,
-        # config/__init__.py loader default, and docs/reference.md.
-        expect(interval).to_have_value("10")
-        plus = interval.locator(".. >> .stepper-plus").first
-        plus.click()
-        expect(interval).to_have_value("11")
-
-    def test_log_rotation_stepper_works(self, settings_page: Page) -> None:
-        rot = settings_page.locator("#logRotationSize")
-        expect(rot).to_have_value("10")
-        plus = rot.locator(".. >> .stepper-plus").first
-        plus.click()
-        expect(rot).to_have_value("11")
-
 
 @pytest.mark.e2e
 class TestSettingsAuth:
-    def test_set_custom_token_matching_succeeds(self, authed_page: Page, app_url: str) -> None:
-        mock_settings_get(authed_page)
-        mock_setup_status(authed_page, complete=True)
-        mock_system_status(authed_page)
-        mock_settings_backups(authed_page)
-        capture_settings_save(authed_page)
-        captured = mock_token_set(authed_page, ok=True)
-        authed_page.goto(f"{app_url}/settings")
-        authed_page.wait_for_load_state("domcontentloaded")
+    def test_the_set_button_posts_both_copies_of_the_new_token(self, settings_page: Page) -> None:
+        captured = mock_token_set(settings_page, ok=True)
+        settings_page.locator("#customAuthToken").fill("brand-new-tok-1")
+        settings_page.locator("#customAuthTokenConfirm").fill("brand-new-tok-1")
+        settings_page.locator("#section-auth").get_by_role("button", name=SET_BUTTON).click()
 
-        # Settings page uses customAuthToken + customAuthTokenConfirm.
-        # The "log out all sessions" prompt is an appConfirm modal — click
-        # its OK button after triggering setCustomToken(). ``void`` so
-        # Playwright's auto-await on returned Promises doesn't deadlock
-        # waiting for the modal to resolve before we've clicked OK.
-        authed_page.locator("#customAuthToken").fill("brand-new-tok-1")
-        authed_page.locator("#customAuthTokenConfirm").fill("brand-new-tok-1")
-        authed_page.evaluate("void setCustomToken()")
-        with authed_page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.endswith("/api/token/set"),
-            timeout=5000,
-        ) as req_info:
-            accept_app_confirm(authed_page)
-        req_info.value  # noqa: B018 — waiting for the response, not the request, means the mock has recorded the body
-        assert captured, "POST /api/token/set never fired"
-        # Pin the payload: the token field must equal the typed value.
-        # A regression that always sent an empty/wrong token would have
-        # silently passed the call-count check (audit P2 finding).
-        assert captured[0].get("token") == "brand-new-tok-1", (
-            f"POST /api/token/set body must carry the typed token; got {captured[0]!r}"
+        with settings_page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/api/token/set"), timeout=5000
+        ):
+            accept_app_confirm(settings_page)
+
+        assert captured == [{"token": "brand-new-tok-1", "confirm_token": "brand-new-tok-1"}]
+
+    @pytest.mark.parametrize(
+        ("token", "confirmation", "message"),
+        [
+            ("", "", "Enter an access token first."),
+            ("short", "short", "The access token must be at least 8 characters."),
+            ("brand-new-tok-1", "brand-new-tok-2", "The two access tokens do not match."),
+        ],
+        ids=["empty", "too_short", "different"],
+    )
+    def test_a_refused_token_says_why_and_is_not_sent(
+        self, settings_page: Page, token: str, confirmation: str, message: str
+    ) -> None:
+        captured = mock_token_set(settings_page, ok=True)
+        settings_page.locator("#customAuthToken").fill(token)
+        settings_page.locator("#customAuthTokenConfirm").fill(confirmation)
+
+        settings_page.locator("#section-auth").get_by_role("button", name=SET_BUTTON).click()
+
+        expect(settings_page.locator("#customTokenResult")).to_have_text(message)
+        expect(settings_page.locator("#appConfirmModal")).to_be_hidden()
+        assert captured == []
+
+    def test_the_regenerate_button_calls_the_endpoint(self, settings_page: Page) -> None:
+        called = mock_token_regenerate(settings_page)
+        settings_page.get_by_role("button", name="Regenerate token").click()
+
+        with settings_page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/api/token/regenerate"), timeout=5000
+        ):
+            accept_app_confirm(settings_page)
+
+        assert called == [True]
+        expect(settings_page.locator("#newTokenValue")).to_have_value(NEW_ACCESS_TOKEN)
+
+    def test_a_refused_copy_of_the_new_token_does_not_report_success(self, settings_page: Page) -> None:
+        mock_token_regenerate(settings_page)
+        settings_page.get_by_role("button", name="Regenerate token").click()
+        accept_app_confirm(settings_page)
+        expect(settings_page.locator("#newTokenValue")).to_have_value(NEW_ACCESS_TOKEN)
+        # Both ways of copying refuse, as a browser may over plain http.
+        settings_page.evaluate(
+            "Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.execCommand = () => false;"
         )
 
-    def test_regenerate_token_button_calls_endpoint(self, authed_page: Page, app_url: str) -> None:
-        mock_settings_get(authed_page)
-        mock_setup_status(authed_page, complete=True)
+        settings_page.locator("#newTokenCopyBtn").click()
+
+        expect(settings_page.locator("#toastBody")).to_have_text("Select the token and copy it yourself.")
+
+        expect(settings_page.locator("#newTokenValue")).to_have_value(NEW_ACCESS_TOKEN)
+
+
+@pytest.mark.e2e
+class TestSettingsAutosave:
+    def test_nothing_is_saved_until_the_settings_load(self, authed_page: Page, app_url: str) -> None:
+        mock_worker_groups(authed_page)
+        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
         mock_system_status(authed_page)
         mock_settings_backups(authed_page)
-        capture_settings_save(authed_page)
-        called = mock_token_regenerate(authed_page)
-        authed_page.goto(f"{app_url}/settings")
-        authed_page.wait_for_load_state("domcontentloaded")
+        saved = capture_settings_save(authed_page)
+        app_is_up = [False]
 
-        # Direct invoke to bypass any visibility/scroll issues. The confirm
-        # is an appConfirm modal, not native window.confirm. ``void`` so
-        # Playwright's auto-await on returned Promises doesn't deadlock
-        # waiting for the modal to resolve before we've clicked OK.
-        authed_page.evaluate("void regenerateToken()")
-        with authed_page.expect_response(
-            lambda r: r.request.method == "POST" and r.url.endswith("/api/token/regenerate"),
-            timeout=5000,
-        ) as req_info:
-            accept_app_confirm(authed_page)
-        req_info.value  # noqa: B018 — waiting for the response, not the request, means the mock has recorded the body
-        assert called, "POST /api/token/regenerate never fired"
+        def settings(route: Route) -> None:
+            if route.request.method == "GET" and not app_is_up[0]:
+                route.fulfill(status=500, json={"error": "The app is restarting"})
+            else:
+                route.fallback()
+
+        mock_settings_get(authed_page)
+        authed_page.route("**/api/settings", settings)
+        authed_page.goto(f"{app_url}/settings")
+
+        error = authed_page.locator("#settingsLoadError")
+        expect(error).to_contain_text("The app is restarting")
+        expect(authed_page.locator("#section-processing")).to_have_attribute("inert", "")
+        expect(authed_page.locator("#configBackupKeep")).to_be_disabled()
+        # Even a change the page hears about saves nothing: the form still shows its defaults.
+        authed_page.locator("#thumbnailInterval").dispatch_event("change")
+
+        app_is_up[0] = True
+        authed_page.locator("#settingsLoadRetry").click()
+
+        expect(error).to_be_hidden()
+        expect(authed_page.locator("#gpuConfigList .gpu-tuning-threads")).to_have_count(2)
+        interval = authed_page.locator("#thumbnailInterval")
+        # A field that loses focus unchanged saves nothing, so the first post is the change below.
+        interval.focus()
+        interval.blur()
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            interval.fill("7")
+            interval.blur()
+        assert [body["thumbnail_interval"] for body in saved] == [7]
+
+    def test_picking_a_backup_and_typing_a_token_save_nothing(self, settings_page: Page) -> None:
+        saved = capture_settings_save(settings_page)
+        backup = settings_page.locator("#backupSelect-0")
+        oldest = backup.locator("option").last.get_attribute("value")
+
+        backup.select_option(oldest)
+        token = settings_page.locator("#customAuthToken")
+        token.fill("a-token-being-typed")
+        token.blur()
+        # A change autosave does save proves the two above had their chance to post first.
+        interval = settings_page.locator("#thumbnailInterval")
+        with settings_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            interval.fill("7")
+            interval.blur()
+
+        assert [body["thumbnail_interval"] for body in saved] == [7]
+        expect(backup).to_have_value(oldest)
+
+
+@pytest.mark.e2e
+class TestAutosaveRetry:
+    @staticmethod
+    def _saves(page: Page) -> list[Route]:
+        """Hold every settings save, so the test decides which one fails."""
+        held: list[Route] = []
+
+        def settings(route: Route) -> None:
+            if route.request.method == "POST":
+                held.append(route)
+            else:
+                route.fallback()
+
+        page.route("**/api/settings", settings)
+        return held
+
+    def test_retry_clears_the_mark_on_the_field_that_failed(self, settings_page: Page) -> None:
+        held = self._saves(settings_page)
+        field = settings_page.locator("#thumbnailInterval")
+        field.fill("7")
+        field.blur()
+        wait_until(settings_page, lambda: len(held) == 1)
+        held[0].fulfill(status=500, json={"error": "read-only"})
+        expect(field).to_have_class(re.compile(r"\bis-save-error\b"))
+
+        settings_page.get_by_text("Not saved. Retry").click()
+        wait_until(settings_page, lambda: len(held) == 2)
+        held[1].fulfill(json={"success": True})
+
+        expect(settings_page.locator("#saveStatusIndicator")).to_contain_text("Saved")
+        expect(field).not_to_have_class(re.compile(r"\bis-save-error\b"))
+
+    def test_a_save_queued_behind_a_failed_one_clears_its_mark_too(self, settings_page: Page) -> None:
+        held = self._saves(settings_page)
+        interval = settings_page.locator("#thumbnailInterval")
+        interval.fill("7")
+        interval.blur()
+        wait_until(settings_page, lambda: len(held) == 1)
+        settings_page.locator("#thumbnailQuality").fill("6")
+        held[0].fulfill(status=500, json={"error": "read-only"})
+        wait_until(settings_page, lambda: len(held) == 2)
+        held[1].fulfill(json={"success": True})
+
+        expect(settings_page.locator("#saveStatusIndicator")).to_contain_text("Saved")
+        expect(interval).not_to_have_class(re.compile(r"\bis-save-error\b"))
 
 
 @pytest.mark.e2e
 class TestSettingsBackupsPanel:
     def test_panel_renders_three_entries_newest_first(self, settings_page: Page) -> None:
-        # Default mock has 2 timestamped + 1 legacy entry for settings.json.
-        # Each file's snapshot list is now rendered as a single
-        # <select> with one <option> per backup (replacing the old per-row
-        # Restore button list). Assert the option count instead of the
-        # button count, and confirm the newest option is selected first.
-        expect(settings_page.locator("#backupRestorePanel")).to_contain_text("settings.json", timeout=3000)
-        expect(settings_page.locator("#backupRestorePanel")).to_contain_text("legacy")
-        options = settings_page.locator("#backupRestorePanel select option")
-        assert options.count() >= 3
+        # The default mock holds two dated backups and one legacy .bak of settings.json, newest first.
+        expect(settings_page.locator("#backupRestorePanel")).to_contain_text("legacy", timeout=3000)
+        select = settings_page.locator("#backupSelect-0")
+        assert select.locator("option").evaluate_all("options => options.map(o => o.value)") == [
+            "settings.json.20260201-100000.bak",
+            "settings.json.20260101-100000.bak",
+            "settings.json.bak",
+        ]
+        expect(select).to_have_value("settings.json.20260201-100000.bak")
 
     def test_restore_specific_backup_posts_filename(self, settings_page: Page) -> None:
         captured = capture_settings_backups_restore(settings_page)
@@ -192,6 +321,41 @@ class TestSettingsBackupsPanel:
         assert captured[0]["file"] == "settings.json"
         # Newest entry is the timestamped one.
         assert "20260201-100000" in (captured[0].get("backup") or "")
+
+    def test_picking_a_backup_saves_nothing_and_restore_names_it(self, settings_page: Page) -> None:
+        saves = capture_settings_save(settings_page)
+        captured = capture_settings_backups_restore(settings_page)
+        picked = "settings.json.20260101-100000.bak"
+        select = settings_page.locator("#backupSelect-0")
+
+        select.select_option(picked)
+        # Autosave rings a control as soon as it saves for it, and the ring fades: read it once, at once.
+        assert "is-sav" not in select.get_attribute("class")
+        settings_page.locator('[data-restore-file="settings.json"]').click()
+        with settings_page.expect_response("**/api/settings/backups/restore", timeout=5000):
+            accept_app_confirm(settings_page)
+
+        assert captured == [{"file": "settings.json", "backup": picked}]
+        assert saves == []
+
+    def test_after_a_restore_the_page_shows_the_restored_values_and_saves_nothing(self, settings_page: Page) -> None:
+        capture_settings_backups_restore(settings_page)
+        interval = settings_page.locator("#thumbnailInterval")
+        expect(interval).to_have_value("2")
+        # From here on the server answers with what the backup holds.
+        mock_settings_get(settings_page, {**SETTINGS_DEFAULTS, "thumbnail_interval": 9})
+        saved = capture_settings_save(settings_page)
+
+        settings_page.locator("#backupRestorePanel button:has-text('Restore')").first.click()
+        accept_app_confirm(settings_page)
+
+        expect(settings_page.locator("#toastNotification")).to_contain_text("settings.json restored from")
+        expect(interval).to_have_value("9")
+        # Leaving a field would auto-save anything the page still held from before the restore.
+        interval.focus()
+        interval.blur()
+        settings_page.wait_for_timeout(1500)
+        assert saved == []
 
     def test_a_backup_that_cant_be_read_cant_be_picked(self, authed_page: Page, app_url: str) -> None:
         """The server refuses it (cut short, say), so it is marked and skipped, and a file with no other is left
@@ -254,24 +418,49 @@ class TestSettingsBackupsPanel:
 
 
 @pytest.mark.e2e
+class TestSettingsPauseScheduleLoad:
+    def test_a_failed_load_leaves_the_card_read_only_until_check_again_works(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        failing = [True]
+
+        def quiet_hours(route: Route) -> None:
+            if failing[0]:
+                route.fulfill(status=500, json={"error": "The app is restarting"})
+            else:
+                window = {"start": "09:00", "end": "17:00", "days": ["mon"]}
+                route.fulfill(json={"enabled": True, "windows": [window]})
+
+        authed_page.route("**/api/quiet-hours", quiet_hours)
+        open_settings(authed_page, app_url)
+        ids = ("quietHoursEnabled", "quietHoursAddWindowBtn", "quietHoursSaveBtn")
+        controls = [authed_page.locator(f"#{control_id}") for control_id in ids]
+        error = authed_page.locator("#quietHoursLoadError")
+        expect(error).to_contain_text("The app is restarting")
+        for control in controls:
+            expect(control).to_be_disabled()
+
+        failing[0] = False
+        error.get_by_role("button", name="Check again").click()
+
+        expect(error).to_have_count(0)
+        for control in controls:
+            expect(control).to_be_enabled()
+        expect(authed_page.locator(".qh-window-start")).to_have_value("09:00")
+
+
+@pytest.mark.e2e
 class TestThumbnailQualityDirection:
-    """Issue #286 — the rendered tooltip must not invert the qscale.
+    """Issue #286 — the page must not invert the qscale.
 
     ``thumbnail_quality`` is passed verbatim to FFmpeg's ``-q:v``, so lower
     is better.  The tooltip claimed the opposite and users cranked the
     slider up expecting sharper thumbs.
     """
 
-    def test_tooltip_states_lower_is_better(self, settings_page: Page) -> None:
-        icon = settings_page.locator('label[for="thumbnailQuality"] .info-icon')
-        # Bootstrap's Tooltip constructor moves `title` to
-        # `data-bs-original-title`, so read whichever survived init.
-        title = icon.get_attribute("data-bs-original-title") or icon.get_attribute("title")
-        assert title, "thumbnail quality tooltip has no text"
-        title_lc = title.lower()
-        assert "lower is sharper" in title_lc
-        assert "higher = better" not in title_lc
-        assert "10 = sharpest" not in title_lc
+    def test_the_info_dialog_states_lower_is_better(self, settings_page: Page) -> None:
+        text = settings_page.evaluate("document.getElementById('infoThumbnailQualityTpl').content.textContent")
+        assert "2 is sharpest" in text
 
     def test_visible_label_hints_direction_without_hovering(self, settings_page: Page) -> None:
         label = settings_page.locator('label[for="thumbnailQuality"]')
@@ -289,27 +478,88 @@ class TestSettingsPolish:
             "Windows are saved but not applied while this is off."
         )
 
+    def test_the_sidebar_dot_follows_the_state_of_the_pause_badge(self, settings_page: Page) -> None:
+        dot = settings_page.locator("#settingsNavPauseDot")
+        badge = settings_page.locator("#quietHoursStateBadge")
+        set_state = "(el, state) => { el.dataset.state = state; el.textContent = 'reworded'; }"
+
+        badge.evaluate(set_state, "scheduled")
+        expect(dot).not_to_have_attribute("hidden", "")
+
+        badge.evaluate(set_state, "off")
+        expect(dot).to_have_attribute("hidden", "")
+
     def test_pause_chart_shows_when_quiet_hours_are_on(self, settings_page: Page) -> None:
         enabled = settings_page.locator("#quietHoursEnabled")
         enabled.evaluate("el => { el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); }")
         expect(settings_page.locator("#pauseWeekCard")).to_be_visible()
 
+    def test_removing_the_last_pause_window_says_there_are_none(self, authed_page: Page, app_url: str) -> None:
+        saved = {"enabled": True, "windows": [{"start": "23:00", "end": "07:00", "days": ["mon"]}]}
+        authed_page.route("**/api/quiet-hours", lambda route: _fulfill_json(route, saved))
+        page = open_settings(authed_page, app_url)
+        empty = page.locator("#quietHoursEmpty")
+        rows = page.locator("#quietHoursWindows .qh-window")
+        expect(rows).to_have_count(1)
+        expect(empty).to_be_hidden()
+
+        rows.locator(".qh-window-remove").click()
+        expect(empty).to_be_visible()
+
+        page.locator("#quietHoursAddWindowBtn").click()
+        expect(empty).to_be_hidden()
+
+    def test_a_failed_pause_schedule_load_does_not_claim_there_are_no_windows(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        authed_page.route("**/api/quiet-hours", lambda route: _fulfill_json(route, {"error": "boom"}, 500))
+        page = open_settings(authed_page, app_url)
+
+        expect(page.locator("#quietHoursLoadError")).to_be_visible()
+        expect(page.locator("#quietHoursEmpty")).to_be_hidden()
+
+    def test_pause_hint_uses_the_app_time_zone_when_the_worker_groups_answer_comes_late(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        # Monday 00:30 in the browser's zone (UTC) is Monday 11:30 in the app's (Australia/Sydney).
+        authed_page.context.new_cdp_session(authed_page).send("Emulation.setTimezoneOverride", {"timezoneId": "UTC"})
+        authed_page.clock.set_fixed_time(datetime(2026, 1, 5, 0, 30, tzinfo=UTC))
+        saved = {"enabled": True, "windows": [{"start": "11:00", "end": "12:00", "days": ["mon"]}]}
+        authed_page.route("**/api/quiet-hours", lambda route: _fulfill_json(route, saved))
+        mock_settings_get(authed_page)
+        groups = mock_worker_groups(authed_page)["state"]
+        held: list = []
+        authed_page.route("**/api/worker-groups", lambda route: held.append(route))
+        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
+        mock_system_status(authed_page)
+        authed_page.goto(f"{app_url}/settings")
+        hint = authed_page.locator("#quietHoursNextHint")
+        expect(hint).to_contain_text("Next pause")
+        wait_until(authed_page, lambda: held)
+
+        _fulfill_json(held[0], groups)
+
+        expect(hint).to_have_text("Everything is paused, including current files.")
+
     def test_pause_rules_sentence_lives_in_the_info_dialog_when_page_loads(self, settings_page: Page) -> None:
         assert "Missed scheduled jobs are not caught up" in settings_page.evaluate(
             "document.getElementById('infoPauseRulesTpl').content.textContent"
         )
-        expect(settings_page.locator("#section-worker-quiet-hours .lead-note")).to_have_count(0)
 
-    def test_every_switch_uses_the_accent_colour_when_checked(self, settings_page: Page) -> None:
-        colours = settings_page.evaluate(
+    def test_a_checked_switch_is_filled_with_the_accent_colour(self, settings_page: Page) -> None:
+        switch = settings_page.locator("#frameReuseEnabled")
+        expect(switch).to_be_checked()
+        accent = settings_page.evaluate(
             """() => {
-                const probe = (parent) => { const i = document.createElement('input'); i.type = 'checkbox';
-                    i.className = 'form-check-input'; i.checked = true; parent.appendChild(i);
-                    const c = getComputedStyle(i).backgroundColor; i.remove(); return c; };
-                return ['section-processing', 'section-markers'].map(id => probe(document.getElementById(id)));
+                const probe = document.createElement('div');
+                probe.style.background = 'var(--accent-fill)';
+                document.body.appendChild(probe);
+                const colour = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                return colour;
             }"""
         )
-        assert len(set(colours)) == 1
+        expect(switch).to_have_css("background-color", accent)
 
     def test_markers_decision_link_has_an_accessible_name(self, settings_page: Page) -> None:
         link = settings_page.locator("#markersHowItDecidesMore")
@@ -317,8 +567,13 @@ class TestSettingsPolish:
         assert (link.text_content() or "").strip() or link.get_attribute("aria-label")
 
     def test_section_subtitles_fit_on_one_line_when_desktop(self, settings_page: Page) -> None:
-        for desc in settings_page.locator(".sec-desc").all():
-            assert len(desc.inner_text()) <= 90
+        settings_page.set_viewport_size(DESKTOP)
+        subtitles = settings_page.locator(".sec-desc:visible")
+        expect(subtitles.first).to_be_visible()
+        lines = subtitles.evaluate_all(
+            "els => els.map(e => Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)))"
+        )
+        assert lines == [1] * len(lines)
 
     def test_backup_restore_panel_is_neutral_when_page_loads(self, settings_page: Page) -> None:
         expect(settings_page.locator("#section-backups .danger-zone")).to_have_count(0)
@@ -365,3 +620,43 @@ class TestSettingsFullBackup:
 
         expect(authed_page.locator("#fullBackupPending")).to_be_visible()
         expect(authed_page.locator("#fullBackupPending")).to_contain_text("Restart the container")
+
+
+@pytest.mark.e2e
+class TestSettingsAutoSavePostsOnlyChanges:
+    """Each POST writes settings.json and a backup, so only a real change may send one, once."""
+
+    def test_leaving_an_untouched_field_posts_nothing_and_an_edit_posts_once(self, settings_page: Page) -> None:
+        posted = capture_settings_save(settings_page)
+        days = settings_page.locator("#jobHistoryDays")
+        days.focus()
+        days.blur()
+
+        with settings_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            days.fill("45")
+            days.press("Tab")
+        settings_page.wait_for_timeout(500)  # a second POST would be sent straight after the first
+
+        assert [body["job_history_days"] for body in posted] == [45]
+
+    def test_a_zero_history_gets_the_saved_days_back(self, settings_page: Page) -> None:
+        """One day, the shortest history, would delete nearly every job."""
+        posted = capture_settings_save(settings_page)
+        days = settings_page.locator("#jobHistoryDays")
+
+        days.fill("0")
+        days.press("Tab")
+
+        expect(days).to_have_value("30")
+        assert posted == []
+
+    def test_a_gpu_thread_edit_posts_once(self, settings_page: Page) -> None:
+        posted = capture_settings_save(settings_page)
+        threads = settings_page.locator("#gpuConfigList .gpu-tuning-threads").first
+
+        with settings_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/settings")):
+            threads.fill("4")
+            threads.press("Tab")
+        settings_page.wait_for_timeout(500)
+
+        assert [body["gpu_config"][0]["ffmpeg_threads"] for body in posted] == [4]

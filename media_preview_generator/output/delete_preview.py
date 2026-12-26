@@ -10,7 +10,7 @@ app's output is left in place and reported as ``left``:
   ``index-sd.bif`` is removed, never the bundle folder, and Plex is never asked to analyse the file again (it would
   make its own preview).
 - Emby: the sidecar for the server's current width and interval, with this app's ``.bif.meta`` beside it.
-- Jellyfin: the sheet folder for the server's current width, with this app's ``0.jpg.meta`` inside it.
+- Jellyfin: the sheet folder of the preview width, with this app's ``0.jpg.meta`` inside it.
 """
 
 from __future__ import annotations
@@ -26,13 +26,13 @@ from typing import Any
 from loguru import logger
 
 from ..bif_reader import read_bif_metadata
-from ..config import resolve_frame_interval
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
-from .emby_sidecar import EmbyBifAdapter
-from .jellyfin_trickplay import JellyfinTrickplayAdapter, _normalize_item_guid
-from .journal import _meta_path_for, clear_meta
-from .plex_bundle import _BUNDLE_HASH_RE, PlexBundleAdapter
+from ..utils import PERMISSION_ERRNOS
+from .factory import adapter_name, preview_file
+from .jellyfin_trickplay import normalize_item_guid
+from .journal import clear_meta, meta_path_for
+from .plex_bundle import PlexBundleAdapter, is_bundle_hash
 
 DELETED = "deleted"
 NONE = "none"
@@ -74,11 +74,17 @@ def _is_real_dir(path: Path) -> bool:
 
 
 def _inside(path: Path, root: Path | str) -> bool:
-    """Whether ``path``, with every link resolved, stays inside ``root`` and is the path as written."""
-    from ..web.routes._helpers import _safe_resolve_within
+    """Whether ``path`` is under ``root`` and reaches its file without passing a link below ``root``.
 
-    resolved = _safe_resolve_within(str(path), str(root))
-    return resolved is not None and resolved == os.path.realpath(path)
+    A link there can lead to another video's preview, inside ``root`` or out of it. ``root`` itself and the folders
+    above it may be links, so a linked media or config folder keeps working.
+    """
+    return os.path.realpath(path) == os.path.join(os.path.realpath(root), os.path.relpath(path, root))
+
+
+def _nothing_to_delete(cfg: ServerConfig, note: str | None = None) -> dict:
+    """The row for a server with no preview to delete; ``note`` is the lookup's reason, when it gave one."""
+    return _result(cfg, NONE, note or f"{cfg.name} has no preview for this file.")
 
 
 def _plex_hash_from(path: Path) -> str | None:
@@ -89,16 +95,16 @@ def _plex_hash_from(path: Path) -> str | None:
     if not bundle.name.endswith(".bundle") or len(bundle.parent.name) != 1:
         return None
     bundle_hash = bundle.parent.name + bundle.name[: -len(".bundle")]
-    return bundle_hash if _BUNDLE_HASH_RE.fullmatch(bundle_hash) else None
+    return bundle_hash if is_bundle_hash(bundle_hash) else None
 
 
 def _delete_plex(cfg: ServerConfig, row: dict, fallback_folder: str) -> dict:
     folder = str((cfg.output or {}).get("plex_config_folder") or fallback_folder or "")
     if not row.get("path") or not folder:
-        return _result(cfg, NONE, row.get("note") or f"{cfg.name} has no preview for this file.")
+        return _nothing_to_delete(cfg, row.get("note"))
     path = Path(row["path"])
     if not os.path.lexists(path):
-        return _result(cfg, NONE, f"{cfg.name} has no preview for this file.")
+        return _nothing_to_delete(cfg)
     bundle_hash = _plex_hash_from(path)
     if (
         bundle_hash is None
@@ -118,13 +124,10 @@ def _delete_plex(cfg: ServerConfig, row: dict, fallback_folder: str) -> dict:
 
 
 def _delete_emby(cfg: ServerConfig, canonical_path: str) -> dict:
-    output = cfg.output or {}
-    sidecar = EmbyBifAdapter.sidecar_path(
-        canonical_path, width=int(output.get("width") or 320), frame_interval=resolve_frame_interval(output)
-    )
+    sidecar = preview_file(cfg, canonical_path)
     if not os.path.lexists(sidecar):
-        return _result(cfg, NONE, f"{cfg.name} has no preview for this file.")
-    meta = _meta_path_for(sidecar)
+        return _nothing_to_delete(cfg)
+    meta = meta_path_for(sidecar)
     if not (_is_regular_file(sidecar) and _is_regular_file(meta) and _inside(sidecar, sidecar.parent)):
         return _result(cfg, LEFT, _EMBY_LEFT)
     sidecar.unlink()
@@ -132,39 +135,39 @@ def _delete_emby(cfg: ServerConfig, canonical_path: str) -> dict:
     return _result(cfg, DELETED, f"Deleted the preview on {cfg.name}.")
 
 
-def _jellyfin_sheet_dir(cfg: ServerConfig, canonical_path: str, row: dict) -> tuple[Path, Path, str] | None:
+def _jellyfin_sheet_dir(
+    cfg: ServerConfig, server: Any, canonical_path: str, row: dict
+) -> tuple[Path, Path, str] | None:
     """The sheet folder to delete, the folder it must stay inside, and which mount holds it; None without a preview.
 
     Raises:
         ValueError: The off-media path can't be built (no config folder or item GUID).
     """
     output = cfg.output or {}
-    width = int(output.get("width") or 320)
     if bool(output.get("save_with_media", True)):
-        sheet = JellyfinTrickplayAdapter.sheet_dir(canonical_path, width=width)
-        return sheet, Path(canonical_path).parent, _MEDIA_FOLDER
+        return preview_file(cfg, canonical_path).parent, Path(canonical_path).parent, _MEDIA_FOLDER
     folder = str(output.get("jellyfin_config_folder") or "")
     if not row.get("path"):
         return None
     # The GUID is the folder above the sheet folder; the path built from it must be the one the lookup gave.
-    guid = _normalize_item_guid(Path(row["path"]).parent.name)
-    adapter = JellyfinTrickplayAdapter(width=width, save_with_media=False, jellyfin_config_folder=folder)
-    return adapter.offmedia_sheet_dir(guid, width=width), Path(folder), _JELLYFIN_FOLDER
+    guid = normalize_item_guid(Path(row["path"]).parent.name)
+    sheet = preview_file(cfg, canonical_path, server=server, item_id=guid).parent
+    return sheet, Path(folder), _JELLYFIN_FOLDER
 
 
-def _delete_jellyfin(cfg: ServerConfig, canonical_path: str, row: dict) -> tuple[dict, str]:
+def _delete_jellyfin(cfg: ServerConfig, server: Any, canonical_path: str, row: dict) -> tuple[dict, str]:
     try:
-        found = _jellyfin_sheet_dir(cfg, canonical_path, row)
+        found = _jellyfin_sheet_dir(cfg, server, canonical_path, row)
     except ValueError:
         found = None
     if found is None:
-        return _result(cfg, NONE, f"{cfg.name} has no preview for this file."), _MEDIA_FOLDER
+        return _nothing_to_delete(cfg, row.get("note")), _MEDIA_FOLDER
     sheet, root, mount = found
     if not os.path.lexists(sheet):
-        return _result(cfg, NONE, f"{cfg.name} has no preview for this file."), mount
+        return _nothing_to_delete(cfg), mount
     if (
         not _is_real_dir(sheet)
-        or not _is_regular_file(sheet / "0.jpg.meta")
+        or not _is_regular_file(meta_path_for(sheet / "0.jpg"))
         or not _inside(sheet, root)
         or (mount == _JELLYFIN_FOLDER and str(sheet) != row.get("path"))
     ):
@@ -182,7 +185,7 @@ def _delete_jellyfin(cfg: ServerConfig, canonical_path: str, row: dict) -> tuple
 def _failure(cfg: ServerConfig, exc: OSError, mount: str) -> dict:
     if exc.errno == errno.EROFS:
         reason = f"the {mount} is mounted read-only. Mount it read-write and try again."
-    elif exc.errno in (errno.EACCES, errno.EPERM):
+    elif exc.errno in PERMISSION_ERRNOS:
         reason = f"this app isn't allowed to change the {mount}."
     else:
         reason = f"{exc.strerror or type(exc).__name__}."
@@ -214,7 +217,7 @@ def delete_file_previews(
         canonical_path, owners, plex_config_folder=plex_config_folder, with_facts=False, exact_only=True
     )
     results: list[dict] = []
-    for (cfg, _server, _matches), row in zip(owners, looked_up, strict=True):
+    for (cfg, server, _matches), row in zip(owners, looked_up, strict=True):
         mount = _MEDIA_FOLDER
         try:
             if row.get("error"):
@@ -222,18 +225,19 @@ def delete_file_previews(
             elif cfg.type is ServerType.PLEX:
                 mount = _PLEX_FOLDER
                 results.append(_delete_plex(cfg, row, plex_config_folder))
-            elif cfg.type is ServerType.EMBY:
+            elif adapter_name(cfg) == "emby_sidecar":
                 results.append(_delete_emby(cfg, canonical_path))
-            elif cfg.type is ServerType.JELLYFIN:
-                result, mount = _delete_jellyfin(cfg, canonical_path, row)
+            elif adapter_name(cfg) == "jellyfin_trickplay":
+                result, mount = _delete_jellyfin(cfg, server, canonical_path, row)
                 results.append(result)
             else:
-                results.append(_result(cfg, NONE, f"{cfg.name} has no preview for this file."))
+                results.append(_nothing_to_delete(cfg))
         except OSError as exc:
             logger.warning("Couldn't delete the preview on {}: {}", cfg.name, exc)
             results.append(_failure(cfg, exc, mount))
     try:
-        get_frame_cache().invalidate(canonical_path)
+        # A job can have started on the file since the caller checked for one.
+        get_frame_cache().invalidate_if_idle(canonical_path)
     except Exception as exc:
         logger.debug("Couldn't clear the frame cache for a deleted preview: {}", type(exc).__name__)
     return results

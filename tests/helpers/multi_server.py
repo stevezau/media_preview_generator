@@ -1,9 +1,11 @@
-"""Fakes the multi-server processing tests share: frames, a media file, server config dicts and a registry."""
+"""Fakes the multi-server processing tests share: frames, a BifBundle, a media file, server config dicts and a
+registry."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from media_preview_generator.output import BifBundle
 from media_preview_generator.servers import Library, ServerRegistry, ServerType
 
 
@@ -26,6 +28,23 @@ def populate_frames(directory: str | Path, count: int, *, real_images: bool = Tr
     else:
         for i in range(count):
             (Path(directory) / f"{i:05d}.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 100)
+
+
+def make_bif_bundle(canonical_path: str | Path, frame_dir: Path) -> BifBundle:
+    """A bundle as an output adapter is handed it."""
+    return BifBundle(canonical_path=str(canonical_path), frame_dir=frame_dir)
+
+
+def plex_config_folder(path: Path) -> Path:
+    """Make ``path`` look like a Plex config folder, which a publish needs (``Media/localhost``); returns it."""
+    (path / "Media" / "localhost").mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def jellyfin_config_folder(path: Path) -> Path:
+    """Make ``path`` look like Jellyfin's config folder, which an off-media publish needs; returns it."""
+    (path / "data").mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def seed_canonical_file(media_dir: Path, *, name: str = "Test (2024).mkv") -> Path:
@@ -69,21 +88,26 @@ def server_config(
                 ServerType.JELLYFIN: "jellyfin_trickplay",
             }[server_type],
             "plex_config_folder": "/cfg",
-            "width": 320,
-            "frame_interval": 10,
         },
     }
 
 
-def emby_registry(tmp_path, *, with_plex: bool = False) -> ServerRegistry:
-    movies = str(tmp_path / "data" / "movies")
+def emby_registry(tmp_path, *, with_plex: bool = False, media_root: Path | None = None) -> ServerRegistry:
+    """A registry with one Emby server, and a Plex one beside it on request, both holding the same movie library.
+
+    Args:
+        tmp_path: The test's folder; the Plex config folder goes under it.
+        with_plex: Add the Plex server.
+        media_root: The library's folder (default ``tmp_path/data/movies``).
+    """
+    movies = str(media_root or tmp_path / "data" / "movies")
     libraries = [Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)]
     configs = [
         server_config(
             server_id="emby-1",
             server_type=ServerType.EMBY,
             libraries=libraries,
-            output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+            output={"adapter": "emby_sidecar"},
         )
     ]
     if with_plex:

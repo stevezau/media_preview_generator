@@ -29,10 +29,10 @@ def load_docs(page: Page, *, origin: str = ORIGIN, init: str = "", endpoint: str
 
     def route(request):
         url = request.request.url
-        if url.startswith(ENDPOINT):
-            sent.append(
-                {"query": parse_qs(urlsplit(url).query, keep_blank_values=True), "headers": request.request.headers}
-            )
+        # Every fetch is a count, wherever it goes: to the endpoint, another host, or (empty endpoint) the page itself.
+        if request.request.resource_type == "fetch":
+            query = parse_qs(urlsplit(url).query, keep_blank_values=True)
+            sent.append({"url": url, "query": query, "headers": request.request.headers})
             request.fulfill(status=200, body="")
         elif url.endswith("/analytics.js"):
             request.fulfill(content_type="text/javascript", body=SCRIPT)
@@ -50,6 +50,7 @@ def test_only_canonical_page_referrer_origin_and_fixed_events_are_sent(page: Pag
     for link in ["start", "install", "release", "other"]:
         page.locator("#" + link).click()
     page.wait_for_load_state("networkidle")
+    assert all(x["url"].startswith(ENDPOINT + "?") for x in sent)
     assert [x["query"]["p"] for x in sent] == [
         ["/guides/"],
         ["get-started"],
@@ -105,8 +106,11 @@ def test_opt_out_survives_reload_and_blocks_events(page: Page) -> None:
     expect(page.get_by_role("button", name="Allow my visits to be counted")).to_be_visible()
 
 
-def test_empty_or_untrusted_endpoint_never_counts(page: Page) -> None:
-    sent = load_docs(page, endpoint="https://other.example/count")
+@pytest.mark.parametrize(
+    "endpoint", ["", "https://other.example/count", "https://x.goatcounter.com.evil.example/count"]
+)
+def test_empty_or_untrusted_endpoint_never_counts(page: Page, endpoint: str) -> None:
+    sent = load_docs(page, endpoint=endpoint)
     page.locator("#start").click()
     page.wait_for_load_state("networkidle")
     assert sent == []

@@ -161,8 +161,8 @@ def _release_entries(release: dict, fetch_bytes: Callable[[str], bytes], require
                 "targetAbi": target_abi,
                 "sourceUrl": asset["browser_download_url"],
                 # Jellyfin's InstallationManager verifies the download with MD5
-                # (MediaBrowser.Controller/Plugins/InstallationManager.cs uses
-                # MD5.HashData()) — publishing SHA-256 here fails every install
+                # (Emby.Server.Implementations/Updates/InstallationManager.cs uses
+                # MD5.HashDataAsync()) — publishing SHA-256 here fails every install
                 # with "The checksum of the received data doesn't match".
                 # The Jellyfin official plugin repo also uses MD5 (32 hex chars).
                 "checksum": hashlib.md5(data, usedforsecurity=False).hexdigest().upper(),
@@ -299,7 +299,8 @@ def http_get(url: str, headers: dict[str, str]) -> tuple[bytes, str | None]:
 
     Raises:
         ManifestError: The URL isn't HTTPS.
-        urllib.error.URLError: The request still fails after the last attempt, or fails with a 4xx.
+        OSError: The request still fails after the last attempt, or fails with a 4xx (``urllib.error.HTTPError``).
+        http.client.HTTPException: The last attempt still got a broken answer, such as a body cut short.
     """
     if not url.startswith("https://"):
         raise ManifestError(f"refusing to fetch a non-HTTPS URL: {url}")
@@ -312,7 +313,9 @@ def http_get(url: str, headers: dict[str, str]) -> tuple[bytes, str | None]:
         except urllib.error.HTTPError as exc:
             if attempt == HTTP_ATTEMPTS or (exc.code < 500 and exc.code != 429):
                 raise
-        except urllib.error.URLError:
+        # urllib wraps only the errors of sending the request in URLError (an OSError). A connection closed before the
+        # answer, a read timeout or a body cut short comes out as it is, and IncompleteRead is no OSError.
+        except (OSError, http.client.HTTPException):
             if attempt == HTTP_ATTEMPTS:
                 raise
         time.sleep(2 * attempt)

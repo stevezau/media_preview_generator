@@ -5,7 +5,9 @@
 
 A process of its own so ONNX Runtime never loads into the web app and a kill (cancel, timeout) takes ffmpeg with it.
 It writes ``progress <audio seconds>`` lines to stderr and, last, one JSON line to stdout:
-``{"bits": "0101...", "audio_s": 123.4}``. With ``--start`` only the ``--seconds`` from there are read. Exit 0 on success, 2 when ffmpeg failed or the audio is much shorter than the file's video and audio run, 3 when the model can't be used.
+``{"bits": "0101...", "audio_s": 123.4}``. With ``--start`` only the ``--seconds`` from there are read.
+Exit 0 on success, 2 when ffmpeg failed on the file or the audio is much shorter than the file's video and audio run,
+3 when the model can't be used, 4 when ffmpeg was stopped or couldn't be run, which says nothing about the file.
 """
 
 from __future__ import annotations
@@ -19,10 +21,12 @@ import tempfile
 import numpy as np
 
 from .. import utils
+from ..audio_jobs.file_fault import HELPER_EXIT_FILE_FAULT, ffmpeg_failed_on_file
 from . import detector, extract
 
-EXIT_FFMPEG = 2
+EXIT_FFMPEG = HELPER_EXIT_FILE_FAULT
 EXIT_MODEL = 3
+EXIT_FFMPEG_NOT_RUN = 4
 CHUNK_BYTES = 3 * 64 * 1024
 PROGRESS_EVERY_S = 10.0
 # The audio must cover this share of the length the file's video and audio run, less a few seconds of slack.
@@ -99,7 +103,7 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
         What the probed length leaves after ``--start`` when that is below ``--seconds``; otherwise ``--seconds`` (also
         when ffprobe fails or finds no length).
     """
-    from ..markers.probe import ProbeError, ffprobe_path_for, probe_media
+    from ..ffprobe import ProbeError, ffprobe_path_for, probe_media
 
     try:
         found = probe_media(args.path, ffprobe=ffprobe_path_for(args.ffmpeg), timeout_s=PROBE_TIMEOUT_S)
@@ -146,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     windows = detector.WindowProbabilities(session)
     audio_s, failed = _stream(args, windows)
     if failed is not None:
-        return EXIT_FFMPEG
+        return EXIT_FFMPEG if ffmpeg_failed_on_file(failed) else EXIT_FFMPEG_NOT_RUN
     # ffmpeg can decode a truncated file to its end with exit 0: a map of mostly silence would be written as done.
     if audio_s < args.seconds * MIN_AUDIO_SHARE - MIN_AUDIO_SLACK_S:
         expected_s = _expected_audio_s(args)

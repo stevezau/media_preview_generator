@@ -1,7 +1,5 @@
-/* Servers page. Tokens (--ok, --bad, --warn, --inset, --line, --accent ...) live in style.css; the pill and
- * icon-button primitives are redefined here because the shared ones are scoped to the dashboard layout. */
-.servers-page .page-header h1,
-.servers-page .page-header .page-title { font-size: 24px; font-weight: 700; }
+/* Servers page. Tokens (--ok, --bad, --warn, --inset, --line, --accent ...), .pill and .ibtn live in style.css;
+ * only what differs here is set below. */
 .servers-page .page-header .page-subtitle { color: var(--muted); }
 .servers-page .page-header .btn-primary { font-weight: 600; }
 
@@ -38,27 +36,16 @@
 .srv-card .form-switch { padding-left: 0; display: flex; align-items: center; min-height: 0; }
 .srv-card .form-switch .form-check-input { margin: 0; float: none; }
 
-.srv-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
-.srv-dot.ok { background: var(--ok); }
-.srv-dot.bad { background: var(--bad); }
 
-.servers-page .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 10px; border: 0; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
+.servers-page .pill { max-width: 100%; }
 .servers-page .pill > span { overflow: hidden; text-overflow: ellipsis; }
 /* The connection error carries the host the user needs, so it wraps instead of truncating. */
-.servers-page .pill.bad[id^="server-error-"] { height: auto; min-height: 24px; padding-top: 3px; padding-bottom: 3px; border-radius: 12px; white-space: normal; overflow-wrap: anywhere; align-items: flex-start; }
-.servers-page .pill.bad[id^="server-error-"] > span { overflow: visible; text-overflow: clip; }
-.servers-page .pill.ok { background: var(--ok-soft); color: var(--ok); }
-.servers-page .pill.bad { background: var(--bad-soft); color: var(--bad); }
-.servers-page .pill.warn { background: var(--warn-soft); color: var(--warn); }
+.servers-page .pill.wrap { height: auto; padding-block: 3px; align-items: flex-start; }
+.servers-page .pill.wrap > span { overflow: visible; text-overflow: clip; }
 .server-readiness-glyph.pill { cursor: pointer; transition: filter .16s ease-out; }
 .server-readiness-glyph.pill:hover { filter: brightness(1.15); }
 
-.ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); transition: background-color .16s ease-out, color .16s ease-out; }
-.ibtn:hover:not(:disabled) { background: var(--inset); color: var(--bs-body-color); }
-.ibtn.danger:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); }
-.ibtn:disabled { opacity: .4; }
-.ibtn i { font-size: 15px; }
-.ibtn:focus-visible, .server-readiness-glyph:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.server-readiness-glyph:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .srv-empty { display: grid; gap: 10px; justify-items: center; padding: 36px 20px; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); color: var(--muted); }
 .srv-empty strong { color: var(--bs-body-color); font-size: 16px; }
@@ -109,13 +96,10 @@
 .srv-r-btns { display: flex; gap: 4px; }
 [data-layout="row"] .srv-r-sends { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); flex-direction: row; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 8px 10px; padding: 12px 22px; background: var(--inset); border-radius: 0 0 var(--radius-card) var(--radius-card); }
 .srv-r-sends .srv-k { margin-right: 4px; }
-.srv-fchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--bs-body-bg); color: var(--muted); font-size: 12.5px; font-weight: 600; }
-.srv-fchip i { font-size: 13px; }
-.srv-fchip.pv i { color: var(--t-previews); }
-.srv-fchip.mk i { color: var(--t-intro); }
-.srv-fchip.ld i { color: var(--t-loud); }
-.srv-fchip.vo i { color: var(--t-voice); }
-.srv-fchip.ch i { color: var(--faint); }
+.srv-fchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--bs-body-bg); color: var(--muted); font-size: 12px; font-weight: 600; }
+/* Chapter thumbnails is not a job type, so it has no colour of its own. */
+.srv-fchip i { font-size: 13px; color: var(--faint); }
+.srv-fchip[data-kind] i { color: var(--tk); }
 .srv-fchip.off { opacity: .6; font-weight: 500; }
 .srv-fchip-st { font-weight: 500; color: var(--faint); }
 

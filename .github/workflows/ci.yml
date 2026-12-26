@@ -3,14 +3,11 @@ name: CI
 on:
   push:
     branches: [dev]
-    # App release tags are pure semver (e.g. 4.2.1). Exclude the component tags
-    # (plugin-v10.11.0.3, emby-plugin-v1.0.0.0, marker-agent-v1.0.0) — they own
-    # jellyfin-plugin.yml / emby-plugin.yml (and marker-agent.yml, which lands with
-    # the agent's first release; the negation is here first, deliberately) and must NOT trigger
-    # the app image build: the tag name is fed to SETUPTOOLS_SCM_PRETEND_VERSION,
-    # and a non-PEP440 value ("plugin-v…") aborts the wheel build (and would
-    # otherwise push :latest from a component release). Note '*' matches across
-    # '-', so 'marker-agent-v1.0.0' does match '*.*.*' and needs its own negation.
+    # App release tags are pure semver (e.g. 4.2.1). The component tags (plugin-v*, emby-plugin-v*, marker-agent-v*)
+    # belong to jellyfin-plugin.yml, emby-plugin.yml and marker-agent.yml and must not build the app image: the tag
+    # name is fed to SETUPTOOLS_SCM_PRETEND_VERSION, a non-PEP440 value aborts the wheel build, and a component
+    # release would push :latest. '*' matches across '-', so 'marker-agent-v1.0.0' matches '*.*.*' and needs its
+    # own negation.
     tags:
       - '*.*.*'
       - '!plugin-*'
@@ -32,9 +29,12 @@ on:
 env:
   # Canonical Docker Hub image name. Change DOCKER_IMAGE for forks; see CONTRIBUTING.md.
   DOCKER_IMAGE: stevezzau/media_preview_generator
+  # pytest's temp folders in RAM, for the suite's many fsyncs. Set here because tests/helpers/ram_temp.py won't choose
+  # it for a user whose files logind deletes at logout, which a runner's user is and never does mid-run.
+  PYTEST_DEBUG_TEMPROOT: /dev/shm
 
 concurrency:
-  # Cancel superseded PR runs; never cancel in-flight pushes to main/dev/tags
+  # Cancel superseded PR runs; never cancel in-flight pushes to dev or tags
   # so a partially-pushed Docker build isn't aborted mid-manifest.
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -47,6 +47,7 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,11 +63,20 @@ jobs:
           cache: pip
 
       - name: Install ruff
-        # Pin to match .pre-commit-config.yaml's ruff-pre-commit rev so the
-        # commit-time gate and CI agree. Unpinned `pip install ruff` chased
-        # latest and broke when 0.16 began reformatting code inside markdown
-        # fences — a formatting change no committed file had been run through.
-        run: pip install ruff==0.9.6
+        # The version pyproject.toml pins for the dev extras, so CI, a local install and pre-commit agree. An unpinned
+        # install chased latest and broke when 0.16 began reformatting code inside markdown fences.
+        run: |
+          set -euo pipefail
+          pin=$(grep -oP '"\Kruff==[0-9.]+(?=")' pyproject.toml)
+          pip install "$pin"
+
+      - name: uv.lock matches pyproject.toml
+        # Fails when pyproject.toml's dependencies changed and `uv lock` wasn't run: CI, the image and the macOS worker
+        # install from uv.lock.
+        run: |
+          set -euo pipefail
+          pip install "$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' pyproject.toml)"
+          uv lock --check
 
       - name: Ruff check
         run: ruff check .
@@ -94,7 +104,8 @@ jobs:
     # request, and `test` waits for this job. It is not on the critical path (e2e waits only for `lint`), and a
     # separate job would be one more queue wait per push.
     name: typecheck + tooling
-    runs-on: ubuntu-latest
+    # 24.04 (noble): the only Ubuntu the noble jellyfin-ffmpeg8 below installs on.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,16 +118,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Set up Ruby (tests/test_docs_site.py builds the Jekyll site)
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           working-directory: docs
           bundler-cache: true
-
-      - name: Install actionlint (tests/test_docs_workflow.py lints the Pages workflows)
-        uses: ./.github/actions/install-actionlint
 
       - name: Install FFmpeg + mediainfo
         timeout-minutes: 5
@@ -125,7 +133,9 @@ jobs:
           packages: ffmpeg mediainfo
 
       - name: Install package + dev tools
-        run: pip install -e ".[dev]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: dev
 
       - name: mypy
         run: mypy
@@ -136,6 +146,27 @@ jobs:
         env:
           MPG_REQUIRE_DOCS_BUILD: "1"
         run: pytest -m tooling --no-cov
+
+      # The proof that the speech map equals Plex's own, on every pull request. After the tooling tests, so those keep
+      # running on Ubuntu's FFmpeg.
+      - name: Install jellyfin-ffmpeg8 (the FFmpeg the image ships)
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/install-jellyfin-ffmpeg
+
+      - name: Fetch the voice activity model
+        # The same pinned, sha256-checked way the image does; the script names the variable that points at it.
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          python3 scripts/fetch_voice_model.py --out "$RUNNER_TEMP/models"
+          python3 scripts/fetch_voice_model.py --out "$RUNNER_TEMP/models" --print-env >> "$GITHUB_ENV"
+
+      - name: Voice activity tests with the real model
+        if: ${{ !cancelled() }}
+        env:
+          # A missing model or FFmpeg fails here instead of skipping the tests.
+          MPG_REQUIRE_VOICE_MODEL: "1"
+        run: pytest -m integration -n 0 --no-cov tests/voice
 
   unit:
     # Shards the unit suite 3 ways so the required `test` check (below) only has to wait on
@@ -161,10 +192,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           python-version: "3.12"
-          # Pip cache keyed on pyproject.toml — invalidated whenever a
+          # Pip cache keyed on uv.lock — invalidated whenever a
           # dep changes. Warm runs save ~60s of wheel downloads.
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Install FFmpeg + mediainfo
         # It normally takes ~15 s; one runner once hung here for 14+ min, so fail fast and re-run.
@@ -174,7 +205,9 @@ jobs:
           packages: ffmpeg mediainfo
 
       - name: Install dependencies
-        run: pip install -e ".[test]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: test
 
       - name: Run tests (shard ${{ matrix.shard }}/3)
         # Deliberately does NOT clear addopts (pyproject.toml) and re-specify everything
@@ -209,6 +242,7 @@ jobs:
     # enforces the 70% floor once over the whole suite, matching what the single-job `test`
     # used to do.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [unit, typecheck]
     # Run even when a unit shard fails. Without this the job is SKIPPED on a red shard, and
     # GitHub counts a skipped required check as passing — PR #351 merged red that way.
@@ -230,11 +264,11 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install coverage
-        # coverage combine/report/xml is all this job does — no need for the app's own
-        # deps or an editable install. Python 3.11+'s stdlib tomllib lets coverage.py read
-        # pyproject.toml's [tool.coverage.*] natively, so no [toml] extra either.
-        run: pip install coverage
+      # For coverage, at the version the shards wrote their data with.
+      - name: Install dependencies
+        uses: ./.github/actions/install-app
+        with:
+          extra: test
 
       - name: Download shard coverage data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -252,12 +286,8 @@ jobs:
           coverage xml
 
       - name: Upload coverage to Codecov
-        # Upload on every event that produced coverage.xml (push, PR,
-        # workflow_dispatch). Skipping PRs meant codecov never got data
-        # between PR merges, so the badge rendered "unknown" for weeks
-        # at a time and PR diff-coverage comments never ran. v4 of the
-        # action handles fork PRs gracefully — without a token it uses
-        # tokenless OIDC; with one, same-repo PRs still authenticate.
+        # Every event that produced coverage.xml, pull requests included: without those the badge reads "unknown"
+        # and PR diff-coverage comments never run. A fork's PR has no token and the action uploads without one.
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         # Bootstrap/TLS failures can escape fail_ci_if_error; the upload is optional.
         continue-on-error: true
@@ -269,6 +299,7 @@ jobs:
   e2e:
     name: e2e (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     # Only depend on lint (formatting/style). The unit `test` job covers
     # different scope (no Playwright); making e2e wait for test serialises
     # the two and adds ~95s to wall clock for no real gain. The final
@@ -293,7 +324,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Install FFmpeg + mediainfo + Playwright Chromium runtime libs
         # Chromium's runtime libs (libnss3, libgtk, etc.) are installed here, so the playwright install
@@ -331,61 +362,30 @@ jobs:
             xvfb
 
       - name: Install dependencies
-        run: pip install -e ".[test]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: test
 
       - name: Cache Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
 
       - name: Install Playwright Chromium (browser binary only; runtime libs cached above)
         run: playwright install chromium
 
       - name: Run e2e tests (shard ${{ matrix.shard }}/4)
-        # Sharding strategy (Playwright's officially-documented pattern
-        # for handling Chromium SIGSEGV on memory-constrained CI —
-        # playwright.dev/docs/test-parallel). Each matrix shard runs
-        # on its own ubuntu-latest runner = fresh Chromium = fresh
-        # memory budget, so cross-test accumulation can't pile up
-        # the way it did in the previous single-job design.
-        #
-        # pytest-split balances the 4 shards by the durations stored in
-        # `.test_durations_e2e` (repo root): a test missing from it gets the
-        # average, a missing file splits by count. Regenerate it after big e2e
-        # changes (serial, ~6 min):
-        #   pytest -m e2e -n 0 --no-cov --timeout=120 --store-durations --clean-durations --durations-path=.test_durations_e2e
-        # A shard holds ~100 tests, well past the empirical ~30-test Chromium
-        # crash threshold the split was originally sized for; a fresh runner
-        # per shard is still what keeps memory accumulation bounded. Two real bugs
-        # were fixed before reaching for sharding (webhook race in c8ac9d4,
-        # APScheduler thread drain in 20c42cf) — sharding mitigates only
-        # the residual environmental flakes, not real regressions.
-        #
-        # Two xdist workers per shard (a runner has 4 vCPUs and 16 GB; local runs use 8 workers). A module's shared
-        # backend may boot once per worker; worksteal still balanced better than --dist loadfile.
-        # --group is 1-indexed, like the matrix and the GH status check
-        # display ("e2e (shard 3/4)").
-        #
-        # No --reruns — the underlying flake was a 600ms setTimeout
-        # auto-advance in setup.html racing Playwright's stability
-        # check on ``#step1Next`` (every wizard-driving test went
-        # amber). Auto-advance removed at the source, so reruns are
-        # no longer needed to paper over it. ``pytest-rerunfailures``
-        # stays installed but the e2e command no longer requests it,
-        # so a real regression fails immediately instead of after
-        # three slow attempts.
+        # Four shards, each on its own runner, so Chromium's memory can't pile up across the whole suite
+        # (playwright.dev/docs/test-parallel). pytest-split balances them by the durations in `.test_durations_e2e`: a
+        # test missing from it gets the average, a missing file splits by count. AGENTS.md says how to regenerate it.
+        # Two xdist workers per shard (a runner has 4 vCPUs and 16 GB). A module's shared backend may boot once per
+        # worker; worksteal still balanced better than --dist loadfile.
         run: >-
           pytest -m e2e -n 2 --no-cov --tb=short --timeout=120
           --splits 4 --group ${{ matrix.shard }} --splitting-algorithm least_duration
           --durations-path=.test_durations_e2e
-        # 10 minutes was sized for a ~38-test shard. The largest shard is now
-        # 107 tests and takes 110s serially on a fast 32-core box; a GH runner
-        # is several times slower than that, which left almost no headroom
-        # before a slow run started failing as a timeout rather than a test.
-        # 25 minutes is ~13x the measured local wall time — still short enough
-        # to catch a genuine hang, since the real backstop for one stuck test
-        # is --timeout=120 above.
+        # Well over a shard's normal run, so a slow runner doesn't fail it; --timeout=120 catches one stuck test.
         timeout-minutes: 25
 
       - name: Upload Playwright traces on failure
@@ -415,6 +415,7 @@ jobs:
     # Plex runs unclaimed and the tests reach it through plex-proxy (tests/integration/docker-compose.test.yml).
     # 24.04 (noble): the image's base, and the only Ubuntu the noble jellyfin-ffmpeg8 below installs on.
     runs-on: ubuntu-24.04
+    timeout-minutes: 75
     needs: [lint, test]
     if: |
       github.event_name == 'workflow_dispatch' ||
@@ -430,7 +431,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: uv.lock
 
       - name: Install FFmpeg + mediainfo
         # The integration fixtures call /usr/bin/ffmpeg directly.
@@ -445,58 +446,20 @@ jobs:
           mediainfo --Version | head -1
 
       - name: Install jellyfin-ffmpeg8 (the FFmpeg the image ships)
-        # Ubuntu's FFmpeg 6.1 lacks options the app relies on (per-stream -bsf:v:0 for keyframe reads),
-        # so the frame tests failed here while passing on the image's 8.1.2.
-        run: |
-          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --retry-connrefused \
-            https://repo.jellyfin.org/jellyfin_team.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/jellyfin.gpg
-          printf 'Types: deb\nURIs: https://repo.jellyfin.org/ubuntu\nSuites: noble\nComponents: main\nArchitectures: amd64\nSigned-By: /usr/share/keyrings/jellyfin.gpg\n' \
-            | sudo tee /etc/apt/sources.list.d/jellyfin.sources >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jellyfin-ffmpeg8
-          echo /usr/lib/jellyfin-ffmpeg >> "$GITHUB_PATH"
-          /usr/lib/jellyfin-ffmpeg/ffmpeg -version | head -1
+        uses: ./.github/actions/install-jellyfin-ffmpeg
 
       - name: Install dependencies
-        run: pip install -e ".[test]"
+        uses: ./.github/actions/install-app
+        with:
+          extra: test
 
-      - name: Generate synthetic test media
-        working-directory: tests/integration
-        run: bash generate_test_media.sh
-
-      - name: Bring up vendor stack
+      - name: Bring up the vendor stack and configure the servers
         working-directory: tests/integration
         env:
           # Optional: repo secret PLEX_CLAIM_TOKEN. Unset, Plex stays unclaimed and the tests reach it through
           # plex-proxy (setup_servers.py), which is enough for everything but Plex Pass features.
           PLEX_CLAIM: ${{ secrets.PLEX_CLAIM_TOKEN }}
-        run: |
-          # PUID/PGID = the runner user so Jellyfin's bind-mounted config
-          # (./jellyfin-config) is writable: setup_servers.py injects the API
-          # key + installs the plugin, and the off-media test writes trickplay
-          # into Jellyfin's data folder.
-          PUID="$(id -u)"
-          PGID="$(id -g)"
-          export PUID PGID
-          docker compose -f docker-compose.test.yml up -d
-          # Wait for healthchecks (compose has them on each service).
-          for i in {1..60}; do
-            # Compose prints one JSON object per line (older versions printed one array); take either.
-            healthy=$(docker compose -f docker-compose.test.yml ps --format json | jq -r 'if type == "array" then .[] else . end | select(.Health == "healthy") | .Name' | wc -l)
-            if [ "$healthy" -ge 3 ]; then
-              echo "Emby, Jellyfin and Plex healthy"
-              break
-            fi
-            echo "Waiting for vendor stack (iteration $i)... ${healthy}/3 healthy"
-            sleep 5
-          done
-
-      - name: Configure servers via API
-        working-directory: tests/integration
-        run: python setup_servers.py
-        # setup_servers.py creates admin users + libraries on each
-        # reachable vendor. Skips any vendor that didn't come up.
-        continue-on-error: true
+        run: bash up.sh
 
       - name: Credit text prerequisites (model and font)
         # The integration-marked real-model tests in tests/markers/credits and tests/voice skip without the models and the DejaVu font;
@@ -516,11 +479,13 @@ jobs:
       - name: Run integration tests
         env:
           PLEX_CLAIM: ${{ secrets.PLEX_CLAIM_TOKEN }}
-        # The default 30s per-test limit kills a worker outright (timeout-method=thread) when a real CPU encode
-        # or the 50-file webhook flood runs on a shared 4-core runner; these tests drive real servers and FFmpeg.
+          # A server that isn't configured fails its tests here instead of skipping them.
+          REQUIRE_LIVE_SERVERS: "1"
+        # The default 30s per-test limit kills a worker outright (timeout-method=thread) when a real CPU encode runs
+        # on a shared 4-core runner; these tests drive real servers and FFmpeg.
         # Serial (-n 0): many tests publish for the same test films on the same three servers, and in parallel
         # one test's cleanup deleted the previews another was still checking.
-        run: pytest -m integration -n 0 --no-cov --tb=short -rs --timeout=300 tests/integration/ tests/markers/credits/ tests/voice/ tests/journeys/test_journey_startup_gate.py
+        run: pytest -m integration -n 0 --no-cov --tb=short -rs --timeout=300
         timeout-minutes: 45
 
       - name: Vendor stack logs on failure
@@ -537,8 +502,8 @@ jobs:
     # The `build` job below only runs on pushes and manual runs, so without this a PR never proves the arm64 image
     # builds — and the image carries native wheels (onnxruntime, opencv-python-headless, pyclipper, numpy) that must
     # exist for linux/arm64. Builds natively on GitHub's free arm64 runner and only loads the image into this
-    # runner's Docker: no push, no registry login, no secrets, no :dev / :latest tag. Then checks that the credit
-    # text detector and reader run inside it and that their models are the ones the Dockerfile's fetch step pins.
+    # runner's Docker: no push, no registry login, no secrets, no :dev / :latest tag. Then runs the same image check
+    # the `build` job runs before anything gets a public tag (scripts/check_image.py).
     name: arm64 image (build and check, no push)
     if: github.event_name == 'pull_request'
     needs: lint
@@ -554,15 +519,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # This job doesn't log in to Docker Hub, so base images come through Google's Docker Hub mirror: anonymous
-          # pulls from shared runners hit Docker Hub's rate limit (429). BuildKit falls back to Docker Hub on a miss.
-          # BuildKit's own image too: setup-buildx pulls it from Docker Hub before the mirror above applies.
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
+        uses: ./.github/actions/setup-buildx
 
       - name: Build linux/arm64 (loaded locally, never pushed)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -578,96 +535,8 @@ jobs:
           # Reads the arm64 layers the `build` job saved to Docker Hub (a public pull, no login) and writes none.
           cache-from: type=registry,ref=${{ env.DOCKER_IMAGE }}:buildcache-arm64
 
-      - name: The image is linux/arm64
-        run: |
-          set -euo pipefail
-          arch="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$CHECK_IMAGE")"
-          if [[ "$arch" != "linux/arm64" ]]; then
-            echo "::error::Built $arch, expected linux/arm64"
-            exit 1
-          fi
-
-      - name: The patched loudness analyser runs and carries its source
-        run: |
-          docker run --rm -i --entrypoint python3 "$CHECK_IMAGE" - <<'PY'
-          from pathlib import Path
-          import subprocess
-          from media_preview_generator.loudness.analyze import resolve_ffmpeg
-
-          root = Path("/opt/ffmpeg-loudness")
-          binary = root / "bin/ffmpeg"
-          for name in ("ffmpeg-8.1.2.tar.xz", "ebur128.patch", "README.md", "configure-args.txt"):
-              assert (root / "share/source" / name).is_file(), name
-              assert (root / "share/source" / name).stat().st_size > 0, name
-          assert resolve_ffmpeg("/usr/lib/jellyfin-ffmpeg/ffmpeg") == str(binary)
-          subprocess.run([str(binary), "-version"], check=True, stdout=subprocess.DEVNULL)
-          filters = subprocess.run([str(binary), "-filters"], check=True, capture_output=True, text=True)
-          assert " loudnorm " in filters.stdout
-          PY
-
-      - name: The credit text detector and reader run in the image
-        run: >-
-          docker run --rm --entrypoint python3 "$CHECK_IMAGE"
-          -m media_preview_generator.markers.credits.textdet_helper --check
-
-      - name: The voice activity detector runs in the image
-        run: >-
-          docker run --rm --entrypoint python3 "$CHECK_IMAGE"
-          -m media_preview_generator.voice.helper --check
-
-      - name: Voice activity runs with the FFmpeg a voice job picks
-        run: |
-          docker run --rm -i --entrypoint python3 "$CHECK_IMAGE" - <<'PY'
-          import subprocess
-          from media_preview_generator.config import _resolve_ffmpeg_path
-          from media_preview_generator.voice import analyze
-          from media_preview_generator.voice.job import VOICE_KIND
-
-          ffmpeg = VOICE_KIND.pick_ffmpeg(_resolve_ffmpeg_path() or "ffmpeg")
-          clip = "/tmp/voice-check.mkv"
-          subprocess.run(
-              [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", "-c:a", "flac", clip],
-              check=True,
-          )
-          bits = analyze.run(ffmpeg, clip, 0, 12)
-          assert len(bits) == 12, bits
-          PY
-
-      - name: The image's models are the ones the Dockerfile's fetch step pins
-        run: |
-          set -euo pipefail
-          check() {
-            local path="$1" pin="$2" expected actual
-            expected="$(python3 -c "import runpy; print(runpy.run_path('scripts/fetch_textdet_model.py')['$pin'])")"
-            if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::Could not read $pin from scripts/fetch_textdet_model.py (got '$expected')"
-              exit 1
-            fi
-            read -r actual _ < <(docker run --rm --entrypoint sha256sum "$CHECK_IMAGE" "$path")
-            if [[ "$actual" != "$expected" ]]; then
-              echo "::error::$path is $actual, the fetch step pins $expected"
-              exit 1
-            fi
-            echo "$path matches the pin ($expected)"
-          }
-          check /app/models/ch_PP-OCRv4_det_infer.onnx MODEL_SHA256
-          check /app/models/latin_PP-OCRv5_rec_mobile.onnx REC_SHA256
-          expected="$(python3 -c "import runpy; print(runpy.run_path('scripts/fetch_voice_model.py')['MODEL_SHA256'])")"
-          read -r actual _ < <(docker run --rm --entrypoint sha256sum "$CHECK_IMAGE" /app/models/silero_vad_v4.onnx)
-          if [[ "$actual" != "$expected" ]]; then
-            echo "::error::/app/models/silero_vad_v4.onnx is $actual, the fetch step pins $expected"
-            exit 1
-          fi
-          echo "/app/models/silero_vad_v4.onnx matches the pin ($expected)"
-          python3 -c "import runpy; [print(n, h) for n, h, _ in runpy.run_path('scripts/fetch_textdet_model.py')['SCRIPT_MODELS']]" |
-            while read -r name expected; do
-              read -r actual _ < <(docker run --rm --entrypoint sha256sum "$CHECK_IMAGE" "/app/models/$name")
-              if [[ "$actual" != "$expected" ]]; then
-                echo "::error::/app/models/$name is $actual, the fetch step pins $expected"
-                exit 1
-              fi
-              echo "/app/models/$name matches the pin ($expected)"
-            done
+      - name: Check the image
+        run: python3 scripts/check_image.py --platform linux/arm64 "$CHECK_IMAGE"
 
   marker-agent-image:
     # The Plex database node (nodes/plex-db/, the former Plex marker agent) installs the app's wheel with --no-deps,
@@ -698,15 +567,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # This job doesn't log in to Docker Hub, so base images come through Google's Docker Hub mirror: anonymous
-          # pulls from shared runners hit Docker Hub's rate limit (429). BuildKit falls back to Docker Hub on a miss.
-          # BuildKit's own image too: setup-buildx pulls it from Docker Hub before the mirror above applies.
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
+        uses: ./.github/actions/setup-buildx
 
       - name: Build the agent image (loaded locally, never pushed)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -806,13 +667,14 @@ jobs:
 
   context:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Just resolves git/branch metadata — no test results needed. Letting
     # context (and downstream `build`) start in parallel with test+e2e
     # cuts ~95-170s off the critical path. Publishing safety is preserved
     # by `merge` waiting on test + e2e + build.
     needs: lint
-    # Only publish on push to main/dev/tags or manual dispatch. PR runs stop
-    # after lint/test so opening a PR never publishes a Docker image.
+    # Only publish on a push or a manual run. PR runs stop after lint/test so opening a PR never publishes a Docker
+    # image, and `build` below narrows both to dev and release tags.
     # Only the owner's push or dispatch publishes: `build`, `merge` and the description sync all need this job,
     # so skipping it skips the whole publish path. `dev` takes pull requests, so a token with write access could
     # merge one; that merge must not deploy. `owner-pushes-only` below fails loudly when it happens.
@@ -839,25 +701,26 @@ jobs:
             echo "is_tag=true" >> "$GITHUB_OUTPUT"
             echo "docker_tags_canonical=-t ${{ env.DOCKER_IMAGE }}:$HEAD_BRANCH -t ${{ env.DOCKER_IMAGE }}:latest" >> "$GITHUB_OUTPUT"
           else
-            # dev branch push or manual workflow_dispatch
+            # dev: a push or a manual run
             echo "is_tag=false" >> "$GITHUB_OUTPUT"
             echo "docker_tags_canonical=-t ${{ env.DOCKER_IMAGE }}:dev" >> "$GITHUB_OUTPUT"
           fi
 
   build:
     needs: context
+    # A release tag publishes :X.Y.Z and :latest, and only dev publishes :dev. A manual run on any other branch only
+    # tests: `merge` needs this job, so it is skipped too.
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/dev'
     strategy:
       fail-fast: true
       matrix:
         include:
-          # 2 jobs: amd64 + arm64 of the canonical image.
           - platform: linux/amd64
             runner: ubuntu-latest
-            image_flavour: canonical
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
-            image_flavour: canonical
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
 
     steps:
       - name: Validate Docker secrets
@@ -875,14 +738,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # BuildKit's image and Docker Hub base images come through Google's Docker Hub mirror: setup-buildx pulls
-          # BuildKit before any login, and anonymous pulls from shared runners hit Docker Hub's rate limit (429).
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
+        uses: ./.github/actions/setup-buildx
 
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -924,7 +780,7 @@ jobs:
         # Fetches GitHub Releases into media_preview_generator/release_notes.json
         # so the docker COPY picks it up. Powers the "What's new" popup
         # without a live api.github.com call on user dashboards.
-        # Uses ${{ secrets.GITHUB_TOKEN }} for the 5000/hr rate limit
+        # Uses ${{ secrets.GITHUB_TOKEN }}: 1,000 requests an hour per repository
         # (vs 60/hr anon — runners share an IP across the org).
         # Best-effort: a fetch failure does NOT fail the build; the
         # runtime falls back to a live GitHub fetch when the bundle is
@@ -945,13 +801,19 @@ jobs:
             GIT_BRANCH=${{ needs.context.outputs.head_branch }}
             GIT_SHA=${{ needs.context.outputs.head_sha }}
             BUILD_DATE=${{ steps.built.outputs.date }}
-            DOCKER_IMAGE_NAME=${{ steps.image.outputs.name }}
             SETUPTOOLS_SCM_PRETEND_VERSION=${{ steps.pkgver.outputs.version }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           # A registry cache, not the Actions cache: any run on dev (a write token's merge included) can write the
           # Actions cache, and the next publish would read it. Only this owner-gated job holds the Docker Hub login.
           cache-from: type=registry,ref=${{ env.DOCKER_IMAGE }}:buildcache-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
           cache-to: type=registry,ref=${{ env.DOCKER_IMAGE }}:buildcache-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }},mode=max
+
+      # Before the digest is handed to `merge`, so an image that fails never gets a public tag.
+      - name: Check the pushed image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.build.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        run: python3 scripts/check_image.py --platform "$PLATFORM" "$IMAGE"
 
       - name: Export digest
         run: |
@@ -962,13 +824,14 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digest-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ matrix.image_flavour }}
+          name: digest-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
           path: /tmp/digests/*
           if-no-files-found: error
           retention-days: 1
 
   merge:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Publishing gate: hold the multi-arch manifest creation (which
     # creates the public :dev / :latest tags) until BOTH the digest
     # builds AND the test/e2e suites pass. The earlier `test` and
@@ -987,18 +850,11 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests/canonical
-          pattern: digest-*-canonical
+          pattern: digest-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          # BuildKit's image and Docker Hub base images come through Google's Docker Hub mirror: setup-buildx pulls
-          # BuildKit before any login, and anonymous pulls from shared runners hit Docker Hub's rate limit (429).
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
+        uses: ./.github/actions/setup-buildx
 
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -1041,6 +897,7 @@ jobs:
 
   update-dockerhub-description:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: context
     # Releases are cut from tags; sync Docker Hub READMEs on every tag push.
     if: needs.context.outputs.is_tag == 'true'
@@ -1067,6 +924,6 @@ jobs:
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: stevezzau/media_preview_generator
+          repository: ${{ env.DOCKER_IMAGE }}
           short-description: ${{ steps.meta.outputs.short }}
           readme-filepath: ./DOCKERHUB_README.md

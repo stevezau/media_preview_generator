@@ -9,19 +9,12 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
-from . import test_intro_credits_jobs_ui as jobs_ui
+from ._helpers import _job as _base_job
 from ._mocks import _fulfill_json
-
-dashboard = jobs_ui.dashboard
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup: None) -> None:
-    return complete_setup
 
 
 def _job(job_id: str, status: str, priority: int = 2, **overrides) -> dict:
-    return jobs_ui._job(job_id, status=status, priority=priority, **overrides)
+    return _base_job(job_id, status=status, priority=priority, **overrides)
 
 
 @pytest.mark.e2e

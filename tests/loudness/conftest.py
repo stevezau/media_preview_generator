@@ -3,45 +3,66 @@
 import io
 import json
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
+from unittest.mock import MagicMock, patch
 from xml.etree import ElementTree as ET
 
 import pytest
 
-from media_preview_generator.audio_jobs import runner as audio_runner
-from media_preview_generator.jobs.dispatcher import JobDispatcher
-from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.loudness import job
-from media_preview_generator.markers import job_runner as shared_runner
-from media_preview_generator.markers.publishers import plex_db as shared_db
+from media_preview_generator import utils
+from media_preview_generator.audio_jobs import nice_level
+from media_preview_generator.loudness import job, measured, undecodable
 from media_preview_generator.output.plex_hash import calculate_plex_hash
-from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.servers.registry import ServerRegistry
-from media_preview_generator.web import jobs
-from media_preview_generator.web.job_gate import JobGate
-from media_preview_generator.web.jobs import Job, JobManager
-from tests.markers.conftest import app, client  # noqa: F401 - fixtures
+from media_preview_generator.plex_db import codec, locks
+from media_preview_generator.results_versions import registry
+from media_preview_generator.web.job_models import Job
+from tests.audio_jobs import lifecycle as audio_lifecycle
+from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
+from tests.loudness.job_helpers import FF, _cfg
+from tests.loudness.plex_fixture import FIELDS, FIX, PLEX_ITEM_TRIGGERS, db  # noqa: F401 - db is a fixture
+from tests.markers.conftest import app, client, configured_servers, seed_servers  # noqa: F401 - fixtures
 
-from .test_plex_db import FIELDS, FIX, PLEX_ITEM_TRIGGERS
+
+@pytest.fixture
+def fixed_identity(monkeypatch):
+    """The ffmpeg a file was remembered as undecodable with is ``job_helpers.FF``."""
+    monkeypatch.setattr(undecodable, "ffmpeg_identity", lambda _binary: FF)
 
 
-@dataclass
-class Lifecycle:
+@pytest.fixture(autouse=True)
+def outside_a_container(monkeypatch):
+    """The same commands wherever the tests run. In a container the app looks for ``setpriv`` with a subprocess of its
+    own, which the faked ``Popen`` would take for an FFmpeg."""
+    monkeypatch.setattr(utils, "_CONTAINER_MARKERS", ())
+    for name in ("container", "DOCKER_CONTAINER"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def record_at(version: int, *args, **kwargs) -> bool:
+    """``measured.record`` as the release with that results version would store it."""
+    with patch.object(registry, "LOUDNESS_VERSION", version):
+        return measured.record(*args, **kwargs)
+
+
+@dataclass(kw_only=True)
+class Lifecycle(AudioLifecycle):
     """Temporary Plex storage; only the Plex/FFmpeg external boundaries are simulated."""
 
-    manager: JobManager
-    dispatcher: JobDispatcher
+    kind: ClassVar[str] = "loudness"
+    library_name: ClassVar[str] = "Loudness lifecycle"
+
     database: Path
-    media: Path
-    settings: dict = field(default_factory=lambda: {"webhook_retry_count": 1, "webhook_retry_delay": 10})
-    api_ready: bool = False
-    verified_paths: set[str] = field(default_factory=set)
     identity_unavailable: bool = False
+    verified_paths: set[str] = field(default_factory=set)
     corrupt: set[tuple[str, int]] = field(default_factory=set)
     interrupt_publication: set[tuple[str, int]] = field(default_factory=set)
-    analyses: list[tuple[str, int]] = field(default_factory=list)
+
+    def run_job(self, job_id: str) -> None:
+        job.run_loudness_job(job_id)
 
     def add_file(self, name: str, *, tracks: int = 1) -> str:
         path = self.media / name
@@ -86,7 +107,7 @@ class Lifecycle:
                         attrs.update(
                             {
                                 key[3:]: value
-                                for key, value in shared_db.decode_extra_data(extra)[0].items()
+                                for key, value in codec.decode_extra_data(extra)[0].items()
                                 if key.startswith("ln:")
                             }
                         )
@@ -119,89 +140,72 @@ class Lifecycle:
             wait=lambda **kw: 0,
         )
 
-    def start(self, paths: list[str]) -> Job:
-        parent = self.manager.create_job(
-            library_name="Loudness lifecycle",
-            kind="loudness",
-            priority=2,
-            config={"kind": "loudness", "source": "manual", "file_paths": paths, "server_id": "plex"},
-        )
-        job.run_loudness_job(parent.id)
-        return parent
-
-    def children(self, parent: Job) -> list[Job]:
-        return [entry for entry in self.manager._jobs.values() if entry.config.get("parent_job_id") == parent.id]
-
-    def retry(self, child: Job) -> None:
-        self.manager.merge_job_config(child.id, {"retry_not_before": "2000-01-01T00:00:00+00:00"})
-        job.run_loudness_job(child.id)
-
     def rows(self, parent: Job) -> dict[str, dict]:
         return {row["file"]: row for row in self.manager.get_file_results(parent.id, dedup_by_path=True)}
 
 
 @pytest.fixture
 def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    media = tmp_path / "media"
-    media.mkdir()
     folder = tmp_path / "Plex Media Server"
-    database = Path(shared_db.plex_db_path(str(folder)))
+    database = Path(locks.plex_db_path(str(folder)))
     database.parent.mkdir(parents=True)
     (folder / "Preferences.xml").write_text('<Preferences ProcessedMachineIdentifier="lifecycle-plex"/>')
     with sqlite3.connect(database) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript((FIX / "plex_schema_1_43.sql").read_text() + PLEX_ITEM_TRIGGERS)
-    manager = JobManager(config_dir=str(tmp_path))
-    dispatcher = JobDispatcher(WorkerPool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
-    env = Lifecycle(manager, dispatcher, database, media)
-    config = SimpleNamespace(
-        cpu_threads=1,
-        gpu_threads=0,
-        scan_workers=1,
-        ffmpeg_path="ffmpeg",
-        regenerate_thumbnails=False,
-        server_id_filter=None,
-    )
-    cfg = ServerConfig(
-        id="plex",
-        name="Plex",
-        type=ServerType.PLEX,
-        enabled=True,
-        url="http://plex.invalid",
-        auth={},
-        libraries=[Library(id="1", name="Movies", remote_paths=(str(media),), kind="movie", enabled=True)],
-        output={"plex_config_folder": str(folder)},
-        loudness={"enabled": True, "library_ids": None},
-    )
-    registry = ServerRegistry()
-    registry._configs = {cfg.id: cfg}
-    registry._servers = {cfg.id: SimpleNamespace(_connect=lambda: SimpleNamespace(query=env.query))}
-    settings = SimpleNamespace(processing_paused=False, get=lambda key, default=None: env.settings.get(key, default))
-    gate = JobGate()
-    monkeypatch.setattr(job, "get_settings_manager", lambda: settings)
-    for module in (audio_runner, shared_runner):
-        monkeypatch.setattr(module, "get_job_manager", lambda: manager)
-        monkeypatch.setattr(module, "get_settings_manager", lambda: settings)
-        monkeypatch.setattr(module, "get_job_gate", lambda: gate)
-    monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
-    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: registry)
-    monkeypatch.setattr(audio_runner, "fit_pool_to_settings", lambda *args: None)
-    monkeypatch.setattr(audio_runner, "_build_selected_gpus", lambda *args, **kwargs: [])
-    monkeypatch.setattr(audio_runner, "get_or_create_dispatcher", lambda *args: dispatcher)
-    # Persist the real retry job, but advance its stored due time and run its runner explicitly in each test.
-    monkeypatch.setattr(job, "start_loudness_job_async", lambda *args, **kwargs: None)
-    monkeypatch.setattr(shared_db, "shm_lock_held_elsewhere", lambda *args, **kwargs: True)
-    monkeypatch.setattr(job.analyze.subprocess, "Popen", env.popen)
-    try:
+    with lifecycle_env(Lifecycle, tmp_path, monkeypatch, database=database) as env:
+        settings = wire_audio_job(
+            env,
+            monkeypatch,
+            job,
+            SimpleNamespace(query=lambda key: env.query(key)),
+            output={"plex_config_folder": str(folder)},
+            loudness={"enabled": True, "library_ids": None},
+        )
+        monkeypatch.setattr(nice_level, "get_settings_manager", lambda: settings)
+        monkeypatch.setattr(locks, "shm_lock_held_elsewhere", lambda *args, **kwargs: True)
+        monkeypatch.setattr(job.analyze.subprocess, "Popen", env.popen)
         yield env
-    finally:
-        dispatcher.shutdown()
-        manager.close()
+
+
+crash_keeps_ledger = audio_lifecycle.crash_keeps_ledger
 
 
 @pytest.fixture
-def crash_keeps_ledger(monkeypatch):
-    """Tests that re-run a finished job to stand in for a crash: a real crash never reaches the ledger cleanup."""
-    monkeypatch.setattr(audio_runner, "delete_ledger", lambda *args: None)
+def media(tmp_path, monkeypatch):
+    """The fixture DB's file exists on disk (under its own path via a mapping)."""
+    local = tmp_path / "media" / "Puffin Rock S01E34.mp4"
+    local.parent.mkdir()
+    local.write_bytes(b"x")
+    return str(local)
+
+
+@pytest.fixture
+def ctx(db, media):  # noqa: F811
+    conn = sqlite3.connect(db._path())
+    conn.execute(
+        "UPDATE media_parts SET hash = ?, size = ? WHERE id = 1",
+        (calculate_plex_hash(media), Path(media).stat().st_size),
+    )
+    conn.commit()
+    conn.close()
+    cfg = _cfg(media)
+    c = job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
+    c._dbs[cfg.id], c._ready[cfg.id] = db, ("", time.monotonic())
+    # No test may start FFmpeg: one that doesn't say what a measurement returns fails on either path.
+    with (
+        patch.object(job, "owners", return_value=[cfg]),
+        patch.object(job.analyze, "run_many", side_effect=AssertionError("unexpected batch measurement")),
+        patch.object(job.analyze, "run", side_effect=AssertionError("unexpected single measurement")),
+    ):
+        yield c
+
+
+@pytest.fixture
+def health_store(tmp_path, monkeypatch):
+    from media_preview_generator.library_health import failures
+    from media_preview_generator.library_health.store import HealthStore
+
+    opened = HealthStore(str(tmp_path / "health.db"))
+    monkeypatch.setattr(failures, "default_store", lambda: opened)
+    return opened

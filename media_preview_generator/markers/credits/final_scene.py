@@ -1,10 +1,10 @@
 """Where an episode's final scene ends when its credits begin over it (#620).
 
 Many shows put the first names over the closing scene, and a skip from the first name jumps over the end of the
-episode. Two things tell that apart from real credits, one look and one sound a second. The picture isn't a credit card,
-and the story goes on in it: someone speaks through it, or, in a scene with little talk, it is still the place the
-seconds before the names showed and the names are captions on it. Pure rules on what each second shows and sounds like;
-:mod:`.detector` reads them.
+episode. Two things tell that apart from real credits, one look and one sound a second. The names lie on the picture,
+not on a card or on a panel beside it, and the story goes on in it: someone speaks through it, or, in a scene with
+little talk, it is still the place the seconds before the names showed and the names are captions on it. Pure rules on
+what each second shows and sounds like; :mod:`.detector` reads them.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import NamedTuple
 import numpy as np
 
 from .frames import FRAME_H
-from .rule_j import Box
+from .roll_rule import Box
 
 # A credit card, a logo on a plain ground or a black frame has most of its pixels in two brightness values (the ground
 # and the lettering); footage spreads over many. Measured on 505 frames sorted by eye: 0 of 204 footage frames and 2 of
@@ -42,6 +42,16 @@ OPENING_CARDS_SHARE = 0.4
 # doesn't).
 ENDS_WITHIN_S = 15
 ENDS_PLAIN_SHARE = 0.6
+# Names on a panel stand on one shade: at least this share of the few pixels around the middle one of them is in it, and
+# so is at least PANEL_SHARE of the picture (a wall or a sleeve behind a caption is less). A second without names is
+# still the panel's when PANEL_HELD_SHARE of it keeps its shade. Measured on endings heard as talk: all 22 of Bob's
+# Burgers with their names beside a drawing are on a panel for at least 73% of their seconds, and 672 of 673 scenes with
+# names over them for at most 41%. A share around the names from 0.75 to 0.85, a panel from 0.1 to 0.2 and a held share
+# from 0.5 to 0.9 answer nearly the same.
+GROUND_SHARE = 0.8
+_AROUND_PX = 3
+PANEL_SHARE = 0.15
+PANEL_HELD_SHARE = 0.8
 # Someone speaks in at least this share of the scene's seconds. Names over a montage with music stay credits: almost all
 # of those hold under a tenth.
 MIN_SPEECH_SHARE = 0.3
@@ -52,6 +62,10 @@ MAX_QUIET_S = 12
 MIN_SCENE_S = 6
 # One longer than this is an ending song: they run about 90 s, and singing can be heard as talk.
 MAX_SCENE_S = 75
+# Seconds past these can't change :func:`scene_end`'s answer, so no more are decoded: the latest end it gives, the
+# seconds that end looks ahead, one more for the night-scene check's neighbour and one in case the decode's last second
+# is missing.
+LOOKED_AT_S = MAX_SCENE_S + ENDS_WITHIN_S + 2
 # A scene with little talk goes on from the seconds before the names. They are read from this long before the first name
 # up to a few seconds before it: names are often read a little late, and a credits backdrop would match itself.
 BEFORE_S = 20
@@ -62,6 +76,7 @@ BEFORE_GAP_S = 5
 SAME_PLACE = 0.75
 SAME_PLACE_SHARE = 0.25
 # Names roll over one held shot of the closing place too (a tree, a coast, a portrait); a scene cuts from shot to shot.
+# Neither this nor the correlation below has a recorded measurement.
 MAX_SHOT_S = 10
 # Two seconds are one shot when their pictures' layouts match by at least this (a correlation).
 _SAME_SHOT = 0.6
@@ -72,9 +87,10 @@ PAGES_SHARE = 0.25
 # A frame flatter than this is black or a plain card, which looks the same everywhere. People at night are at 5 to 7
 # (The Son S02E08).
 _FLAT = 4
+# The fewest seconds before the names that can say what the place looked like. A convention.
 _MIN_BEFORE = 3
 _LAYOUT_ROWS, _LAYOUT_COLUMNS = 18, 32
-# The credits left after the scene must be worth a marker (``decide.MIN_SEGMENT_MS``).
+# The credits left after the scene must be worth a marker (``marker_types.MIN_SEGMENT_MS``).
 MIN_CREDITS_LEFT_S = 3
 
 
@@ -88,11 +104,16 @@ def is_plain(plane: np.ndarray) -> bool:
     plain = 0
     for _ in range(2):
         peak = int(np.argmax(counts))
-        spread = _DARK_SPREAD if peak < _DARK else _PLAIN_SPREAD
+        spread = _spread(peak)
         near = slice(max(0, peak - spread), peak + spread + 1)
         plain += int(counts[near].sum())
         counts[near] = 0
     return plain >= PLAIN_SHARE * plane.size
+
+
+def _spread(shade: int) -> int:
+    """How far from a plain ground's shade its pixels lie."""
+    return _DARK_SPREAD if shade < _DARK else _PLAIN_SPREAD
 
 
 def shows_cards(planes: Sequence[np.ndarray]) -> list[bool]:
@@ -159,6 +180,79 @@ def scene_end(plain: Sequence[bool]) -> int | None:
             end = second
             break
     return end if MIN_SCENE_S <= end <= MAX_SCENE_S else None
+
+
+class _Panel(NamedTuple):
+    """The ground names stand on: its shade, and which pixels of the picture are in it."""
+
+    shade: int
+    area: np.ndarray
+
+
+def _in_shade(plane: np.ndarray, shade: int) -> np.ndarray:
+    """Which pixels of a luma plane are in a plain ground's shade."""
+    return np.abs(plane.astype(np.int16) - shade) <= _spread(shade)
+
+
+def _panel_under(plane: np.ndarray, boxes: Sequence[Box]) -> _Panel | None:
+    """The panel the names of one second stand on, or None when they lie on the picture.
+
+    Args:
+        plane: The second's uint8 luma plane.
+        boxes: Where its text is, in the plane's own pixels.
+    """
+    text = np.zeros(plane.shape, dtype=bool)
+    for left, top, right, bottom in boxes:
+        text[top : bottom + 1, left : right + 1] = True
+    around = []
+    for left, top, right, bottom in boxes:
+        near = (slice(max(0, top - _AROUND_PX), bottom + _AROUND_PX + 1),
+                slice(max(0, left - _AROUND_PX), right + _AROUND_PX + 1))  # fmt: skip
+        around.append(plane[near][~text[near]])
+    around = [pixels for pixels in around if pixels.size]
+    if not around:
+        return None
+    shade = int(np.argmax(np.bincount(np.concatenate(around))))
+    area = _in_shade(plane, shade)
+    if area.mean() < PANEL_SHARE or np.median([_in_shade(pixels, shade).mean() for pixels in around]) < GROUND_SHARE:
+        return None
+    return _Panel(shade, area)
+
+
+def on_panels(planes: Sequence[np.ndarray], shown: Sequence[Sequence[Box]]) -> list[bool]:
+    """Which seconds show their names on a panel: a plain ground laid out for them, with a picture beside it.
+
+    Such a second is a credit card that shares the screen, so :func:`shows_cards` takes it for footage.
+
+    Args:
+        planes: One uint8 luma plane a second.
+        shown: Each second's text boxes, without the ones that never move (a channel's logo).
+    """
+    seconds = []
+    panel: _Panel | None = None
+    for plane, boxes in zip(planes, shown, strict=False):
+        if boxes:
+            panel = _panel_under(plane, boxes)
+        elif panel is not None and _in_shade(plane, panel.shade)[panel.area].mean() < PANEL_HELD_SHARE:
+            panel = None
+        seconds.append(panel is not None)
+    return seconds
+
+
+def panel_start(on_panel: Sequence[bool]) -> int | None:
+    """The second from which names stand on a panel for good, or None when they never do.
+
+    A dark or bare part of a shot passes for a panel until the next cut, so a panel that doesn't open the stretch lasts
+    at least ``ENDS_WITHIN_S``.
+
+    Args:
+        on_panel: One flag a second over the footage under a stretch of names (:func:`on_panels`).
+    """
+    for second in range(max(1, len(on_panel) - ENDS_WITHIN_S + 1)):
+        ahead = on_panel[second:]
+        if sum(ahead[:2]) == 2 and sum(ahead) >= ENDS_PLAIN_SHARE * len(ahead):
+            return second
+    return None
 
 
 def is_spoken(speech: Sequence[bool]) -> bool:

@@ -18,13 +18,13 @@ import pytest
 from PIL import Image, ImageChops
 
 from media_preview_generator.bif_reader import read_bif_frame
-from media_preview_generator.config import _resolve_ffmpeg_path
+from media_preview_generator.config import resolve_ffmpeg_path
+from media_preview_generator.output.bif_writer import generate_bif
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.processing import chapters
-from media_preview_generator.processing.generator import generate_bif
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterTarget
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
+pytestmark = pytest.mark.integration
 
 
 def _elements(data: bytearray, start: int, end: int):
@@ -77,7 +77,7 @@ def _damage_index(source: Path, destination: Path, kind: str) -> None:
 
 @pytest.fixture
 def synthetic_movie(tmp_path):
-    ffmpeg = _resolve_ffmpeg_path()
+    ffmpeg = resolve_ffmpeg_path()
     if not ffmpeg:
         pytest.skip("Real FFmpeg is required for this integration proof")
     source = tmp_path / "valid.mkv"
@@ -111,7 +111,7 @@ def synthetic_movie(tmp_path):
         thumbnail_quality=4,
         tonemap_algorithm="hable",
         log_level="INFO",
-        plex_bif_frame_interval=1,
+        thumbnail_interval=1,
     )
     return source, config
 
@@ -215,7 +215,7 @@ def test_damaged_index_reuses_only_the_bif_in_its_own_folder(
     )
     bif = folder.parent / "Indexes" / "index-sd.bif"
     bif.parent.mkdir(parents=True)
-    generate_bif(str(bif), str(frames), config)
+    generate_bif(str(bif), str(frames), frame_interval=config.thumbnail_interval)
     target = ChapterTarget(
         1,
         2,

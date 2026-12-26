@@ -15,9 +15,9 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from . import _inspector_fixtures as fx
+from ._helpers import DESKTOP, PHONE
+from ._navbar import scroll_down
 
-DESKTOP = {"width": 1440, "height": 900}
-PHONE = {"width": 390, "height": 844}
 SCROLL_PX = 1200
 
 PAGES = {
@@ -39,11 +39,6 @@ _HIT_INSIDE = """([selector, x, y]) => {
 }"""
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
-
-
 def _open(page: Page, app_url: str, name: str) -> None:
     if name.startswith("inspector"):
         fx.install(page)
@@ -51,20 +46,6 @@ def _open(page: Page, app_url: str, name: str) -> None:
     if name == "inspector-file":
         expect(page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
     expect(page.locator("nav.navbar")).to_be_visible()
-
-
-def _scroll_down(page: Page, px: int = SCROLL_PX) -> None:
-    """Make the page tall enough to scroll ``px`` and scroll there instantly (some pages set smooth scrolling)."""
-    page.evaluate(
-        """(px) => {
-            const spacer = document.createElement('div');
-            spacer.style.height = (px + window.innerHeight) + 'px';
-            document.querySelector('main').appendChild(spacer);
-            window.scrollTo({top: px, left: 0, behavior: 'instant'});
-        }""",
-        px,
-    )
-    page.wait_for_function("(px) => window.scrollY === px", arg=px)
 
 
 def _nav_box(page: Page) -> dict:
@@ -86,7 +67,7 @@ def test_navbar_stays_at_the_top_when_the_page_scrolls(
     assert before == {"x": 0, "y": 0, "width": viewport["width"], "height": before["height"]}
     assert before["height"] >= 50
 
-    _scroll_down(authed_page)
+    scroll_down(authed_page, SCROLL_PX)
 
     assert authed_page.locator("main").bounding_box()["y"] == main_top_before - SCROLL_PX
     assert _nav_box(authed_page) == before
@@ -95,7 +76,7 @@ def test_navbar_stays_at_the_top_when_the_page_scrolls(
     # A pinned navbar must not bring back sideways scrolling at phone width.
     assert authed_page.evaluate("() => document.documentElement.scrollWidth") == viewport["width"]
     if viewport == PHONE:
-        # No frosted blur below xl (it would trap the menu drawer), so the bar is opaque or the page shows through.
+        # The bar is opaque, or the page scrolling under it shows through.
         bg = authed_page.evaluate("() => getComputedStyle(document.querySelector('nav.navbar')).backgroundColor")
         assert bg == "rgb(15, 15, 26)"
 
@@ -105,7 +86,7 @@ class TestOverlaysStayAboveThePinnedNavbar:
     def test_a_modal_covers_the_navbar(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(DESKTOP)
         _open(authed_page, app_url, "settings")
-        _scroll_down(authed_page)
+        scroll_down(authed_page, SCROLL_PX)
         nav = _nav_box(authed_page)
 
         authed_page.evaluate("() => { window.appConfirm('Scrolled confirm'); }")
@@ -116,7 +97,7 @@ class TestOverlaysStayAboveThePinnedNavbar:
     def test_the_phone_menu_opens_full_height_over_the_page(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)
         _open(authed_page, app_url, "settings")
-        _scroll_down(authed_page)
+        scroll_down(authed_page, SCROLL_PX)
 
         authed_page.locator(".navbar-toggler").click()
         drawer = authed_page.locator("#navbarNav.show")
@@ -134,7 +115,7 @@ class TestOverlaysStayAboveThePinnedNavbar:
     def test_a_navbar_dropdown_opens_on_top_of_the_page(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(DESKTOP)
         _open(authed_page, app_url, "settings")
-        _scroll_down(authed_page)
+        scroll_down(authed_page, SCROLL_PX)
 
         authed_page.locator("#navToolsDropdown").hover()
         menu = authed_page.locator("#navToolsDropdown + .dropdown-menu")
@@ -149,7 +130,7 @@ class TestOverlaysStayAboveThePinnedNavbar:
     def test_a_tooltip_over_the_navbar_shows_above_it(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(DESKTOP)
         _open(authed_page, app_url, "settings")
-        _scroll_down(authed_page)
+        scroll_down(authed_page, SCROLL_PX)
         nav = _nav_box(authed_page)
 
         # A trigger just under the navbar: the tooltip's default "top" placement lands over the navbar.
@@ -189,7 +170,7 @@ class TestOverlaysStayAboveThePinnedNavbar:
         fx.install(authed_page, api)
         authed_page.goto(f"{app_url}/inspector?path={quote(fx.FILM)}")
         expect(authed_page.locator("#inspLoading")).to_have_count(0, timeout=10_000)
-        _scroll_down(authed_page, 300)
+        scroll_down(authed_page, 300)
         nav = _nav_box(authed_page)
         assert nav["y"] == 0
 

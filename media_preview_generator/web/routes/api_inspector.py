@@ -15,13 +15,19 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any, cast
 
 from flask import jsonify, request
-from loguru import logger
 
+from ...allowed_paths import MEDIA_ROOT, clean_absolute_path, library_roots, path_under_roots, safe_resolve_within
+from ...config import VALID_TONEMAP_ALGORITHMS
+from ...inspector.statuses import file_kind, file_title, markers_state, quality_from_name, show_seasons
+from ...markers import store as markers_store
+from ...markers.ownership import owning_servers
+from ...servers.base import ItemLookupError
+from ...utils import log_failure
 from ..auth import api_token_required
-from . import api
-from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
-from .api_bif import _get_plex_config_folder, _validate_path_under_any_server
-from .api_markers import _library_file, _library_roots, _registry, _without_secrets
+from . import _shared_requests, api
+from ._helpers import PATH_NOT_IN_LIBRARY, limiter, read_json_object
+from ._request import int_arg
+from ._shared_requests import get_plex_config_folder, library_file, server_registry, without_secrets
 
 MAX_STATUS_PATHS = 30
 MAX_SHOW_FOLDERS = 10
@@ -40,14 +46,10 @@ _lookup_locks: dict[str, threading.Lock] = {}
 _known_lock = threading.Lock()
 # No real video is two days long; a start past this is a bad query, not a time.
 _MAX_START_MS = 48 * 3600 * 1000
-_ACTIVE_STATUSES = ("pending", "running")
 
 
 def _json_paths(limit: int) -> tuple[list[str] | None, tuple[Any, int] | None]:
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return None, (jsonify({"error": "The request body must be a JSON object with paths"}), 400)
-    paths = data.get("paths")
+    paths = read_json_object().get("paths")
     if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p.strip() for p in paths):
         return None, (jsonify({"error": "paths must be a non-empty list of paths"}), 400)
     if len(paths) > limit:
@@ -67,10 +69,8 @@ def _preview_state(rows: list[dict]) -> dict:
 
 def _status_of(path: str, registry: Any, store: Any, plex_config_folder: str) -> dict:
     from ...inspector.previews import file_previews
-    from ...inspector.statuses import file_kind, markers_state, quality_from_name
-    from ...markers.ownership import owning_servers
 
-    safe = _library_file(path, registry)
+    safe = library_file(path, registry)
     if safe is None:
         return {"in_library": False}
     owners = owning_servers(safe, registry)
@@ -102,14 +102,13 @@ def inspector_status() -> Any:
         (``state`` and ``label``, from markers.db). A file whose status took too long gets ``error``. 400 for a bad
         body.
     """
-    from ...markers.store import get_marker_store
 
     paths, refused = _json_paths(MAX_STATUS_PATHS)
     if refused is not None:
         return refused
-    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
-    store = get_marker_store()
-    plex_config_folder = _get_plex_config_folder()
+    registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
+    store = markers_store.get_marker_store()
+    plex_config_folder = get_plex_config_folder()
     futures = {
         p: _STATUS_POOL.submit(_status_of, p, registry, store, plex_config_folder) for p in cast(list[str], paths)
     }
@@ -123,9 +122,9 @@ def inspector_status() -> Any:
             future.cancel()
             items[path] = {"in_library": True, "error": "Took too long to check"}
         except Exception as exc:
-            logger.warning("Inspector status for a search row failed: {}", type(exc).__name__)
+            log_failure("WARNING", "Inspector status for a search row failed", exc)
             items[path] = {"in_library": True, "error": "Couldn't check this file"}
-    return jsonify({"items": _without_secrets(items, registry)})
+    return jsonify({"items": without_secrets(items, registry)})
 
 
 @api.route("/inspector/show", methods=["POST"])
@@ -140,90 +139,30 @@ def inspector_show():
         200 with ``{"seasons": inspector.statuses.show_seasons}``; 400 when no path is a folder inside a server
         library.
     """
-    from ...inspector.statuses import show_seasons
-    from ...markers.store import get_marker_store
 
     paths, refused = _json_paths(MAX_SHOW_FOLDERS)
     if refused is not None:
         return refused
-    roots = _library_roots(_registry())
+    roots = library_roots(server_registry())
     folders = []
     for raw in paths:
-        safe = _validate_path_under_any_server(raw, roots)
-        if safe and os.path.isdir(safe) and _safe_resolve_within(safe, MEDIA_ROOT) is not None:
+        safe = path_under_roots(raw, roots)
+        if safe is not None and os.path.isdir(safe) and safe_resolve_within(safe, MEDIA_ROOT) is not None:
             folders.append(safe)
     if not folders:
         return jsonify({"error": "None of those folders are in a server library."}), 400
-    return jsonify({"seasons": show_seasons(folders, get_marker_store())})
+    return jsonify({"seasons": show_seasons(folders, markers_store.get_marker_store())})
 
 
-def _normalized(path: object) -> str | None:
-    """An absolute, normalised path without ``..`` inside the media root; None for anything else."""
-    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+def _path_in_media_root(path: object) -> str | None:
+    """The caller's path, normalised, when it is absolute and inside the media root; None for anything else."""
+    cleaned = clean_absolute_path(path)
+    if cleaned is None or safe_resolve_within(cleaned, MEDIA_ROOT) is None:
         return None
-    normalized = os.path.normpath(path.strip())
-    if not os.path.isabs(normalized) or ".." in normalized.split(os.sep):
-        return None
-    if _safe_resolve_within(normalized, MEDIA_ROOT) is None:
-        return None
-    return normalized
-
-
-def _under_any(path: str, roots: list[str]) -> bool:
-    for root in roots:
-        root_n = os.path.normpath(root)
-        if root_n and (path == root_n or path.startswith(root_n.rstrip(os.sep) + os.sep)):
-            return True
-    return False
-
-
-def _worker_files(job: Any) -> list[str]:
-    files = [getattr(job.progress, "current_file", "") or ""]
-    files.extend(getattr(job.progress, "current_files", None) or [])
-    for worker in getattr(job.progress, "workers", None) or []:
-        files.append(
-            worker.get("current_file", "") if isinstance(worker, dict) else getattr(worker, "current_file", "")
-        )
-    return [f for f in files if f]
-
-
-def active_job_for(path: str) -> dict | None:
-    """The queued or running job that works on ``path``: one started for it, or one whose worker has it now.
-
-    Args:
-        path: The file's local path.
-
-    Returns:
-        ``id``, ``kind``, ``status``, ``name`` (the job's title) and ``percent``, running jobs first; None when no job
-        has it.
-    """
-    from ..job_details import job_file_paths
-    from ..jobs import get_job_manager
-
-    found = []
-    for job in get_job_manager().get_all_jobs():
-        status = getattr(job.status, "value", job.status)
-        if status not in _ACTIVE_STATUSES:
-            continue
-        cfg = job.config or {}
-        listed = path in job_file_paths(job) or path in (cfg.get("webhook_paths") or [])
-        if listed or path in _worker_files(job):
-            found.append((status != "running", job))
-    if not found:
-        return None
-    _pending, job = sorted(found, key=lambda pair: pair[0])[0]
-    return {
-        "id": job.id,
-        "kind": job.kind,
-        "status": getattr(job.status, "value", job.status),
-        "name": job.library_name,
-        "percent": round(float(job.progress.percent or 0.0), 1),
-    }
+    return cleaned
 
 
 def _versions(path: str, previews: list[dict]) -> list[dict]:
-    from ...inspector.statuses import quality_from_name
-
     files: list[str] = []
     for row in previews:
         for version in row.get("versions") or []:
@@ -251,25 +190,22 @@ def inspector_file() -> Any:
         ``inspector.previews.server_preview``), ``preview`` (the one the frames come from, with ``interval_ms``
         checked against the length, or null), ``versions`` (a server item's other versions on disk, when it has
         several), ``loudness`` (each server's native audio stream measurements and availability, read from Plex
-        independently of the app's analysis opt-in), ``voice`` (each Plex server's voice activity: Plex's API facts and the
-        database facts where readable, ``inspector.voice``), and ``job`` (the queued or running job that has this file,
-        or null). 400 when the path isn't an
-        absolute path inside the media folder.
+        independently of the app's analysis opt-in), ``voice`` (each Plex server's voice activity: Plex's API facts and
+        the database facts where readable, ``inspector.voice``), and ``job`` (the queued or running job that has this
+        file, or null). 400 when the path isn't an absolute path inside the media folder.
     """
     from ...inspector.loudness import file_loudness
     from ...inspector.previews import chosen_preview, file_previews, interval_for
-    from ...inspector.statuses import file_kind, file_title, quality_from_name
     from ...inspector.voice import file_voice
-    from ...markers.ownership import only_in_photo_libraries, owning_servers
-    from ...markers.store import get_marker_store
+    from ...servers.ownership import only_in_photo_libraries
 
-    path = _normalized(request.args.get("path"))
+    path = _path_in_media_root(request.args.get("path"))
     if path is None:
         return jsonify({"error": "Give the file's full path inside the media folder"}), 400
-    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
-    store = get_marker_store()
+    registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
+    store = markers_store.get_marker_store()
     rec = store.get_file(path)
-    in_library = _under_any(path, _library_roots(registry))
+    in_library = path_under_roots(path, library_roots(registry)) is not None
     payload: dict[str, Any] = {
         "canonical_path": path,
         # Only said of a file the app has a reason to know: anything else would answer "is there a file here?" for
@@ -291,13 +227,13 @@ def inspector_file() -> Any:
     if not payload["exists"] or not payload["in_library"]:
         return jsonify(payload)
     try:
-        payload["job"] = active_job_for(path)
+        payload["job"] = _shared_requests.active_job_for(path)
     except Exception as exc:
-        logger.debug("Inspector: couldn't list the jobs for a file: {}", type(exc).__name__)
+        log_failure("DEBUG", "Inspector: couldn't list the jobs for a file", exc)
     owners = owning_servers(path, registry)
-    if only_in_photo_libraries(owners):
+    if only_in_photo_libraries([m for _cfg, _server, matches in owners for m in matches], [o[0] for o in owners]):
         payload["kind"] = "clip"
-    previews = file_previews(path, owners, plex_config_folder=_get_plex_config_folder())
+    previews = file_previews(path, owners, plex_config_folder=get_plex_config_folder())
     payload["previews"] = previews
     payload["loudness"] = file_loudness(path, owners, previews)
     payload["voice"] = file_voice(path, owners, previews)
@@ -309,7 +245,7 @@ def inspector_file() -> Any:
         if not payload["duration_ms"] and chosen["interval_ms"]:
             payload["duration_ms"] = chosen["frame_count"] * chosen["interval_ms"]
         payload["preview"] = chosen
-    return jsonify(_without_secrets(payload, registry))
+    return jsonify(without_secrets(payload, registry))
 
 
 @api.route("/inspector/delete-preview", methods=["POST"])
@@ -325,26 +261,27 @@ def inspector_delete_preview() -> Any:
         ``status`` is ``deleted``, ``none``, ``left`` (not provably this app's) or ``failed``. 400 for a path that
         isn't a file inside a server library, 409 while a job has the file.
     """
-    from ...markers.ownership import owning_servers
     from ...output.delete_preview import delete_file_previews
 
-    data = request.get_json(silent=True)
-    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
-    path = _library_file(data.get("path") if isinstance(data, dict) else None, registry)
+    data = read_json_object()
+    registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
+    path = library_file(data.get("path"), registry)
     if path is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
-    if active_job_for(path) is not None:
+    if _shared_requests.active_job_for(path) is not None:
         return jsonify({"error": "A job is working on this file. Try again when it finishes."}), 409
-    results = delete_file_previews(path, owning_servers(path, registry), plex_config_folder=_get_plex_config_folder())
-    return jsonify(_without_secrets({"results": results}, registry))
+    results = delete_file_previews(path, owning_servers(path, registry), plex_config_folder=get_plex_config_folder())
+    return jsonify(without_secrets({"results": results}, registry))
 
 
 def _knows(path: str, registry: Any) -> bool:
-    """Whether the app already knows ``path``: markers.db has it, or a server holding it lists it (remembered a while)."""
-    from ...markers.ownership import owning_servers
-    from ...markers.store import get_marker_store
+    """Whether the app already knows ``path``: markers.db has it, or a server holding it lists it (remembered a while).
 
-    if get_marker_store().get_file(path) is not None:
+    Raises:
+        ItemLookupError: No server that answered lists it, and at least one couldn't be asked.
+    """
+
+    if markers_store.get_marker_store().get_file(path) is not None:
         return True
     with _known_lock:
         lookup_lock = _lookup_locks.setdefault(path, threading.Lock())
@@ -355,11 +292,13 @@ def _knows(path: str, registry: Any) -> bool:
                 seen = _known_paths.get(path)
             if seen is not None and time.monotonic() - seen < _KNOWN_TTL_S:
                 return True
-            for _cfg, server, matches in owning_servers(path, registry):
+            unreachable: list[str] = []
+            for cfg, server, matches in owning_servers(path, registry):
                 try:
-                    item_id = server.resolve_remote_path_to_item_id(path, library_ids=[m.library_id for m in matches])
+                    item_id = server.find_item_id(path, library_ids=[m.library_id for m in matches])
                 except Exception as exc:
-                    logger.debug("Inspector frames: item lookup failed: {}", type(exc).__name__)
+                    log_failure("DEBUG", "Inspector frames: item lookup failed", exc)
+                    unreachable.append(cfg.name or cfg.type.value.capitalize())
                     continue
                 if item_id:
                     with _known_lock:
@@ -367,6 +306,8 @@ def _knows(path: str, registry: Any) -> bool:
                             _known_paths.pop(next(iter(_known_paths)))
                         _known_paths[path] = time.monotonic()
                     return True
+            if unreachable:
+                raise ItemLookupError(f"Couldn't reach {', '.join(unreachable)} to check this file")
             return False
         finally:
             with _known_lock:
@@ -377,19 +318,9 @@ def _tonemap_setting() -> str:
     """The previews' tone-map curve (Settings), so HDR frames here look like the preview's."""
     from ..settings_manager import get_settings_manager
 
-    value = str(get_settings_manager().get("tonemap_algorithm") or "hable").strip().lower()
-    # Only a plain filter option name goes into the ffmpeg filter chain.
-    return value if value.isalpha() else "hable"
-
-
-def _int_arg(name: str, default: int) -> int | None:
-    raw = request.args.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return None
+    curve = get_settings_manager().tonemap_algorithm
+    # A hand-edited settings file can hold any text, and this becomes part of the FFmpeg filter chain.
+    return curve if curve in VALID_TONEMAP_ALGORITHMS else "hable"
 
 
 @api.route("/inspector/frames", methods=["GET"])
@@ -404,27 +335,39 @@ def inspector_frames():
     Returns:
         200 with ``{"path", "start_ms", "step_ms", "frames": [{"t_ms", "src"}]}`` (``src`` a JPEG data URI; fewer
         frames when the video ends first); 400 for a bad query or a path that isn't a video inside a server library;
-        404 for a file no server lists and markers.db doesn't have; 502 when ffmpeg can't read the frames; 503 when
-        other frame reads keep every slot busy.
+        404 for a file no server lists and markers.db doesn't have; 502 when a server couldn't be asked about an
+        unknown file, or ffmpeg can't read the frames; 503 when other frame reads keep every slot busy.
     """
-    from ...config import _resolve_ffmpeg_path
-    from ...inspector.frames import MAX_FRAMES, WIDTHS, FramesBusyError, FramesError, exact_frames
-    from ...plex_client import VIDEO_EXTENSIONS
+    from ...config import resolve_ffmpeg_path
+    from ...inspector.frames import (
+        DEFAULT_WIDTH,
+        MAX_FRAMES,
+        STEP_MS,
+        WIDTHS,
+        FramesBusyError,
+        FramesError,
+        exact_frames,
+    )
+    from ...utils import VIDEO_EXTENSIONS
 
-    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
-    safe = _library_file(request.args.get("path"), registry)
+    registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
+    safe = library_file(request.args.get("path"), registry)
     if safe is None or os.path.splitext(safe)[1].lower() not in VIDEO_EXTENSIONS:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
-    start_ms = _int_arg("start_ms", 0)
-    count = _int_arg("count", DEFAULT_FRAME_COUNT)
-    width = _int_arg("width", 320)
+    start_ms = int_arg("start_ms", 0)
+    count = int_arg("count", DEFAULT_FRAME_COUNT)
+    width = int_arg("width", DEFAULT_WIDTH)
     if start_ms is None or count is None or width is None:
         return jsonify({"error": "start_ms, count and width must be whole numbers"}), 400
     if not 0 <= start_ms <= _MAX_START_MS or not 1 <= count <= MAX_FRAMES or width not in WIDTHS:
         return jsonify(
             {"error": f"start_ms must be 0 to {_MAX_START_MS}, count 1-{MAX_FRAMES}, width one of {WIDTHS}"}
         ), 400
-    if not _knows(safe, registry):
+    try:
+        known = _knows(safe, registry)
+    except ItemLookupError as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not known:
         return jsonify({"error": "This file isn't one the app knows"}), 404
     try:
         frames = exact_frames(
@@ -432,7 +375,7 @@ def inspector_frames():
             start_ms=start_ms,
             count=count,
             width=width,
-            ffmpeg=_resolve_ffmpeg_path(),
+            ffmpeg=resolve_ffmpeg_path(),
             tonemap=_tonemap_setting(),
         )
     except ValueError as exc:
@@ -445,7 +388,7 @@ def inspector_frames():
         {
             "path": safe,
             "start_ms": start_ms,
-            "step_ms": 1000,
+            "step_ms": STEP_MS,
             "frames": [
                 {"t_ms": t_ms, "src": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")}
                 for t_ms, jpeg in frames

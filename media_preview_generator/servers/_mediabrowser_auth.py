@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import requests
 import urllib3
 
+from ..utils import redact_secrets
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
 # These show up in the server's "Devices" UI; keep them stable so users
@@ -24,10 +25,19 @@ _AUTH_CLIENT = "PlexGeneratePreviews"
 _AUTH_DEVICE = "PlexGeneratePreviews"
 _AUTH_VERSION = "1.0.0"
 
-# A namespaced UUID gives every install the same DeviceId so re-auth
-# lands on the same session row instead of cluttering the device list.
-# Tests can override via ``device_id_override``.
-_AUTH_DEVICE_ID = uuid.uuid3(uuid.NAMESPACE_DNS, "PlexGeneratePreviews").hex
+# The DeviceId of every request sent with a token. A token isn't tied to the DeviceId it was issued under, so this can
+# be one fixed value; a sign-in must not use it (``new_sign_in_device_id``).
+AUTH_DEVICE_ID = uuid.uuid3(uuid.NAMESPACE_DNS, "PlexGeneratePreviews").hex
+
+
+def new_sign_in_device_id() -> str:
+    """The DeviceId to sign in with: a new one each time.
+
+    Jellyfin deletes the tokens it holds for the same user and DeviceId whenever that pair signs in. With one shared id,
+    a second install, a second entry for the same server, or a sign-in that is never saved would sign the first one out.
+    The cost is one more row in the server's device list per sign-in.
+    """
+    return uuid.uuid4().hex
 
 
 @dataclass(frozen=True)
@@ -55,7 +65,7 @@ class MediaBrowserAuthResult:
     message: str = ""
 
 
-def mediabrowser_authorization_header(*, device_id: str, token: str | None = None) -> str:
+def mediabrowser_authorization_header(*, device_id: str = AUTH_DEVICE_ID, token: str | None = None) -> str:
     """Build the strict Emby/Jellyfin ``Authorization`` header.
 
     Format: ``MediaBrowser Client="...", Device="...", DeviceId="...", Version="..."``.
@@ -69,9 +79,9 @@ def mediabrowser_authorization_header(*, device_id: str, token: str | None = Non
     older Jellyfin accept this form too, so it is safe to always send.
 
     Args:
-        device_id: Stable per-install DeviceId; keep it identical to the
-            value used at auth time so the token stays bound to the same
-            server session row.
+        device_id: ``new_sign_in_device_id()`` for a request that signs in;
+            leave it out for any other. The server accepts a token
+            whatever DeviceId comes with it.
         token: The access token / API key. Omit (or pass ``None``/empty)
             for unauthenticated handshake endpoints.
     """
@@ -97,7 +107,6 @@ def authenticate_with_password(
     password: str,
     verify_ssl: bool = True,
     timeout: int = 30,
-    device_id_override: str | None = None,
 ) -> MediaBrowserAuthResult:
     """Exchange username+password for an ``AccessToken``.
 
@@ -115,9 +124,8 @@ def authenticate_with_password(
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-    device_id = device_id_override or _AUTH_DEVICE_ID
     headers = {
-        "Authorization": mediabrowser_authorization_header(device_id=device_id),
+        "Authorization": mediabrowser_authorization_header(device_id=new_sign_in_device_id()),
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
@@ -132,16 +140,17 @@ def authenticate_with_password(
             verify=verify_ssl,
         )
     except requests.exceptions.SSLError as exc:
-        return MediaBrowserAuthResult(ok=False, message=ssl_failed_message(exc))
+        return MediaBrowserAuthResult(ok=False, message=redact_secrets(ssl_failed_message(exc)))
     except requests.exceptions.Timeout:
-        return MediaBrowserAuthResult(ok=False, message=timed_out_message(vendor, base_url, timeout))
+        return MediaBrowserAuthResult(ok=False, message=redact_secrets(timed_out_message(vendor, base_url, timeout)))
     except requests.exceptions.ConnectionError as exc:
         return MediaBrowserAuthResult(
             ok=False,
-            message=unreachable_message(vendor, base_url, exc),
+            message=redact_secrets(unreachable_message(vendor, base_url, exc)),
         )
-    except requests.RequestException as exc:
-        return MediaBrowserAuthResult(ok=False, message=f"Request failed: {exc}")
+    except (ValueError, requests.RequestException) as exc:
+        # ValueError: an address that can't be parsed gets past requests' own checks as one.
+        return MediaBrowserAuthResult(ok=False, message=redact_secrets(f"Request failed: {exc}"))
 
     if response.status_code == 401:
         return MediaBrowserAuthResult(ok=False, message=f"{vendor} rejected the username/password (401)")
@@ -150,16 +159,20 @@ def authenticate_with_password(
     if response.status_code >= 400:
         return MediaBrowserAuthResult(
             ok=False,
-            message=f"{vendor} returned HTTP {response.status_code}: {response.text[:200]}",
+            message=f"{vendor} returned HTTP {response.status_code}: {redact_secrets(response.text)[:200]}",
         )
 
     try:
         data = response.json()
     except ValueError:
+        data = None
+    if not isinstance(data, dict):
         return MediaBrowserAuthResult(ok=False, message=f"{vendor} auth response was not valid JSON")
 
     access_token = str(data.get("AccessToken") or "")
-    user = data.get("User") or {}
+    user = data.get("User")
+    if not isinstance(user, dict):
+        user = {}
     server_id = data.get("ServerId") or ""
 
     if not access_token:

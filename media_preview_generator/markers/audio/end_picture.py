@@ -6,23 +6,24 @@ open, repeats in the audio too, but it ends over whatever each episode shows at 
 candidate are decoded as 64×36 grey in this episode and in its three partners with the longest matching runs, and
 compared every half second at their aligned times. The sound lines two files up to within a few frames only, so the
 partner's pictures are also tried up to 0.375 s earlier and later, all moved alike, and the best counts: a title that
-moves fast looks like another picture 0.2 s on (Mayday S03E01). Two frames match when their correlation is above 0.6 (two flat frames: when their mean
-brightness is within 12); the candidate passes when, in the median partner, at least 75% of the frame pairs match, or
-the last 1.5 s all match on pictures whose inside isn't flat (the same end card after shots that differ: an opening
-re-cut in later episodes). A partner with certainly no frames to compare (no video, or none at the instants) doesn't count, and a candidate with
-none passes; a file ffprobe or ffmpeg couldn't read is never a pass (``ReadFailedError``).
+moves fast looks like another picture 0.2 s on (Mayday S03E01). Two frames match when their correlation is above 0.6
+(two flat frames: when their mean brightness is within 12); the candidate passes when, in the median partner, at least
+75% of the frame pairs match, or the last 1.5 s all match on pictures whose inside isn't flat (the same end card after
+shots that differ: an opening re-cut in later episodes). A partner with certainly no frames to compare (no video, or
+none at the instants) doesn't count, and a candidate with none passes; a file ffprobe or ffmpeg couldn't read is never a
+pass (``ReadFailedError``).
 
 Decoded with the worker's GPU through the credit text decode (``credits.frames``: its hwaccel arguments, its one
 nearest-pixel software scaler, time limit, cancel, pause and stall handling, and the worker's ``ffmpeg_threads``),
 320×180 luma averaged down 5×5. That scaler gives the same frames on every vendor (measured byte for byte on NVIDIA
-and the CPU for this check, on Intel for credit text; AMD untested), so partners decoded by different workers' GPUs can't change the answer. A stretch the
-GPU can't decode is decoded again on the CPU on the spot, shown on the worker's row as previews' CPU fallback is.
+and the CPU for this check, on Intel for credit text; AMD untested), so partners decoded by different workers' GPUs
+can't change the answer. A stretch the GPU can't decode is decoded again on the CPU on the spot, shown on the worker's
+row as previews' CPU fallback is.
 """
 
 from __future__ import annotations
 
 import os
-import threading
 from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -30,22 +31,24 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
+from ...ffprobe import ProbeError, ProbeStalledError, StreamStarts, ffprobe_path_for, stream_starts
+from ...freeze import Freeze
 from ..credits import frames
-from ..freeze import Freeze
-from ..probe import ProbeError, ProbeStalledError, StreamStarts, ffprobe_path_for, stream_starts
 from ..progress import WorkerProgress
+from . import gpu_decode
 from .matcher import Hit
 
-# Stored with every cached share: a change to how pictures are compared makes them compared again. Season audio's
-# answers carry it too (``season.SEASON_AUDIO_ANSWER_VERSION``), so the answers resting on the shares are due again.
-# 2: one nearest-pixel scaler on every vendor (was scale_cuda, scale_vaapi, or swscale's bicubic on the CPU).
-# 3: the end card (the last 1.5 s matching on pictures that aren't flat passes the stretch).
-# 4: a flat frame beside one that isn't is compared by correlation (was: never alike).
-# 5: the partner's pictures are tried a little earlier and later too (was: at the sound's alignment only).
+# Stored with every cached share: raise it with any change to how pictures are compared, so they are compared again.
+# Season audio's answers carry it too (``season_files.SEASON_AUDIO_ANSWER_VERSION``), so those resting on the shares are
+# older then as well.
 CHECK_VERSION = 5
 # Idents and music beds under a cold open start near the file's start; a candidate starting at or before this is
 # checked, a later one is taken as it is (the window the rule was measured with).
 EARLY_START_S = 30.0
+# What is compared (the last ``TAIL_S``, ``FPS`` times a second) and what passes: ``MIN_SHARE`` of the frame pairs, two
+# frames alike above ``MIN_CORRELATION``, or for flat ones within ``FLAT_MEAN_DIFF`` in mean brightness. Measured as one
+# guard on 118 labelled episodes (91 right, 12 wrong, 15 missed) with the other season audio guards. The median of three
+# partners keeps one partner from another release from turning a correct intro down.
 TAIL_S = 3.0
 FPS = 2
 DECODE_FPS = 8
@@ -54,7 +57,8 @@ ALIGNMENTS_S = (0.0, -0.125, 0.125, -0.25, 0.25, -0.375, 0.375)
 PARTNERS = 3
 MIN_SHARE = 0.75
 # How far before a stretch's end its last shared card is looked for: music often runs on past the title card into the
-# show (Top Gear S32's by 2-5 s, Big Love's by 7 s).
+# show (Top Gear S32's by 2-5 s, Big Love's by 7 s). Of 79 files whose end picture differed, 23 got an intro this way, 3
+# got other times and none lost one.
 WALK_BACK_S = 8.0
 MIN_CORRELATION = 0.6
 # 64×36 frames whose grey levels vary by less than this are flat (a black or white card): compared by brightness.
@@ -79,11 +83,6 @@ _PAD_S = 1.0 / FPS
 _NEAREST_S = 0.5 / FPS + 0.05
 _BLOCK_W = frames.FRAME_W // FRAME_W
 _BLOCK_H = frames.FRAME_H // FRAME_H
-# The GPUs (type, device) whose CPU fallback in this check has been warned about: one warning per GPU for the process,
-# since the check decodes a few seconds of many files and a format the GPU can't decode would warn for each one.
-_WARNED_DEVICES: set[tuple[str, str | None]] = set()
-_WARNED_LOCK = threading.Lock()
-
 Frames = list[tuple[float, np.ndarray]]
 
 
@@ -281,9 +280,8 @@ def decode_frames(
 ) -> Frames:
     """Decode a stretch at ``DECODE_FPS``, on the GPU when the worker has one and on the CPU when that fails.
 
-    A CPU fallback calls ``fallback_callback`` every time (the worker's row shows it, as it does previews' fallback)
-    and logs a warning once per GPU for the process (later ones at DEBUG). Only the stretch is decoded again, not the
-    whole file: the season step before it would otherwise run again.
+    A CPU fallback shows on the worker's row and in the log (:func:`gpu_decode.decode_or_on_cpu`). Only the stretch
+    is decoded again, not the whole file: the season step before it would otherwise run again.
 
     Args:
         path: The media file (read only).
@@ -300,7 +298,7 @@ def decode_frames(
         ffmpeg_threads: The GPU worker's own ``ffmpeg_threads`` for the GPU decode (``frames.decode_command``); the
             CPU fallback runs with ffmpeg's own thread count, as previews' does.
         fallback_callback: Told why, when the GPU decode fell back to the CPU.
-        progress_callback: The worker row's progress callback (``frames.run_decode``); a CPU fallback starts it over.
+        progress_callback: The file's progress callback (``frames.run_decode``); a CPU fallback counts as another step.
 
     Returns:
         (seconds from the start of the file, 64×36 grey frame) per decoded frame.
@@ -312,46 +310,31 @@ def decode_frames(
         frames.DecodeTimeoutError: The CPU decode ran past ``DECODE_TIMEOUT_S``.
         frames.FrameDecodeError: ffmpeg couldn't decode the stretch on the CPU either, or gave a frame no timestamp.
     """
-    name = os.path.basename(path)
-    try:
-        return _decode(path, start_s, length_s, ffmpeg, gpu, gpu_device_path, container_start_s, cancel_check,
-                       download_format, pause_check, ffmpeg_threads, progress_callback)  # fmt: skip
-    except frames.GpuDecodeError as exc:
-        if gpu is None:
-            raise
-        _note_cpu_fallback(gpu, gpu_device_path, name, exc, fallback_callback)
-    except frames.FrameDecodeError as exc:
-        # No decoder at all is the file's failure, not the GPU attempt's: the CPU would fail the same way.
-        if gpu is None or isinstance(exc, frames.NoDecoderError):
-            raise
-        raise GpuAttemptFailedError(str(exc)) from exc
-    return _decode(path, start_s, length_s, ffmpeg, None, None, container_start_s, cancel_check, download_format,
-                   pause_check, None, progress_callback)  # fmt: skip
 
+    def decoded(device: str | None, device_path: str | None, threads: int | None) -> Frames:
+        try:
+            return _decode(path, start_s, length_s, ffmpeg, device, device_path, container_start_s, cancel_check,
+                           download_format, pause_check, threads, progress_callback)  # fmt: skip
+        except frames.GpuDecodeError:
+            raise
+        except frames.FrameDecodeError as exc:
+            # No decoder at all is the file's failure, not the GPU attempt's: the CPU would fail the same way.
+            if device is None or isinstance(exc, frames.NoDecoderError):
+                raise
+            raise GpuAttemptFailedError(str(exc)) from exc
 
-def _note_cpu_fallback(
-    gpu: str,
-    gpu_device_path: str | None,
-    name: str,
-    exc: Exception,
-    fallback_callback: Callable[[str], None] | None,
-) -> None:
-    """Show a GPU decode's fallback to the CPU: on the worker's row every time, as a warning once per GPU."""
-    reason = f"The end-picture check couldn't decode {name} on the GPU and decoded it on the CPU: {exc}"
-    device = (gpu, gpu_device_path)
-    with _WARNED_LOCK:
-        first = device not in _WARNED_DEVICES
-        _WARNED_DEVICES.add(device)
-    if first:
-        logger.warning(
-            "The intro end-picture check couldn't decode {} on {} {} and decoded it on the CPU instead: {}. Later CPU "
-            "fallbacks of this check on this GPU are logged at DEBUG.",
-            name, gpu, gpu_device_path or "", exc,
-        )  # fmt: skip
-    else:
-        logger.debug("The end-picture check decodes {} on the CPU: {}", name, exc)
-    if fallback_callback is not None:
-        fallback_callback(reason)
+    return gpu_decode.decode_or_on_cpu(
+        decoded,
+        read="intro end-picture check",
+        path=path,
+        gpu=gpu,
+        gpu_device_path=gpu_device_path,
+        ffmpeg_threads=ffmpeg_threads,
+        row_message=(
+            f"The end-picture check couldn't decode {os.path.basename(path)} on the GPU and decoded it on the CPU"
+        ),
+        fallback_callback=fallback_callback,
+    )
 
 
 def _decode(

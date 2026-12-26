@@ -3,38 +3,42 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 from ._mocks import mock_dashboard_defaults
 
-
-@pytest.fixture(scope="session", autouse=True)
-def _complete_setup(complete_setup) -> None:
-    return complete_setup
+pytestmark = pytest.mark.e2e
 
 
-@pytest.mark.e2e
-class TestThemeToggle:
-    def test_toggle_flips_data_bs_theme(self, authed_page: Page, app_url: str) -> None:
-        mock_dashboard_defaults(authed_page)
-        authed_page.goto(f"{app_url}/")
-        authed_page.wait_for_load_state("domcontentloaded")
+def _theme(page: Page) -> str:
+    return page.evaluate("document.documentElement.getAttribute('data-bs-theme')")
 
-        initial = authed_page.evaluate("document.documentElement.getAttribute('data-bs-theme')")
-        # Theme toggle button — find by icon class or data attribute.
-        toggle = authed_page.locator("#themeToggleBtn")
-        toggle.click()
-        authed_page.wait_for_timeout(200)
-        after = authed_page.evaluate("document.documentElement.getAttribute('data-bs-theme')")
-        assert initial != after, f"theme didn't flip: still {after!r}"
 
-    def test_theme_persists_in_localstorage(self, authed_page: Page, app_url: str) -> None:
-        mock_dashboard_defaults(authed_page)
-        authed_page.goto(f"{app_url}/")
-        authed_page.wait_for_load_state("domcontentloaded")
+def test_the_toggle_flips_the_theme_and_the_choice_survives_a_reload(authed_page: Page, app_url: str) -> None:
+    mock_dashboard_defaults(authed_page)
+    authed_page.goto(f"{app_url}/")
+    html = authed_page.locator("html")
+    initial = _theme(authed_page)
+    chosen = "light" if initial == "dark" else "dark"
 
-        toggle = authed_page.locator("#themeToggleBtn")
-        toggle.click()
-        authed_page.wait_for_timeout(200)
-        stored = authed_page.evaluate("localStorage.getItem('theme')")
-        assert stored in ("light", "dark"), f"expected 'light' or 'dark' in localStorage.theme, got {stored!r}"
+    authed_page.locator("#themeToggleBtn").click()
+
+    expect(html).to_have_attribute("data-bs-theme", chosen)
+    assert authed_page.evaluate("localStorage.getItem('theme')") == chosen
+    authed_page.reload()
+    expect(html).to_have_attribute("data-bs-theme", chosen)
+
+
+def test_the_wizard_toggle_is_the_same_switch(wizard_page: Page, app_url_wizard: str) -> None:
+    authed_page = wizard_page
+    authed_page.goto(f"{app_url_wizard}/setup")
+    button = authed_page.locator("#setupThemeBtn")
+    dark = _theme(authed_page) == "dark"
+    chosen = "light" if dark else "dark"
+
+    button.click()
+
+    expect(authed_page.locator("html")).to_have_attribute("data-bs-theme", chosen)
+    expect(button).to_have_attribute("title", f"Switch to {'dark' if chosen == 'light' else 'light'} theme")
+    expect(button).to_have_attribute("aria-pressed", "true" if chosen == "dark" else "false")
+    assert authed_page.evaluate("localStorage.getItem('theme')") == chosen

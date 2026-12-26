@@ -1,0 +1,1193 @@
+"""
+Tests for config.py module.
+
+Tests configuration loading, validation, path checking,
+FFmpeg detection, and environment-specific behavior.
+"""
+
+import os
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from media_preview_generator.config import (
+    ConfigValidationError,
+    derive_legacy_plex_view,
+    get_path_mapping_pairs,
+    is_path_excluded,
+    load_config,
+    resolve_frame_interval,
+    split_library_selectors,
+    thread_totals_from_ui_settings,
+    validate_processing_thread_totals,
+)
+from media_preview_generator.config.validation import (
+    PlexFolderLayout,
+    get_setting,
+    plex_folder_layout,
+)
+from media_preview_generator.path_mapping import expand_path_mapping_candidates, path_to_canonical_local
+from media_preview_generator.upgrade import _ENV_MIGRATION_MAP, _IGNORED_ENV_VARS, _SEEDED_GPU_ENV_VARS
+from media_preview_generator.web.settings_manager import get_settings_manager
+from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+
+# Every variable upgrade.py reads on the first start, and the removed ones it warns about.
+_ONCE_ONLY_ENV_VARS = sorted(
+    {name for name, *_ in _ENV_MIGRATION_MAP}
+    | {*_SEEDED_GPU_ENV_VARS, "PLEX_LIBRARIES", *_IGNORED_ENV_VARS}
+    | {"PLEX_VIDEOS_PATH_MAPPING", "PLEX_LOCAL_VIDEOS_PATH_MAPPING"}
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_config(tmp_path, monkeypatch):
+    """Ensure load_config uses a fresh empty settings.json."""
+    from media_preview_generator.web import settings_manager
+
+    monkeypatch.setattr(settings_manager, "_settings_manager", None)
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+
+    # Clear config cache to avoid stale values between tests
+    from media_preview_generator.config import clear_config_cache
+
+    clear_config_cache()
+
+
+class TestGetPathMappingPairs:
+    """Test path mapping pair parsing (single, mergefs, explicit pairs)."""
+
+    def test_get_path_mapping_pairs_single(self):
+        """Single Plex and single local returns one pair."""
+        assert get_path_mapping_pairs("/data/media", "/media") == [("/data/media", "/media")]
+
+    def test_get_path_mapping_pairs_mergefs(self):
+        """Multiple Plex roots and one local returns all Plex mapped to that local."""
+        assert get_path_mapping_pairs("/data_disk1;/data_disk2;/data_disk3", "/data") == [
+            ("/data_disk1", "/data"),
+            ("/data_disk2", "/data"),
+            ("/data_disk3", "/data"),
+        ]
+
+    def test_get_path_mapping_pairs_same_count(self):
+        """Same number of Plex and local pairs by index."""
+        assert get_path_mapping_pairs("/a;/b", "/x;/y") == [
+            ("/a", "/x"),
+            ("/b", "/y"),
+        ]
+
+    def test_get_path_mapping_pairs_empty(self):
+        """Empty or missing mapping returns empty list."""
+        assert get_path_mapping_pairs("", "/media") == []
+        assert get_path_mapping_pairs("/data", "") == []
+        assert get_path_mapping_pairs("", "") == []
+        assert get_path_mapping_pairs(None, "/media") == []
+        assert get_path_mapping_pairs("/data", None) == []
+
+    def test_get_path_mapping_pairs_strips_whitespace(self):
+        """Semicolon-separated values are stripped."""
+        assert get_path_mapping_pairs("  /a  ;  /b  ", "  /x  ") == [
+            ("/a", "/x"),
+            ("/b", "/x"),
+        ]
+
+    def test_get_path_mapping_pairs_mismatched_lengths_fallback(self):
+        """Legacy: 3 plex vs 2 local uses first of each (backward compat)."""
+        assert get_path_mapping_pairs("/a;/b;/c", "/x;/y") == [("/a", "/x")]
+
+
+class TestSplitLibrarySelectors:
+    """Test splitting selected library values into IDs and names."""
+
+    def test_split_library_selectors_ids_only(self):
+        """Numeric selectors are treated as Plex section IDs."""
+        ids, names = split_library_selectors(["1", 2, "003"])
+        assert ids == ["1", "2", "003"]
+        assert names == []
+
+    def test_split_library_selectors_names_only(self):
+        """Non-numeric selectors are normalized as lowercase titles."""
+        ids, names = split_library_selectors(["Movies", " TV Shows "])
+        assert ids == []
+        assert names == ["movies", "tv shows"]
+
+    def test_split_library_selectors_mixed_and_deduplicated(self):
+        """Mixed selectors are split and deduplicated while preserving order."""
+        ids, names = split_library_selectors(["1", "Movies", "1", "movies", "2", "TV Shows", "", None])
+        assert ids == ["1", "2"]
+        assert names == ["movies", "tv shows"]
+
+    def test_split_library_selectors_jellyfin_uuid_is_id(self):
+        """Jellyfin library IDs are 32-char hex UUIDs and must be recognised as IDs.
+
+        Regression: previously, ``_is_library_id_value`` accepted only digit
+        strings (the Plex-section-ID convention). Jellyfin UUIDs like
+        ``"f137a2dd21bbc1b99aa5c0f6bf02a805"`` were silently bucketed as
+        library *titles*. The downstream multi-server scan path doesn't
+        apply the title filter, so the user's library selection was
+        discarded and MPG fell back to scanning ALL libraries on the
+        server — a "successful" job that processed the wrong items.
+        """
+        # Hyphenated UUID
+        ids, names = split_library_selectors(["f137a2dd-21bb-c1b9-9aa5-c0f6bf02a805"])
+        assert ids == ["f137a2dd-21bb-c1b9-9aa5-c0f6bf02a805"]
+        assert names == []
+
+        # Bare hex (no dashes) — Jellyfin's actual /Library/MediaFolders shape
+        ids, names = split_library_selectors(["f137a2dd21bbc1b99aa5c0f6bf02a805"])
+        assert ids == ["f137a2dd21bbc1b99aa5c0f6bf02a805"]
+        assert names == []
+
+        # Mixed: Plex digit + Emby digit + JF UUID + a real title
+        ids, names = split_library_selectors(["1", "3", "f137a2dd21bbc1b99aa5c0f6bf02a805", "Movies"])
+        assert ids == ["1", "3", "f137a2dd21bbc1b99aa5c0f6bf02a805"]
+        assert names == ["movies"]
+
+    def test_split_library_selectors_non_uuid_non_digit_stays_title(self):
+        """Strings that aren't digit-only AND aren't 32-char hex stay as titles."""
+        ids, names = split_library_selectors(["completely-fake-id-12345", "TV Shows"])
+        assert ids == []
+        assert names == ["completely-fake-id-12345", "tv shows"]
+
+
+class TestExpandPathMappingCandidates:
+    """Test multi-row path candidate fan-out across mapping rows."""
+
+    def test_expand_candidates_webhook_to_multiple_plex_roots(self):
+        """Webhook path /data should fan out to all matching Plex/local roots."""
+        path_mappings = [
+            {
+                "plex_prefix": "/disk",
+                "local_prefix": "/disk",
+                "webhook_prefixes": ["/data"],
+            },
+            {
+                "plex_prefix": "/disk2",
+                "local_prefix": "/disk2",
+                "webhook_prefixes": ["/data"],
+            },
+        ]
+        candidates = expand_path_mapping_candidates("/data/tv/Show/S01E01.mkv", path_mappings)
+        assert "/data/tv/Show/S01E01.mkv" in candidates
+        assert "/disk/tv/Show/S01E01.mkv" in candidates
+        assert "/disk2/tv/Show/S01E01.mkv" in candidates
+
+    def test_expand_candidates_local_to_multiple_plex_roots_without_webhook_aliases(
+        self,
+    ):
+        """Legacy-style rows still fan out from local prefix to each Plex root."""
+        path_mappings = [
+            {
+                "plex_prefix": "/disk1",
+                "local_prefix": "/data",
+                "webhook_prefixes": [],
+            },
+            {
+                "plex_prefix": "/disk2",
+                "local_prefix": "/data",
+                "webhook_prefixes": [],
+            },
+        ]
+        candidates = expand_path_mapping_candidates("/data/tv/Show/S01E03.mkv", path_mappings)
+        assert "/data/tv/Show/S01E03.mkv" in candidates
+        assert "/disk1/tv/Show/S01E03.mkv" in candidates
+        assert "/disk2/tv/Show/S01E03.mkv" in candidates
+
+    def test_expand_candidates_windows_backslash_path(self):
+        """Windows backslash paths are normalized and matched correctly."""
+        path_mappings = [
+            {
+                "plex_prefix": "F:/Videos/TV Shows",
+                "local_prefix": "/data/tv",
+                "webhook_prefixes": [],
+            },
+        ]
+        candidates = expand_path_mapping_candidates("F:\\Videos\\TV Shows\\Show\\S01E01.mkv", path_mappings)
+        assert "F:/Videos/TV Shows/Show/S01E01.mkv" in candidates
+        assert "/data/tv/Show/S01E01.mkv" in candidates
+
+    @pytest.mark.parametrize("prefix", ["D:\\Media", "D:/Media"])
+    def test_expand_candidates_include_a_windows_servers_own_backslashed_path(self, prefix):
+        """Plex on Windows stores ``D:\\Media\\TV\\...``; the chapter lookup asks for that exact path."""
+        candidates = expand_path_mapping_candidates(
+            "/data/TV/Show/S01E01.mkv", [{"plex_prefix": prefix, "local_prefix": "/data"}]
+        )
+        assert r"D:\Media\TV\Show\S01E01.mkv" in candidates
+        assert "D:/Media/TV/Show/S01E01.mkv" in candidates
+
+    def test_expand_candidates_never_add_backslashes_for_linux_servers(self):
+        candidates = expand_path_mapping_candidates(
+            "/data/TV/Show/S01E01.mkv", [{"plex_prefix": "/media", "local_prefix": "/data"}]
+        )
+        assert candidates == ["/data/TV/Show/S01E01.mkv", "/media/TV/Show/S01E01.mkv"]
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            pytest.param({"remote_prefix": "/mnt", "local_prefix": "/data"}, id="remote_prefix_only"),
+            pytest.param({"plex_prefix": "/mnt", "local_prefix": "/data"}, id="plex_prefix_only"),
+            pytest.param(
+                {"remote_prefix": "/mnt", "plex_prefix": "/stale", "local_prefix": "/data"},
+                id="both_remote_wins",
+            ),
+        ],
+    )
+    def test_expand_candidates_reads_remote_prefix_or_legacy_plex_prefix(self, row):
+        """The server-side prefix key can be ``remote_prefix`` (documented) or legacy ``plex_prefix``.
+
+        Per-server rows reach this helper raw from settings.json, so a
+        ``remote_prefix``-only row used to produce no mapped candidate and
+        item lookups silently missed.
+        """
+        assert expand_path_mapping_candidates("/data/x.mkv", [row]) == ["/data/x.mkv", "/mnt/x.mkv"]
+        assert expand_path_mapping_candidates("/mnt/x.mkv", [row]) == ["/mnt/x.mkv", "/data/x.mkv"]
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            pytest.param(
+                {"remote_prefix": "/mnt", "local_prefix": "/data", "webhook_prefixes": ["/hook"]},
+                id="remote_prefix_only",
+            ),
+            pytest.param(
+                {"plex_prefix": "/mnt", "local_prefix": "/data", "webhook_prefixes": ["/hook"]},
+                id="plex_prefix_only",
+            ),
+            pytest.param(
+                {
+                    "remote_prefix": "/mnt",
+                    "plex_prefix": "/stale",
+                    "local_prefix": "/data",
+                    "webhook_prefixes": ["/hook"],
+                },
+                id="both_remote_wins",
+            ),
+        ],
+    )
+    def test_expand_candidates_webhook_alias_fans_out_to_remote_prefix(self, row):
+        """A webhook alias expands to the local form and the server-side form from either key."""
+        assert expand_path_mapping_candidates("/hook/x.mkv", [row]) == ["/hook/x.mkv", "/data/x.mkv", "/mnt/x.mkv"]
+
+
+class TestIsPathExcluded:
+    """Test is_path_excluded (path prefix and regex)."""
+
+    def test_is_path_excluded_empty(self):
+        """No exclude list or empty path returns False."""
+        assert is_path_excluded("", []) is False
+        assert is_path_excluded("/mnt/foo", None) is False
+        assert is_path_excluded("/mnt/foo", []) is False
+
+    def test_is_path_excluded_path_prefix_match(self):
+        """Path prefix excludes subpaths."""
+        exclude = [{"value": "/mnt/media/archive", "type": "path"}]
+        assert is_path_excluded("/mnt/media/archive", exclude) is True
+        assert is_path_excluded("/mnt/media/archive/video.mkv", exclude) is True
+        assert is_path_excluded("/mnt/media/archive/sub/movie.mkv", exclude) is True
+        assert is_path_excluded("/mnt/media/other/video.mkv", exclude) is False
+        assert is_path_excluded("/mnt/media/archived/video.mkv", exclude) is False
+
+    def test_is_path_excluded_path_prefix_normalized(self):
+        """Trailing slashes are handled for prefix match."""
+        exclude = [{"value": "/mnt/media/foo/", "type": "path"}]
+        assert is_path_excluded("/mnt/media/foo/video.mkv", exclude) is True
+        assert is_path_excluded("/mnt/media/foo", exclude) is True
+
+    def test_is_path_excluded_resolves_windows_style_dot_dot(self):
+        exclude = [{"value": "/mnt/media/archive", "type": "path"}]
+        assert is_path_excluded("/mnt/media/tv\\..\\archive\\video.mkv", exclude) is True
+
+    def test_is_path_excluded_regex_match(self):
+        """Regex type matches full path."""
+        exclude = [{"value": r".*\.iso$", "type": "regex"}]
+        assert is_path_excluded("/mnt/media/disc.iso", exclude) is True
+        assert is_path_excluded("/any/path/file.iso", exclude) is True
+        assert is_path_excluded("/mnt/media/disc.iso.bak", exclude) is False
+        assert is_path_excluded("/mnt/media/video.mkv", exclude) is False
+
+    def test_is_path_excluded_regex_invalid_skipped(self):
+        """Invalid regex does not match and does not raise."""
+        exclude = [{"value": "[invalid(regex", "type": "regex"}]
+        assert is_path_excluded("/mnt/foo", exclude) is False
+
+    def test_is_path_excluded_any_matching_rule_excludes(self):
+        exclude = [
+            {"value": "/mnt/media/archive", "type": "path"},
+            {"value": r".*\.mkv$", "type": "regex"},
+        ]
+        assert is_path_excluded("/mnt/media/archive/video.srt", exclude) is True  # only the path rule
+        assert is_path_excluded("/mnt/other/video.mkv", exclude) is True  # only the regex rule
+        assert is_path_excluded("/mnt/other/video.srt", exclude) is False
+
+
+class TestPathToCanonicalLocal:
+    """Test path_to_canonical_local."""
+
+    def test_plex_to_local_single(self):
+        """Plex path is mapped to local."""
+        mappings = [
+            {
+                "plex_prefix": "/data",
+                "local_prefix": "/mnt/data",
+                "webhook_prefixes": [],
+            }
+        ]
+        assert path_to_canonical_local("/data/Movies/foo.mkv", mappings) == "/mnt/data/Movies/foo.mkv"
+
+    def test_webhook_to_local(self):
+        """Webhook path (webhook_prefixes) maps to same local as plex."""
+        mappings = [
+            {
+                "plex_prefix": "/data_disk1",
+                "local_prefix": "/data",
+                "webhook_prefixes": ["/data"],
+            }
+        ]
+        assert path_to_canonical_local("/data/Movies/foo.mkv", mappings) == "/data/Movies/foo.mkv"
+        assert path_to_canonical_local("/data_disk1/Movies/foo.mkv", mappings) == "/data/Movies/foo.mkv"
+
+    def test_no_partial_match(self):
+        """Prefix /data does not match /database."""
+        mappings = [
+            {
+                "plex_prefix": "/data",
+                "local_prefix": "/mnt/data",
+                "webhook_prefixes": [],
+            }
+        ]
+        assert path_to_canonical_local("/database/x.mkv", mappings) == "/database/x.mkv"
+
+    def test_empty_mappings_returns_unchanged(self):
+        """Empty mappings returns path unchanged."""
+        assert path_to_canonical_local("/data/foo.mkv", []) == "/data/foo.mkv"
+
+    def test_mergerfs_multiple_plex_roots(self):
+        """Multiple Plex roots map to one local (mergerfs)."""
+        mappings = [
+            {
+                "plex_prefix": "/data_disk1",
+                "local_prefix": "/data",
+                "webhook_prefixes": [],
+            },
+            {
+                "plex_prefix": "/data_disk2",
+                "local_prefix": "/data",
+                "webhook_prefixes": [],
+            },
+        ]
+        assert path_to_canonical_local("/data_disk1/Movies/a.mkv", mappings) == "/data/Movies/a.mkv"
+        assert path_to_canonical_local("/data_disk2/TV/b.mkv", mappings) == "/data/TV/b.mkv"
+
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            (["/data", "/data/tv"], "/mnt/data/tv/a.mkv"),
+            (["/data/tv", "/data"], "/mnt/shows/a.mkv"),
+        ],
+        ids=["wide-row-first", "narrow-row-first"],
+    )
+    def test_first_match_wins_overlapping_prefixes(self, rows, expected):
+        local = {"/data": "/mnt/data", "/data/tv": "/mnt/shows"}
+        mappings = [{"plex_prefix": row, "local_prefix": local[row], "webhook_prefixes": []} for row in rows]
+
+        assert path_to_canonical_local("/data/tv/a.mkv", mappings) == expected
+
+    def test_case_sensitive_prefix_match(self):
+        """Prefix matching is case-sensitive; /Data does not match plex_prefix /data."""
+        mappings = [
+            {
+                "plex_prefix": "/data",
+                "local_prefix": "/mnt/data",
+                "webhook_prefixes": [],
+            }
+        ]
+        assert path_to_canonical_local("/data/Movies/foo.mkv", mappings) == "/mnt/data/Movies/foo.mkv"
+        assert path_to_canonical_local("/Data/Movies/foo.mkv", mappings) == "/Data/Movies/foo.mkv"
+
+    def test_first_match_plex_before_webhook_prefix(self):
+        """When path matches both plex_prefix of row1 and webhook_prefix of row2, first row wins (plex)."""
+        # Row1: plex /data -> /mnt/data; Row2: plex /other, local /other, webhook /data
+        # Path /data/foo.mkv matches row1 by plex_prefix -> /mnt/data/foo.mkv
+        mappings = [
+            {
+                "plex_prefix": "/data",
+                "local_prefix": "/mnt/data",
+                "webhook_prefixes": [],
+            },
+            {
+                "plex_prefix": "/other",
+                "local_prefix": "/other",
+                "webhook_prefixes": ["/data"],
+            },
+        ]
+        assert path_to_canonical_local("/data/foo.mkv", mappings) == "/mnt/data/foo.mkv"
+
+    def test_windows_backslash_path_mapped_to_local(self):
+        """Windows path with backslashes maps correctly to local path."""
+        mappings = [
+            {
+                "plex_prefix": "F:/Videos/TV Shows",
+                "local_prefix": "/data/tv",
+                "webhook_prefixes": [],
+            }
+        ]
+        assert path_to_canonical_local("F:\\Videos\\TV Shows\\Show\\S01E01.mkv", mappings) == "/data/tv/Show/S01E01.mkv"
+
+    def test_windows_backslash_prefix_in_mapping(self):
+        """Backslashes in mapping prefix config are also normalized."""
+        mappings = [
+            {
+                "plex_prefix": "F:\\Videos\\TV Shows",
+                "local_prefix": "/data/tv",
+                "webhook_prefixes": [],
+            }
+        ]
+        assert path_to_canonical_local("F:\\Videos\\TV Shows\\Show\\S01E01.mkv", mappings) == "/data/tv/Show/S01E01.mkv"
+
+    def test_windows_webhook_prefix_maps_to_local(self):
+        """Windows webhook prefix with backslashes resolves to local."""
+        mappings = [
+            {
+                "plex_prefix": "F:/Videos/Movies",
+                "local_prefix": "/data/movies",
+                "webhook_prefixes": ["F:\\Videos\\Movies"],
+            }
+        ]
+        assert path_to_canonical_local("F:\\Videos\\Movies\\film.mkv", mappings) == "/data/movies/film.mkv"
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            pytest.param({"remote_prefix": "/mnt", "local_prefix": "/data"}, id="remote_prefix_only"),
+            pytest.param({"plex_prefix": "/mnt", "local_prefix": "/data"}, id="plex_prefix_only"),
+            pytest.param(
+                {"remote_prefix": "/mnt", "plex_prefix": "/stale", "local_prefix": "/data"},
+                id="both_remote_wins",
+            ),
+        ],
+    )
+    def test_server_path_maps_to_local_when_row_uses_either_prefix_key(self, row):
+        """PlexServer hands raw per-server rows to this helper, so it must read ``remote_prefix`` too."""
+        assert path_to_canonical_local("/mnt/Movies/foo.mkv", [row]) == "/data/Movies/foo.mkv"
+        # No cell maps /stale: the "both" row's legacy value is shadowed by remote_prefix.
+        assert path_to_canonical_local("/stale/Movies/foo.mkv", [row]) == "/stale/Movies/foo.mkv"
+
+
+class TestDeriveLegacyPlexView:
+    """Test the helper that flattens media_servers[0] into legacy plex_* keys.
+
+    Every legacy reader (load_config, job_runner,
+    webhooks) keeps working when settings.json only has media_servers[0].
+    """
+
+    def test_empty_list_returns_empty(self):
+        assert derive_legacy_plex_view([]) == {}
+
+    def test_non_list_returns_empty(self):
+        assert derive_legacy_plex_view(None) == {}
+        assert derive_legacy_plex_view("not-a-list") == {}
+
+    def test_no_plex_entry_returns_empty(self):
+        servers = [
+            {"id": "1", "type": "emby", "name": "Emby", "url": "http://emby:8096", "enabled": True},
+            {"id": "2", "type": "jellyfin", "name": "JF", "url": "http://jf:8096", "enabled": True},
+        ]
+        assert derive_legacy_plex_view(servers) == {}
+
+    def test_disabled_plex_entry_is_skipped(self):
+        servers = [
+            {"id": "1", "type": "plex", "name": "Plex", "url": "http://plex:32400", "enabled": False},
+        ]
+        assert derive_legacy_plex_view(servers) == {}
+
+    def test_first_enabled_plex_wins_over_later_entries(self):
+        servers = [
+            {
+                "id": "1",
+                "type": "plex",
+                "name": "Plex A",
+                "url": "http://a:32400",
+                "enabled": True,
+                "auth": {"token": "tok-a"},
+            },
+            {
+                "id": "2",
+                "type": "plex",
+                "name": "Plex B",
+                "url": "http://b:32400",
+                "enabled": True,
+                "auth": {"token": "tok-b"},
+            },
+        ]
+        view = derive_legacy_plex_view(servers)
+        assert view["plex_url"] == "http://a:32400"
+        assert view["plex_token"] == "tok-a"
+
+    def test_full_projection_round_trip(self):
+        servers = [
+            {
+                "id": "plex-default",
+                "type": "plex",
+                "name": "Plex",
+                "enabled": True,
+                "url": "http://plex.lan:32400",
+                "auth": {"method": "token", "token": "abc123"},
+                "verify_ssl": False,
+                "timeout": 90,
+                "libraries": [
+                    {"id": "1", "name": "Movies", "enabled": True},
+                    {"id": "2", "name": "Anime", "enabled": False},
+                    {"id": "3", "name": "TV", "enabled": True},
+                ],
+                "path_mappings": [{"plex_prefix": "/data", "local_prefix": "/mnt"}],
+                "exclude_paths": [{"value": "/data/Trailers/", "type": "path"}],
+                "output": {"adapter": "plex_bundle", "plex_config_folder": "/srv/plex_config", "frame_interval": 5},
+            }
+        ]
+        view = derive_legacy_plex_view(servers)
+        assert view == {
+            "plex_url": "http://plex.lan:32400",
+            "plex_token": "abc123",
+            "plex_verify_ssl": False,
+            "plex_timeout": 90,
+            "plex_config_folder": "/srv/plex_config",
+            "selected_libraries": ["1", "3"],  # disabled "Anime" excluded
+            "path_mappings": [{"plex_prefix": "/data", "local_prefix": "/mnt"}],
+            "exclude_paths": [{"value": "/data/Trailers/", "type": "path"}],
+            # Server display name flows through to the Config so log
+            # emitters can prefix lines with [<name>].
+            "server_display_name": "Plex",
+        }
+
+    def test_empty_optional_fields_omitted(self):
+        # No libraries / path_mappings / exclude_paths → the corresponding
+        # keys are simply absent from the view, so callers fall back to
+        # their normal default-handling rather than getting a forced empty list.
+        servers = [
+            {
+                "id": "plex-default",
+                "type": "plex",
+                "url": "http://plex:32400",
+                "enabled": True,
+                "auth": {"token": "t"},
+                "libraries": [],
+                "path_mappings": [],
+                "exclude_paths": [],
+                "output": {},
+            }
+        ]
+        view = derive_legacy_plex_view(servers)
+        assert "selected_libraries" not in view
+        assert "path_mappings" not in view
+        assert "exclude_paths" not in view
+        assert "plex_config_folder" not in view
+        assert view["plex_url"] == "http://plex:32400"
+        assert view["plex_token"] == "t"
+
+    def test_server_id_pin_picks_specific_plex_in_multi_plex_install(self):
+        """When the caller passes server_id='plex-b', derive from THAT entry,
+        not the first enabled Plex. Used by job_runner so a job pinned to
+        a specific Plex server gets that server's URL/token/path mappings."""
+        servers = [
+            {
+                "id": "plex-a",
+                "type": "plex",
+                "name": "Plex A",
+                "url": "http://a:32400",
+                "enabled": True,
+                "auth": {"token": "tok-a"},
+                "path_mappings": [{"plex_prefix": "/a", "local_prefix": "/mnt/a"}],
+                "exclude_paths": [{"value": "/a/Trailers", "type": "path"}],
+            },
+            {
+                "id": "plex-b",
+                "type": "plex",
+                "name": "Plex B",
+                "url": "http://b:32400",
+                "enabled": True,
+                "auth": {"token": "tok-b"},
+                "path_mappings": [{"plex_prefix": "/b", "local_prefix": "/mnt/b"}],
+                "exclude_paths": [{"value": "/b/Trailers", "type": "path"}],
+            },
+        ]
+        view = derive_legacy_plex_view(servers, server_id="plex-b")
+        assert view["plex_url"] == "http://b:32400"
+        assert view["plex_token"] == "tok-b"
+        assert view["path_mappings"] == [{"plex_prefix": "/b", "local_prefix": "/mnt/b"}]
+        assert view["exclude_paths"] == [{"value": "/b/Trailers", "type": "path"}]
+        assert view["server_display_name"] == "Plex B"
+
+        # Without a pin, the first enabled Plex.
+        assert derive_legacy_plex_view(servers)["path_mappings"] == [{"plex_prefix": "/a", "local_prefix": "/mnt/a"}]
+
+    def test_server_id_pin_unknown_falls_back_to_first_plex(self):
+        """Unknown server_id must not raise — fall back to the first-enabled
+        Plex (the historical default) so callers keep working."""
+        servers = [
+            {"id": "plex-a", "type": "plex", "url": "http://a", "enabled": True, "auth": {"token": "a"}},
+        ]
+        view = derive_legacy_plex_view(servers, server_id="does-not-exist")
+        assert view["plex_url"] == "http://a"
+
+    def test_invalid_timeout_is_skipped(self):
+        # Garbage timeout shouldn't blow up callers — we just omit the key
+        # so the legacy default kicks in.
+        servers = [
+            {
+                "id": "plex-default",
+                "type": "plex",
+                "url": "http://plex:32400",
+                "enabled": True,
+                "timeout": "not-a-number",
+            }
+        ]
+        view = derive_legacy_plex_view(servers)
+        assert "plex_timeout" not in view
+
+    def test_server_display_name_uses_name_then_falls_back_to_id(self):
+        """server_display_name flows through. Prefers `name`, then `id`."""
+        with_name = derive_legacy_plex_view(
+            [
+                {
+                    "id": "plex-a",
+                    "type": "plex",
+                    "name": "Living Room",
+                    "url": "http://a",
+                    "enabled": True,
+                    "auth": {"token": "x"},
+                }
+            ]
+        )
+        assert with_name["server_display_name"] == "Living Room"
+
+        no_name = derive_legacy_plex_view(
+            [{"id": "plex-only", "type": "plex", "url": "http://a", "enabled": True, "auth": {"token": "x"}}]
+        )
+        assert no_name["server_display_name"] == "plex-only"
+
+
+def _load(settings, **changes):
+    """Save ``changes`` over the settings, then load the config as a job would."""
+    from media_preview_generator.config import clear_config_cache
+
+    settings.apply_changes(changes)
+    clear_config_cache()
+    return load_config()
+
+
+def _load_errors(settings, **changes):
+    """The errors load_config raises with ``changes`` saved."""
+    with pytest.raises(ConfigValidationError) as refused:
+        _load(settings, **changes)
+    return refused.value.errors
+
+
+@pytest.fixture
+def plex_install(tmp_path, monkeypatch):
+    """A Plex-only install that loads: a real Plex folder, a faked FFmpeg and free space, saved settings."""
+
+    monkeypatch.setattr("media_preview_generator.config.resolve_ffmpeg_path", lambda: "/usr/bin/ffmpeg")
+    version = MagicMock(return_value=MagicMock(returncode=0, stdout="ffmpeg version 7.0.0"))
+    monkeypatch.setattr("media_preview_generator.config.subprocess.run", version)
+    # 1 GB free, so the working folder's space check doesn't depend on the machine.
+    free = SimpleNamespace(f_frsize=4096, f_bavail=1024 * 1024 * 250)
+    monkeypatch.setattr(os, "statvfs", lambda path: free, raising=False)
+    settings = get_settings_manager()
+    plex = {
+        "id": "plex-1",
+        "type": "plex",
+        "enabled": True,
+        "url": "http://localhost:32400",
+        "auth": {"token": "test_token"},
+        "output": {"plex_config_folder": _plex_folder(tmp_path, *"0123456789abcdef")},
+    }
+    settings.apply_changes({"media_servers": [plex], "cpu_threads": 1})
+    return settings
+
+
+def _with_plex(settings, **over):
+    """The saved Plex server with ``over`` laid on it, for :func:`_load`."""
+    return [{**settings.get("media_servers")[0], **over}]
+
+
+class TestLoadConfig:
+    """Test configuration loading and validation."""
+
+    def test_load_config_all_required_present(self, plex_install, tmp_path):
+        config = _load(plex_install, tmp_folder=str(tmp_path))
+
+        assert config.plex_url == "http://localhost:32400"
+        assert config.plex_token == "test_token"
+        assert config.plex_verify_ssl is True
+        assert config.tmp_folder == str(tmp_path)
+
+    # Workers on a node aren't in gpu_threads / cpu_threads (this app's own pool) but run jobs: no warning then.
+    @pytest.mark.parametrize(
+        ("worker_groups", "warned"),
+        [
+            (None, True),
+            (
+                [{"id": "n", "name": "Nodes", "enabled": True, "availability": {"mode": "always", "windows": []},
+                  "members": [{"id": "c", "resource": "cpu", "device": None, "count": 1,
+                               "job_types": ["previews"], "node": "lab-cpu"}]}],
+                False,
+            ),
+        ],
+        ids=["no-workers-anywhere", "workers-only-on-a-node"],
+    )  # fmt: skip
+    def test_load_config_succeeds_when_both_cpu_and_gpu_zero(self, plex_install, worker_groups, warned, loguru_caplog):
+        """Both CPU and GPU totals zero must return a valid Config (not crash/exit)."""
+        gpu = {"device": "/dev/dri/foo", "name": "GPU", "type": "vaapi", "enabled": True, "workers": 0}
+        groups = {"worker_groups": worker_groups} if worker_groups else {}
+
+        config = _load(plex_install, cpu_threads=0, gpu_config=[{**gpu, "ffmpeg_threads": 2}], **groups)
+
+        assert config.gpu_threads == 0
+        assert config.cpu_threads == 0
+        assert ("Jobs stay pending" in loguru_caplog.text) is warned
+
+    def test_load_config_accepts_the_most_cpu_threads(self, plex_install):
+        """The saved-count limit the web routes enforce is the one load_config enforces, so a saved maximum loads."""
+        assert _load(plex_install, cpu_threads=MAX_CPU_WORKERS).cpu_threads == MAX_CPU_WORKERS
+
+    @pytest.mark.parametrize(
+        ("changes", "message"),
+        [
+            ({"gpu_config": [{"device": "cuda:0", "workers": 1, "ffmpeg_threads": 50}]}, "FFmpeg threads must be between 0 and 32 (it is 50)."),
+            ({"thumbnail_interval": 100}, "The preview interval must be between 1 and 60 seconds (it is 100)."),
+            ({"sort_by": "bogus"},
+             "The processing order must be one of default, newest, oldest, random (it is bogus)."),
+        ],
+        ids=["ffmpeg-threads", "interval", "sort-by"],
+    )  # fmt: skip
+    def test_load_config_names_the_one_value_out_of_range(self, plex_install, changes, message):
+        assert _load_errors(plex_install, **changes) == [message]
+
+    def test_load_config_scan_workers_default_auto_and_clamp(self, plex_install):
+        """scan_workers: missing→0 (Auto), explicit kept, out-of-range clamped."""
+        assert _load(plex_install).scan_workers == 0
+        assert _load(plex_install, scan_workers=64).scan_workers == 64
+        assert _load(plex_install, scan_workers=9999).scan_workers == 256
+        assert _load(plex_install, scan_workers=-5).scan_workers == 0
+
+    def test_load_config_routing_rules_take_each_saved_switch_else_its_default(self, plex_install):
+        """Config holds every rule's switch: a saved true or false, else the rule's default."""
+        defaults = {"dolby_vision": True, "hdr": False}
+        assert _load(plex_install).routing_rules == defaults
+        for saved, expected in (
+            ("hdr", defaults),
+            ({"dolby_vision": False, "hdr": True, "gone": True}, {"dolby_vision": False, "hdr": True}),
+            ({"dolby_vision": "false", "hdr": 1}, defaults),
+        ):
+            assert _load(plex_install, routing_rules=saved).routing_rules == expected, saved
+
+    def test_load_config_succeeds_when_only_emby_configured(self, plex_install):
+        """An install with only an Emby/Jellyfin server (no Plex) must boot: Plex settings aren't asked for."""
+        emby = {
+            "id": "emby-1",
+            "type": "emby",
+            "name": "My Emby",
+            "url": "http://emby:8096",
+            "enabled": True,
+            "auth": {"method": "api_key", "api_key": "secret"},
+            "verify_ssl": True,
+            "timeout": 30,
+        }
+
+        config = _load(plex_install, media_servers=[emby])
+
+        assert config.cpu_threads == 1
+        assert config.plex_url == ""
+        assert config.plex_token == ""
+
+    @pytest.mark.parametrize(
+        ("leftover_url", "leftover_token"),
+        [("", "stale-token"), ("http://old-plex:32400", "")],
+        ids=["sign-in-token-left-in-settings", "seeded-url-left-in-settings"],
+    )
+    def test_load_config_succeeds_when_plex_removed_but_leftover_plex_values(
+        self, plex_install, leftover_url, leftover_token
+    ):
+        """#459: a Jellyfin-only install with a leftover Plex token or URL must still load.
+
+        Older builds left a flat plex_token behind when the Plex server was deleted, and the Unraid template seeds
+        PLEX_TOKEN / PLEX_URL env vars.
+        """
+        jellyfin = {
+            "id": "jf-1",
+            "type": "jellyfin",
+            "name": "My Jellyfin",
+            "url": "http://jellyfin:8096",
+            "enabled": True,
+            "auth": {"method": "api_key", "api_key": "secret"},
+        }
+
+        config = _load(plex_install, plex_url=leftover_url, plex_token=leftover_token, media_servers=[jellyfin])
+
+        assert config.cpu_threads == 1
+
+    @pytest.mark.parametrize("servers", [None, [], [{"id": "jf-1", "type": "jellyfin", "enabled": True}]])
+    def test_a_top_level_plex_key_is_never_read(self, plex_install, monkeypatch, servers):
+        monkeypatch.setenv("PLEX_URL", "http://old-plex:32400")
+        monkeypatch.setenv("PLEX_LIBRARIES", "Movies")
+        changes = {"plex_url": "http://old:32400", "plex_token": "stale", "selected_libraries": ["1"]}
+
+        if servers is None:
+            plex_install.apply_changes(deletes=["media_servers"])
+            errors = _load_errors(plex_install, **changes)
+            assert errors == [
+                "The Plex URL is required. Enter it on the Servers page, Connection tab.",
+                "The Plex token is required. Enter it on the Servers page, Connection tab.",
+            ]
+            return
+        config = _load(plex_install, media_servers=servers, **changes)
+
+        assert (config.plex_url, config.plex_token) == ("", "")
+        assert not config.plex_library_ids
+
+    @pytest.mark.parametrize(
+        ("sort_by", "expected"),
+        [("newest", "newest"), ("oldest", "oldest"), ("random", "random"), ("default", "default"), ("", "newest")],
+    )
+    def test_load_config_accepts_processing_order(self, plex_install, sort_by, expected):
+        """Explicit default and legacy empty values keep distinct meanings."""
+        assert _load(plex_install, sort_by=sort_by).sort_by == expected
+
+    @pytest.mark.parametrize(
+        ("missing", "message"),
+        [
+            ("plex_url", "The Plex URL is required. Enter it on the Servers page, Connection tab."),
+            ("plex_token", "The Plex token is required. Enter it on the Servers page, Connection tab."),
+        ],
+    )
+    def test_load_config_refuses_when_a_required_field_is_missing(self, plex_install, missing, message):
+        over = {"url": ""} if missing == "plex_url" else {"auth": {}}
+
+        assert _load_errors(plex_install, media_servers=_with_plex(plex_install, **over)) == [message]
+
+    @pytest.mark.parametrize("folder", ["", "nonexistent"], ids=["unset", "missing"])
+    def test_load_config_leaves_the_plex_config_folder_to_the_publish(self, plex_install, tmp_path, folder):
+        """A broken folder fails its own server's previews, not every job of every server."""
+        folder = str(tmp_path / folder) if folder else ""
+
+        servers = _with_plex(plex_install, output={"plex_config_folder": folder})
+
+        assert _load(plex_install, media_servers=servers).cpu_threads == 1
+
+    def test_load_config_tmp_folder_auto_creation(self, plex_install, tmp_path):
+        work = tmp_path / "work"
+
+        config = _load(plex_install, tmp_folder=str(work))
+
+        assert work.is_dir()
+        assert config.tmp_folder == str(work)
+
+    def test_load_config_ffmpeg_not_found(self, plex_install, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.config.resolve_ffmpeg_path", lambda: None)
+
+        errors = _load_errors(plex_install)
+
+        assert len(errors) == 1
+        assert errors[0].startswith("FFmpeg is not installed")
+
+    @pytest.mark.parametrize(
+        ("in_docker", "shown", "not_shown"),
+        [
+            (True, "Docker environment detected", "finish the setup wizard"),
+            (False, "finish the setup wizard", "Docker environment detected"),
+        ],
+        ids=["docker", "no-container"],
+    )
+    def test_load_config_help_for_a_missing_setting_depends_on_docker(
+        self, plex_install, monkeypatch, loguru_caplog, in_docker, shown, not_shown
+    ):
+        monkeypatch.setattr("media_preview_generator.config.is_docker_environment", lambda: in_docker)
+
+        _load_errors(plex_install, media_servers=_with_plex(plex_install, url=""))
+
+        assert shown in loguru_caplog.text
+        assert not_shown not in loguru_caplog.text
+
+    @pytest.mark.parametrize("name", _ONCE_ONLY_ENV_VARS)
+    def test_load_config_ignores_a_variable_the_first_start_copies_or_drops(self, plex_install, monkeypatch, name):
+        """settings.json is the only source: a setting nobody saved gets its default, whatever the variable says."""
+        emby = {"id": "emby-1", "type": "emby", "url": "http://emby:8096", "enabled": True}
+        plex_install.apply_changes(
+            updates={"media_servers": [emby]},
+            deletes=["cpu_threads"],
+        )
+        monkeypatch.delenv(name, raising=False)
+        without = _load(plex_install)
+        monkeypatch.setenv(name, "7")
+
+        assert _load(plex_install) == without
+
+
+class TestValidateProcessingThreadTotals:
+    """Thread total helpers used by settings API validation."""
+
+    def test_warns_zero_cpu_and_zero_gpu_workers(self):
+        ok, msg = validate_processing_thread_totals(
+            {
+                "cpu_threads": 0,
+                "gpu_config": [
+                    {
+                        "device": "/dev/dri/foo",
+                        "enabled": True,
+                        "workers": 0,
+                    }
+                ],
+            }
+        )
+        assert ok is False
+        assert "pending" in msg.lower()
+
+    def test_accepts_zero_workers_here_when_a_node_has_some(self):
+        node_group = {
+            "id": "n",
+            "name": "Nodes",
+            "enabled": True,
+            "availability": {"mode": "always", "windows": []},
+            "members": [
+                {"id": "g", "resource": "gpu", "device": "cuda:0", "count": 1, "job_types": ["previews"], "node": "x"}
+            ],
+        }
+        assert validate_processing_thread_totals({"worker_groups": [node_group]}) == (True, "")
+        assert validate_processing_thread_totals({"worker_groups": [{**node_group, "enabled": False}]})[0] is False
+
+    def test_accepts_zero_cpu_when_gpu_has_workers(self):
+        ok, msg = validate_processing_thread_totals(
+            {
+                "cpu_threads": 0,
+                "gpu_config": [
+                    {
+                        "device": "/dev/dri/foo",
+                        "enabled": True,
+                        "workers": 1,
+                    }
+                ],
+            }
+        )
+        assert ok is True
+        assert msg == ""
+
+    def test_thread_totals_match_gpu_config_sum(self):
+        gpu_t, cpu_t = thread_totals_from_ui_settings(
+            {
+                "cpu_threads": 2,
+                "gpu_config": [
+                    {"device": "/a", "enabled": True, "workers": 2},
+                    {"device": "/b", "enabled": False, "workers": 5},
+                ],
+            }
+        )
+        assert gpu_t == 2
+        assert cpu_t == 2
+
+
+class TestResolveFfmpegPath:
+    """Tests for resolve_ffmpeg_path() binary-selection precedence."""
+
+    @pytest.mark.parametrize(
+        "jellyfin_exists, jellyfin_executable, which_returns, expected",
+        [
+            # Jellyfin FFmpeg present and executable — always wins.
+            (True, True, "/usr/bin/ffmpeg", "/usr/lib/jellyfin-ffmpeg/ffmpeg"),
+            # Jellyfin path exists but is not executable — fall through to PATH.
+            (True, False, "/usr/bin/ffmpeg", "/usr/bin/ffmpeg"),
+            # Jellyfin missing — fall through to PATH.
+            (False, False, "/usr/bin/ffmpeg", "/usr/bin/ffmpeg"),
+            # Nothing found — return None for the caller to error on.
+            (False, False, None, None),
+        ],
+    )
+    def test_resolve_ffmpeg_path_precedence(
+        self,
+        monkeypatch,
+        jellyfin_exists,
+        jellyfin_executable,
+        which_returns,
+        expected,
+    ):
+        from media_preview_generator.config import (
+            JELLYFIN_FFMPEG_PATH,
+            resolve_ffmpeg_path,
+        )
+
+        def fake_isfile(p):
+            return p == JELLYFIN_FFMPEG_PATH and jellyfin_exists
+
+        def fake_access(p, mode):
+            return p == JELLYFIN_FFMPEG_PATH and jellyfin_executable
+
+        monkeypatch.setattr("media_preview_generator.config.os.path.isfile", fake_isfile)
+        monkeypatch.setattr("media_preview_generator.config.os.access", fake_access)
+        monkeypatch.setattr("media_preview_generator.config.shutil.which", lambda name: which_returns)
+
+        assert resolve_ffmpeg_path() == expected
+
+
+class TestResolveFrameInterval:
+    """``config.resolve_frame_interval``: the interval a preview is labelled with is the one FFmpeg extracts at."""
+
+    @pytest.fixture(autouse=True)
+    def _isolate(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+
+    def test_returns_the_global_interval(self):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().update({"thumbnail_interval": 5})
+
+        assert resolve_frame_interval() == 5
+
+    def test_final_fallback_to_ten_when_nothing_set(self):
+        """No global setting -- documented 10s default."""
+
+        # SettingsManager singleton was reset by the fixture; .get returns None.
+        assert resolve_frame_interval() == 10
+
+
+class TestWorkerGroupPeakWithinLoadConfigLimits:
+    """Worker-group peaks become cpu/gpu_threads, so load_config must accept every peak the groups allow."""
+
+    @pytest.mark.parametrize(("cpu", "gpu"), [(MAX_CPU_WORKERS, 0), (0, MAX_GPU_WORKERS), (MAX_CPU_WORKERS,) * 2])
+    def test_accepts_the_group_maximum(self, cpu, gpu):
+        from media_preview_generator.config.validation import validate_thread_config
+
+        errors: list[str] = []
+        validate_thread_config(gpu, cpu, 2, errors)
+
+        assert errors == []
+
+    @pytest.mark.parametrize(
+        ("cpu", "gpu", "message"),
+        [
+            (MAX_CPU_WORKERS + 1, 0, f"CPU workers must be between 0 and {MAX_CPU_WORKERS}"),
+            (0, MAX_GPU_WORKERS + 1, f"GPU workers must be between 0 and {MAX_GPU_WORKERS}"),
+        ],
+    )
+    def test_rejects_above_the_group_maximum(self, cpu, gpu, message):
+        from media_preview_generator.config.validation import validate_thread_config
+
+        errors: list[str] = []
+        validate_thread_config(gpu, cpu, 2, errors)
+
+        assert len(errors) == 1
+        assert errors[0].startswith(message)
+
+
+def _plex_folder(root, *hash_folders, inside="Media/localhost"):
+    folder = root / "plex"
+    (folder / inside).mkdir(parents=True)
+    for name in hash_folders:
+        (folder / inside / name).mkdir()
+    return str(folder)
+
+
+class TestPlexFolderLayout:
+    def test_counts_only_plexs_own_hash_folders(self, tmp_path):
+        """Anything else in Media/localhost, such as a NAS's own folders, is not one of the 16."""
+        folder = _plex_folder(tmp_path, "0", "9", "a", "f", "g", "@eaDir", "ab")
+
+        assert plex_folder_layout(folder) == PlexFolderLayout(media=True, localhost=True, hash_folders=4, writable=True)
+
+    @pytest.mark.parametrize(("inside", "media"), [("Metadata", False), ("Media", True)])
+    def test_says_which_folder_is_missing(self, tmp_path, inside, media):
+        layout = plex_folder_layout(_plex_folder(tmp_path, inside=inside))
+
+        assert (layout.media, layout.localhost, layout.hash_folders) == (media, False, 0)
+
+    def test_a_folder_this_app_cant_write_to(self, tmp_path):
+        folder = _plex_folder(tmp_path)
+
+        with patch("os.access", return_value=False) as access:
+            assert plex_folder_layout(folder).writable is False
+
+        access.assert_called_once_with(folder, os.W_OK)
+
+
+class TestGetSettingNumbers:
+    @pytest.mark.parametrize("value", [True, False, float("inf")])
+    def test_a_value_that_isnt_a_number_reads_as_the_default(self, value):
+        assert get_setting({"count": value}, "count", 4, int) == 4
+
+
+class TestGetSettingBooleans:
+    """bool("false") is True, so on/off text is read, not cast."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [("false", False), ("False", False), ("0", False), ("no", False), ("off", False),
+         ("true", True), ("1", True), ("yes", True), (" ON ", True)],
+    )  # fmt: skip
+    def test_text_is_read(self, text, expected):
+        assert get_setting({"switch": text}, "switch", not expected, bool) is expected
+
+    @pytest.mark.parametrize("default", [True, False])
+    def test_a_typo_keeps_the_default(self, default):
+        assert get_setting({"switch": "ture"}, "switch", default, bool) is default
+
+
+class TestNfdPathMapping:
+    """A macOS-origin (NFD) path under an NFC prefix with accents maps without losing characters."""
+
+    def test_nfd_path_maps_to_the_right_remainder(self):
+        import unicodedata
+
+        from media_preview_generator.path_mapping import expand_path_mapping_candidates, path_to_canonical_local
+
+        prefix = "/données"
+        nfd_path = unicodedata.normalize("NFD", "/données/Film.mkv")
+        assert len(nfd_path) != len("/données/Film.mkv")
+        mappings = [{"remote_prefix": prefix, "local_prefix": "/media", "webhook_prefixes": []}]
+
+        assert path_to_canonical_local(nfd_path, mappings) == "/media/Film.mkv"
+        assert "/media/Film.mkv" in expand_path_mapping_candidates(nfd_path, mappings)
+
+    def test_a_mapped_candidate_keeps_the_names_own_spelling_and_adds_the_composed_one(self):
+        """Plex stores the name as the disk spells it, so an exact lookup needs that spelling first."""
+        import unicodedata
+
+        from media_preview_generator.path_mapping import expand_path_mapping_candidates
+
+        nfd, nfc = (unicodedata.normalize(form, "Café (2022)/Café.mkv") for form in ("NFD", "NFC"))
+        mappings = [{"remote_prefix": "/données", "local_prefix": "/mnt/été", "webhook_prefixes": []}]
+        local_nfd = unicodedata.normalize("NFD", "/mnt/été/")
+
+        assert expand_path_mapping_candidates(local_nfd + nfd, mappings) == [
+            local_nfd + nfd,
+            f"/données/{nfd}",
+            f"/données/{nfc}",
+        ]
+        assert expand_path_mapping_candidates(f"/mnt/été/{nfc}", mappings) == [f"/mnt/été/{nfc}", f"/données/{nfc}"]
+
+
+def test_load_config_for_a_pinned_server_takes_every_plex_setting_from_that_entry(monkeypatch, tmp_path):
+    """A second Plex must not be asked with the first one's certificate check or timeout."""
+
+    def entry(server_id, **extra):
+        return {
+            "id": server_id,
+            "type": "plex",
+            "enabled": True,
+            "url": f"http://{server_id}",
+            "auth": {"token": f"token-{server_id}"},
+            "output": {"plex_config_folder": str(tmp_path)},
+            **extra,
+        }
+
+    mappings = [{"plex_prefix": "/plex", "local_prefix": "/local", "webhook_prefixes": []}]
+    second = entry("plex-2", verify_ssl=False, timeout=17, path_mappings=mappings)
+    get_settings_manager().set("media_servers", [entry("plex-1"), second])
+    monkeypatch.setattr("media_preview_generator.config.validate_plex_config", lambda *a: None)
+
+    config = load_config(server_id="plex-2")
+
+    assert (config.plex_url, config.plex_token, config.plex_verify_ssl, config.plex_timeout) == (
+        "http://plex-2",
+        "token-plex-2",
+        False,
+        17,
+    )
+    assert load_config().plex_url == "http://plex-1"

@@ -10,6 +10,7 @@ import pytest
 from media_preview_generator.markers.audio import POINT_S
 from media_preview_generator.markers.audio import matcher as m
 from tests.helpers import season_matcher_reference as ref
+from tests.markers.audio.helpers import intro_for, season_intros
 
 MIN_PTS = int(ref.MIN_S / ref.POINT_S)
 
@@ -52,7 +53,7 @@ def test_season_intros_equal_the_reference(seed, episodes):
     fps, _ = _season(100 + seed, episodes=episodes)
     files = sorted(fps)
     expected = {f: row["segment"] for f, row in ref.analyse_points(fps, files).items()}
-    got = {f: (tuple(seg) if seg else None) for f, seg in m.season_intros(fps).items()}
+    got = {f: (tuple(seg) if seg else None) for f, seg in season_intros(fps).items()}
     assert got == expected
 
 
@@ -65,7 +66,7 @@ def test_constant_fingerprints_rank_tied_shifts_like_the_reference():
 
 def test_planted_intro_is_found_where_it_was_planted():
     fps, offsets = _season(7, episodes=3, silence=0)
-    result = m.season_intros(fps)
+    result = season_intros(fps)
     for key, seg in result.items():
         assert seg is not None
         assert abs(seg.start_s - offsets[key] * POINT_S) <= 4 * POINT_S
@@ -75,12 +76,12 @@ def test_planted_intro_is_found_where_it_was_planted():
 
 def test_one_other_episode_is_enough():
     fps, _ = _season(8, episodes=2, silence=0)
-    assert all(seg is not None and seg.support == 1 for seg in m.season_intros(fps).values())
+    assert all(seg is not None and seg.support == 1 for seg in season_intros(fps).values())
 
 
 def test_runs_longer_than_120_s_are_not_intros():
     fps, _ = _season(9, episodes=3, intro_len=int(121 / POINT_S) + 2, length=1400, silence=0)
-    assert all(seg is None for seg in m.season_intros(fps).values())
+    assert all(seg is None for seg in season_intros(fps).values())
 
 
 def test_runs_shorter_than_8_s_are_ignored():
@@ -93,7 +94,7 @@ def test_quorum_needs_half_of_the_other_episodes():
     rng = np.random.default_rng(99)
     for e in (3, 4, 5):  # three unrelated episodes: 1 supporter of 4 others < 50%
         fps[_key(e)] = rng.integers(0, 2**32, size=900, dtype=np.uint64).astype("<u4")
-    result = m.season_intros(fps)
+    result = season_intros(fps)
     assert result[_key(1)] is None and result[_key(2)] is None
 
 
@@ -159,32 +160,6 @@ def _hard_season(seed: int, episodes: int, length: int = 1800) -> dict[str, np.n
     return out
 
 
-@pytest.mark.parametrize("seed", range(16))
-def test_the_first_ranked_candidate_is_intro_for_s_answer(seed):
-    # The season step walks intro_candidates in order; its first entry must be what intro_for (the reference gate's
-    # answer) picks before the quorum, with the same median segment and support.
-    fps = _hard_season(seed, episodes=2 + seed % 5)
-    files = sorted(fps)
-    cache = {}
-
-    def runs_between(x, y):
-        if (x, y) not in cache:
-            cache[(x, y)] = m.pair_runs(fps[x], fps[y])
-        return cache[(x, y)]
-
-    for f in files:
-        hits = m.file_hits(f, files, runs_between)
-        ranked = m.intro_candidates(hits)
-        assert len(ranked) == len(hits)
-        answer = m.intro_for(hits, len(files) - 1)
-        if not ranked:
-            assert answer is None
-            continue
-        first = ranked[0].segment
-        expected = first if m.meets_quorum(first.support, len(files) - 1) else None
-        assert answer == expected
-
-
 def test_candidates_rank_by_preferred_length_then_support_then_length_ties_in_hit_order():
     hits = [
         m.Hit(10.0, 22.0, "b", 10.0),  # 12 s, one supporter
@@ -209,7 +184,7 @@ def test_hard_seasons_equal_the_reference(seed):
     fps = _hard_season(seed, episodes=2 + seed % 5)
     files = sorted(fps)
     expected = {f: row["segment"] for f, row in ref.analyse_points(fps, files).items()}
-    got = {f: (tuple(seg) if seg else None) for f, seg in m.season_intros(fps).items()}
+    got = {f: (tuple(seg) if seg else None) for f, seg in season_intros(fps).items()}
     assert got == expected
     for x in files:
         for y in files:
@@ -381,5 +356,5 @@ def test_hit_ranking_equals_the_reference_on_crafted_runs(monkeypatch, files, ru
     def runs_between(x, y):
         return [m.Run(*r) for r in runs.get((x, y), [])]
 
-    got = {f: m.intro_for(m.file_hits(f, files, runs_between), len(files) - 1) for f in files}
+    got = {f: intro_for(m.file_hits(f, files, runs_between), len(files) - 1) for f in files}
     assert {f: (tuple(seg) if seg else None) for f, seg in got.items()} == expected

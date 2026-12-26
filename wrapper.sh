@@ -5,29 +5,10 @@ set -euo pipefail
 
 cd /app
 
-# Check if init: true is preventing s6-overlay from running
-if [ ! -d "/run/s6" ] && ps -p 1 -o comm= 2>/dev/null | grep -qE '(tini|docker-init)'; then
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "❌ ERROR: 'init: true' detected in your Docker configuration"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo ""
-    echo "This container uses s6-overlay (LinuxServer.io base) which is MORE"
-    echo "capable than Docker's basic init. Using 'init: true' prevents s6-overlay"
-    echo "from running and you LOSE these features:"
-    echo ""
-    echo "  ❌ PUID/PGID support (file permissions will be wrong!)"
-    echo "  ❌ Process supervision and auto-restart"
-    echo "  ❌ Proper initialization scripts"
-    echo "  ❌ Better signal handling and logging"
-    echo ""
-    echo "HOW TO FIX:"
-    echo ""
-    echo "  Docker Compose: Remove the 'init: true' line from your compose file"
-    echo "  Docker CLI: Remove the '--init' flag from your docker run command"
-    echo ""
-    echo "More info: https://mediapreviewgenerator.dev/getting-started/"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    exit 1
+# The mask for every file the app or node writes, previews included (the Unraid template's UMASK field). The base image
+# applies it only to its own services. A value the shell refuses is ignored rather than stopping the container.
+if [[ -n "${UMASK:-}" ]]; then
+    umask "$UMASK" || echo "UMASK '$UMASK' isn't a valid mask, so it was ignored."
 fi
 
 # Function to run command with proper user
@@ -46,7 +27,7 @@ run_as_user() {
 mode="${MODE:-}"
 if [[ "${mode,,}" =~ ^[[:space:]]*node[[:space:]]*$ ]]; then
     echo "Starting node..."  # its own log names the port (it may come from FILE__NODE_PORT)
-    run_as_user python3 -m media_preview_generator.nodes.server.wsgi --threads 16
+    run_as_user python3 -m media_preview_generator.nodes.server.wsgi
 fi
 
 # Start gunicorn web server

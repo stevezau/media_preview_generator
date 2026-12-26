@@ -1,5 +1,5 @@
-"""Real ffmpeg: a generated 60 s stereo tone file fingerprints to ~window/POINT_S points, also past an audio stream ffmpeg
-has no decoder for."""
+"""Real ffmpeg: a generated 60 s stereo tone file fingerprints to ~window/POINT_S points, also past an audio stream
+ffmpeg has no decoder for."""
 
 import shutil
 import subprocess

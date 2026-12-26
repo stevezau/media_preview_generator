@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import io
 import json
 from unittest.mock import MagicMock
 
 import pytest
 
 from media_preview_generator.loudness import analyze
+
+from .fake_ffmpeg import fake_ffmpeg, fake_proc
 
 _REPORT = {
     "input_i": "-23.23",
@@ -148,20 +149,16 @@ def test_parse_many_returns_an_unreadable_named_report_as_that_streams_error():
 
 
 def test_run_many_discards_reports_when_ffmpeg_exits_nonzero(tmp_path):
-    script = tmp_path / "ffmpeg"
-    script.write_text(f"#!/bin/sh\ncat >&2 <<'REPORTS'\n{_named(1)}\n{_named(3)}\nREPORTS\nexit 1\n")
-    script.chmod(0o755)
+    ffmpeg = fake_ffmpeg(tmp_path, f"cat >&2 <<'REPORTS'\n{_named(1)}\n{_named(3)}\nREPORTS\nexit 1")
 
     with pytest.raises(analyze.LoudnessError, match="exited 1"):
-        analyze.run_many(str(script), "/m/movie.mkv", [(1, "aac", 1000), (3, "eac3", 1000)])
+        analyze.run_many(ffmpeg, "/m/movie.mkv", [(1, "aac", 1000), (3, "eac3", 1000)])
 
 
 def test_run_many_returns_fields_for_valid_streams_and_an_error_for_a_missing_one(tmp_path):
-    script = tmp_path / "ffmpeg"
-    script.write_text(f"#!/bin/sh\ncat >&2 <<'REPORTS'\n{_named(1)}\nREPORTS\nexit 0\n")
-    script.chmod(0o755)
+    ffmpeg = fake_ffmpeg(tmp_path, f"cat >&2 <<'REPORTS'\n{_named(1)}\nREPORTS\nexit 0")
 
-    results = analyze.run_many(str(script), "/m/movie.mkv", [(1, "aac", 1000), (3, "eac3", 1000)])
+    results = analyze.run_many(ffmpeg, "/m/movie.mkv", [(1, "aac", 1000), (3, "eac3", 1000)])
 
     assert results[1] == analyze.ln_fields(_REPORT)
     assert isinstance(results[3], analyze.LoudnessError)
@@ -169,10 +166,8 @@ def test_run_many_returns_fields_for_valid_streams_and_an_error_for_a_missing_on
 
 
 def test_a_batch_format_change_raises_for_the_per_stream_retry(monkeypatch):
-    proc = MagicMock(returncode=234)
-    proc.stdout = io.BytesIO(b"")
-    proc.stderr = io.BytesIO(b"Changing audio frame properties on the fly is not supported.\n")
-    popen = MagicMock(return_value=proc)
+    stderr = b"Changing audio frame properties on the fly is not supported.\n"
+    popen = MagicMock(return_value=fake_proc(234, stderr))
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
     with pytest.raises(analyze.LoudnessFormatChanged):
         analyze.run_many("ffmpeg", "/m/movie.mkv", [(1, "aac", 1000), (3, "ac3", 1000)])

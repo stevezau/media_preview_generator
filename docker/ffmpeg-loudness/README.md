@@ -7,16 +7,11 @@ Outside the image, a missing or non-executable analyser falls back to the
 configured FFmpeg; explicit calls to the analysis/parity tools retain their
 chosen binary.
 
-The build keeps FFmpeg's native decoders, demuxers and parsers, including
-zlib/bzip2/lzma support. It only enables the filters and null output needed
-for loudness measurement. It uses local files and pipes, without network
-protocols or external codec libraries. No CPU-specific `-march=native` flags
-are used, so each image targets its architecture rather than the build host.
+The build keeps FFmpeg's native decoders, demuxers and parsers (with zlib, bzip2 and lzma) and only the filters
+loudness measurement needs, with no network protocols or external codec libraries. It uses no `-march=native`.
 
-`build.sh` pins the source archive by SHA-256 and applies the patch without
-fuzz. Build dependencies stay in a separate Docker stage. The runtime image
-includes the source archive, patch and build recipe under
-`/opt/ffmpeg-loudness/share/source/`.
+`build.sh` pins the source archive by SHA-256 and applies the patch without fuzz. The image includes the source archive,
+patch and build recipe under `/opt/ffmpeg-loudness/share/source/`.
 
 Build just the analyser with:
 
@@ -61,11 +56,7 @@ The file has the
 same SHA-256 (`bce02f6c8f0518d538596c7c46c6bbce68e5f50042f68a17cc04e6c533d1a459`)
 in Jellyfin tags `v8.1.2-1` through `v8.1.2-5`.
 
-The change processes independent channel filter states together, tracks sample
-peaks across channels, and caches channel-weighted energy in 100 ms slices for
-loudness gates and short-term windows. It retains the original whole-sample
-calculation for partial windows. The patch changes only `ebur128.c`; its
-existing FFmpeg LGPL 2.1-or-later and libebur128 MIT copyright notices remain
-in that file. Attribute the added code to Plex's FFmpeg source above when
-redistributing it, and provide the corresponding modified FFmpeg source and
-license notices with any binary built from this patch.
+The patch changes only `ebur128.c`, to make loudness measurement faster on the CPU. That file's existing FFmpeg
+LGPL 2.1-or-later and libebur128 MIT copyright notices remain in it. Attribute the added code to Plex's FFmpeg source
+above when redistributing it, and provide the corresponding modified FFmpeg source and license notices with any binary
+built from this patch.

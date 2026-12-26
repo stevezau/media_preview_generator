@@ -1,28 +1,18 @@
 // =========================================================================
-// Schedules display — teaser card on the dashboard + full list on /schedules
+// Read-side rendering for schedules: the Dashboard's next-schedule card, the
+// list and built-in jobs on the Automation page, and the pause schedule card.
+// schedule_modal.js owns the create and edit dialog.
 //
-// All read-side rendering for scheduled jobs. Sibling to schedule_modal.js
-// which handles the create/edit modal. Previously lived inline in app.js
-// (lines 1890-2136).
-//
-// Functions exported on window:
-//   - describeSchedule(triggerType, triggerValue) — pure formatter that
-//     turns a schedule's trigger spec into a human-readable string
-//     ("Every 2 hours" / "Daily at 02:00 (Mon-Fri)" / "Cron: 0 3 * * *").
-//   - updateScheduleTeaser() — renders the dashboard "Next Scheduled Run"
-//     card (the small teaser at the top of the Jobs page).
-//   - updateScheduleList() — renders the full table on /schedules.
-//   - _formatRelativeToNow(dt) / _formatAbsoluteShort(dt) — internal date
-//     helpers; private but kept on window so tests + future callers can
-//     reuse them.
-//
-// External dependencies (resolved at call time via window globals defined
-// in app.js): schedules, libraries, escapeHtml, showEditScheduleModal
-// (from schedule_modal.js), toggleSchedule, runScheduleNow, deleteSchedule.
-// Loaded AFTER schedule_modal.js in base.html so those refs resolve.
+// base.html loads app.js and schedule_modal.js before this file.
 // =========================================================================
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// Monday first: the index is the app's cron day number (0 = Monday), the value a pause window's day.
+const _QH_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+// What the Default priority choice means, for the dialog's hint and the list's badge.
+const SCHEDULE_DEFAULT_PRIORITY_HINT = 'Default: in a Recently added schedule previews use Incoming job priority (Settings). '
+    + 'In a Whole library schedule they run at Normal. Other job types run at Low.';
 
 
 function describeSchedule(triggerType, triggerValue) {
@@ -66,10 +56,7 @@ function describeSchedule(triggerType, triggerValue) {
     return triggerValue;
 }
 
-// Compact schedule summary rendered inside the Job Statistics card on the
-// Dashboard: an amber block for the next run, then a one-line health summary.
-// The Automation page (Schedules tab) is the authoritative place for CRUD —
-// this is just an at-a-glance pointer.
+// The Dashboard's read-only card: the next schedule, then how many are enabled. Editing is on the Automation page.
 function updateScheduleTeaser() {
     const body = document.getElementById('scheduleTeaserBody');
     if (!body) return;
@@ -89,10 +76,7 @@ function updateScheduleTeaser() {
     const enabled = schedules.filter(s => s.enabled !== false);
     const enabledCount = enabled.length;
     const disabledCount = total - enabledCount;
-    const upcoming = enabled
-        .filter(s => s.next_run)
-        .sort((a, b) => new Date(a.next_run) - new Date(b.next_run));
-    const nextOne = upcoming[0] || null;
+    const nextOne = _nextSchedule();
 
     const countWord = total === 1 ? 'schedule' : 'schedules';
     let summary = total + ' ' + countWord;
@@ -136,13 +120,14 @@ function updateScheduleTeaser() {
         '<span>' + escapeHtml(summary) + '</span></div>';
 }
 
-// Quick actions tile: one click runs the schedule the teaser calls "next".
+// The enabled schedule that fires soonest, or null.
 function _nextSchedule() {
     return (schedules || [])
         .filter(s => s.enabled !== false && s.next_run)
         .sort((a, b) => new Date(a.next_run) - new Date(b.next_run))[0] || null;
 }
 
+// Quick actions tile: one click runs the schedule the Dashboard's card calls "next".
 function updateQuickRunTile() {
     const tile = document.getElementById('quickRunNextSchedule');
     if (!tile) return;
@@ -159,76 +144,55 @@ async function runNextScheduleNow() {
     const id = tile && tile.dataset.scheduleId;
     if (!id) return;
     tile.disabled = true;
-    try {
-        await apiPost('/api/schedules/' + encodeURIComponent(id) + '/run');
-        showToast('Schedule started', 'Its job will appear on the Dashboard.', 'success');
-    } catch (error) {
-        showFailure('run the schedule', error);
-    } finally {
-        updateQuickRunTile();
-    }
+    await runScheduleNow(id);
+    updateQuickRunTile();
 }
 
 document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('quickRunNextSchedule')?.addEventListener('click', runNextScheduleNow);
+    const priorityHint = document.getElementById('schedulePriorityDefaultHint');
+    if (priorityHint) priorityHint.textContent = SCHEDULE_DEFAULT_PRIORITY_HINT;
 });
 
-// "02:00 Daily" (describeSchedule's compact form, also used by the teaser) reads as "Daily at 02:00" in the list.
-function _scheduleInWords(described) {
-    const match = /^(\d{2}:\d{2}) (.+)$/.exec(described || '');
+// A trigger as a sentence, "Weekdays at 02:00": describeSchedule puts the time first.
+function scheduleInWords(triggerType, triggerValue) {
+    const described = describeSchedule(triggerType, triggerValue);
+    const match = /^(\d{2}:\d{2}) (.+)$/.exec(described);
     return match ? `${match[2]} at ${match[1]}` : described;
+}
+
+// Calendar days from today to ``dt``; negative for the past.
+function _dayDiff(dt) {
+    const midnight = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    return Math.round((midnight(dt) - midnight(new Date())) / 86400000);
 }
 
 // "Today 02:00", "Tomorrow 02:00", "Wed 02:00", else a short date — the list's next-run cell.
 function _scheduleNextRunLabel(dt) {
     const time = dt.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-    const now = new Date();
-    const nowMid = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const dtMid = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
-    const dayDiff = Math.round((dtMid - nowMid) / 86400000);
+    const dayDiff = _dayDiff(dt);
     if (dayDiff === 0) return `Today ${time}`;
     if (dayDiff === 1) return `Tomorrow ${time}`;
     if (dayDiff > 1 && dayDiff < 7) return `${dt.toLocaleDateString(undefined, { weekday: 'short' })} ${time}`;
     return `${dt.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${time}`;
 }
 
-// Natural-language "time until" for the schedule teaser.  Kept separate from
-// the generic formatDate helper so we can tune the copy for the dashboard
-// without affecting other screens.
+// "in 20 minutes", "tomorrow": how far off a run is. formatDate can't say this about the future.
 function _formatRelativeToNow(dt) {
     const diffMs = dt.getTime() - Date.now();
-    const absMs = Math.abs(diffMs);
-    const past = diffMs < 0;
+    if (diffMs < 0) return relativeTimeText(dt.getTime());
+    if (diffMs < 45 * 1000) return 'any moment now';
 
-    if (absMs < 45 * 1000) return past ? 'just now' : 'any moment now';
-
-    const mins = Math.round(absMs / 60000);
-    if (mins < 60) {
-        const unit = mins === 1 ? 'minute' : 'minutes';
-        return past ? mins + ' ' + unit + ' ago' : 'in ' + mins + ' ' + unit;
-    }
+    const mins = Math.round(diffMs / 60000);
+    if (mins < 60) return 'in ' + mins + ' ' + (mins === 1 ? 'minute' : 'minutes');
 
     const hours = Math.round(mins / 60);
-    if (hours < 24) {
-        const unit = hours === 1 ? 'hour' : 'hours';
-        return past ? 'about ' + hours + ' ' + unit + ' ago' : 'in about ' + hours + ' ' + unit;
-    }
+    if (hours < 24) return 'in about ' + hours + ' ' + (hours === 1 ? 'hour' : 'hours');
 
     // 24h+ — prefer day-anchored wording ("tomorrow", "Saturday", "in 2 weeks")
-    if (past) {
-        const days = Math.round(hours / 24);
-        if (days === 1) return 'yesterday';
-        if (days < 7) return days + ' days ago';
-        if (days < 14) return '1 week ago';
-        if (days < 30) return Math.round(days / 7) + ' weeks ago';
-        return days + ' days ago';
-    }
-
-    const now = new Date();
-    const nowMid = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const dtMid = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
-    const dayDiff = Math.round((dtMid - nowMid) / 86400000);
-
+    const dayDiff = _dayDiff(dt);
+    // Late today, seen just after midnight: over 23.5 hours away but not another day.
+    if (dayDiff < 1) return 'in about ' + hours + ' hours';
     if (dayDiff === 1) return 'tomorrow';
     if (dayDiff >= 2 && dayDiff <= 6) {
         const weekday = dt.toLocaleDateString(undefined, { weekday: 'long' });
@@ -240,15 +204,9 @@ function _formatRelativeToNow(dt) {
     return 'in ' + dayDiff + ' days';
 }
 
-// Short absolute timestamp for the schedule teaser hint line.  Shows just
-// the time for runs today, weekday+time within a week, and date+time for
-// anything farther out.  Locale-respecting.
+// The time today, weekday and time within a week, else date and time.
 function _formatAbsoluteShort(dt) {
-    const now = new Date();
-    const nowMid = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const dtMid = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
-    const dayDiff = Math.round((dtMid - nowMid) / 86400000);
-
+    const dayDiff = _dayDiff(dt);
     const timeStr = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     if (dayDiff === 0) return timeStr;
     if (dayDiff >= 1 && dayDiff <= 6) {
@@ -258,10 +216,7 @@ function _formatAbsoluteShort(dt) {
     return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + timeStr;
 }
 
-// Quiet-hours config cache, populated by /api/quiet-hours.
-// Used by updateScheduleList() to render an overlap warning on rows
-// whose fire time falls inside the paused window, and by the schedule
-// modal to flag a save that would land in the window.
+// The saved pause schedule, for the overlap warning in the list and the dialog.
 window._quietHoursConfig = window._quietHoursConfig || null;
 
 // Parse "HH:MM" → [hour, minute] or null on bad input.
@@ -276,20 +231,21 @@ function _parseHHMM(value) {
     return [h, min];
 }
 
-// True when ``minute`` (minutes-since-midnight) is inside the
-// quiet-hours paused window. Handles cross-midnight (start > end).
-function _isInQuietWindow(minute, startMin, endMin) {
-    if (startMin === endMin) return false;
-    if (startMin < endMin) return minute >= startMin && minute < endMin;
-    return minute >= startMin || minute < endMin;
+// The weekdays (0 = Monday) a cron day-of-week field names, or null when it isn't * or a list of days and ranges.
+function _cronDays(field) {
+    if (field === '*') return [0, 1, 2, 3, 4, 5, 6];
+    const days = [];
+    for (const part of field.toLowerCase().split(',')) {
+        const range = part.split('-').map(value => (/^[0-6]$/.test(value) ? Number(value) : _QH_DAYS.indexOf(value)));
+        const [first, last = first] = range;
+        if (range.length > 2 || first < 0 || last < first) return null;
+        for (let day = first; day <= last; day++) days.push(day);
+    }
+    return days;
 }
 
-// For a schedule, return the time-of-day [hour, minute] it
-// fires at IF it has a single fixed daily fire time (specific-time
-// or simple "MIN HOUR * * *" cron). Returns null for interval or
-// complex cron — we don't warn for those because some fires WILL
-// land outside quiet hours and the user gets the partial behaviour
-// they probably want.
+// {hour, minute, days} for a cron schedule with one time of day, else null: an interval or a complex time fires
+// often enough that some runs fall outside any window. ``days`` is null when they can't be read from the cron.
 function _scheduleFireTime(schedule) {
     if (!schedule || schedule.trigger_type !== 'cron' || !schedule.trigger_value) return null;
     const parts = String(schedule.trigger_value).split(/\s+/);
@@ -298,52 +254,50 @@ function _scheduleFireTime(schedule) {
     const minute = parseInt(parts[0], 10);
     const hour = parseInt(parts[1], 10);
     if (!(hour >= 0 && hour < 24 && minute >= 0 && minute < 60)) return null;
-    return [hour, minute];
+    const everyDate = parts[2] === '*' && parts[3] === '*';
+    return { hour, minute, days: everyDate ? _cronDays(parts[4]) : null };
 }
 
-// Return a human-friendly tooltip string when ``schedule`` would
-// fire inside ANY enabled quiet-hours window (day-of-week aware). Returns
-// "" when no overlap. Reads from window._quietHoursConfig (multi-window
-// shape: {enabled, windows: [{start, end, days}]}).
-//
-// Note: this is a TIME-of-day overlap check only. It doesn't try to
-// match the schedule's own day-of-week against the window's days because
-// the orchestrator's gate runs at fire time and reads "is any window
-// active right now" — so a Mon-only schedule firing on a day a Mon-only
-// window is also active will be skipped, but firing on a Tue when no
-// window covers Tue runs fine. The conservative warning here flags any
-// window that overlaps the fire time on any day.
+// The warning for a schedule that fires inside a pause window, else "". A window belongs to its start day, so an
+// overnight one also covers the early hours of the next day.
 function _scheduleQuietHoursOverlap(schedule) {
     const qh = window._quietHoursConfig;
     if (!qh || !qh.enabled) return '';
     const windows = Array.isArray(qh.windows) ? qh.windows : [];
-    if (windows.length === 0) return '';
     const fire = _scheduleFireTime(schedule);
     if (!fire) return '';
-    const fireMin = fire[0] * 60 + fire[1];
+    const fireMin = fire.hour * 60 + fire.minute;
+    const fireDays = fire.days || [0, 1, 2, 3, 4, 5, 6];
+    const dayName = day => day.charAt(0).toUpperCase() + day.slice(1);
     for (const w of windows) {
         const startHM = _parseHHMM(w.start);
         const endHM = _parseHHMM(w.end);
         if (!startHM || !endHM) continue;
-        if (startHM[0] === endHM[0] && startHM[1] === endHM[1]) continue;
         const startMin = startHM[0] * 60 + startHM[1];
         const endMin = endHM[0] * 60 + endHM[1];
-        if (!_isInQuietWindow(fireMin, startMin, endMin)) continue;
-        const dayLabel = (Array.isArray(w.days) && w.days.length && w.days.length < 7)
-            ? ' on ' + w.days.map(d => d.charAt(0).toUpperCase() + d.slice(1)).join('/')
+        if (startMin === endMin) continue;
+        const windowDays = Array.isArray(w.days) && w.days.length ? w.days : _QH_DAYS;
+        const startsOn = day => windowDays.includes(_QH_DAYS[day]);
+        const met = fireDays.filter(day => {
+            if (startMin < endMin) return startsOn(day) && fireMin >= startMin && fireMin < endMin;
+            return (startsOn(day) && fireMin >= startMin) || (startsOn((day + 6) % 7) && fireMin < endMin);
+        });
+        if (met.length === 0) continue;
+        const time = String(fire.hour).padStart(2, '0') + ':' + String(fire.minute).padStart(2, '0');
+        const onDays = fire.days && met.length < 7
+            ? ' on ' + [...met].sort((a, b) => a - b).map(day => dayName(_QH_DAYS[day])).join('/')
             : '';
-        return 'This schedule starts at ' + String(fire[0]).padStart(2, '0') + ':' + String(fire[1]).padStart(2, '0')
-            + ', inside a pause schedule window (' + w.start + ' to ' + w.end + dayLabel + '). Jobs that start then are skipped.';
+        const windowLabel = windowDays.length < 7 ? ' on ' + windowDays.map(dayName).join('/') : '';
+        return 'This schedule starts at ' + time + onDays + ', inside a pause schedule window (' + w.start + ' to '
+            + w.end + windowLabel + '). Jobs that start then are skipped.';
     }
     return '';
 }
 window._scheduleQuietHoursOverlap = _scheduleQuietHoursOverlap;
 
-// Render a recovery banner above the schedules table when the backend
-// failed to load schedules.json. Pre-fix the user saw an empty list
-// with no indication their schedules existed but were unreadable
-// (typical cause: file owned root:root after host-side `chown` /
-// upgrade; container runs as abc:abc per linuxserver.io PUID/PGID).
+// Render a recovery banner above the schedules table when the backend failed to load schedules.json, so an empty
+// list is never shown without saying that the saved schedules couldn't be read (typical cause: the file is owned by
+// root after a host-side copy, while the container runs as PUID/PGID).
 //
 // The banner offers a one-click recovery from the newest .bak file, plus
 // a fallback explanation of the manual `chown` recovery path.
@@ -402,30 +356,21 @@ function _renderScheduleLoadBanner() {
 // Trigger backend restore from the newest schedules.json[.<stamp>].bak file.
 // Used by the recovery banner above. On success, refreshes the list.
 async function recoverSchedulesFromBackup() {
-    if (!confirm('Replace your schedules (schedules.json) with the newest backup? Your current schedules are overwritten.')) {
-        return;
-    }
+    const confirmed = await window.appConfirm(
+        'Replace your schedules (schedules.json) with the newest backup? Your current schedules are overwritten.',
+        { title: 'Recover from backup', confirmText: 'Recover' },
+    );
+    if (!confirmed) return;
     let result;
     try {
         result = await apiPost('/api/schedules/recover_from_backup', {});
     } catch (err) {
-        // apiPost throws on non-2xx; surface the body on the toast if available.
-        showFailure('restore schedules', (err && err.body && err.body.error) || err);
+        showFailure('restore schedules', err);
         return;
     }
-    if (result && result.status === 'ok') {
-        const count = result.restored_count || 0;
-        showToast('Schedules restored', `Restored ${count} ${count === 1 ? 'schedule' : 'schedules'} from ${result.backup_path}.`, 'success');
-        if (result.chown && result.chown.ok === false) {
-            // Restore wrote successfully but chown failed (typical in
-            // unprivileged containers). Surface the hint so the user knows
-            // to fix ownership on the host before the next restart.
-            showToast('Schedules restored', result.chown.hint || "Couldn't set the file's owner.", 'warning');
-        }
-        await loadSchedules();
-    } else {
-        showFailure('restore schedules', result && (result.error || result.recovery_hint));
-    }
+    const count = result.restored_count || 0;
+    showToast('Schedules restored', `Restored ${count} ${count === 1 ? 'schedule' : 'schedules'} from ${result.backup_path}.`, 'success');
+    await loadSchedules();
 }
 window.recoverSchedulesFromBackup = recoverSchedulesFromBackup;
 
@@ -448,9 +393,7 @@ function _renderScheduleSummary() {
 
     const hero = document.getElementById('scheduleNextHero');
     if (!hero) return;
-    const next = enabled
-        .filter(s => s.next_run)
-        .sort((a, b) => new Date(a.next_run) - new Date(b.next_run))[0];
+    const next = _nextSchedule();
     if (!next) {
         hero.hidden = true;
         hero.innerHTML = '';
@@ -467,12 +410,10 @@ function _renderScheduleSummary() {
         '<i class="bi bi-play-fill me-1" aria-hidden="true"></i>Run now</button>';
 }
 
-const _SCHEDULE_KIND_CHIPS = {
-    previews: { icon: 'bi-film', name: 'Previews' },
-    intro_credits: { icon: 'bi-skip-forward', name: 'Intro &amp; Credits' },
-    loudness: { icon: 'bi-soundwave', name: 'Plex loudness' },
-    voice: { icon: 'bi-chat-quote', name: 'Plex voice activity' },
-};
+// A schedule row's tag for one job type. Names and icons come from JOB_KINDS (app.js).
+function _kindChipHtml(kind, icon, label) {
+    return '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + icon + '" aria-hidden="true"></i>' + escapeHtml(label) + '</span>';
+}
 
 // 0.25 -> "last 15 minutes", 1 -> "last 1 hour", 72 -> "last 3 days".
 function _lookbackLabel(hours) {
@@ -495,6 +436,9 @@ function updateScheduleList() {
     _renderScheduleLoadBanner();
     _renderScheduleSummary();
 
+    // The list is redrawn on a timer: an open tooltip would outlive the row it belongs to.
+    _disposeBootstrapTooltips(tbody);
+
     if (schedules.length === 0) {
         tbody.innerHTML = `
             <tr>
@@ -513,8 +457,6 @@ function updateScheduleList() {
             '<span class="pill ok"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>Enabled</span>' :
             '<span class="pill"><i class="bi bi-pause-circle" aria-hidden="true"></i>Disabled</span>';
 
-        const cronDisplay = describeSchedule(schedule.trigger_type, schedule.trigger_value);
-
         const nextDate = schedule.next_run ? new Date(schedule.next_run) : null;
         const nextValid = nextDate && !Number.isNaN(nextDate.getTime());
         const nextRun = schedule.enabled && nextValid
@@ -527,16 +469,15 @@ function updateScheduleList() {
         const isRecentlyAdded = cfg.job_type === 'recently_added';
         const kinds = Array.isArray(cfg.job_kinds) && cfg.job_kinds.length ? cfg.job_kinds : ['previews'];
 
-        // A null priority means "no pin": previews follow Settings (a Recently Added sweep uses the Incoming job
-        // priority, High by default) and Intro & Credits, loudness and voice activity run Low. Rendering it as Normal would lie.
+        // A null priority means "no pin": what it runs at depends on the job type and the files, so it isn't Normal.
         const rawPri = schedule.priority;
         const priIsDefault = rawPri === null || rawPri === undefined;
         const schedPriLabel = priIsDefault ? 'Default' : (PRIORITY_LABELS[rawPri] || 'Normal');
         const schedPriBadge = priIsDefault ? 'bg-secondary' : (PRIORITY_BADGE_CLASS[rawPri] || 'bg-primary');
-        const schedPriTitle = priIsDefault ? 'Previews use the priority from Settings. Intro & Credits, loudness and voice activity run Low.' : '';
+        const schedPriTitle = priIsDefault ? SCHEDULE_DEFAULT_PRIORITY_HINT : '';
         const kindChips = kinds.map(kind => {
-            const chip = _SCHEDULE_KIND_CHIPS[kind];
-            return chip ? '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + chip.icon + '" aria-hidden="true"></i>' + chip.name + '</span>' : '';
+            const spec = JOB_KINDS[kind];
+            return spec ? _kindChipHtml(kind, spec.icon, spec.label) : '';
         }).join('');
         const filesText = isRecentlyAdded ? 'Recently added, ' + _lookbackLabel(cfg.lookback_hours || 1) : 'Whole library';
         const typeBadge = '<div class="sched-kinds">' + kindChips + '</div>';
@@ -547,13 +488,11 @@ function updateScheduleList() {
             ? '<span class="sched-sub" title="Pauses any running job from this schedule daily; resumes on next start">Stops at ' + escapeHtml(schedule.stop_time) + '</span>'
             : '';
 
-        // Overlap warning. The processing_paused gate in
-        // scheduler.execute_scheduled_job will silently skip this
-        // schedule's fires during quiet hours; surface the conflict so
-        // users don't think the schedule is broken.
+        // A schedule that starts during a pause is skipped without a job, so it would look broken.
         const overlapTip = _scheduleQuietHoursOverlap(schedule);
         const overlapBadge = overlapTip
-            ? ' <i class="bi bi-exclamation-triangle text-warning" title="' + escapeHtml(overlapTip) + '" data-bs-toggle="tooltip"></i>'
+            ? ' <button type="button" class="info-icon" data-bs-toggle="tooltip" title="' + escapeHtml(overlapTip) + '">'
+                + '<i class="bi bi-exclamation-triangle text-warning" aria-hidden="true"></i></button>'
             : '';
 
         const toggleLabel = schedule.enabled ? 'Disable' : 'Enable';
@@ -562,8 +501,8 @@ function updateScheduleList() {
         html += `
             <tr>
                 <td class="sched-name"><div class="sched-name-text"><span class="sched-title">${escapeHtml(schedule.name)}</span>${overlapBadge}${typeBadge}</div></td>
-                <td><span class="sched-main">${escapeHtml(schedule.library_name) || 'All Libraries'}</span>${_serverBadge(schedule)}${filesLabel}</td>
-                <td><span class="sched-main">${escapeHtml(_scheduleInWords(cronDisplay))}</span>${stopBadge}</td>
+                <td><span class="sched-main">${escapeHtml(scheduleLibraryLabel(schedule))}</span>${_serverBadge(schedule)}${filesLabel}</td>
+                <td><span class="sched-main">${escapeHtml(scheduleInWords(schedule.trigger_type, schedule.trigger_value))}</span>${stopBadge}</td>
                 <td><span class="badge ${schedPriBadge} priority-badge" title="${escapeHtml(schedPriTitle)}">${schedPriLabel}</span></td>
                 <td>${nextRun}</td>
                 <td>${statusBadge}</td>
@@ -589,6 +528,7 @@ function updateScheduleList() {
     }
 
     tbody.innerHTML = html;
+    _initBootstrapTooltips(tbody);
 }
 
 
@@ -596,7 +536,26 @@ function updateScheduleList() {
 // Quiet Hours card load / save / sync (multi-window)
 // ---------------------------------------------------------------------------
 
-const _QH_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+let _quietHoursLoaded = false;
+
+// The card stays read-only until the saved schedule has been read: saving the empty template would erase it.
+function _setQuietHoursEditable(editable) {
+    for (const id of ['quietHoursEnabled', 'quietHoursAddWindowBtn', 'quietHoursSaveBtn']) {
+        const control = document.getElementById(id);
+        if (control) control.disabled = !editable;
+    }
+}
+
+function _showQuietHoursLoadError(error) {
+    document.getElementById('quietHoursLoadError')?.remove();
+    const body = document.getElementById('quietHoursEnabled')?.closest('.card-body');
+    if (!error || !body) return;
+    body.insertAdjacentHTML('afterbegin',
+        '<div id="quietHoursLoadError" class="alert alert-warning d-flex align-items-center gap-2" role="alert">'
+        + '<span class="flex-grow-1">' + escapeHtml("Couldn't load the pause schedule: " + error.message) + '</span>'
+        + '<button type="button" class="btn btn-sm btn-outline-secondary">Check again</button></div>');
+    body.querySelector('#quietHoursLoadError button').addEventListener('click', loadQuietHours);
+}
 
 async function loadQuietHours() {
     if (!document.getElementById('quietHoursSaveBtn') && !document.getElementById('scheduleList')) return;
@@ -604,12 +563,16 @@ async function loadQuietHours() {
         const data = await apiGet('/api/quiet-hours');
         window._quietHoursConfig = data || null;
     } catch (e) {
-        window._quietHoursConfig = null;
         console.error('Failed to load quiet hours config:', e);
+        // A card already showing the saved schedule stays as it is.
+        if (!_quietHoursLoaded) _showQuietHoursLoadError(e);
         return;
     }
+    _quietHoursLoaded = true;
+    _showQuietHoursLoadError(null);
+    _setQuietHoursEditable(true);
     _renderQuietHoursCard();
-    if (typeof updateScheduleList === 'function') updateScheduleList();
+    updateScheduleList();
 }
 window.loadQuietHours = loadQuietHours;
 window.refreshQuietHoursState = async function () {
@@ -634,7 +597,14 @@ function _renderQuietHoursCard() {
     for (const w of windows) {
         wrap.appendChild(_buildQuietHoursWindowRow(w));
     }
+    _showQuietHoursEmpty();
     _refreshQuietHoursBadge();
+}
+
+// Only once a saved schedule has been drawn: before that, "no windows" may be untrue.
+function _showQuietHoursEmpty() {
+    const empty = document.getElementById('quietHoursEmpty');
+    if (empty) empty.hidden = !!document.querySelector('#quietHoursWindows .qh-window');
 }
 
 function _buildQuietHoursWindowRow(w) {
@@ -658,6 +628,7 @@ function _buildQuietHoursWindowRow(w) {
     });
     node.querySelector('.qh-window-remove').addEventListener('click', () => {
         node.parentElement.removeChild(node);
+        _showQuietHoursEmpty();
     });
     return node;
 }
@@ -684,6 +655,7 @@ function _refreshQuietHoursBadge() {
     const qh = window._quietHoursConfig || {};
     const windows = Array.isArray(qh.windows) ? qh.windows : [];
     if (!qh.enabled || windows.length === 0) {
+        badge.dataset.state = 'off';
         badge.textContent = 'off';
         badge.className = 'badge bg-secondary';
         badge.title = qh.enabled
@@ -692,6 +664,7 @@ function _refreshQuietHoursBadge() {
         return;
     }
     const pausedNow = !!qh.currently_in_quiet_window;
+    badge.dataset.state = pausedNow ? 'paused' : 'scheduled';
     if (pausedNow) {
         badge.textContent = 'paused now';
         badge.className = 'badge bg-warning text-dark';
@@ -710,26 +683,20 @@ async function saveQuietHours() {
     for (let i = 0; i < windows.length; i++) {
         const w = windows[i];
         if (!_parseHHMM(w.start) || !_parseHHMM(w.end)) {
-            if (typeof showToast === 'function') {
-                showToast('Invalid time', 'Window #' + (i + 1) + ' has an invalid time. Use HH:MM, from 00:00 to 23:59.', 'danger');
-            }
+            showToast('Invalid time', 'Window #' + (i + 1) + ' has an invalid time. Use HH:MM, from 00:00 to 23:59.', 'danger');
             return;
         }
-        if (enabled && w.start === w.end) {
-            if (typeof showToast === 'function') {
-                showToast('Pause schedule', 'Window #' + (i + 1) + ": Pause and Resume can't be the same time.", 'warning');
-            }
+        if (w.start === w.end) {
+            showToast('Pause schedule', 'Window #' + (i + 1) + ": Pause and Resume can't be the same time.", 'warning');
             return;
         }
         if (enabled && w.days.length === 0) {
-            if (typeof showToast === 'function') {
-                showToast('Pause schedule', 'Window #' + (i + 1) + ': pick at least one day of the week.', 'warning');
-            }
+            showToast('Pause schedule', 'Window #' + (i + 1) + ': pick at least one day of the week.', 'warning');
             return;
         }
     }
     if (enabled && windows.length === 0) {
-        if (typeof showToast === 'function') showToast('Pause schedule', 'Add at least one window or turn the pause schedule off.', 'warning');
+        showToast('Pause schedule', 'Add at least one window or turn the pause schedule off.', 'warning');
         return;
     }
     const btn = document.getElementById('quietHoursSaveBtn');
@@ -740,9 +707,9 @@ async function saveQuietHours() {
     try {
         await apiPost('/api/quiet-hours', { enabled, windows });
         await loadQuietHours();
-        if (typeof showToast === 'function') showToast('Pause schedule', 'Saved', 'success');
+        showToast('Pause schedule', 'Saved', 'success');
     } catch (e) {
-        if (typeof showToast === 'function') showFailure('save the pause schedule', e);
+        showFailure('save the pause schedule', e);
     } finally {
         if (btn) {
             btn.disabled = false;
@@ -756,6 +723,7 @@ function _addQuietHoursWindowRow() {
     const wrap = document.getElementById('quietHoursWindows');
     if (!wrap) return;
     wrap.appendChild(_buildQuietHoursWindowRow({ start: '22:00', end: '06:00', days: _QH_DAYS.slice() }));
+    _showQuietHoursEmpty();
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -763,6 +731,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btn) {
         btn.addEventListener('click', saveQuietHours);
     }
+    _setQuietHoursEditable(false);
     loadQuietHours();
     const addBtn = document.getElementById('quietHoursAddWindowBtn');
     if (addBtn) addBtn.addEventListener('click', _addQuietHoursWindowRow);
@@ -783,6 +752,11 @@ async function loadBuiltinJobs() {
         _builtinJobs = data.jobs || [];
     } catch (error) {
         console.error('Failed to load built-in jobs:', error);
+        // With rows already shown the next poll refreshes them; otherwise say why there are none.
+        if (_builtinJobs.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">'
+                + escapeHtml("Couldn't load the built-in jobs: " + error.message) + '</td></tr>';
+        }
         return;
     }
     _renderBuiltinJobs();
@@ -811,8 +785,8 @@ function _builtinJobRow(job) {
         : '<span class="next off">-</span>';
 
     const kindChip = isHealth
-        ? '<span class="ov-task schedule-kind-badge" data-kind="previews"><i class="bi bi-heart-pulse" aria-hidden="true"></i>Library Health</span>'
-        : '<span class="ov-task schedule-kind-badge" data-kind="intro_credits"><i class="bi bi-skip-forward-btn" aria-hidden="true"></i>Intro &amp; Credits</span>';
+        ? _kindChipHtml('previews', 'bi-heart-pulse', 'Library Health')
+        : _kindChipHtml('intro_credits', JOB_KINDS.intro_credits.icon, JOB_KINDS.intro_credits.label);
     const librarySub = isHealth ? 'Counts work left' : 'Restores markers';
     let scheduleSub;
     if (!isHealth) {
@@ -830,7 +804,7 @@ function _builtinJobRow(job) {
     return `
         <tr data-builtin-id="${jid}">
             <td class="sched-name"><div class="sched-name-text"><span class="sched-title">${label}</span><div class="sched-kinds">${kindChip}</div></div></td>
-            <td><span class="sched-main">All libraries</span><span class="sched-sub">${librarySub}</span></td>
+            <td><span class="sched-main">${ALL_LIBRARIES_LABEL}</span><span class="sched-sub">${librarySub}</span></td>
             <td><span class="sched-main">${'Daily at ' + escapeHtml(job.time)}</span>${scheduleSub ? '<span class="sched-sub">' + scheduleSub + '</span>' : ''}</td>
             <td>${priorityBadge}</td>
             <td>${nextRun}</td>
@@ -856,9 +830,9 @@ function _builtinJobRow(job) {
 function _renderBuiltinJobs() {
     const tbody = document.getElementById('builtinJobList');
     if (!tbody) return;
-    if (typeof _disposeBootstrapTooltips === 'function') _disposeBootstrapTooltips(tbody);
+    _disposeBootstrapTooltips(tbody);
     tbody.innerHTML = _builtinJobs.map(_builtinJobRow).join('');
-    if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(tbody);
+    _initBootstrapTooltips(tbody);
 }
 
 async function runBuiltinJob(jobId) {
@@ -892,7 +866,7 @@ async function toggleBuiltinJob(jobId, enabled) {
 }
 
 const _BUILTIN_OFF_HINTS = {
-    library_health: 'Off: counts stay from the last run until you press Check now.',
+    library_health: 'Off: counts stay from the last run until you press Check again.',
     check_servers: 'Off: markers a server drops stay missing until you run Check servers yourself.',
 };
 
@@ -921,12 +895,13 @@ function showBuiltinJobModal(jobId) {
     document.getElementById('builtinJobCheckServersSection').hidden = isHealth;
     if (isHealth) {
         document.getElementById('builtinJobCatchUp').checked = !!job.catch_up;
+        document.getElementById('builtinJobCatchUpMax').textContent = job.catch_up_max_files;
     }
     document.getElementById('builtinJobEnabled').checked = !!job.enabled;
     _updateBuiltinOffHint();
     const modalEl = document.getElementById('builtinJobModal');
-    bootstrap.Modal.getOrCreateInstance(modalEl).show();
-    if (typeof _initBootstrapTooltips === 'function') _initBootstrapTooltips(modalEl);
+    openModal(modalEl);
+    _initBootstrapTooltips(modalEl);
 }
 
 async function saveBuiltinJob() {
@@ -944,7 +919,7 @@ async function saveBuiltinJob() {
     }
     try {
         await _saveBuiltinChanges(jobId, changes);
-        bootstrap.Modal.getOrCreateInstance(document.getElementById('builtinJobModal')).hide();
+        hideModalSafely(document.getElementById('builtinJobModal'));
         showToast('Job saved', 'Built-in job saved', 'success');
     } catch (error) {
         errorBox.querySelector('span').textContent = error.message;

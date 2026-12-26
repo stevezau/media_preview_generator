@@ -1,30 +1,18 @@
-/* Webhook activity page. Tokens live in style.css; the pill, segmented tab and icon-button primitives are redefined
- * here because the shared ones are scoped to the dashboard layout. */
-.wh-crumb { margin-bottom: 4px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+/* Webhook activity page. Tokens, .pill and .ibtn live in style.css; only what differs here is set below. */
 .wh-page .page-header .page-title { font-weight: 600; }
 .wh-page .page-header .page-subtitle { color: var(--muted); font-size: 14px; max-width: 70ch; }
 
 .wh-page .section-card { border-radius: var(--radius-card); overflow: hidden; }
 
-.wh-ibtn { width: 32px; height: 32px; display: inline-grid; place-items: center; flex: none; padding: 0; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--muted); transition: background-color .16s ease-out, color .16s ease-out; }
-.wh-ibtn:hover:not(:disabled) { background: var(--inset); color: var(--bs-body-color); }
-.wh-ibtn:disabled { opacity: .5; }
-.wh-ibtn:focus-visible, .wh-fbtn:focus-visible, .wh-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.wh-ibtn.wh-exp { width: 24px; height: 24px; }
-.wh-ibtn.wh-exp i { font-size: 12px; }
+.wh-fbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .wh-danger { height: 32px; border-color: var(--line-strong); color: var(--bs-body-color); font-weight: 600; }
 .wh-danger:hover { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
 .wh-btn { height: 32px; border-color: var(--line-strong); color: var(--bs-body-color); font-weight: 600; }
 .wh-btn:hover { background: var(--inset); color: var(--bs-body-color); }
 
 /* Filters */
+.wh-seg button { flex: none; padding: 0 9px; }
 .history-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 18px; border-bottom: 1px solid var(--line); }
-.wh-seg { display: inline-flex; max-width: 100%; padding: 3px; gap: 2px; border-radius: 10px; background: var(--inset); border: 1px solid var(--line); overflow-x: auto; }
-.wh-seg button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; flex: none; transition: background-color .16s ease-out, color .16s ease-out; }
-.wh-seg button:hover { color: var(--bs-body-color); }
-.wh-seg button.on { background: var(--panel-2); color: var(--bs-body-color); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); }
-.wh-seg .c { padding: 1px 6px; border-radius: 99px; background: var(--inset); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.wh-seg button.on .c { background: var(--accent-soft); color: var(--accent-text); }
 .wh-search { position: relative; flex: 1; min-width: 200px; max-width: 320px; }
 .wh-search i { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--faint); pointer-events: none; }
 .wh-search input { width: 100%; height: 32px; padding: 0 10px 0 32px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: transparent; color: var(--bs-body-color); font-size: 13px; }
@@ -32,22 +20,20 @@
 .wh-search input:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .wh-fbtn { height: 32px; display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-ctl); background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .wh-fbtn:hover, .wh-fbtn[aria-expanded="true"] { background: var(--inset); color: var(--bs-body-color); }
-.wh-fbtn b { color: var(--bs-body-color); font-weight: 600; text-transform: capitalize; }
+.wh-fbtn b { color: var(--bs-body-color); font-weight: 600; }
 .wh-fbtn i { font-size: 10px; opacity: .7; }
 .wh-menu { min-width: 200px; max-height: 320px; overflow-y: auto; }
-.wh-menu .dropdown-item { text-transform: capitalize; font-size: 13px; }
+.wh-menu .dropdown-item { font-size: 13px; }
 .wh-menu .dropdown-item.active { background: var(--accent-soft); color: var(--accent-text); }
 .wh-reset { border: 0; background: none; color: var(--accent-text); font-size: 13px; font-weight: 600; padding: 0 4px; }
 .wh-count { margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 
 /* Table */
-.history-table { margin: 0; font-size: 14px; --bs-table-bg: transparent; }
+.history-table { margin: 0; font-size: 14px; }
 .history-table thead th { padding: 10px 14px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; border-bottom: 1px solid var(--line); }
 .history-table td { padding: 10px 14px; vertical-align: middle; border-color: var(--line); }
 .history-table tbody tr.wh-row:hover > td { background: var(--inset); }
-.history-table tr.faded > td:not(.wh-title-cell) { opacity: .7; }
 .wh-time { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.wh-faint { color: var(--faint); }
 .wh-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wh-title.has-files { cursor: pointer; }
 .wh-exp-slot { flex: none; width: 24px; height: 24px; }
@@ -56,18 +42,13 @@
 .wh-detail { padding: 10px 14px 12px 60px !important; background: var(--inset); }
 .wh-file { color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 
-.wh-page .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); white-space: nowrap; }
-.wh-page .pill.ok { background: var(--ok-soft); color: var(--ok); }
-.wh-page .pill.bad { background: var(--bad-soft); color: var(--bad); }
-.wh-page .pill.run { background: var(--run-soft); color: var(--run); }
-.wh-page .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .wh-page .pill i { font-size: 12px; }
 .source-badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 7px; font-size: 12px; font-weight: 600; background: var(--inset); color: var(--muted); }
 /* Source chips stay neutral; the icon carries the hue so Status is the only tinted chip in a row. */
 .source-badge i { color: var(--accent-text); }
 .source-badge.sonarr i, .source-badge.emby i { color: var(--ok); }
 .source-badge.radarr i { color: var(--warn); }
-.source-badge.tdarr i, .source-badge.recently_added i { color: var(--run); }
+.source-badge.path i { color: var(--run); }
 .source-badge.jellyfin i, .source-badge.custom i { color: var(--t-intro); }
 .source-badge.sportarr i { color: var(--t-loud); }
 
@@ -94,8 +75,7 @@
     --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: var(--focus-ring); font-variant-numeric: tabular-nums; }
 
 @media (pointer: coarse) {
-    .wh-ibtn, .wh-fbtn, .wh-btn, .wh-danger, .wh-search input { min-height: 44px; min-width: 44px; }
-    .wh-seg button { height: 40px; }
+    .wh-page .ibtn, .wh-fbtn, .wh-btn, .wh-danger, .wh-search input { min-height: 44px; min-width: 44px; }
 }
 @media (max-width: 700px) {
     .history-filters { padding: 12px 14px; }
@@ -110,19 +90,19 @@
     .wh-foot .wh-show { display: none; }
 }
 
-/* style.css already turns #historyTable into stacked cards below 576px; the ID selectors here restyle those rows
- * into the redesign's two-line layout: time, source, server and status on line 1, the title on line 2. */
+/* Below 576px each webhook becomes a two-line block: time, source, server and status on line 1, the title on line 2. */
 @media (max-width: 575.98px) {
-    #historyTable tbody tr.wh-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; margin: 0; padding: 12px 14px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
-    #historyTable tbody tr.wh-row > td { display: block; padding: 0; font-size: 12px; color: inherit; background: transparent; }
-    #historyTable tbody tr.wh-row > td.wh-time { grid-column: 1; grid-row: 1; color: var(--muted); }
-    #historyTable tbody tr.wh-row > td.wh-src { grid-column: 2; grid-row: 1; }
-    #historyTable tbody tr.wh-row > td.wh-srv { grid-column: 3; grid-row: 1; min-width: 0; }
-    #historyTable tbody tr.wh-row > td.wh-status { grid-column: 4; grid-row: 1; position: static; justify-self: end; }
-    #historyTable tbody tr.wh-row > td.wh-title-cell { grid-column: 1 / -1; grid-row: 2; min-width: 0; margin: 0; padding: 0; font-size: 15px; font-weight: 600; }
-    #historyTable tbody tr.wh-row > td.wh-src::after, #historyTable tbody tr.wh-row > td.wh-srv::after { content: none; }
-    #historyTable tbody tr.history-files-detail { margin: 0; padding: 0; border: 0; border-radius: 0; background: var(--inset); }
-    #historyTable tbody tr.history-files-detail > td { display: block; }
+    .history-table, .history-table tbody { display: block; }
+    .history-table thead { display: none; }
+    .history-table tr.wh-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    .history-table tr.wh-row > td { padding: 0; border: 0; font-size: 12px; }
+    .history-table tr.wh-row > td.wh-time { grid-column: 1; grid-row: 1; color: var(--muted); }
+    .history-table tr.wh-row > td.wh-src { grid-column: 2; grid-row: 1; }
+    .history-table tr.wh-row > td.wh-srv { grid-column: 3; grid-row: 1; min-width: 0; }
+    .history-table tr.wh-row > td.wh-status { grid-column: 4; grid-row: 1; justify-self: end; }
+    .history-table tr.wh-row > td.wh-title-cell { grid-column: 1 / -1; grid-row: 2; min-width: 0; font-size: 15px; font-weight: 600; }
+    .history-table tr.history-files-detail { display: block; background: var(--inset); }
+    .history-table tr.history-files-detail > td { display: block; border: 0; }
     .wh-title { min-height: 44px; }
     .wh-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .wh-detail { padding: 12px 14px !important; }

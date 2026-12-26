@@ -3,13 +3,18 @@
 import pytest
 
 from media_preview_generator.markers.settings import SECRET_MASK
+from media_preview_generator.web.settings_manager import get_settings_manager
 
 SHARED_FLASK_APP = "signed_in"
 
+_CONFIRMED_PLEX = {
+    "enabled": True,
+    "library_ids": ["7"],
+    "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "keep_plex"},
+}
+
 
 def test_settings_get_masks_theintrodb_key(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set(
         "markers",
         {
@@ -25,8 +30,6 @@ def test_settings_get_masks_theintrodb_key(client):
 
 
 def test_settings_post_masked_key_keeps_stored_key(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("markers", {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k1"}]})
     resp = client.post(
         "/api/settings",
@@ -45,8 +48,6 @@ def test_settings_post_masked_key_keeps_stored_key(client):
 
 def test_settings_post_without_sources_keeps_stored_key(client):
     """A save that never mentions ``sources`` at all must not drop the stored TheIntroDB key."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("markers", {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k1"}]})
     resp = client.post("/api/settings", json={"markers": {"detect": {"recap": True}}})
     assert resp.status_code == 200
@@ -73,8 +74,6 @@ STORED_GLOBAL = {
 def _post_markers(client, posted, stored=STORED_GLOBAL):
     import copy
 
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("markers", copy.deepcopy(stored))
     resp = client.post("/api/settings", json={"markers": posted})
     assert resp.status_code == 200, resp.get_json()
@@ -82,18 +81,16 @@ def _post_markers(client, posted, stored=STORED_GLOBAL):
 
 
 def test_settings_post_partial_markers_block_keeps_everything_it_doesnt_name(client):
-    # A partial save must not reset detection, locks and the source order (which would also re-decide every file).
+    # A partial save must not reset detection and the source order (which would also re-decide every file).
     no_recap = {**STORED_GLOBAL["detect"], "recap": False}
     assert _post_markers(client, {"detect": {"recap": False}}) == {**STORED_GLOBAL, "detect": no_recap}
 
 
-@pytest.mark.parametrize("posted", ["high", "medium", "sometimes"])
-def test_a_posted_or_stored_publish_when_is_dropped_on_save(client, posted):
-    # The High/Medium choice was removed: an older client's value is ignored and an older settings.json's
-    # is dropped by the next save, with everything else kept.
-    stored = _post_markers(client, {"publish_when": posted}, stored={**STORED_GLOBAL, "publish_when": "high"})
-    assert stored == STORED_GLOBAL
-    assert "publish_when" not in client.get("/api/settings").get_json()["markers"]
+def test_the_retired_publish_when_and_respect_locks_are_dropped_on_save(client):
+    retired = {"publish_when": "high", "respect_locks": False}
+    stored = _post_markers(client, {**retired, "detect": {"recap": False}}, stored={**STORED_GLOBAL, **retired})
+    assert stored == {**STORED_GLOBAL, "detect": {**STORED_GLOBAL["detect"], "recap": False}}
+    assert not retired.keys() & client.get("/api/settings").get_json()["markers"].keys()
 
 
 def test_settings_post_partial_detect_keeps_the_other_types(client):
@@ -156,8 +153,6 @@ def test_settings_post_partial_block_over_nothing_usable_stored_fills_in_default
     ids=["non-object-entry", "unknown-id", "sources-not-a-list", "detect-not-an-object"],
 )
 def test_settings_post_malformed_partial_block_is_still_400(client, posted):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("markers", STORED_GLOBAL)
     resp = client.post("/api/settings", json={"markers": posted})
     assert resp.status_code == 400
@@ -171,8 +166,6 @@ def test_settings_post_invalid_markers_is_400(client):
 
 
 def _add_server(client, server_type, **extra):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     entry = {
         "id": f"{server_type}-1",
         "type": server_type,
@@ -192,11 +185,7 @@ def _add_server(client, server_type, **extra):
 
 @pytest.mark.parametrize("server_type", ["plex", "emby", "jellyfin"])
 def test_server_save_without_markers_key_carries_block_forward(client, server_type):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    block = {"enabled": False, "library_ids": ["7"]}
-    if server_type == "plex":
-        block["plex"] = {"db_write_confirmed_at": None, "on_plex_redetect": "keep_plex"}
+    block = _CONFIRMED_PLEX if server_type == "plex" else {"enabled": False, "library_ids": ["7"]}
     sid = _add_server(client, server_type, markers=block)
     resp = client.put(f"/api/servers/{sid}", json={"name": "renamed"})
     assert resp.status_code == 200, resp.get_json()
@@ -216,8 +205,6 @@ def test_server_save_without_markers_key_carries_block_forward(client, server_ty
 def test_server_save_without_markers_key_keeps_a_stored_block_that_no_longer_validates(client, server_type, stored):
     # A client that doesn't send markers (a script; the Edit dialog always sends them) must not be blocked from
     # URL/auth/library edits by a hand-edited block.
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     sid = _add_server(client, server_type, markers=stored)
     resp = client.put(f"/api/servers/{sid}", json={"name": "renamed"})
     assert resp.status_code == 200, resp.get_json()
@@ -231,7 +218,6 @@ def test_server_save_without_markers_key_replaces_a_missing_or_non_object_block_
     client, server_type, stored
 ):
     from media_preview_generator.markers.settings import default_server_markers
-    from media_preview_generator.web.settings_manager import get_settings_manager
 
     sid = _add_server(client, server_type, markers=stored)
     resp = client.put(f"/api/servers/{sid}", json={"name": "renamed"})
@@ -240,8 +226,6 @@ def test_server_save_without_markers_key_replaces_a_missing_or_non_object_block_
 
 
 def test_emby_block_is_merged_and_validated(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     stored = {"enabled": False, "library_ids": ["7"], "emby": {"on_emby_redetect": "keep_emby"}}
     sid = _add_server(client, "emby", markers=stored)
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"enabled": True}})
@@ -256,8 +240,6 @@ def test_emby_block_is_merged_and_validated(client):
 
 
 def test_server_save_with_markers_still_validates_the_merged_block(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     stored = {"enabled": False, "library_ids": None, "plex": {"on_plex_redetect": "Restore"}}
     sid = _add_server(client, "plex", markers=stored)
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"library_ids": ["1"]}})
@@ -274,29 +256,10 @@ def test_plex_enable_without_confirmation_is_400(client):
 
 
 def test_jellyfin_enable_saves(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     sid = _add_server(client, "jellyfin")
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"enabled": True, "library_ids": None}})
     assert resp.status_code == 200
     assert get_settings_manager().get("media_servers")[0]["markers"] == {"enabled": True, "library_ids": None}
-
-
-def test_plex_enabled_confirmed_carries_forward_without_markers_key(client):
-    """The carry-forward path must also work for an enabled, confirmed Plex block
-    (the existing carry-forward test only covered a disabled block)."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    block = {
-        "enabled": True,
-        "library_ids": ["7"],
-        "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "restore"},
-    }
-    sid = _add_server(client, "plex", markers=block)
-    resp = client.put(f"/api/servers/{sid}", json={"name": "renamed"})
-    assert resp.status_code == 200, resp.get_json()
-    assert get_settings_manager().get("media_servers")[0]["markers"] == block
-    assert resp.get_json()["markers"] == block
 
 
 def test_partial_plex_disable_keeps_confirmation_and_library_choice(client):
@@ -304,14 +267,7 @@ def test_partial_plex_disable_keeps_confirmation_and_library_choice(client):
     library_ids, or on_plex_redetect just because the client only meant to flip `enabled`.
     Re-enabling afterwards must not re-require confirmation, since it was never actually lost.
     """
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    confirmed_block = {
-        "enabled": True,
-        "library_ids": ["7"],
-        "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "keep_plex"},
-    }
-    sid = _add_server(client, "plex", markers=confirmed_block)
+    sid = _add_server(client, "plex", markers=_CONFIRMED_PLEX)
 
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"enabled": False}})
     assert resp.status_code == 200, resp.get_json()
@@ -332,14 +288,7 @@ def test_partial_plex_disable_keeps_confirmation_and_library_choice(client):
 def test_partial_plex_update_explicit_null_library_ids_clears_selection(client):
     """An explicit `library_ids: null` in the posted markers block still wins over the stored
     selection — "all libraries" is a real choice, not an omission."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    confirmed_block = {
-        "enabled": True,
-        "library_ids": ["7"],
-        "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "restore"},
-    }
-    sid = _add_server(client, "plex", markers=confirmed_block)
+    sid = _add_server(client, "plex", markers=_CONFIRMED_PLEX)
 
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"library_ids": None}})
     assert resp.status_code == 200, resp.get_json()
@@ -351,8 +300,6 @@ def test_partial_plex_update_explicit_null_library_ids_clears_selection(client):
 def test_partial_jellyfin_update_keeps_library_ids(client):
     """A partial PUT that only mentions `enabled` must keep the stored `library_ids` (non-Plex
     servers have no `plex` sub-block to worry about, but the same merge applies)."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     sid = _add_server(client, "jellyfin", markers={"enabled": True, "library_ids": ["3", "4"]})
 
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"enabled": False}})
@@ -364,32 +311,18 @@ def test_partial_plex_update_non_dict_plex_is_400(client):
     """A non-dict posted `plex` (e.g. a plain string) must 400 through
     validate_server's own "markers.plex must be an object" check, not crash the merge helper with
     a TypeError trying to spread a non-mapping."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    confirmed_block = {
-        "enabled": True,
-        "library_ids": ["7"],
-        "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "restore"},
-    }
-    sid = _add_server(client, "plex", markers=confirmed_block)
+    sid = _add_server(client, "plex", markers=_CONFIRMED_PLEX)
 
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"plex": "x"}})
     assert resp.status_code == 400
     assert "markers.plex" in resp.get_json()["error"]
-    assert get_settings_manager().get("media_servers")[0]["markers"] == confirmed_block
+    assert get_settings_manager().get("media_servers")[0]["markers"] == _CONFIRMED_PLEX
 
 
 def test_partial_plex_update_explicit_null_plex_clears_confirmation(client):
     """An explicit `"plex": null` must win over the stored `plex` dict (clearing
     the confirmation), not be silently ignored by the merge helper."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    confirmed_block = {
-        "enabled": True,
-        "library_ids": ["7"],
-        "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "restore"},
-    }
-    sid = _add_server(client, "plex", markers=confirmed_block)
+    sid = _add_server(client, "plex", markers=_CONFIRMED_PLEX)
 
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"enabled": False, "plex": None}})
     assert resp.status_code == 200, resp.get_json()
@@ -400,31 +333,17 @@ def test_partial_plex_update_explicit_null_plex_clears_confirmation(client):
 def test_partial_plex_clear_confirmation_alone_while_enabled_is_400(client):
     """Clearing db_write_confirmed_at without also disabling is refused (safe — it would
     otherwise leave the server enabled with no confirmation on record) — and nothing is saved."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    confirmed_block = {
-        "enabled": True,
-        "library_ids": ["7"],
-        "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "restore"},
-    }
-    sid = _add_server(client, "plex", markers=confirmed_block)
+    sid = _add_server(client, "plex", markers=_CONFIRMED_PLEX)
 
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"plex": {"db_write_confirmed_at": None}}})
     assert resp.status_code == 400
     assert "Confirm" in resp.get_json()["error"]
-    assert get_settings_manager().get("media_servers")[0]["markers"] == confirmed_block
+    assert get_settings_manager().get("media_servers")[0]["markers"] == _CONFIRMED_PLEX
 
 
 def test_partial_plex_clear_confirmation_with_disable_succeeds(client):
     """The same confirmation-clearing edit succeeds once paired with `enabled: false`."""
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    confirmed_block = {
-        "enabled": True,
-        "library_ids": ["7"],
-        "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "restore"},
-    }
-    sid = _add_server(client, "plex", markers=confirmed_block)
+    sid = _add_server(client, "plex", markers=_CONFIRMED_PLEX)
 
     resp = client.put(
         f"/api/servers/{sid}",
@@ -457,8 +376,6 @@ def test_settings_post_empty_api_key_clears_the_stored_key(client, posted_source
 
 def test_settings_post_a_partial_list_naming_a_source_twice_is_400(client):
     # Merged by id, the second entry would silently win; the same duplicate in a full list is already a 400.
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("markers", STORED_GLOBAL)
     posted = {"sources": [{"id": "skipdb", "enabled": True}, {"id": "skipdb", "enabled": False}]}
     resp = client.post("/api/settings", json={"markers": posted})
@@ -466,17 +383,9 @@ def test_settings_post_a_partial_list_naming_a_source_twice_is_400(client):
     assert get_settings_manager().get("markers") == STORED_GLOBAL
 
 
-_CONFIRMED_PLEX = {
-    "enabled": True,
-    "library_ids": ["7"],
-    "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00", "on_plex_redetect": "keep_plex"},
-}
-
-
 def test_server_save_with_markers_null_resets_the_block_to_defaults(client):
     # An explicit null is "no block": Intro & Credits off and the confirmation dropped, like a server never set up.
     from media_preview_generator.markers.settings import default_server_markers
-    from media_preview_generator.web.settings_manager import get_settings_manager
 
     sid = _add_server(client, "plex", markers=_CONFIRMED_PLEX)
     resp = client.put(f"/api/servers/{sid}", json={"markers": None})
@@ -485,8 +394,6 @@ def test_server_save_with_markers_null_resets_the_block_to_defaults(client):
 
 
 def test_server_save_with_a_non_object_markers_is_400_and_keeps_the_block(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     sid = _add_server(client, "plex", markers=_CONFIRMED_PLEX)
     resp = client.put(f"/api/servers/{sid}", json={"markers": "on"})
     assert (resp.status_code, resp.get_json()) == (400, {"error": "markers must be an object"})
@@ -505,7 +412,6 @@ def test_server_save_with_a_non_object_markers_is_400_and_keeps_the_block(client
 )
 def test_create_server_validates_the_markers_block(client, server_type, markers, status):
     from media_preview_generator.markers.settings import default_server_markers
-    from media_preview_generator.web.settings_manager import get_settings_manager
 
     get_settings_manager().set("media_servers", [])
     body = {"type": server_type, "name": server_type, "url": "http://x:1", "enabled": False}
@@ -537,8 +443,6 @@ def _node(node_id, name, key):
 
 
 def _plex_with_agent(client, node_id="n1"):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("nodes", [_node("n1", "Plex box", "stored-key"), _node("n2", "Other", "other-key")])
     return _add_server(
         client,
@@ -571,8 +475,6 @@ def test_the_server_payload_names_the_plex_database_node_and_never_a_key(client,
 
 
 def test_choosing_another_node_saves_it(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     sid = _plex_with_agent(client)
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"plex": {"agent": {"enabled": True, "node_id": "n2"}}}})
     assert resp.status_code == 200, resp.get_json()
@@ -583,8 +485,6 @@ def test_choosing_another_node_saves_it(client):
 
 
 def test_a_save_that_only_changes_the_redetect_rule_leaves_the_agent_alone(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     sid = _plex_with_agent(client)
     resp = client.put(f"/api/servers/{sid}", json={"markers": {"plex": {"on_plex_redetect": "keep_plex"}}})
     assert resp.status_code == 200, resp.get_json()
@@ -594,8 +494,6 @@ def test_a_save_that_only_changes_the_redetect_rule_leaves_the_agent_alone(clien
 
 
 def test_a_node_that_isnt_configured_is_refused_and_nothing_is_saved(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     sid = _plex_with_agent(client)
     posted = {"plex": {"agent": {"enabled": True, "node_id": "gone"}}}
     resp = client.put(f"/api/servers/{sid}", json={"markers": posted})
@@ -605,8 +503,6 @@ def test_a_node_that_isnt_configured_is_refused_and_nothing_is_saved(client):
 
 
 def test_creating_a_server_with_a_plex_database_node(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("media_servers", [])
     get_settings_manager().set("nodes", [_node("n1", "Plex box", "brand-new-key")])
     body = {
@@ -640,8 +536,6 @@ def test_turning_it_on_without_choosing_a_node_is_refused(client):
 
 
 def test_settings_get_returns_the_credits_window(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("markers", {"credits_window": {"tv_s": 300, "movie_s": 1800}})
     body = client.get("/api/settings").get_json()
     assert body["markers"]["credits_window"] == {"tv_s": 300, "movie_s": 1800}
@@ -684,26 +578,11 @@ def test_settings_post_without_a_window_keeps_the_stored_one(client):
 def test_settings_post_bad_credits_window_is_refused_and_nothing_is_saved(client, posted, message):
     import copy
 
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set("markers", copy.deepcopy(STORED_GLOBAL))
     resp = client.post("/api/settings", json={"markers": {"credits_window": posted}})
     assert resp.status_code == 400
     assert message in resp.get_json()["error"]
     assert get_settings_manager().get("markers") == STORED_GLOBAL
-
-
-def test_a_stored_markers_block_with_respect_locks_still_loads_and_saves_without_it(client):
-    import copy
-
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
-    get_settings_manager().set("markers", {**copy.deepcopy(STORED_GLOBAL), "respect_locks": False})
-    assert client.get("/api/settings").status_code == 200
-    resp = client.post("/api/settings", json={"markers": {"detect": {"recap": False}, "respect_locks": True}})
-    assert resp.status_code == 200
-    stored = get_settings_manager().get("markers")
-    assert "respect_locks" not in stored and stored["detect"]["recap"] is False
 
 
 def test_settings_post_partial_block_over_a_bad_stored_window_keeps_the_sources_beside_it(client):
@@ -718,8 +597,6 @@ def test_settings_post_partial_block_over_a_bad_stored_window_keeps_the_sources_
 
 
 def test_partial_sources_post_keeps_stored_share(client):
-    from media_preview_generator.web.settings_manager import get_settings_manager
-
     get_settings_manager().set(
         "markers",
         {

@@ -1,7 +1,7 @@
 """BIF (Base Index Frame) file reader.
 
 Provides random-access reading of Roku BIF files used by Plex and Emby for video
-preview thumbnails.  The write side lives in processing.generator.generate_bif().
+preview thumbnails.  The write side lives in output.bif_writer.generate_bif().
 
 Layout:
 
@@ -47,6 +47,16 @@ class BifMetadata:
     header_interval_ms: int = 0
 
 
+@dataclass(frozen=True)
+class BifIndex:
+    """A BIF index that passed :func:`read_checked_index`."""
+
+    interval_ms: int
+    timestamps_ms: list[int]
+    frame_offsets: list[int]
+    frame_sizes: list[int]
+
+
 def interval_from_index(multiplier_ms: int, timestamps: list[int]) -> int:
     """The time between a BIF's frames, from its header multiplier and index timestamps.
 
@@ -77,8 +87,65 @@ def _read_uint32(f: BinaryIO, path: str) -> int:
     return struct.unpack("<I", data)[0]
 
 
+def _read_frame(f: BinaryIO, path: str, index: int, offset: int, size: int) -> bytes:
+    """Read one frame's JPEG, raising ValueError when the file ends before it or the index gives it no bytes."""
+    f.seek(offset)
+    # read(-1) would return the rest of the file, so a size the index can't mean is never passed on.
+    jpeg = f.read(size) if size > 0 else b""
+    if not jpeg or len(jpeg) != size:
+        raise ValueError(f"Not a valid BIF file (frame {index} is cut short): {path}")
+    return jpeg
+
+
+def read_checked_index(f: BinaryIO, path: str, file_size: int) -> BifIndex:
+    """Parse a BIF's header and index, refusing any table its frames can't be trusted from.
+
+    For code that copies frames out of a file. :func:`read_bif_metadata` stays tolerant, for showing and deleting
+    previews other programs made.
+
+    Args:
+        f: The open file, at its start.
+        path: Named in the error.
+        file_size: The file's size.
+
+    Returns:
+        Each frame's time, offset and size.
+
+    Raises:
+        ValueError: Not a version 0 BIF, or the timestamps and offsets don't both rise, or a frame doesn't lie
+            between the index and the end of the file, or the last one doesn't end there.
+    """
+    header = f.read(_HEADER_SIZE)
+    if len(header) != _HEADER_SIZE or header[:8] != BIF_MAGIC:
+        raise ValueError(f"Not a valid BIF file (bad magic): {path}")
+    version, count, multiplier_ms = struct.unpack_from("<III", header, 8)
+    table_size = (count + 1) * 8
+    table_end = _HEADER_SIZE + table_size
+    table = f.read(table_size) if version == 0 and table_end <= file_size else b""
+    entries = list(struct.iter_unpack("<II", table)) if len(table) == table_size else []
+    if (
+        not entries
+        or entries[-1] != (_SENTINEL_TIMESTAMP, file_size)
+        or any(
+            not table_end <= a[1] < b[1] <= file_size or (i < count - 1 and a[0] >= b[0])
+            for i, (a, b) in enumerate(zip(entries, entries[1:], strict=False))
+        )
+    ):
+        raise ValueError(f"Not a valid BIF file (bad index table): {path}")
+    stamps = [stamp for stamp, _offset in entries[:-1]]
+    return BifIndex(
+        interval_ms=interval_from_index(multiplier_ms, stamps),
+        timestamps_ms=[stamp * (multiplier_ms or _DEFAULT_MULTIPLIER_MS) for stamp in stamps],
+        frame_offsets=[offset for _stamp, offset in entries[:-1]],
+        frame_sizes=[b[1] - a[1] for a, b in zip(entries, entries[1:], strict=False)],
+    )
+
+
 def read_bif_metadata(path: str) -> BifMetadata:
     """Parse BIF header and index table without loading image data.
+
+    Checks the header and the index only: a file cut short in its image data still reads here, so a damaged preview
+    can be told apart and deleted. Reading one of its missing frames raises.
 
     Args:
         path: Absolute path to a .bif file.
@@ -88,7 +155,7 @@ def read_bif_metadata(path: str) -> BifMetadata:
 
     Raises:
         FileNotFoundError: If the file does not exist.
-        ValueError: If the file is not a valid BIF file, a truncated one included.
+        ValueError: If the header or index is not a valid BIF's, a truncated one included.
 
     """
     file_size = os.path.getsize(path)
@@ -151,22 +218,22 @@ def unpack_bif_to_jpegs(bif_path: str, out_dir: str) -> int:
     Returns:
         Number of frames written. Zero when the BIF was empty (treated by
         the caller as a cache miss).
-    """
-    metadata = read_bif_metadata(bif_path)
-    if metadata.frame_count <= 0:
-        return 0
 
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        ValueError: If :func:`read_checked_index` refuses the file (nothing is written then), one cut short in its
+            image data included.
+    """
+    file_size = os.path.getsize(bif_path)
     with open(bif_path, "rb") as f:
-        for idx in range(metadata.frame_count):
-            offset = metadata.frame_offsets[idx]
-            size = metadata.frame_sizes[idx]
-            f.seek(offset)
-            jpeg = f.read(size)
+        index = read_checked_index(f, bif_path, file_size)
+        for idx, (offset, size) in enumerate(zip(index.frame_offsets, index.frame_sizes, strict=True)):
+            jpeg = _read_frame(f, bif_path, idx, offset, size)
             out_path = os.path.join(out_dir, f"{idx + 1:05d}.jpg")
             with open(out_path, "wb") as out:
                 out.write(jpeg)
 
-    return metadata.frame_count
+    return len(index.frame_offsets)
 
 
 def read_bif_frame(path: str, index: int, metadata: BifMetadata | None = None) -> bytes:
@@ -182,7 +249,7 @@ def read_bif_frame(path: str, index: int, metadata: BifMetadata | None = None) -
 
     Raises:
         IndexError: If index is out of range.
-        ValueError: If the file is not a valid BIF file, a truncated one included.
+        ValueError: If the file is not a valid BIF file, or ends before the end of this frame.
 
     """
     if metadata is None:
@@ -191,9 +258,5 @@ def read_bif_frame(path: str, index: int, metadata: BifMetadata | None = None) -
     if index < 0 or index >= metadata.frame_count:
         raise IndexError(f"Frame index {index} out of range (0..{metadata.frame_count - 1})")
 
-    offset = metadata.frame_offsets[index]
-    size = metadata.frame_sizes[index]
-
     with open(path, "rb") as f:
-        f.seek(offset)
-        return f.read(size)
+        return _read_frame(f, path, index, metadata.frame_offsets[index], metadata.frame_sizes[index])

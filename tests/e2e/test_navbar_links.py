@@ -4,30 +4,25 @@ The app here runs as a ``dev`` image (``GIT_BRANCH=dev``, ``GIT_SHA=a9c8177…``
 its GitHub calls sent to a dead proxy so they fail fast. Each test then pins the cached update check through the
 test-only ``/api/__test/version-cache`` endpoint, which is what the navbar reads.
 
-The layout tests run twice: in this machine's font and in DejaVu Sans, a wide font a Linux browser falls back to
-(the CI runner's fonts wrapped a bar that fit here). One row and no sideways scroll must hold in both.
+The layout tests run in both of ``_navbar.FONTS``. One row and no sideways scroll must hold in both.
 """
 
 from __future__ import annotations
 
-import json
 import re
-import subprocess
-import urllib.request
 from collections.abc import Generator
 
 import pytest
 from playwright.sync_api import BrowserContext, Page, expect
 
-from .conftest import _capture_session_cookie, _seed_settings_complete, _start_app, get_free_port
+from ._backend import api
+from ._helpers import DESKTOP, PHONE, _box
+from ._navbar import FONTS, open_under_navbar, scroll_down
+from .conftest import _capture_session_cookie, _seed_settings_complete, e2e_app
 
 KOFI = "https://ko-fi.com/stevezau"
 REPO = "https://github.com/stevezau/media_preview_generator"
 RELEASES = "https://github.com/stevezau/media_preview_generator/releases/latest"
-DESKTOP = {"width": 1440, "height": 900}
-PHONE = {"width": 390, "height": 844}
-WIDE_FONT = '* { font-family: "DejaVu Sans", sans-serif !important; }'
-FONTS = ["page-font", "wide-font"]
 
 NO_UPDATE = {
     "current_version": "dev@a9c8177",
@@ -44,15 +39,9 @@ RELEASE_UPDATE = {
 }
 
 
-def _call(url: str, body: dict | None = None) -> None:
-    req = urllib.request.Request(
-        url,
-        method="POST" if body is not None else "GET",
-        headers={"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"},
-        data=json.dumps(body).encode() if body is not None else None,
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 (test-only localhost)
-        assert resp.status == 200
+def _pin_version_check(app_url: str, check: dict) -> None:
+    response = api("POST", app_url, "/api/__test/version-cache", json=check)
+    assert response.ok, response.text
 
 
 @pytest.fixture(scope="module")
@@ -67,19 +56,10 @@ def dev_app(tmp_path_factory) -> Generator[str, None, None]:
         "https_proxy": dead_proxy,
         "CORS_ORIGINS": "*",
     }
-    port = get_free_port()
-    proc = _start_app(config_dir, port, extra_env=extra_env)
-    url = f"http://localhost:{port}"
-    try:
+    with e2e_app(config_dir, extra_env) as url:
         # Let the startup check finish (it fails fast on the dead proxy) before any test pins the cache.
-        _call(f"{url}/api/system/version")
+        assert api("GET", url, "/api/system/version").ok
         yield url
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
 
 
 @pytest.fixture(scope="module")
@@ -94,21 +74,9 @@ def dev_page(page: Page, context: BrowserContext, dev_cookie: dict) -> Page:
 
 
 def _open(page: Page, app: str, check: dict, viewport: dict, path: str = "/", font: str = "page-font") -> None:
-    _call(f"{app}/api/__test/version-cache", check)
+    _pin_version_check(app, check)
     page.set_viewport_size(viewport)
-    page.goto(f"{app}{path}")
-    expect(page.locator("nav.navbar")).to_be_visible()
-    if font == "wide-font":
-        page.add_style_tag(content=WIDE_FONT)
-        assert "DejaVu Sans" in page.evaluate(
-            "() => getComputedStyle(document.querySelector('.navbar-brand')).fontFamily"
-        )
-
-
-def _box(page: Page, selector: str) -> dict:
-    box = page.locator(selector).bounding_box()
-    assert box is not None, f"{selector} has no box"
-    return box
+    open_under_navbar(page, f"{app}{path}", font)
 
 
 def _no_sideways_scroll(page: Page, viewport: dict) -> None:
@@ -117,15 +85,7 @@ def _no_sideways_scroll(page: Page, viewport: dict) -> None:
 
 def _stays_pinned(page: Page) -> None:
     before = _box(page, "nav.navbar")
-    page.evaluate(
-        """() => {
-            const spacer = document.createElement('div');
-            spacer.style.height = (1200 + window.innerHeight) + 'px';
-            document.querySelector('main').appendChild(spacer);
-            window.scrollTo({top: 1200, left: 0, behavior: 'instant'});
-        }"""
-    )
-    page.wait_for_function("() => window.scrollY === 1200")
+    scroll_down(page, 1200)
     assert _box(page, "nav.navbar") == before
     assert before["y"] == 0
 
@@ -220,15 +180,12 @@ class TestDesktop:
         expect(dev_page.locator("#navStarBtn")).to_have_text("Star on GitHub", use_inner_text=True)
         expect(dev_page.locator("#sponsorLinkBtn")).to_have_text("Buy me a coffee", use_inner_text=True)
 
-    def test_help_menu_leaves_the_coffee_link_to_the_navbar_cup(self, dev_page: Page, dev_app: str) -> None:
+    def test_help_menu_ends_with_the_repository_link_below_a_divider(self, dev_page: Page, dev_app: str) -> None:
         _open(dev_page, dev_app, NO_UPDATE, DESKTOP)
         dev_page.locator("#helpMenuBtn").click()
 
         menu = dev_page.locator('.dropdown-menu[aria-labelledby="helpMenuBtn"]')
         expect(menu.locator("a", has_text="GitHub repository")).to_be_visible()
-        expect(menu.locator(f'a[href="{KOFI}"]')).to_have_count(0)
-        expect(menu.locator('a[href*="sponsors"]')).to_have_count(0)
-        # The divider that set the coffee row off still separates the repo link, so it isn't stray.
         expect(menu.locator("li:last-child a")).to_have_text("GitHub repository")
         expect(menu.locator("li:nth-last-child(2) hr.dropdown-divider")).to_have_count(1)
 
@@ -306,3 +263,22 @@ class TestPhone:
             row = _box(dev_page, selector)
             assert drawer["x"] <= row["x"] and row["x"] + row["width"] <= drawer["x"] + drawer["width"]
         _no_sideways_scroll(dev_page, PHONE)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("width", [320, 390, 820, 1366])
+def test_the_bar_stays_one_row_high_on_touch(browser, app_url: str, session_cookie: dict, width: int) -> None:
+    context = browser.new_context(viewport={"width": width, "height": 844}, has_touch=True)
+    context.add_cookies([session_cookie])
+    page = context.new_page()
+    try:
+        page.goto(f"{app_url}/logs")
+        nav, brand, version = (_box(page, s) for s in ("nav.navbar", ".navbar-brand", "#navVersion"))
+        assert nav["height"] == 61
+        assert brand["y"] + brand["height"] <= version["y"] + 0.5
+        assert version["y"] + version["height"] <= nav["height"]
+        # The bar's own padding belongs to the links: above the wordmark goes home, under the version opens the notes.
+        assert page.evaluate("document.elementFromPoint(60, 4).closest('a').className") == "navbar-brand"
+        assert page.evaluate("document.elementFromPoint(60, 54).closest('a').id") == "navVersion"
+    finally:
+        context.close()

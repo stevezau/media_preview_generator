@@ -1,0 +1,459 @@
+"""Tests for the Emby sidecar BIF output adapter."""
+
+from __future__ import annotations
+
+import builtins
+import errno
+import os
+import time
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from loguru import logger
+
+from media_preview_generator.output import BifBundle, EmbyBifAdapter
+from media_preview_generator.output.bif_writer import generate_bif
+from media_preview_generator.output.plex_hash import SourceFileChangedError, get_source_fingerprint
+from media_preview_generator.output.temp_files import BIF_TEMP_NAME, bif_temp_path
+from media_preview_generator.processing.preview_cleanup import cleanup_orphaned_outputs
+from media_preview_generator.servers.base import ServerConfig, ServerType
+from tests.conftest import change_source
+from tests.helpers.multi_server import make_bif_bundle, populate_frames
+
+
+class TestPublish:
+    def test_writes_bif_with_emby_filename(self, tmp_path):
+        # Arrange: a frame dir + an "existing" media file whose sibling
+        # we expect the BIF to land beside.
+        frame_dir = tmp_path / "frames"
+        populate_frames(frame_dir, 3, real_images=False)
+
+        media_dir = tmp_path / "Movies" / "Test (2024)"
+        media_dir.mkdir(parents=True)
+        media_file = media_dir / "Test (2024).mkv"
+        media_file.write_bytes(b"")  # placeholder; publish doesn't touch it
+
+        adapter = EmbyBifAdapter(frame_interval=10)
+        bundle = BifBundle(
+            canonical_path=str(media_file),
+            frame_dir=frame_dir,
+        )
+        out_path = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
+
+        # Act
+        adapter.publish(bundle, [out_path])
+
+        # Assert: exact Emby filename + valid BIF magic.
+        assert out_path == media_dir / "Test (2024)-320-10.bif"
+        assert out_path.exists()
+        magic = out_path.read_bytes()[:8]
+        assert magic == bytes([0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A])
+
+    def test_creates_missing_parent_dir(self, tmp_path):
+        # Arrange: frame dir exists but the target *parent* doesn't yet.
+        frame_dir = tmp_path / "frames"
+        frame_dir.mkdir()
+        (frame_dir / "00000.jpg").write_bytes(b"\xff\xd8\xff")
+
+        adapter = EmbyBifAdapter()
+        out_path = tmp_path / "new_dir" / "Foo-320-10.bif"
+
+        bundle = BifBundle(
+            canonical_path=str(tmp_path / "new_dir" / "Foo.mkv"),
+            frame_dir=frame_dir,
+        )
+
+        adapter.publish(bundle, [out_path])
+
+        assert out_path.exists()
+
+    def test_empty_output_paths_raises(self, tmp_path):
+        adapter = EmbyBifAdapter()
+        bundle = make_bif_bundle("/m/Foo.mkv", tmp_path)
+        with pytest.raises(ValueError):
+            adapter.publish(bundle, [])
+
+
+class TestSupersededSidecarsRemoved:
+    """Issue #419: changing the thumbnail interval writes ``-320-6.bif`` and used to leave ``-320-10.bif`` beside it."""
+
+    @staticmethod
+    def _publish(tmp_path: Path, adapter: EmbyBifAdapter, video: str = "Movie (2024).mkv") -> Path:
+        frame_dir = tmp_path / "frames"
+        populate_frames(frame_dir, 3, real_images=False)
+        media = tmp_path / "media" / video
+        media.parent.mkdir(exist_ok=True)
+        media.write_bytes(b"x")
+        bundle = make_bif_bundle(str(media), frame_dir)
+        adapter.publish(bundle, adapter.compute_output_paths(bundle, None, None))
+        return media.parent
+
+    @staticmethod
+    def _ours(folder: Path, name: str) -> Path:
+        """A sidecar this app wrote: it has the .meta journal beside it."""
+        sidecar = folder / name
+        sidecar.write_bytes(b"old")
+        (folder / f"{name}.meta").write_text("{}")
+        return sidecar
+
+    def test_an_earlier_interval_this_app_wrote_is_removed_with_its_journal(self, tmp_path):
+        folder = tmp_path / "media"
+        folder.mkdir()
+        old_interval = self._ours(folder, "Movie (2024)-320-10.bif")
+
+        self._publish(tmp_path, EmbyBifAdapter(frame_interval=6))
+
+        assert (folder / "Movie (2024)-320-6.bif").is_file()
+        assert not old_interval.exists()
+        assert not Path(f"{old_interval}.meta").exists()
+
+    def test_sidecars_it_didnt_write_of_another_width_and_of_other_videos_are_kept(self, tmp_path):
+        folder = tmp_path / "media"
+        folder.mkdir()
+        embys_own = folder / "Movie (2024)-320-10.bif"  # no .meta: Emby's own, or from before the journal
+        embys_own.write_bytes(b"emby")
+        other_width = self._ours(folder, "Movie (2024)-480-10.bif")
+        other_video = self._ours(folder, "Movie (2024) - Extended-320-10.bif")
+        longer_name = self._ours(folder, "Movie (2024)-Part2-320-10.bif")
+        not_a_size = self._ours(folder, "Movie (2024)-320-ten.bif")
+
+        self._publish(tmp_path, EmbyBifAdapter(frame_interval=6))
+
+        for kept in (embys_own, other_width, other_video, longer_name, not_a_size):
+            assert kept.is_file(), kept
+
+    def test_names_with_glob_characters_match_only_their_own_sidecars(self, tmp_path):
+        """Sonarr/Radarr names carry [quality] and {edition} tags; unescaped, [1080p] would be a character class."""
+        folder = tmp_path / "media"
+        folder.mkdir()
+        old = self._ours(folder, "Movie [1080p] {edition-X}-320-10.bif")
+        lookalike = self._ours(folder, "Movie 1-320-10.bif")
+        odd_digits = self._ours(folder, "Movie [1080p] {edition-X}-\u00b2-10.bif")
+
+        self._publish(tmp_path, EmbyBifAdapter(frame_interval=6), video="Movie [1080p] {edition-X}.mkv")
+
+        assert (folder / "Movie [1080p] {edition-X}-320-6.bif").is_file()
+        assert not old.exists()
+        assert lookalike.is_file()
+        assert odd_digits.is_file()
+
+    def test_nothing_is_removed_when_the_new_sidecar_could_not_be_written(self, tmp_path, monkeypatch):
+        folder = tmp_path / "media"
+        folder.mkdir()
+        old = self._ours(folder, "Movie (2024)-320-10.bif")
+
+        def _fail(*_args, **_kwargs):
+            raise OSError(errno.EIO, "disk error", str(folder / "Movie (2024)-320-6.bif"))
+
+        monkeypatch.setattr("media_preview_generator.output.bif_writer.generate_bif", _fail)
+        with pytest.raises(OSError):
+            self._publish(tmp_path, EmbyBifAdapter(frame_interval=6))
+
+        assert old.is_file()
+
+    def test_republishing_the_same_size_keeps_its_own_sidecar(self, tmp_path):
+        adapter = EmbyBifAdapter(frame_interval=6)
+        folder = self._publish(tmp_path, adapter)
+        (folder / "Movie (2024)-320-6.bif.meta").write_text("{}")
+
+        self._publish(tmp_path, adapter)
+
+        assert (folder / "Movie (2024)-320-6.bif").is_file()
+        assert (folder / "Movie (2024)-320-6.bif.meta").is_file()
+
+
+class TestStaticHelpers:
+    def test_sidecar_path(self):
+        assert EmbyBifAdapter.sidecar_path(
+            "/m/Foo (2024)/Foo (2024).mkv",
+            width=320,
+            frame_interval=10,
+        ) == Path("/m/Foo (2024)/Foo (2024)-320-10.bif")
+
+
+class TestPublishWriteDenied:
+    """A media mount Emby can't write to must log an actionable hint.
+
+    The sidecar lives beside the video, so the write fails when the ``.bif``
+    is opened — the media folder already exists, so ``mkdir`` succeeds even
+    on a read-only mount. EACCES (permission) and EROFS (``:ro`` mount) need
+    different advice; any other OSError gets neither hint.
+    """
+
+    def _publish_with_open_error(self, tmp_path, monkeypatch, err_no: int) -> tuple[OSError, list[str]]:
+        frame_dir = tmp_path / "frames"
+        frame_dir.mkdir()
+        (frame_dir / "00000.jpg").write_bytes(b"\xff\xd8\xff")
+        media_dir = tmp_path / "Movies" / "Test (2024)"
+        media_dir.mkdir(parents=True)
+        media_file = media_dir / "Test (2024).mkv"
+        media_file.write_bytes(b"")
+
+        adapter = EmbyBifAdapter()
+        bundle = make_bif_bundle(str(media_file), frame_dir)
+        out_path = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
+
+        real_open = builtins.open
+
+        def fake_open(file, mode="r", *args, **kwargs):
+            # Any file written in the media folder: the BIF goes in beside the sidecar and is renamed over it.
+            if Path(file).parent == out_path.parent and ("w" in mode or "x" in mode):
+                raise OSError(err_no, os.strerror(err_no), str(file))
+            return real_open(file, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", fake_open)
+        messages: list[str] = []
+        sink_id = logger.add(lambda msg: messages.append(str(msg)), level="ERROR", format="{message}")
+        try:
+            with pytest.raises(OSError) as excinfo:
+                adapter.publish(bundle, [out_path])
+        finally:
+            logger.remove(sink_id)
+        return excinfo.value, messages
+
+    def test_logs_mount_read_write_hint_when_media_mount_is_read_only(self, tmp_path, monkeypatch):
+        exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.EROFS)
+
+        assert exc.errno == errno.EROFS
+        (hint,) = messages  # one line, and it is the Emby one
+        assert "Plex" not in hint
+        assert "media folder is mounted read-only" in hint
+        assert "Emby" in hint
+        assert "read-write" in hint
+
+    def test_logs_permission_hint_when_media_folder_is_not_writable(self, tmp_path, monkeypatch):
+        exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.EACCES)
+
+        assert exc.errno == errno.EACCES
+        # One line, and nothing about another server's folder.
+        (hint,) = messages
+        assert "Emby preview next to the video" in hint
+        assert "permission denied" in hint
+        assert "read-write" in hint
+        assert "Plex" not in hint
+
+    def test_logs_no_mount_hint_when_error_is_unrelated(self, tmp_path, monkeypatch):
+        exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.ENOSPC)
+
+        assert exc.errno == errno.ENOSPC
+        assert not [m for m in messages if "read-only" in m or "permission denied" in m], messages
+
+    def test_logs_no_media_hint_when_frames_folder_is_unreadable(self, tmp_path, monkeypatch):
+        frame_dir = tmp_path / "frames"
+        frame_dir.mkdir()
+        media_file = tmp_path / "Movies" / "Test.mkv"
+        media_file.parent.mkdir()
+        media_file.write_bytes(b"")
+        adapter = EmbyBifAdapter()
+        bundle = make_bif_bundle(str(media_file), frame_dir)
+        out_path = adapter.compute_output_paths(bundle, MagicMock(), item_id=None)[0]
+
+        def denied_listdir(path):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+
+        monkeypatch.setattr(os, "listdir", denied_listdir)
+        messages: list[str] = []
+        sink_id = logger.add(lambda msg: messages.append(str(msg)), level="ERROR", format="{message}")
+        try:
+            with pytest.raises(PermissionError):
+                adapter.publish(bundle, [out_path])
+        finally:
+            logger.remove(sink_id)
+
+        assert not [m for m in messages if "Emby preview next to the video" in m], messages
+
+
+class TestReplacedSource:
+    def test_a_file_replaced_while_packing_keeps_the_old_sidecar(self, tmp_path):
+        source = tmp_path / "Movie.mkv"
+        source.write_bytes(b"old media")
+        frames = tmp_path / "frames"
+        frames.mkdir()
+        (frames / "00001.jpg").write_bytes(b"\xff\xd8\xff")
+        adapter = EmbyBifAdapter()
+        bundle = replace(make_bif_bundle(str(source), frames), source_fingerprint=get_source_fingerprint(source))
+        [sidecar] = adapter.compute_output_paths(bundle, None, None)
+        sidecar.write_bytes(b"previous complete preview")
+        change_source(source, "size")
+
+        with pytest.raises(SourceFileChangedError):
+            adapter.publish(bundle, [sidecar])
+
+        assert sidecar.read_bytes() == b"previous complete preview"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["Movie-320-10.bif", "Movie.mkv", "frames"]
+
+
+def _temp_name(sidecar: Path) -> str:
+    """The name the generator writes ``sidecar`` under before renaming it into place."""
+    return os.path.basename(bif_temp_path(str(sidecar)))
+
+
+def _unique_temp_name(sidecar: Path, scratch: Path) -> str:
+    """The name ``generate_bif`` really stages ``sidecar`` under, taken from its rename into place."""
+    frames = scratch / "temp-name-frames"
+    frames.mkdir(exist_ok=True)
+    (frames / "00001.jpg").write_bytes(b"\xff\xd8\xff")
+    staged: list[str] = []
+
+    def stop_at_the_rename(source, _target):
+        staged.append(source)
+        raise OSError("stopped before the rename")
+
+    with patch.object(os, "replace", side_effect=stop_at_the_rename), pytest.raises(OSError, match="stopped"):
+        # The staged name depends on the sidecar's file name only, so a scratch folder gives the same one.
+        generate_bif(str(frames / sidecar.name), str(frames), frame_interval=10)
+    return os.path.basename(staged[0])
+
+
+def _aged(path: Path, seconds: float) -> Path:
+    stamp = time.time() - seconds
+    os.utime(path, (stamp, stamp), follow_symlinks=False)
+    return path
+
+
+def _emby_registry() -> MagicMock:
+    registry = MagicMock()
+    registry.configs.return_value = [
+        ServerConfig(
+            id="emby-1",
+            type=ServerType.EMBY,
+            name="Emby",
+            enabled=True,
+            url="http://localhost",
+            auth={},
+            output={},
+        )
+    ]
+    return registry
+
+
+class TestInterruptedWriteTempsSwept:
+    """A crash while a sidecar BIF is written leaves the temp file ``temp_files.bif_temp_path`` names beside the video.
+
+    The folder's orphan sweep removes it once no write can still be using it, and touches nothing else there.
+    """
+
+    DAY = 24 * 3600
+    MINUTE = 60
+
+    @pytest.fixture()
+    def folder(self, tmp_path):
+        folder = tmp_path / "Movies"
+        folder.mkdir()
+        (folder / "Movie.mkv").write_bytes(b"video")
+        (folder / "Movie-320-10.bif").write_bytes(b"bif")
+        return folder
+
+    @pytest.mark.parametrize(
+        "sidecar_name",
+        [
+            "Movie (2024)-320-10.bif",
+            "Show - S01E01 - Épisode – ü-240-5.bif",
+            "x" * 240 + "-320-10.bif",
+        ],
+        ids=["plain", "unicode", "long"],
+    )
+    @pytest.mark.parametrize("unique", [False, True], ids=["legacy", "unique"])
+    def test_matcher_accepts_the_generators_temp_name(self, tmp_path, sidecar_name, unique):
+        sidecar = tmp_path / sidecar_name
+        name = _unique_temp_name(sidecar, tmp_path) if unique else _temp_name(sidecar)
+        assert BIF_TEMP_NAME.fullmatch(name)
+
+    @pytest.mark.parametrize("unique", [False, True], ids=["legacy", "unique"])
+    def test_stale_temps_are_swept_with_unlink_only(self, folder, monkeypatch, unique):
+        # A regeneration of a live video that crashed, and a first write whose video has since gone. Never listed as
+        # orphans (the generic removal would rmtree a directory that took the name meanwhile): the adapter unlinks
+        # them itself.
+        import shutil
+
+        from media_preview_generator.output import temp_files
+        from media_preview_generator.processing import preview_cleanup
+
+        def temp_of(sidecar: Path) -> Path:
+            return folder / (_unique_temp_name(sidecar, folder.parent) if unique else _temp_name(sidecar))
+
+        live_temp = temp_of(folder / "Movie-320-10.bif")
+        gone_temp = temp_of(folder / "Gone-320-10.bif")
+        for temp in (live_temp, gone_temp):
+            temp.write_bytes(b"partial")
+            _aged(temp, self.DAY)
+        unlinked: list[str] = []
+        real_unlink = temp_files.os.unlink
+        monkeypatch.setattr(temp_files.os, "unlink", lambda path: unlinked.append(str(path)) or real_unlink(path))
+        real_safe_remove = preview_cleanup._safe_remove
+
+        def safe_remove(path):
+            if path.name.endswith(".bif-tmp"):
+                pytest.fail(f"generic removal of {path}")
+            return real_safe_remove(path)
+
+        monkeypatch.setattr(preview_cleanup, "_safe_remove", safe_remove)
+        monkeypatch.setattr(shutil, "rmtree", lambda *a, **k: pytest.fail("rmtree under a media folder"))
+
+        assert EmbyBifAdapter().list_orphans_in_folder(folder, {"Movie"}) == []
+        removed = cleanup_orphaned_outputs(str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry())
+
+        assert sorted(removed) == sorted([live_temp, gone_temp])
+        assert sorted(unlinked) == sorted([str(live_temp), str(gone_temp)])
+        assert sorted(p.name for p in folder.iterdir()) == ["Movie-320-10.bif", "Movie.mkv"]
+
+    def test_a_temp_a_write_may_still_be_using_is_kept(self, folder):
+        # Another worker writing a sibling episode's BIF in this folder right now.
+        in_flight = folder / _temp_name(folder / "Other-320-10.bif")
+        in_flight.write_bytes(b"partial")
+        _aged(in_flight, self.MINUTE)
+
+        assert EmbyBifAdapter().sweep_stale_write_temps(folder) == []
+        cleanup_orphaned_outputs(str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry())
+        assert in_flight.read_bytes() == b"partial"
+
+    def test_look_alikes_links_and_folders_are_never_touched(self, folder, tmp_path):
+        real = _temp_name(folder / "Gone-320-10.bif")
+        digest = real[1:17]
+        look_alikes = [
+            "movie-320-10.bif.bak",
+            ".movie.bif-tmp",
+            f".{digest[:15]}.bif-tmp",
+            f".{digest}0.bif-tmp",
+            ".0123456789ABCDEF.bif-tmp",
+            f"{digest}.bif-tmp",
+            f"x.{digest}.bif-tmp",
+            f".{digest}.bif-tmp.old",
+            f".{digest}.bif-tmp\n",
+            f".{digest}.bif",
+            f".{digest}.{'a' * 31}.bif-tmp",
+            f".{digest}.{'a' * 33}.bif-tmp",
+            f".{digest}.{'G' * 32}.bif-tmp",
+        ]
+        for name in look_alikes:
+            (folder / name).write_bytes(b"user")
+            _aged(folder / name, self.DAY)
+        same_name_dir = folder / real
+        same_name_dir.mkdir()
+        (same_name_dir / "keep.jpg").write_bytes(b"user")
+        _aged(same_name_dir, self.DAY)
+        outside_file = tmp_path / "elsewhere.bin"
+        outside_file.write_bytes(b"user")
+        outside_dir = tmp_path / "elsewhere"
+        outside_dir.mkdir()
+        (outside_dir / "keep.jpg").write_bytes(b"user")
+        file_link = folder / _temp_name(folder / "Linked-320-10.bif")
+        file_link.symlink_to(outside_file)
+        dir_link = folder / _temp_name(folder / "LinkedDir-320-10.bif")
+        dir_link.symlink_to(outside_dir, target_is_directory=True)
+        for path in (outside_file, outside_dir, file_link, dir_link):
+            _aged(path, self.DAY)
+        before = sorted(p.name for p in folder.iterdir())
+
+        assert EmbyBifAdapter().list_orphans_in_folder(folder, {"Movie"}) == []
+        assert EmbyBifAdapter().sweep_stale_write_temps(folder) == []
+        removed = cleanup_orphaned_outputs(str(folder / "Movie.mkv"), deleted_paths=None, registry=_emby_registry())
+
+        assert removed == []
+        assert sorted(p.name for p in folder.iterdir()) == before
+        assert all((folder / name).read_bytes() == b"user" for name in look_alikes)
+        assert (same_name_dir / "keep.jpg").read_bytes() == b"user"
+        assert file_link.is_symlink() and outside_file.read_bytes() == b"user"
+        assert dir_link.is_symlink() and (outside_dir / "keep.jpg").read_bytes() == b"user"

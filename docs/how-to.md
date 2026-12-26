@@ -1,7 +1,7 @@
 ---
 title: Plex, Jellyfin and Emby preview thumbnail how-to guides
 heading: How-to
-description: Guides for Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR, Skip Intro and Skip Credits, Plex loudness and worker nodes.
+description: Guides for Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR, Skip Intro and Skip Credits, Plex loudness, voice activity and worker nodes.
 ---
 
 - [Plex previews are slow: speed them up, or use a GPU](plex-preview-thumbnails-gpu.md)
@@ -11,4 +11,5 @@ description: Guides for Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR
 - [HDR and Dolby Vision preview thumbnails](hdr-dolby-vision-thumbnails.md)
 - [Skip Intro and Skip Credits for Plex, Emby and Jellyfin](skip-intro-credits.md)
 - [Plex loudness analysis on your own workers](plex-loudness-normalization.md)
+- [Plex subtitle auto-sync with voice activity](plex-subtitle-auto-sync.md)
 - [Use another machine's GPU, or reach Plex on another machine](remote-nodes.md)

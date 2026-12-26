@@ -9,7 +9,6 @@ re-checked in the background every :data:`GPU_RECHECK_S`, at once after a task r
 from __future__ import annotations
 
 import contextlib
-import math
 import os
 import shutil
 import subprocess
@@ -21,13 +20,23 @@ from typing import Any
 
 from loguru import logger
 
+from ...gpu import vulkan_check
 from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError
-from ...gpu.vulkan_check import clear_vulkan_check_cache, diagnose_nvidia_environment, log_vulkan_warnings
+from ...gpu.vulkan_check import clear_vulkan_check_cache, log_vulkan_warnings
+from ...utils import available_cores
+from ..temp_problem import TempProblem, probe_temp_folder
 from . import nodelog
-from .tasks import probe_temp_folder
 
 GPU_RECHECK_S = 300.0
 FFMPEG_VERSION_TIMEOUT_S = 30.0
+# An FFmpeg that didn't answer is asked again this often, so a disk that stalled at boot or a reinstalled FFmpeg is
+# noticed without a restart.
+FFMPEG_RETRY_S = 30.0
+# How long /v1/info waits for the first GPU detection: a normal one takes about a second, and the app gives up on the
+# request after 10 s (client.INFO_TIMEOUT_S).
+FIRST_DETECTION_WAIT_S = 5.0
+# The gpu_error of an answer sent before the first detection finished; the app's node check quotes it.
+STILL_CHECKING_GPUS = "it is still checking them"
 
 
 def _gpu_entry(raw: object) -> dict[str, Any]:
@@ -36,8 +45,8 @@ def _gpu_entry(raw: object) -> dict[str, Any]:
     details = details if isinstance(details, dict) else {}
     error = details.get("error")
     device = str(device or "")
-    # An NVIDIA card that passes its test is cuda:<index>; one that fails it (and Windows' single card) comes back as
-    # bare "cuda". Both mean the first card, and a worker group member saved as cuda:0 must still find it.
+    # NVIDIA cards nvidia-smi lists are cuda:<index>. Bare "cuda" (Windows' single card, or a Linux card nvidia-smi
+    # didn't list, as under WSL2) means the first card, and a worker group member saved as cuda:0 must still find it.
     if device == "cuda":
         device = "cuda:0"
     return {
@@ -51,47 +60,34 @@ def _gpu_entry(raw: object) -> dict[str, Any]:
 
 
 def _vulkan_checks(gpus: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
-    """Each GPU's Vulkan check (``VulkanCheck.to_dict()``, plus ``dv5_uses_cuda`` from this node's FFmpeg) from this
-    node's own probe, None where unknown.
+    """Each GPU's Vulkan check (``vulkan_check.shown_check``) from this node's own probe and FFmpeg, None where
+    unknown.
 
     Never raises: the check is a detail on the GPU list, which must still answer.
     """
-    from ...gpu.vulkan_check import diagnose_nvidia_environment, get_vulkan_checks
-
     try:
-        checks = get_vulkan_checks(gpus, diagnose_nvidia_environment)
-    except Exception as exc:  # noqa: BLE001 - see docstring
+        checks = vulkan_check.get_vulkan_checks(gpus)
+        return [vulkan_check.shown_check(gpu, check) for gpu, check in zip(gpus, checks, strict=True)]
+    except Exception as exc:  # see docstring
         logger.debug("Couldn't check why Vulkan is unavailable on this node: {}", exc)
         return [None] * len(gpus)
-    from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
-
-    return [
-        {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))} if check else None
-        for gpu, check in zip(gpus, checks, strict=True)
-    ]
 
 
 def _credit_text(gpu_type: str, device: str) -> dict[str, Any] | None:
     """Where this GPU's credits text detection runs, once a credits task has found out; None before that.
 
-    Only read from the text-detection pool when a credits op has already started it: starting one here would spawn
-    ONNX helper processes and run their self-test on every /v1/info.
+    Only read from the text-detection pool when a credits op has already started it (``credits_text_devices`` starts
+    none): starting one here would spawn ONNX helper processes and run their self-test on every /v1/info.
     """
+    # Not imported here: a node that never ran a credits op has nothing to report.
     module = sys.modules.get("media_preview_generator.markers.credits.textdet_helper")
     if module is None:
         return None
-    with module._pool_lock:
-        pool = module._pool
-    if pool is None:
-        return None
-    backend = pool.backend_of(gpu_type, device)
-    if backend is None:
-        return None
-    if backend == "webgpu":
-        return {"on_gpu": True, "reason": ""}
     key = module.device_key(gpu_type, device)
-    reasons = [row["reason"] for row in pool.credits_on_cpu() if row["key"] == key and row.get("reason")]
-    return {"on_gpu": False, "reason": reasons[0] if reasons else "its GPU can't run text detection"}
+    row = next((row for row in module.credits_text_devices() if row["key"] == key), None)
+    if row is None or row["backend"] == "untested":
+        return None
+    return {"on_gpu": row["backend"] == "webgpu", "reason": row["reason"]}
 
 
 def _meminfo(path: str = "/proc/meminfo") -> tuple[int | None, int | None]:
@@ -175,31 +171,6 @@ def _memory(meminfo_path: str = "/proc/meminfo", cgroup_root: str = "/sys/fs/cgr
     return total, available
 
 
-def _cores(cpu_max_path: str = "/sys/fs/cgroup/cpu.max") -> int:
-    """The CPU cores this node may use: the ones it may run on, capped by a container's CPU limit (``--cpus``).
-
-    ``os.cpu_count()`` is the host's: a node started with ``--cpus 0.5`` on a 20-core host said it had 20.
-
-    Args:
-        cpu_max_path: The cgroup v2 ``cpu.max`` file (``"<quota> <period>"``, or ``"max <period>"`` for no limit).
-
-    Returns:
-        At least 1.
-    """
-    try:
-        cores = len(os.sched_getaffinity(0))
-    except (AttributeError, OSError):  # macOS and Windows have no affinity call
-        cores = os.cpu_count() or 1
-    try:
-        with open(cpu_max_path, encoding="ascii") as handle:
-            quota, _, period = handle.read().strip().partition(" ")
-        if quota != "max":
-            cores = min(cores, math.ceil(int(quota) / int(period)))
-    except (OSError, ValueError, ZeroDivisionError):
-        pass  # no cgroup v2 limit to read: the affinity count stands
-    return max(1, cores)
-
-
 def _load1() -> float | None:
     try:
         return round(os.getloadavg()[0], 2)
@@ -208,9 +179,9 @@ def _load1() -> float | None:
 
 
 def _ffmpeg() -> dict[str, Any]:
-    from ...config import _resolve_ffmpeg_path
+    from ...config import resolve_ffmpeg_path
 
-    path = _resolve_ffmpeg_path()
+    path = resolve_ffmpeg_path()
     if not path:
         return {"path": None, "version": None}
     try:
@@ -230,13 +201,19 @@ def _ffmpeg() -> dict[str, Any]:
     return {"path": path, "version": first or None}
 
 
+def _ffmpeg_runs(found: dict[str, Any] | None) -> bool:
+    return bool(found and found["version"])
+
+
 class WorkerInfo:
-    """The worker block, with GPU detection cached and re-checked in the background.
+    """The worker block, with GPU detection cached and re-checked in the background, and FFmpeg's version read there
+    until it answers.
 
     Args:
         temp_root: The node's task temp root (its free space is reported).
         recheck_s: Background GPU re-check interval.
         detect: For tests; default ``gpu.detect.detect_all_gpus``.
+        ffmpeg_retry_s: How long to wait before asking an FFmpeg that didn't answer again.
     """
 
     def __init__(
@@ -245,14 +222,16 @@ class WorkerInfo:
         temp_root: str,
         recheck_s: float = GPU_RECHECK_S,
         detect: Callable[[], list] | None = None,
+        ffmpeg_retry_s: float = FFMPEG_RETRY_S,
     ) -> None:
         self._temp_root = temp_root
         self._recheck_s = recheck_s
         self._detect = detect
         self._gpus: list[dict[str, Any]] | None = None
-        self._checked_at: float | None = None
         self._gpu_error: str | None = None
         self._ffmpeg: dict[str, Any] | None = None
+        self._ffmpeg_retry_s = ffmpeg_retry_s
+        self._ffmpeg_thread: threading.Thread | None = None
         # Two locks: one detection at a time (each runs FFmpeg on every device), and a short one for the cached
         # answer, so /v1/info never waits out a re-check that may take a minute on a busy or wedged GPU.
         self._detect_lock = threading.Lock()
@@ -266,7 +245,7 @@ class WorkerInfo:
         self._temp_logged: str | None = None
 
     def start(self) -> None:
-        """Start the background re-check (its first pass detects at once, so the first /v1/info is quick).
+        """Start the background checks (their first pass runs at once, so the first /v1/info is quick).
 
         The temp folder is checked now too, so a node that can't use it says so in its own log from the start.
         """
@@ -274,6 +253,8 @@ class WorkerInfo:
         if self._thread is None:
             self._thread = threading.Thread(target=self._loop, name="node-gpu-recheck", daemon=True)
             self._thread.start()
+            self._ffmpeg_thread = threading.Thread(target=self._ffmpeg_loop, name="node-ffmpeg-check", daemon=True)
+            self._ffmpeg_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -282,10 +263,42 @@ class WorkerInfo:
     def _loop(self) -> None:
         first = True
         while not self._stop.is_set():
-            self.rescan(quiet=not first)
+            try:
+                self.rescan(quiet=not first)
+            except Exception:  # one failed pass must not end the re-checks
+                logger.exception("The GPU check failed on this node; it runs again later")
             first = False
             self._wake.wait(self._recheck_s)
             self._wake.clear()
+
+    def _ffmpeg_loop(self) -> None:
+        """Read FFmpeg's version off the request path, until it answers; a good answer is kept."""
+        while not self._stop.is_set():
+            try:
+                if self._read_ffmpeg():
+                    return
+            except Exception:  # one failed read must not end the retries
+                logger.exception("Couldn't check FFmpeg on this node; it tries again later")
+            self._stop.wait(self._ffmpeg_retry_s)
+
+    def _read_ffmpeg(self) -> bool:
+        """Ask FFmpeg for its version and store the answer. The same failure again is logged at DEBUG.
+
+        Returns:
+            Whether FFmpeg answered.
+        """
+        previous = self._ffmpeg
+        held: list[tuple[str, str]] = []
+        with nodelog.held_lines(held):
+            found = _ffmpeg()
+        self._ffmpeg = found
+        for level, message in held:
+            logger.log("DEBUG" if found == previous else level, "{}", message)
+        runs = _ffmpeg_runs(found)
+        if runs and previous is not None:
+            logger.info("FFmpeg at {} works now", found["path"])
+            self.note_gpu_error()  # the GPUs were tested with the FFmpeg that didn't work
+        return runs
 
     def note_gpu_error(self) -> None:
         """A task's GPU failed: re-check the GPUs now rather than at the next interval."""
@@ -336,21 +349,21 @@ class WorkerInfo:
                     "The GPU check didn't finish: {}. This node keeps its last GPU list and tries again by itself.",
                     error,
                 )
-            except Exception as exc:  # noqa: BLE001 - a broken probe must not take /v1/info down with it
+            except Exception as exc:  # a broken probe must not take /v1/info down with it
                 logger.opt(exception=True).warning("GPU detection failed on this node; it keeps its last GPU list")
                 with self._cache_lock:
                     found = list(self._gpus) if self._gpus is not None else []
                 error = f"{type(exc).__name__}: {exc}"
             with self._cache_lock:
                 changed = (found, error) != (self._gpus, self._gpu_error)
-                self._gpus, self._checked_at, self._gpu_error = found, time.time(), error
+                self._gpus, self._gpu_error = found, error
             self._detected.set()
             for level, message in held:
                 logger.log(level if changed else "DEBUG", "{}", message)
             if detected_ok:
                 found = self._attach_vulkan(found)
             if changed:
-                log_vulkan_warnings(found, diagnose_nvidia_environment)
+                log_vulkan_warnings(found)
             return [dict(entry) for entry in found]
 
     def _attach_vulkan(self, found: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -372,47 +385,55 @@ class WorkerInfo:
         return with_vulkan
 
     def gpus(self) -> list[dict[str, Any]]:
-        """The cached GPU list, with ``credit_text`` where known.
+        """The cached GPU list, with ``credit_text`` where known (see :meth:`_gpu_report`)."""
+        return self._gpu_report()[0]
 
-        Before any detection has answered, it waits for the background loop's first pass (one detection, not a second
-        of its own after it), or detects now when no loop is running.
+    def _gpu_report(self) -> tuple[list[dict[str, Any]], str | None]:
+        """The GPU list and why checking it failed, both from one detection.
+
+        Before any detection has answered, it waits up to :data:`FIRST_DETECTION_WAIT_S` for the background loop's
+        first pass (one detection, not a second of its own after it), then answers no GPUs with
+        :data:`STILL_CHECKING_GPUS`. With no loop running it detects now.
         """
         thread = self._thread
         if thread is not None:
-            while not self._detected.wait(1.0) and thread.is_alive():
-                pass
+            deadline = time.monotonic() + FIRST_DETECTION_WAIT_S
+            while not self._detected.is_set() and thread.is_alive() and (left := deadline - time.monotonic()) > 0:
+                self._detected.wait(min(left, 1.0))
+            if not self._detected.is_set() and thread.is_alive():
+                return [], STILL_CHECKING_GPUS
         with self._cache_lock:
             cached = self._gpus
-        found = cached if cached is not None else self.rescan()
+        if cached is None:
+            self.rescan()
+        with self._cache_lock:
+            found, error = self._gpus or [], self._gpu_error
         out = []
         for entry in found:
             row = dict(entry)
             try:
                 credit = _credit_text(row["type"], row["device"])
-            except Exception:  # noqa: BLE001 - an optional detail; /v1/info must still answer
+            except Exception:  # an optional detail; /v1/info must still answer
                 credit = None
             if credit is not None:
                 row["credit_text"] = credit
             out.append(row)
-        return out
-
-    @property
-    def gpu_checked_at(self) -> float | None:
-        return self._checked_at
+        return out, error
 
     @property
     def gpu_error(self) -> str | None:
         """Why the last GPU detection failed, or None when it worked."""
         return self._gpu_error
 
-    def _note_temp_problem(self, problem: str | None) -> None:
+    def _note_temp_problem(self, found: TempProblem | None) -> None:
         """Log the temp folder's problem when it appears or changes, and when it is gone.
 
         The app holds a node with one, and the node's own log is where someone setting it up looks first.
 
         Args:
-            problem: What the temp folder's check found, or None when it can be used.
+            found: What the temp folder's check found, or None when it can be used.
         """
+        problem = found.message if found is not None else None
         with self._temp_lock:
             if problem == self._temp_logged:
                 return
@@ -422,7 +443,7 @@ class WorkerInfo:
         else:
             logger.info("The node's temp folder {} can be used again", self._temp_root)
 
-    def block(self, *, busy: int, filled: str | None = None) -> dict[str, Any]:
+    def block(self, *, busy: int, filled: TempProblem | None = None) -> dict[str, Any]:
         """The ``worker`` block of /v1/info.
 
         Args:
@@ -433,9 +454,9 @@ class WorkerInfo:
         Returns:
             The block.
         """
-        gpus = self.gpus()
+        gpus, gpu_error = self._gpu_report()
         ram_total, ram_available = _memory()
-        cores = _cores()
+        cores = available_cores()
         # The load average is the whole host's: beside a node held to fewer cores (--cpus, --cpuset-cpus) it reads as
         # an overload that isn't the node's, and there is no per-container load to show instead.
         load1 = _load1() if cores >= (os.cpu_count() or 1) else None
@@ -447,8 +468,10 @@ class WorkerInfo:
             free_bytes: int | None = shutil.disk_usage(self._temp_root).free
         except OSError:
             free_bytes = None
-        if self._ffmpeg is None:
-            self._ffmpeg = _ffmpeg()
+        if self._ffmpeg_thread is None and not _ffmpeg_runs(self._ffmpeg):
+            self._read_ffmpeg()
+        # Left out until the first read: the app judges only an answer.
+        ffmpeg = {} if self._ffmpeg is None else {"ffmpeg": dict(self._ffmpeg)}
         return {
             "gpus": gpus,
             "cpu": {
@@ -457,9 +480,13 @@ class WorkerInfo:
                 "ram_total": ram_total,
                 "ram_available": ram_available,
             },  # fmt: skip
-            "temp": {"path": self._temp_root, "free_bytes": free_bytes, "problem": temp_problem},
+            "temp": {
+                "path": self._temp_root,
+                "free_bytes": free_bytes,
+                "problem": temp_problem.message if temp_problem else None,
+                "problem_kind": temp_problem.kind if temp_problem else None,
+            },  # fmt: skip
             "busy": busy,
-            "ffmpeg": dict(self._ffmpeg),
-            "gpu_checked_at": self._checked_at,
-            "gpu_error": self._gpu_error,
+            **ffmpeg,
+            "gpu_error": gpu_error,
         }

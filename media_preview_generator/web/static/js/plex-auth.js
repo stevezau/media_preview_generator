@@ -2,8 +2,12 @@
  * Plex OAuth Authentication Module
  *
  * Handles Plex PIN-based OAuth authentication flow.
- * Opens a popup window for user to authenticate with plex.tv.
+ * Opens a popup window for user to authenticate with plex.tv. Depends on app.js: apiGet, apiPost.
  */
+
+// Sign-in keeps polling through a dropped answer or two, and stops with the reason after this many in a row
+// (about 5 s of the app not answering at the 1 s poll).
+const PLEX_PIN_MAX_FAILURES = 5;
 
 class PlexAuth {
     constructor(options = {}) {
@@ -21,20 +25,7 @@ class PlexAuth {
      * @returns {Promise<{id: number, code: string, auth_url: string}>}
      */
     async requestPin() {
-        const response = await fetch('/api/plex/auth/pin', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't start Plex sign-in. Check that this app can reach plex.tv.");
-        }
-
-        return response.json();
+        return apiPost('/api/plex/auth/pin');
     }
 
     /**
@@ -43,22 +34,16 @@ class PlexAuth {
      * @returns {Promise<{authenticated: boolean, auth_token: string|null}>}
      */
     async checkPin(pinId) {
-        const response = await fetch(`/api/plex/auth/pin/${pinId}`);
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't check Plex sign-in. Try again.");
-        }
-
-        return response.json();
+        return apiPost(`/api/plex/auth/pin/${pinId}`);
     }
 
     /**
      * Open the Plex authentication popup window.
-     * @param {string} authUrl - The plex.tv auth URL
+     * @param {string} [authUrl] - The plex.tv auth URL; omitted: an empty window to point there later.
      * @returns {Window}
+     * @throws {Error} When the browser blocked the window.
      */
-    openAuthWindow(authUrl) {
+    openAuthWindow(authUrl = '') {
         const width = 600;
         const height = 700;
         const left = (window.screen.width - width) / 2;
@@ -71,6 +56,9 @@ class PlexAuth {
             'menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes'
         );
 
+        if (!this.popup) {
+            throw new Error('Your browser blocked the Plex sign-in window. Allow pop-ups for this page, then sign in again.');
+        }
         return this.popup;
     }
 
@@ -82,6 +70,7 @@ class PlexAuth {
     pollForToken(pinId) {
         return new Promise((resolve, reject) => {
             const startTime = Date.now();
+            let failures = 0;
 
             const poll = async () => {
                 // Check if timeout exceeded
@@ -94,29 +83,29 @@ class PlexAuth {
                 // Check if popup was closed
                 if (this.popup && this.popup.closed) {
                     this.cleanup();
-                    reject(new Error('Plex sign-in cancelled'));
+                    reject(Object.assign(new Error('Plex sign-in cancelled'), { cancelled: true }));
                     return;
                 }
 
                 try {
                     const result = await this.checkPin(pinId);
+                    failures = 0;
 
                     if (result.authenticated) {
                         this.cleanup();
-                        // Resolve with the actual auth_token (not the
-                        // boolean) so the multi-server "Add Plex Server"
-                        // wizard can populate the per-server auth.token
-                        // field. The legacy single-Plex setup.html flow
-                        // ignores the resolve value and reads the saved
-                        // settings.plex_token, so it isn't affected.
-                        // Falls back to the boolean for back-compat with
-                        // any consumer that pre-dated the auth_token field.
+                        // The token itself: the app saves it only during setup, so the caller sends it with its
+                        // server list request and puts it on the server it saves.
                         resolve(result.auth_token || result.authenticated);
                         return;
                     }
                 } catch (error) {
-                    // Continue polling on network errors
                     console.warn('Poll error:', error);
+                    failures += 1;
+                    if (failures >= PLEX_PIN_MAX_FAILURES) {
+                        this.cleanup();
+                        reject(error);
+                        return;
+                    }
                 }
 
                 // Continue polling
@@ -147,24 +136,20 @@ class PlexAuth {
      */
     async login() {
         try {
-            // Step 1: Request PIN
+            // Opened before the first request, while the browser still counts it as the user's click.
+            const popup = this.openAuthWindow();
             const pinData = await this.requestPin();
-            console.log('PIN created:', pinData.id);
+            if (!popup.closed) popup.location.href = pinData.auth_url;
 
-            // Step 2: Open popup
-            this.openAuthWindow(pinData.auth_url);
-
-            // Step 3: Poll for token
             const token = await this.pollForToken(pinData.id);
-            console.log('Authentication successful');
-
-            this.onSuccess(token);
+            await this.onSuccess(token);
             return token;
 
         } catch (error) {
+            this.cleanup();
             console.error('Plex auth error:', error);
 
-            if (error.message === 'Plex sign-in cancelled') {
+            if (error.cancelled) {
                 this.onCancel();
             } else {
                 this.onError(error);
@@ -172,14 +157,6 @@ class PlexAuth {
 
             throw error;
         }
-    }
-
-    /**
-     * Cancel the current authentication attempt.
-     */
-    cancel() {
-        this.cleanup();
-        this.onCancel();
     }
 }
 
@@ -190,22 +167,6 @@ class PlexAuth {
  */
 class PlexServerManager {
     /**
-     * Fetch available Plex servers.
-     * @returns {Promise<Array>}
-     */
-    async getServers() {
-        const response = await fetch('/api/plex/servers');
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't list your Plex servers. Try again.");
-        }
-
-        const data = await response.json();
-        return data.servers || [];
-    }
-
-    /**
      * Fetch libraries from a Plex server.
      * @param {string} url - The Plex server URL (optional, uses saved)
      * @param {string} token - The Plex token (optional, uses saved)
@@ -213,170 +174,11 @@ class PlexServerManager {
      */
     async getLibraries(url = null, token = null, verifySsl = null) {
         // POST so the token stays out of the URL (and out of proxy/access logs).
-        const response = await fetch('/api/plex/libraries', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url, token, verify_ssl: verifySsl })
-        });
-
-        if (!response.ok) {
-            let detail = `This app answered with an error (HTTP ${response.status}).`;
-            try {
-                const body = await response.json();
-                if (body.error) detail = body.error;
-            } catch {
-                // response wasn't JSON
-            }
-            throw new Error(detail);
-        }
-
-        const data = await response.json();
+        const data = await apiPost('/api/plex/libraries', { url, token, verify_ssl: verifySsl });
         return data.libraries || [];
-    }
-
-    /**
-     * Test connection to a Plex server.
-     * @param {string} url - The Plex server URL
-     * @param {string} token - The Plex token
-     * @returns {Promise<{success: boolean, server_name: string|null, error: string|null}>}
-     */
-    async testConnection(url = null, token = null, verifySsl = null) {
-        const response = await fetch('/api/plex/test', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-            body: JSON.stringify({ url, token, verify_ssl: verifySsl }),
-        });
-
-        return response.json();
-    }
-}
-
-/**
- * Settings Manager
- *
- * Manages application settings via API.
- */
-class SettingsManager {
-    /**
-     * Get all settings.
-     * @returns {Promise<Object>}
-     */
-    async get() {
-        const response = await fetch('/api/settings');
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't load the settings. Try again.");
-        }
-
-        return response.json();
-    }
-
-    /**
-     * Save settings.
-     * @param {Object} settings - The settings to save
-     * @returns {Promise<{success: boolean}>}
-     */
-    async save(settings) {
-        const response = await fetch('/api/settings', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-            body: JSON.stringify(settings),
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't save the settings. Try again.");
-        }
-
-        return response.json();
-    }
-}
-
-/**
- * Setup Wizard Manager
- *
- * Manages setup wizard state and progress.
- */
-class SetupManager {
-    /**
-     * Check setup status.
-     * @returns {Promise<{configured: boolean, setup_complete: boolean, current_step: number, plex_authenticated: boolean}>}
-     */
-    async getStatus() {
-        const response = await fetch('/api/setup/status');
-        return response.json();
-    }
-
-    /**
-     * Get current setup state.
-     * @returns {Promise<{step: number, data: Object}>}
-     */
-    async getState() {
-        const response = await fetch('/api/setup/state');
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't load your setup progress. Try again.");
-        }
-
-        return response.json();
-    }
-
-    /**
-     * Save setup state.
-     * @param {number} step - Current step number
-     * @param {Object} data - Step data
-     * @returns {Promise<{success: boolean}>}
-     */
-    async saveState(step, data) {
-        const response = await fetch('/api/setup/state', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-            body: JSON.stringify({ step, data }),
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't save your setup progress. Try again.");
-        }
-
-        return response.json();
-    }
-
-    /**
-     * Complete setup.
-     * @returns {Promise<{success: boolean, redirect: string}>}
-     */
-    async complete() {
-        const response = await fetch('/api/setup/complete', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': typeof getCsrfToken === 'function' ? getCsrfToken() : '',
-            },
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Couldn't finish setup. Try again.");
-        }
-
-        return response.json();
     }
 }
 
 // Export for use in other scripts
 window.PlexAuth = PlexAuth;
 window.PlexServerManager = PlexServerManager;
-window.SettingsManager = SettingsManager;
-window.SetupManager = SetupManager;

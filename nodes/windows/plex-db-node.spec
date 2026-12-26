@@ -5,60 +5,20 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
+import sys
 
 HERE = SPECPATH  # noqa: F821 - PyInstaller defines it: the folder this spec is in
+STANDALONE = os.path.join(HERE, "..", "standalone")
+sys.path.insert(0, STANDALONE)
 
-# The Plex database role is the markers publishers and the node server; everything below is the worker role or the
-# app's own web UI, never imported with roles=["plex_db"] but reachable through lazy imports PyInstaller would follow.
-EXCLUDES = [
-    "media_preview_generator.web",
-    "media_preview_generator.gpu",
-    "media_preview_generator.processing",
-    "media_preview_generator.jobs",
-    "media_preview_generator.nodes.server.ops",
-    "numpy",
-    "cv2",
-    "onnxruntime",
-    "sqlalchemy",
-    "apscheduler",
-    "plexapi",
-    "flask_socketio",
-    "pymediainfo",
-    "tkinter",
-    "gunicorn",
-    # Build tooling some library imports optionally; nothing here runs it.
-    "setuptools",
-    "pkg_resources",
-    "_distutils_hack",
-    # Pillow only checks that chapter images are JPEGs: its AVIF (7.6 MB), WebP and colour-profile parts stay out.
-    "PIL._avif",
-    "PIL.AvifImagePlugin",
-    "PIL._webp",
-    "PIL.WebPImagePlugin",
-    "PIL._imagingcms",
-    "PIL.ImageCms",
-    "PIL.ImageQt",
-    "PIL.ImageTk",
-]
-
-# Loaded by name inside functions (create_node_app mounts the role; plex_db asks winplatform on Windows only;
-# --undo-loudness runs loudness.undo).
-HIDDEN = [
-    "media_preview_generator.loudness.undo",
-    "media_preview_generator.nodes.server.app",
-    "media_preview_generator.nodes.server.plex_db",
-    "media_preview_generator.nodes.server.winplatform",
-    "media_preview_generator.nodes.server.wsgi",
-    "media_preview_generator.markers.publishers.plex_chapters",
-    "waitress",
-]
+from bundle import EXCLUDES, HIDDEN  # found on the path just added
 
 a = Analysis(
-    [os.path.join(HERE, "..", "standalone", "plex_db_node.py")],
+    [os.path.join(STANDALONE, "plex_db_node.py")],
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=HIDDEN,
+    hiddenimports=[*HIDDEN, "media_preview_generator.plex_db.winplatform"],
     hookspath=[],
     runtime_hooks=[],
     excludes=EXCLUDES,

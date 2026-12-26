@@ -62,13 +62,14 @@ def module_flask_app(request, tmp_path_factory):
 
     Builds what conftest's ``_neutralize_create_app`` leaves out for a function-scoped app, and ends it at the module's
     end: no prewarm threads, no logging handlers and no node registry health loop; the job manager is closed and the
-    schedule manager is stopped.
+    schedule manager is stopped. That holds for the ones it built even when a test dropped or replaced them.
     """
     import media_preview_generator.logging_config as lc_mod
     import media_preview_generator.web.app as app_mod
+    import media_preview_generator.web.jobs as jobs_mod
     import media_preview_generator.web.scheduler as sched_mod
+    from media_preview_generator.gpu.cache import clear_gpu_cache
     from media_preview_generator.nodes import registry as registry_mod
-    from media_preview_generator.web.routes import clear_gpu_cache
     from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
     module = request.module
@@ -85,20 +86,19 @@ def module_flask_app(request, tmp_path_factory):
 
     noop = lambda *a, **kw: None  # noqa: E731
     with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("CONFIG_DIR", str(config_dir))
         for name, value in env.items():
             mp.setenv(name, value.format(config_dir=config_dir) if isinstance(value, str) else value)
         mp.setattr("media_preview_generator.web.auth.AUTH_FILE", str(config_dir / "auth.json"))
-        mp.setattr("media_preview_generator.web.auth.CONFIG_DIR", str(config_dir))
-        mp.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(config_dir))
         registry_mod.set_registry(None)
         reset_settings_manager()
         clear_gpu_cache()
         # create_app reuses an existing schedule manager, which an earlier module on this worker may have bound to
         # its own folder; the app's schedules must live in this module's folder.
-        with sched_mod._schedule_lock:
-            if sched_mod._schedule_manager is not None:
-                sched_mod._schedule_manager.stop()
-                sched_mod._schedule_manager = None
+        with sched_mod.schedule_lock:
+            if sched_mod.schedule_manager is not None:
+                sched_mod.schedule_manager.stop()
+                sched_mod.schedule_manager = None
         global building_shared_app
         building_shared_app = True
         try:
@@ -110,11 +110,13 @@ def module_flask_app(request, tmp_path_factory):
                 building.setattr("media_preview_generator.gpu.detect.detect_all_gpus", lambda *a, **kw: [])
                 building.setattr(app_mod, "_prewarm_caches", noop)
                 building.setattr(app_mod, "_start_node_registry", noop)
+                building.setattr(app_mod, "_start_plex_webhook_secret_move", noop)
                 building.setattr(lc_mod, "setup_logging", noop)
                 building.setattr(app_mod, "setup_logging", noop, raising=False)
                 app = app_mod.create_app(config_dir=str(config_dir))
         finally:
             building_shared_app = False
+        built_job_manager, built_schedule_manager = jobs_mod.job_manager, sched_mod.schedule_manager
         app.config["TESTING"] = True
         app.config.update(app_config)
         baseline = copy.deepcopy(get_settings_manager()._settings)
@@ -126,10 +128,13 @@ def module_flask_app(request, tmp_path_factory):
             yield app, baseline, config_baseline, config_dir, files_baseline, auth_baseline
         finally:
             _close_job_manager()
-            with sched_mod._schedule_lock:
-                if sched_mod._schedule_manager is not None:
-                    sched_mod._schedule_manager.stop()
-                    sched_mod._schedule_manager = None
+            with sched_mod.schedule_lock:
+                if sched_mod.schedule_manager is not None:
+                    sched_mod.schedule_manager.stop()
+                    sched_mod.schedule_manager = None
+            # A test may have dropped or replaced either singleton; closing and stopping twice is harmless.
+            built_job_manager.close()
+            built_schedule_manager.stop()
             registry_mod.set_registry(None)
             reset_settings_manager()
 
@@ -138,10 +143,10 @@ def _close_job_manager() -> None:
     """Close the job manager the app opened (its jobs.db and retention timers) and forget it."""
     from media_preview_generator.web import jobs as jobs_mod
 
-    with jobs_mod._job_lock:
-        if jobs_mod._job_manager is not None:
-            jobs_mod._job_manager.close()
-            jobs_mod._job_manager = None
+    with jobs_mod.job_lock:
+        if jobs_mod.job_manager is not None:
+            jobs_mod.job_manager.close()
+            jobs_mod.job_manager = None
 
 
 def _reset_job_manager(config_dir) -> None:
@@ -151,7 +156,7 @@ def _reset_job_manager(config_dir) -> None:
     """
     from media_preview_generator.web import jobs as jobs_mod
 
-    jm = jobs_mod._job_manager
+    jm = jobs_mod.job_manager
     if jm is None:
         for suffix in ("", "-wal", "-shm"):
             (config_dir / f"jobs.db{suffix}").unlink(missing_ok=True)
@@ -165,16 +170,14 @@ def _reset_job_manager(config_dir) -> None:
         jm._worker_statuses.clear()
         jm._cancellation_flags.clear()
         jm._pause_flags.clear()
-        jm._pause_events.clear()
         jm._active_worker_pools.clear()
-        jm._on_progress_callbacks.clear()
 
 
 def _reset_schedules() -> None:
     """Delete every schedule the last test made."""
     from media_preview_generator.web import scheduler as sched_mod
 
-    manager = sched_mod._schedule_manager
+    manager = sched_mod.schedule_manager
     if manager is None:
         return
     for schedule in manager.get_all_schedules():
@@ -210,20 +213,22 @@ def _restore_config_dir(config_dir, files_baseline: set[str], auth_baseline: byt
 
 
 def _reset_webhook_and_notification_state() -> None:
-    """Drop webhook debounce timers, dedup history and session-dismissed notifications, as ``/api/__test/reset`` does."""
+    """Drop webhook debounce timers, dedup history and session-dismissed notifications, as ``/api/__test/reset``
+    does."""
     from media_preview_generator.web.notifications import reset_session
-    from media_preview_generator.web.webhooks import _history_lock, _webhook_history, reset_webhook_debounce
+    from media_preview_generator.web.webhook_batching import reset_webhook_debounce
+    from media_preview_generator.web.webhook_history import history_lock, webhook_history
 
     reset_webhook_debounce()
-    with _history_lock:
-        _webhook_history.clear()
+    with history_lock:
+        webhook_history.clear()
     reset_session()
 
 
 @pytest.fixture
 def shared_flask_app(module_flask_app):
     """The module's app with the settings it started with and no jobs."""
-    from media_preview_generator.web.routes import clear_gpu_cache, clear_library_cache
+    from media_preview_generator.gpu.cache import clear_gpu_cache
     from media_preview_generator.web.routes._helpers import limiter
     from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -246,6 +251,5 @@ def shared_flask_app(module_flask_app):
     _reset_marker_db(config_dir)
     _reset_webhook_and_notification_state()
     clear_gpu_cache()
-    clear_library_cache()
     limiter.reset()
     return app

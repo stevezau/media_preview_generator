@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import io
+import os
 import shutil
 import subprocess
 import time
@@ -12,6 +12,9 @@ import pytest
 
 from media_preview_generator import utils
 from media_preview_generator.loudness import analyze
+from tests.helpers.skips import needs_ffmpeg
+
+from .fake_ffmpeg import fake_ffmpeg, fake_proc
 
 # Plex's transcoder and ffmpeg 8.1.2 printed this for one stereo AAC track; Plex stored the
 # ln:* fields below for it (media_streams.extra_data).
@@ -68,20 +71,13 @@ def test_eac3_is_decoded_without_drc_as_plexs_dolby_decoder_does(codec, no_drc):
     assert cmd[-9:] == ["-i", "/m/a.mkv", "-map", "0:1", "-af", analyze.LOUDNORM_FILTER, "-f", "null", "-"]
 
 
-def _proc(returncode: int, stderr: bytes) -> MagicMock:
-    proc = MagicMock(returncode=returncode)
-    proc.stdout = io.BytesIO(b"")
-    proc.stderr = io.BytesIO(stderr)
-    return proc
-
-
 _FORMAT_CHANGED = b"[af#0:0] Changing audio frame properties on the fly is not supported.\n"
 
 
 @pytest.mark.parametrize("dropped", [0, 1, analyze.MAX_DROPPED_FRAMES])
 def test_a_format_change_is_measured_again_dropping_the_changed_frames(monkeypatch, dropped):
     retry = REPORT.encode() + f"\nTotal changed input frames dropped : {dropped}\n".encode()
-    popen = MagicMock(side_effect=[_proc(234, _FORMAT_CHANGED), _proc(0, retry)])
+    popen = MagicMock(side_effect=[fake_proc(234, _FORMAT_CHANGED), fake_proc(0, retry)])
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
     assert analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000) == PLEX_FIELDS
     second = popen.call_args_list[1].args[0]
@@ -91,7 +87,7 @@ def test_a_format_change_is_measured_again_dropping_the_changed_frames(monkeypat
 
 def test_a_format_change_that_drops_many_frames_is_refused_for_good(monkeypatch):
     dropped = f"\nTotal changed input frames dropped : {analyze.MAX_DROPPED_FRAMES + 1}\n".encode()
-    popen = MagicMock(side_effect=[_proc(234, _FORMAT_CHANGED), _proc(0, REPORT.encode() + dropped)])
+    popen = MagicMock(side_effect=[fake_proc(234, _FORMAT_CHANGED), fake_proc(0, REPORT.encode() + dropped)])
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
     with pytest.raises(analyze.LoudnessTooManyDropped, match="would drop 11 frames; not stored") as raised:
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
@@ -99,7 +95,7 @@ def test_a_format_change_that_drops_many_frames_is_refused_for_good(monkeypatch)
 
 
 def test_a_retry_that_doesnt_say_how_many_frames_it_dropped_is_tried_again_next_time(monkeypatch):
-    popen = MagicMock(side_effect=[_proc(234, _FORMAT_CHANGED), _proc(0, REPORT.encode())])
+    popen = MagicMock(side_effect=[fake_proc(234, _FORMAT_CHANGED), fake_proc(0, REPORT.encode())])
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
     with pytest.raises(analyze.LoudnessError, match="didn't say how many frames") as raised:
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
@@ -108,17 +104,35 @@ def test_a_retry_that_doesnt_say_how_many_frames_it_dropped_is_tried_again_next_
 
 def test_a_retry_that_fails_is_an_ordinary_failure(monkeypatch):
     popen = MagicMock(
-        side_effect=[_proc(234, _FORMAT_CHANGED), _proc(1, b"Invalid data found when processing input\n")]
+        side_effect=[fake_proc(234, _FORMAT_CHANGED), fake_proc(1, b"Invalid data found when processing input\n")]
     )
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
     with pytest.raises(analyze.LoudnessError, match="ffmpeg exited 1") as raised:
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
-    assert type(raised.value) is analyze.LoudnessError
+    assert type(raised.value) is analyze.LoudnessUnmeasurable
     assert popen.call_count == 2
 
 
+@pytest.mark.parametrize(
+    ("returncode", "of_the_file"),
+    [
+        (1, True),
+        (183, True),  # AVERROR_INVALIDDATA
+        (-9, False),  # killed for memory
+        (127, False),  # behind nice, a missing ffmpeg
+        (251, False),  # I/O error
+        (255, False),  # FFmpeg handled a SIGTERM
+    ],
+)
+def test_only_an_exit_that_ffmpeg_owes_to_the_file_says_it_cant_be_measured(monkeypatch, returncode, of_the_file):
+    monkeypatch.setattr(analyze.subprocess, "Popen", MagicMock(return_value=fake_proc(returncode, b"failed\n")))
+    with pytest.raises(analyze.LoudnessError) as raised:
+        analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
+    assert type(raised.value) is (analyze.LoudnessUnmeasurable if of_the_file else analyze.LoudnessError)
+
+
 def test_a_job_cancelled_during_the_first_pass_isnt_measured_again(monkeypatch):
-    popen = MagicMock(side_effect=[_proc(234, _FORMAT_CHANGED), _proc(0, REPORT.encode())])
+    popen = MagicMock(side_effect=[fake_proc(234, _FORMAT_CHANGED), fake_proc(0, REPORT.encode())])
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
     with pytest.raises(analyze.LoudnessCancelled):
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000, cancel_check=lambda: popen.call_count >= 1)
@@ -130,7 +144,7 @@ def test_report_maps_to_plexs_fields_verbatim():
 
 
 def test_no_report_is_an_error():
-    with pytest.raises(analyze.LoudnessError, match="no loudnorm report"):
+    with pytest.raises(analyze.LoudnessUnmeasurable, match="no loudnorm report"):
         analyze.parse("Error opening input file")
 
 
@@ -181,7 +195,7 @@ def test_timeout_scales_with_length_within_bounds():
     assert analyze.timeout_for(10 * 3_600_000) == analyze.MAX_TIMEOUT_S
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg with the loudnorm filter")
+@needs_ffmpeg
 def test_run_measures_a_real_tone(tmp_path):
     tone = tmp_path / "tone.mka"
     subprocess.run(
@@ -218,40 +232,51 @@ def test_an_unreadable_or_incomplete_report_is_an_error():
         analyze.ln_fields({k: v for k, v in analyze.parse(REPORT).items() if k != "input_i"})
 
 
-def _fake_ffmpeg(tmp_path, body: str) -> str:
-    script = tmp_path / "ffmpeg"
-    script.write_text("#!/bin/sh\n" + body + "\n")
-    script.chmod(0o755)
-    return str(script)
-
-
 def test_a_stalled_ffmpeg_is_killed_at_the_time_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(analyze, "timeout_for", lambda duration_ms: 0.3)
     monkeypatch.setattr(analyze, "_POLL_S", 0.05)
     with pytest.raises(analyze.LoudnessError, match="timed out"):
-        analyze.run(_fake_ffmpeg(tmp_path, "exec sleep 30"), "/m/a.mkv", 1, duration_ms=None)
+        analyze.run(fake_ffmpeg(tmp_path, "exec sleep 30"), "/m/a.mkv", 1, duration_ms=None)
 
 
 def test_a_cancelled_job_kills_ffmpeg(tmp_path, monkeypatch):
     monkeypatch.setattr(analyze, "_POLL_S", 0.05)
-    with pytest.raises(analyze.LoudnessError, match="cancelled"):
-        analyze.run(_fake_ffmpeg(tmp_path, "exec sleep 30"), "/m/a.mkv", 1, duration_ms=None, cancel_check=lambda: True)
+    pid_file = tmp_path / "pid"
+    ffmpeg = fake_ffmpeg(tmp_path, f"echo $$ > '{pid_file}'; exec sleep 30")
 
-
-def test_a_job_cancelled_while_paused_never_starts_ffmpeg(tmp_path):
-    with pytest.raises(analyze.LoudnessError, match="cancelled"):
+    with pytest.raises(analyze.LoudnessCancelled):
         analyze.run(
-            str(tmp_path / "no-ffmpeg"),
+            ffmpeg,
             "/m/a.mkv",
             1,
             duration_ms=None,
-            cancel_check=lambda: True,
-            pause_check=lambda: True,
+            cancel_check=lambda: pid_file.exists() and pid_file.read_text().endswith("\n"),
         )
+
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
+def test_a_job_cancelled_while_paused_never_starts_ffmpeg(monkeypatch):
+    launch = MagicMock()
+    monkeypatch.setattr(analyze.subprocess, "Popen", launch)
+    pause_asks = []
+
+    def paused() -> bool:
+        pause_asks.append(None)
+        return len(pause_asks) < 50  # resumes by itself, so a pause deaf to the cancel fails instead of hanging
+
+    with pytest.raises(analyze.LoudnessCancelled):
+        analyze.run(
+            "ffmpeg", "/m/a.mkv", 1, duration_ms=None, cancel_check=lambda: bool(pause_asks), pause_check=paused
+        )
+
+    launch.assert_not_called()
+    assert 0 < len(pause_asks) < 50
 
 
 def test_run_reads_the_report_ffmpeg_prints(tmp_path):
-    ffmpeg = _fake_ffmpeg(tmp_path, "cat >&2 <<'EOT'\n" + REPORT + "\nEOT")
+    ffmpeg = fake_ffmpeg(tmp_path, "cat >&2 <<'EOT'\n" + REPORT + "\nEOT")
     assert analyze.run(ffmpeg, "/m/a.mkv", 1, duration_ms=1000) == PLEX_FIELDS
 
 
@@ -276,9 +301,7 @@ def test_fast_completion_does_not_return_measurements_after_cancellation(monkeyp
         nonlocal cancelled
         cancelled = True
 
-    proc = MagicMock(returncode=0)
-    proc.stdout = io.BytesIO(b"")
-    proc.stderr = io.BytesIO(REPORT.encode())
+    proc = fake_proc(0, REPORT.encode())
     proc.wait.side_effect = wait
     monkeypatch.setattr(analyze.subprocess, "Popen", MagicMock(return_value=proc))
     with pytest.raises(analyze.LoudnessError, match="cancelled"):
@@ -291,32 +314,6 @@ def test_missing_ffmpeg_is_an_item_analysis_error(monkeypatch):
         analyze.run("missing-ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
 
 
-def test_progress_is_requested_on_stdout():
-    cmd = analyze.command("ffmpeg", "/m/a.mkv", 1)
-    assert cmd[cmd.index("-progress") + 1] == "pipe:1"
-
-
-def test_progress_blocks_report_seconds_and_speed_and_na_speed_is_none():
-    seen = []
-    stream = io.BytesIO(
-        b"out_time_us=2000000\nspeed=1.4x\nprogress=continue\n"
-        b"out_time_ms=5500000\nspeed=N/A\nprogress=continue\n"
-        b"out_time_us=N/A\nspeed=2.0x\nprogress=continue\n"
-        b"out_time_us=9000000\nspeed= 3.0x\nprogress=end\n"
-    )
-    analyze.read_progress(stream, lambda seconds, speed: seen.append((seconds, speed)))
-    assert seen == [(2.0, 1.4), (5.5, None), (9.0, 3.0)]  # the N/A time block reports nothing
-
-
-def test_a_failing_progress_callback_does_not_stop_the_drain():
-    def boom(seconds, speed):
-        raise RuntimeError("x")
-
-    stream = io.BytesIO(b"out_time_us=1\nprogress=continue\nout_time_us=2\nprogress=end\n")
-    analyze.read_progress(stream, boom)
-    assert stream.read() == b""
-
-
 def test_run_reports_progress_and_drains_stdout_more_than_a_pipe_holds(tmp_path):
     # ~1 MB on stdout, well past a 64 KB pipe: ffmpeg would block if nobody read it.
     body = (
@@ -325,7 +322,7 @@ def test_run_reports_progress_and_drains_stdout_more_than_a_pipe_holds(tmp_path)
         "cat >&2 <<'EOT'\n" + REPORT + "\nEOT"
     )
     seen = []
-    ffmpeg = _fake_ffmpeg(tmp_path, body)
+    ffmpeg = fake_ffmpeg(tmp_path, body)
     fields = analyze.run(ffmpeg, "/m/a.mkv", 1, duration_ms=6000, on_progress=lambda s, x: seen.append((s, x)))
     assert fields == PLEX_FIELDS
     assert seen == [(3.0, 2.5)]
@@ -333,7 +330,7 @@ def test_run_reports_progress_and_drains_stdout_more_than_a_pipe_holds(tmp_path)
 
 def test_a_cancel_still_stops_a_chatty_ffmpeg(tmp_path, monkeypatch):
     monkeypatch.setattr(analyze, "_POLL_S", 0.05)
-    chatty = _fake_ffmpeg(tmp_path, "while true; do echo out_time_us=1; echo progress=continue; sleep 0.01; done")
+    chatty = fake_ffmpeg(tmp_path, "while true; do echo out_time_us=1; echo progress=continue; sleep 0.01; done")
     calls = []
     with pytest.raises(analyze.LoudnessError, match="cancelled"):
         analyze.run(
@@ -349,7 +346,7 @@ def test_a_cancel_still_stops_a_chatty_ffmpeg(tmp_path, monkeypatch):
 def test_a_pause_window_holds_ffmpeg_then_the_fields_return(tmp_path, monkeypatch):
     monkeypatch.setattr(analyze, "_POLL_S", 0.05)
     resume_at = time.monotonic() + 0.3
-    ffmpeg = _fake_ffmpeg(tmp_path, "cat >&2 <<'EOT'\n" + REPORT + "\nEOT")
+    ffmpeg = fake_ffmpeg(tmp_path, "cat >&2 <<'EOT'\n" + REPORT + "\nEOT")
     started = time.monotonic()
     fields = analyze.run(ffmpeg, "/m/a.mkv", 1, duration_ms=1000, pause_check=lambda: time.monotonic() < resume_at)
     assert fields == PLEX_FIELDS
@@ -360,7 +357,7 @@ def test_a_kill_is_time_bound_when_a_child_keeps_the_pipes_open(tmp_path, monkey
     monkeypatch.setattr(analyze, "_POLL_S", 0.05)
     monkeypatch.setattr(analyze, "KILL_WAIT_S", 0.3)
     # The background sleep inherits both pipes and outlives the killed shell, as a stalled mount's child would.
-    ffmpeg = _fake_ffmpeg(tmp_path, "sleep 3 &\nexec sleep 30")
+    ffmpeg = fake_ffmpeg(tmp_path, "sleep 3 &\nexec sleep 30")
     calls = []
     started = time.monotonic()
     with pytest.raises(analyze.LoudnessError, match="cancelled"):
@@ -377,10 +374,7 @@ def test_a_kill_is_time_bound_when_a_child_keeps_the_pipes_open(tmp_path, monkey
     ],
 )
 def test_a_missing_decoder_is_told_apart_from_other_ffmpeg_failures(monkeypatch, stderr, error):
-    proc = MagicMock(returncode=234)
-    proc.stdout = io.BytesIO(b"")
-    proc.stderr = io.BytesIO(stderr)
-    popen = MagicMock(return_value=proc)
+    popen = MagicMock(return_value=fake_proc(234, stderr))
     monkeypatch.setattr(analyze.subprocess, "Popen", popen)
     with pytest.raises(analyze.LoudnessError, match="ffmpeg exited 234") as raised:
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
@@ -403,10 +397,7 @@ def test_a_missing_decoder_is_told_apart_from_other_ffmpeg_failures(monkeypatch,
     ids=["real-error-not-the-stats-line", "no-error-line-falls-back-to-the-tail"],
 )
 def test_a_failed_run_shows_ffmpegs_error_not_its_stats_line(monkeypatch, stderr, shown):
-    proc = MagicMock(returncode=183)
-    proc.stdout = io.BytesIO(b"")
-    proc.stderr = io.BytesIO(stderr)
-    monkeypatch.setattr(analyze.subprocess, "Popen", MagicMock(return_value=proc))
+    monkeypatch.setattr(analyze.subprocess, "Popen", MagicMock(return_value=fake_proc(183, stderr)))
     with pytest.raises(analyze.LoudnessError) as raised:
         analyze.run("ffmpeg", "/m/a.mkv", 1, duration_ms=1000)
     assert str(raised.value).endswith(f": {shown}")
@@ -434,7 +425,8 @@ def test_a_failed_run_shows_ffmpegs_error_not_its_stats_line(monkeypatch, stderr
     ],
 )
 def test_analysis_runs_at_the_given_nice_level(monkeypatch, nice, node, level, expected):
-    """Previews and Intro & Credits ffmpeg keep the app's niceness, so they get most of the CPU over a loudness backfill.
+    """Previews and Intro & Credits ffmpeg keep the app's niceness, so they get most of the CPU over a loudness
+    backfill.
 
     On a node, setpriv goes first so the parent-death signal it sets survives nice's exec into ffmpeg.
     """

@@ -13,35 +13,23 @@ from unittest.mock import MagicMock, create_autospec, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
+from media_preview_generator.marker_types import FileIdentity, Marker, Source
 from media_preview_generator.markers import reconcile
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
-from media_preview_generator.markers.pipeline import RECHECK_AFTER
-from media_preview_generator.markers.publishers.base import (
-    UNREADABLE_IN_A_ROW,
-    Capability,
-    CapabilityReport,
-    MarkerPublisher,
-    PublishError,
-    Shown,
-    stopped_unreadable,
-)
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.pipeline_facts import RECHECK_AFTER
+from media_preview_generator.markers.publishers.base import UNREADABLE_IN_A_ROW, MarkerPublisher, stopped_unreadable
 from media_preview_generator.markers.publishers.emby import EmbyMarkerPublisher
 from media_preview_generator.markers.settings import load_server
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.plex_db.errors import Capability, CapabilityReport, PublishError
+from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.servers import EmbyServer
 from media_preview_generator.servers.base import ServerType
-from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
+from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, warnings_in
+from tests.markers.pipeline_helpers import store_file
+from tests.markers.store_seeds import INTRO, T, _published
 
-T = MarkerType
-INTRO = Marker(T.INTRO, 10_000, 40_000, ("chapters",))
 NOW = datetime(2026, 9, 15, 12, tzinfo=UTC)
-
-
-def _published(store, server_id, item_id, path, *, markers=(INTRO,), kept=None, files=None):
-    rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=120_000, season_key=None, is_movie=False)
-    store.set_publish_state(rec.id, server_id, item_id=item_id, markers=list(markers), status="written")
-    store.set_item_publish_state(server_id, item_id, list(markers), "written", kept_types=kept, item_files=files)
 
 
 def _registry(*configs):
@@ -111,6 +99,33 @@ class TestFindDrift:
         expected = {"both": [(shown, (recorded, replacement))], "recorded": [(shown, (recorded,))], "none": []}[listed]
         assert [(d.shown, d.files) for d in drifts] == expected and warnings == []
 
+    @pytest.mark.parametrize("change", ["", "file-replaced", "file-deleted"])
+    def test_a_type_left_to_the_server_is_read_back_only_while_its_file_is_the_one_that_run_saw(
+        self, store, media, change
+    ):
+        path = media("a.mkv")
+        rec = store_file(store, path, duration_ms=1, is_movie=True)
+        store.set_publish_state(rec.id, "jf-1", item_id="x", markers=[], status="written")
+        kept = TypeDecision(T.INTRO, DecisionStatus.DISABLED, (), None, "kept Jellyfin's own marker")
+        store.save_decisions(rec.id, {T.INTRO: kept}, settings_fingerprint="f")
+        store.set_item_publish_state("jf-1", "x", [], "written")
+        if change == "file-deleted":
+            os.remove(path)
+        elif change:
+            with open(path, "ab") as fh:
+                fh.write(b"another release")
+        pub = ready_publisher("jellyfin_bridge")
+        pub.shows_many.return_value = {"x": Shown.OURS}
+        with patch.object(reconcile, "publisher_for", return_value=pub):
+            reconcile.find_drift(
+                registry=_registry(server_config("jf-1", ServerType.JELLYFIN, root=media.root)), store=store
+            )
+        if change:
+            pub.shows_many.assert_not_called()
+        else:
+            ((batch,), _kwargs) = pub.shows_many.call_args
+            assert [(item_id, markers, types) for item_id, markers, types, _files in batch] == [("x", [], {T.INTRO})]
+
     def test_a_recorded_file_gone_with_its_replacement_on_disk_lists_the_replacement(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
         recorded, replacement = media("Show - S01E01 - 720p.mkv"), media("Show - S01E01 - 1080p.mkv")
@@ -133,6 +148,9 @@ class TestFindDrift:
         with patch.object(reconcile, "publisher_for", return_value=pub) as factory:
             reconcile.find_drift(registry=registry, store=store)
         assert factory.call_args.args == (registry.get("plex-1"), cfg)
+        # Plex's read-back looks the items sharing a file up in the store (an episode never written is drift).
+        record = factory.call_args.kwargs["item_record"]("1")
+        assert (record.markers, record.kept_types) == ([INTRO], frozenset())
 
     def test_unreadable_items_are_counted_in_a_warning_not_rewritten(self, store, media):
         cfg = server_config("jf-1", ServerType.JELLYFIN, root=media.root)
@@ -298,8 +316,6 @@ class TestFindDrift:
         cached.assert_called_once_with(cfg, pub)
         pub.capability.assert_not_called()
         assert factory.call_args.kwargs["ui_details"] is False
-        sibling = factory.call_args.kwargs["sibling_markers"]
-        assert sibling(media("a.mkv")) is None  # decided markers of another version, from the store
 
     def test_items_a_cancel_left_unread_arent_counted_as_unreadable(self, store, media):
         cfg = server_config("jf-1", ServerType.JELLYFIN, root=media.root)
@@ -344,14 +360,17 @@ class TestFindDrift:
             assert store.get_item_publish_state("jf-1", "x").status == "gone"
             assert store.published_items("jf-1") == []
 
-    def test_a_server_without_a_client_or_publisher_is_named_in_a_warning(self, store, media):
+    def test_a_server_without_a_client_is_named_in_a_warning(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
         _published(store, "plex-1", "1", media("a.mkv"))
-        with patch.object(reconcile, "publisher_for", return_value=None):
-            assert reconcile.find_drift(registry=_registry(cfg), store=store) == (
+        registry = _registry(cfg)
+        registry.servers_by_id["plex-1"] = None
+        with patch.object(reconcile, "publisher_for") as build:
+            assert reconcile.find_drift(registry=registry, store=store) == (
                 [],
                 ["Couldn't check PLEX-1: no connection to it"],
             )
+        build.assert_not_called()  # no publisher is built without a client
 
     def test_a_drifted_item_with_no_file_here_is_left_out(self, store, media):
         cfg = server_config("plex-1", ServerType.PLEX, root=media.root)
@@ -584,14 +603,14 @@ def _decided_credits(store, path, *, status=DecisionStatus.DECIDED, mtype=T.CRED
 class TestServersToAskAgain:
     """Decided files whose server had no markers of its own a day ago are run again (rule 7 shortening, S1)."""
 
-    def test_enabled_servers_are_asked_whatever_their_intro_and_credits_switch(self, tmp_path, media):
-        clock = {"t": NOW - timedelta(days=2)}
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: clock["t"])
+    def test_enabled_servers_are_asked_whatever_their_intro_and_credits_switch(self, clocked_store, media):
+        store, clock = clocked_store
+        clock.now = NOW - timedelta(days=2)
         paths = [media(f"{n}.mkv") for n in range(3)]
         for path, sid in zip(paths, ("plex-1", "jf-1", "emby-1"), strict=True):
             rec = _decided_credits(store, path)
             store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin=sid)
-        clock["t"] = NOW
+        clock.now = NOW
         off = {"enabled": False, "library_ids": None}
         configs = [
             server_config("plex-1", ServerType.PLEX, root=media.root, markers=off),  # lends evidence only
@@ -602,16 +621,15 @@ class TestServersToAskAgain:
             paths[0]: frozenset({"plex-1"}),
             paths[2]: frozenset({"emby-1"}),
         }
-        store.close()
 
     @pytest.mark.parametrize("change", ["file-deleted", "no-server-with-intro-and-credits-on-holds-it"])
-    def test_files_the_pipeline_couldnt_run_are_taken_at_once_but_not_listed(self, tmp_path, media, change):
-        clock = {"t": NOW - timedelta(days=2)}
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: clock["t"])
+    def test_files_the_pipeline_couldnt_run_are_taken_at_once_but_not_listed(self, clocked_store, media, change):
+        store, clock = clocked_store
+        clock.now = NOW - timedelta(days=2)
         path = media("gone.mkv")
         rec = _decided_credits(store, path)
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="plex-1")
-        clock["t"] = NOW
+        clock.now = NOW
         markers = None
         if change == "file-deleted":
             os.remove(path)
@@ -622,7 +640,6 @@ class TestServersToAskAgain:
         # Taken all the same (no run can check it), so it takes its turn behind files the job can run instead of
         # coming first each time.
         assert store.server_rechecks_due(["plex-1"], now=NOW, after=RECHECK_AFTER, limit=10) == []
-        store.close()
 
     def test_nothing_is_taken_for_a_limit_of_zero(self, store):
         with patch.object(store, "server_rechecks_due") as due:
@@ -646,12 +663,12 @@ class TestServersToAskAgain:
         due.assert_called_once_with(["plex-1"], now=NOW, after=RECHECK_AFTER, limit=7)
 
     def test_a_server_with_no_detection_of_its_own_is_asked_five_times_then_the_run_has_nothing_to_do(
-        self, tmp_path, media
+        self, clocked_store, media
     ):
         # Plex on (the file is published there and still shows ours); Jellyfin off with no segment provider, so its
         # answer stays empty for good.
-        clock = {"t": NOW}
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: clock["t"])
+        store, clock = clocked_store
+        clock.now = NOW
         path = media("Movie (2020).mkv")
         rec = _decided_credits(store, path)
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="jf-1")
@@ -665,10 +682,10 @@ class TestServersToAskAgain:
         runs_with_files = []
         with (
             patch.object(reconcile, "publisher_for", return_value=pub),
-            patch.object(reconcile, "_utcnow", side_effect=lambda: clock["t"]),
+            patch.object(reconcile, "_utcnow", side_effect=lambda: clock.now),
         ):
             for day in range(1, 60):
-                clock["t"] = NOW + timedelta(days=day, minutes=day)  # a daily run, a little later each day
+                clock.now = NOW + timedelta(days=day, minutes=day)  # a daily run, a little later each day
                 listing = reconcile.check_servers_listing(registry=_registry(plex, jf), store=store, max_files=500)
                 if listing.items:
                     runs_with_files.append(day)
@@ -676,10 +693,9 @@ class TestServersToAskAgain:
                     store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="jf-1")  # the run reads it again
                     listing.count_checked(store, path)
             assert runs_with_files == [1, 3, 7, 15, 31]
-            clock["t"] = NOW + timedelta(days=400)
+            clock.now = NOW + timedelta(days=400)
             final = reconcile.check_servers_listing(registry=_registry(plex, jf), store=store, max_files=500)
         assert (final.items, final.warnings) == ([], [])  # so the job completes at once
-        store.close()
 
 
 class TestUndeliveredLocks:
@@ -782,9 +798,9 @@ class TestCheckServersListing:
         assert find.call_args.kwargs["capability"] is capability
         assert find.call_args.kwargs["progress_callback"] is progress
         assert find.call_args.kwargs["cancel_check"]() is False
-        # Failed items' files count against the run's files (drifted e1, e2), then e3 does.
-        retry.assert_called_once_with(registry="reg", store=store, limit=500 - 2, now=NOW)
-        ask.assert_called_once_with(registry="reg", store=store, limit=500 - 3, now=NOW)
+        # Each list may fill the run by itself; the run shares its places out afterwards.
+        retry.assert_called_once_with(registry="reg", store=store, limit=500, now=NOW)
+        ask.assert_called_once_with(registry="reg", store=store, limit=500, now=NOW)
         # What each file is checked for, used once it ran (CheckServersListing.count_checked).
         assert listing.rechecks == {"/tv/S 1/b.mkv": frozenset({"jf-1"}), "/tv/S/e2.mkv": frozenset({"jf-1"})}
         assert listing.retries == {path: frozenset({("plex-1", "9")}) for path in ("/tv/S/e3.mkv", "/tv/S/e1.mkv")}
@@ -800,23 +816,57 @@ class TestCheckServersListing:
             rechecks=["/tv/S/e4.mkv"],
         )
         assert [i.canonical_path for i in listing.items] == [f"/tv/S/e{n}.mkv" for n in (2, 3, 4, 5)]
-        self.locked_files.assert_called_once_with(registry="reg", store=store, limit=reconcile.UNDELIVERED_LOCKS_MAX)
-        retry.assert_called_once_with(registry="reg", store=store, limit=500 - 2, now=NOW)
-        ask.assert_called_once_with(registry="reg", store=store, limit=500 - 3, now=NOW)
+        self.locked_files.assert_called_once_with(registry="reg", store=store, limit=500)
         # Nothing is counted for them: they are due again on every run until a server has them.
         assert "/tv/S/e5.mkv" not in listing.retries and "/tv/S/e5.mkv" not in listing.rechecks
 
     @pytest.mark.parametrize(
-        ("max_files", "drifted", "room_for_locks"),
-        [(500, 0, 100), (500, 450, 50), (150, 0, 100), (80, 0, 80)],
-        ids=["a full run", "drift takes most of it", "a small run", "a run smaller than the cap"],
+        ("max_files", "waiting", "taken"),
+        [
+            # waiting and taken: drifted, locked, failed, asked again
+            (500, (600, 200, 200, 200), (200, 100, 100, 100)),  # every list longer than its share
+            (500, (500, 200, 200, 200), (200, 100, 100, 100)),  # no jump between 500 and 501 drifted files
+            (500, (501, 0, 0, 200), (400, 0, 0, 100)),
+            (500, (30, 600, 600, 600), (30, 270, 100, 100)),  # drift's unused places go to locks first
+            (500, (0, 20, 600, 600), (0, 20, 380, 100)),
+            (500, (0, 0, 0, 600), (0, 0, 0, 500)),
+            (80, (600, 200, 200, 200), (20, 20, 20, 20)),  # a small run keeps a place for every list
+        ],
+        ids=["all-full", "500-drifted", "501-drifted", "little-drift", "few-locks", "rechecks-only", "small-run"],
     )
-    def test_locked_edits_a_server_missed_are_capped_so_they_cannot_crowd_out_the_other_lists(
-        self, store, max_files, drifted, room_for_locks
-    ):
-        drifts = [reconcile.Drift("plex-1", str(n), Shown.REPLACED, (f"/tv/S/d{n}.mkv",)) for n in range(drifted)]
-        self._listing(store, drifts, max_files=max_files)
-        assert self.locked_files.call_args.kwargs["limit"] == room_for_locks
+    def test_every_list_keeps_its_share_and_unused_places_are_handed_on(self, store, max_files, waiting, taken):
+        drifts = [reconcile.Drift("plex-1", f"{n:03d}", Shown.REPLACED, (f"/m/drift/{n:03d}.mkv",))
+                  for n in range(waiting[0])]  # fmt: skip
+        locked, failed, rechecks = (
+            [f"/m/{name}/{n:03d}.mkv" for n in range(count)]
+            for name, count in zip(("locked", "failed", "recheck"), waiting[1:], strict=True)
+        )
+        listing, *_ = self._listing(store, drifts, locked=locked, failed=failed, rechecks=rechecks, max_files=max_files)
+        paths = [i.canonical_path for i in listing.items]
+        assert tuple(sum(p.startswith(f"/m/{name}/") for p in paths) for name in ("drift", "locked", "failed", "recheck")) == taken  # fmt: skip
+        assert (len(listing.drifted), len(listing.retries), len(listing.rechecks)) == (taken[0], taken[2], taken[3])
+
+    def test_stuck_locked_edits_dont_hide_one_behind_them_on_the_next_run(self, clocked_store, media):
+        store, clock = clocked_store
+        clock.now = NOW
+        paths = [media(f"{n:03d}.mkv") for n in range(reconcile.UNDELIVERED_LOCKS_SHARE + 1)]
+        for path in paths:
+            TestUndeliveredLocks._locked(store, path, "jf-1", "skipped")
+        registry = _registry(server_config("jf-1", ServerType.JELLYFIN, root=media.root))
+        drifts = [reconcile.Drift("plex-1", str(n), Shown.REPLACED, (f"/m/drift/{n}.mkv",)) for n in range(500)]
+
+        def check_servers():
+            with patch.object(reconcile, "find_drift", return_value=(drifts, [])):
+                listing = reconcile.check_servers_listing(registry=registry, store=store, max_files=500)
+            return [i.canonical_path for i in listing.items if i.canonical_path.startswith(media.root)]
+
+        first = check_servers()
+        assert first == paths[:-1]
+        clock.now = NOW + timedelta(days=1)
+        for path in first:  # the run tries each again, and the server still can't take it
+            rec = store.get_file(path)
+            store.set_publish_state(rec.id, "jf-1", item_id="7", markers=None, status="skipped")
+        assert paths[-1] in check_servers()
 
     def test_the_listing_survives_a_round_trip_through_the_jobs_config(self, store):
         drifts = [reconcile.Drift("plex-1", "2", Shown.REPLACED, ("/tv/S/e2.mkv", "/tv/S/e1.mkv")),
@@ -856,30 +906,28 @@ class TestCheckServersListing:
         ask.assert_not_called()
         self.locked_files.assert_not_called()
 
-    def test_more_unfixable_drift_than_a_run_takes_neither_hides_later_drift_nor_starves_rechecks(self, tmp_path):
-        clock = {"t": NOW}
-        store = MarkerStore(str(tmp_path / "turns.db"), clock=lambda: clock["t"])
+    def test_more_unfixable_drift_than_a_run_takes_neither_hides_later_drift_nor_starves_rechecks(self, clocked_store):
+        store, clock = clocked_store
+        clock.now = NOW
         stuck = [reconcile.Drift("jf-1", f"s{n:03d}", Shown.MISSING, (f"/m/stuck/{n:03d}.mkv",)) for n in range(600)]
         later = reconcile.Drift("jf-1", "later", Shown.MISSING, ("/m/later.mkv",))
         stuck_files = [d.files[0] for d in stuck]
         listed = []
         for run in range(3):
-            clock["t"] = NOW + timedelta(days=run)
+            clock.now = NOW + timedelta(days=run)
             drifts = stuck if run == 0 else [*stuck, later]  # "later" drifts after the first run
             listing, _find, _retry, ask = self._listing(store, drifts, rechecks=[f"/m/recheck/{run}.mkv"])
-            assert ask.call_args.kwargs["limit"] == reconcile.RECHECK_SHARE  # rechecks keep their share
-            assert f"/m/recheck/{run}.mkv" in [i.canonical_path for i in listing.items]
-            assert len(listing.drifted) == 500 - reconcile.RECHECK_SHARE
+            assert f"/m/recheck/{run}.mkv" in [i.canonical_path for i in listing.items]  # rechecks keep a place
+            assert len(listing.drifted) == 499
             assert listing.warnings == [
                 f"{len(drifts) - len(listing.drifted)} more changed file(s) are checked on a later run"
             ]
             listed.append(set(listing.drifted))
-        assert listed[0] == set(stuck_files[:400])
-        # Never listed first (the new drift and the 200 left over), then the least recently listed.
-        assert listed[1] == {"/m/later.mkv", *stuck_files[400:], *stuck_files[:199]}
-        assert listed[2] == set(stuck_files[199:400]) | {"/m/later.mkv", *stuck_files[:198]}
+        assert listed[0] == set(stuck_files[:499])
+        # Never listed first (the new drift and the 101 left over), then the least recently listed.
+        assert listed[1] == {"/m/later.mkv", *stuck_files[499:], *stuck_files[:397]}
+        assert listed[2] == set(stuck_files[397:499]) | {"/m/later.mkv", *stuck_files[:396]}
         assert set().union(*listed) == {*stuck_files, "/m/later.mkv"}
-        store.close()
 
     def test_a_file_whose_server_dropped_the_item_stops_being_listed_on_the_next_run(self, store, media):
         cfg = server_config("jf-1", ServerType.JELLYFIN, root=media.root)
@@ -915,10 +963,9 @@ class TestCheckServersListing:
             {"return_value": None},
             {"return_value": False},
             {"side_effect": TimeoutError("read timed out")},
-            {"factory": None},
             {"no-server": True},
         ],
-        ids=["couldnt-ask", "item-still-there", "lookup-raises", "no-publisher", "server-not-in-registry"],
+        ids=["couldnt-ask", "item-still-there", "lookup-raises", "server-not-in-registry"],
     )
     def test_an_item_the_server_doesnt_confirm_missing_stays_and_is_listed_again(self, store, media, lookup):
         # "Not in this server's library" can come from a lookup that failed: no retry, the item is read back again.
@@ -934,8 +981,6 @@ class TestCheckServersListing:
             pub.item_missing.side_effect = lookup["side_effect"]
         with patch.object(reconcile, "publisher_for", return_value=pub) as factory:
             listing = reconcile.check_servers_listing(registry=registry, store=store, max_files=500)
-            if "factory" in lookup:
-                factory.return_value = None
             if "no-server" in lookup:
                 registry.configs_by_id.pop("jf-1")
             gone = listing.confirmed_gone_items(
@@ -982,12 +1027,12 @@ class TestFailedItems:
         _published(store, server_id, item_id, path)
         store.set_item_publish_state(server_id, item_id, None, "failed")
 
-    def test_a_transient_failure_is_retried_a_day_later_and_then_read_back(self, tmp_path, media):
+    def test_a_transient_failure_is_retried_a_day_later_and_then_read_back(self, clocked_store, media):
         from tests.markers.pipeline_helpers import CHAPTERS_BOTH, _ctx, _probe, _run
         from tests.markers.pipeline_helpers import _registry as pipeline_registry
 
-        clock = {"t": NOW}
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: clock["t"])
+        store, clock = clocked_store
+        clock.now = NOW
         path = media("tv/Show (2020) {tvdb-1}/Season 01/Show (2020) - S01E01.mkv")
         registry = pipeline_registry(path, ServerType.PLEX)
         pub = ready_publisher()
@@ -998,10 +1043,10 @@ class TestFailedItems:
         pub.shows_many.side_effect = lambda items, cancel_check=None: {i[0]: Shown.OURS for i in items}
 
         def check_servers(days):
-            clock["t"] = NOW + timedelta(days=days)
+            clock.now = NOW + timedelta(days=days)
             with (
                 patch.object(reconcile, "publisher_for", return_value=pub),
-                patch.object(reconcile, "_utcnow", return_value=clock["t"]),
+                patch.object(reconcile, "_utcnow", return_value=clock.now),
             ):
                 listing = reconcile.check_servers_listing(registry=registry, store=store, max_files=500)
             return [i.canonical_path for i in listing.items]
@@ -1014,48 +1059,45 @@ class TestFailedItems:
         assert store.get_item_publish_state("plex-1", "item-plex-1").status == "written"
         assert check_servers(3.2) == []
         assert [[i[0] for i in c.args[0]] for c in pub.shows_many.call_args_list] == [["item-plex-1"]]
-        store.close()
 
-    def test_a_failure_that_stays_is_retried_on_the_backoff_five_times_then_no_more(self, tmp_path, media):
-        clock = {"t": NOW}
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: clock["t"])
+    def test_a_failure_that_stays_is_retried_on_the_backoff_five_times_then_no_more(self, clocked_store, media):
+        store, clock = clocked_store
+        clock.now = NOW
         path = media("Movie (2020).mkv")
         self._failed(store, "plex-1", "7", path)
         registry = _registry(server_config("plex-1", ServerType.PLEX, root=media.root))
         runs_with_files = []
-        with patch.object(reconcile, "_utcnow", side_effect=lambda: clock["t"]):
+        with patch.object(reconcile, "_utcnow", side_effect=lambda: clock.now):
             for day in range(1, 60):
-                clock["t"] = NOW + timedelta(days=day, minutes=day)  # a daily run, a little later each day
+                clock.now = NOW + timedelta(days=day, minutes=day)  # a daily run, a little later each day
                 listing = reconcile.check_servers_listing(registry=registry, store=store, max_files=500)
                 if listing.items:
                     runs_with_files.append(day)
                     assert [i.canonical_path for i in listing.items] == [path]
                     store.set_item_publish_state("plex-1", "7", None, "failed")  # the run failed again
                     listing.count_checked(store, path)
-            clock["t"] = NOW + timedelta(days=400)
+            clock.now = NOW + timedelta(days=400)
             final = reconcile.check_servers_listing(registry=registry, store=store, max_files=500)
         assert runs_with_files == [1, 3, 7, 15, 31]
         assert (final.items, final.warnings) == ([], [])
-        store.close()
 
-    def test_a_new_failure_after_a_success_starts_the_backoff_over(self, tmp_path, media):
-        clock = {"t": NOW}
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: clock["t"])
+    def test_a_new_failure_after_a_success_starts_the_backoff_over(self, clocked_store, media):
+        store, clock = clocked_store
+        clock.now = NOW
         self._failed(store, "plex-1", "7", media("a.mkv"))
         for day in (2, 4, 8, 16, 32):
             store.record_failed_item_retries([("plex-1", "7")])
-            clock["t"] = NOW + timedelta(days=day)
+            clock.now = NOW + timedelta(days=day)
         assert store.failed_items_due(["plex-1"], now=NOW + timedelta(days=400), after=RECHECK_AFTER) == []
         store.set_item_publish_state("plex-1", "7", [INTRO], "written")
         store.set_item_publish_state("plex-1", "7", None, "failed")
-        later = clock["t"] + timedelta(days=1, minutes=1)
+        later = clock.now + timedelta(days=1, minutes=1)
         assert store.failed_items_due(["plex-1"], now=later, after=RECHECK_AFTER) == [("plex-1", "7")]
-        store.close()
 
-    def test_a_retry_is_counted_once_per_listing(self, tmp_path, media):
+    def test_a_retry_is_counted_once_per_listing(self, clocked_store, media):
         # Each of an item's files counts it once it ran, and a revived run counts again what it runs again.
-        clock = {"t": NOW}
-        store = MarkerStore(str(tmp_path / "clocked.db"), clock=lambda: clock["t"])
+        store, clock = clocked_store
+        clock.now = NOW
         self._failed(store, "plex-1", "7", media("a.mkv"))
 
         def counted():
@@ -1063,16 +1105,15 @@ class TestFailedItems:
             return tuple(row)
 
         for minutes in (5, 9, 30):
-            clock["t"] = NOW + timedelta(minutes=minutes)
+            clock.now = NOW + timedelta(minutes=minutes)
             store.record_failed_item_retries([("plex-1", "7")], listed_at=NOW.isoformat())
         assert counted() == (1, (NOW + timedelta(minutes=5)).isoformat())
         next_run = NOW + timedelta(days=1, minutes=1)
-        clock["t"] = next_run + timedelta(minutes=2)
+        clock.now = next_run + timedelta(minutes=2)
         store.record_failed_item_retries([("plex-1", "7")], listed_at=next_run.isoformat())
-        assert counted() == (2, clock["t"].isoformat())
+        assert counted() == (2, clock.now.isoformat())
         store.record_failed_item_retries([("plex-1", "7")])  # no listing: always counts
         assert counted()[0] == 3
-        store.close()
 
     @pytest.mark.parametrize(
         ("change", "listed", "counted_now"),
@@ -1231,7 +1272,8 @@ class TestChecksAreUsedOnlyOnceTheirFileRan:
         assert world.counters() == ((0, NOW.isoformat()), (1, NOW.isoformat()))
 
     def test_a_run_the_process_died_in_leaves_the_files_that_didnt_run_due(self, world):
-        # Not revived (a running job is marked failed at the next start): the next run lists what the first didn't check.
+        # Not revived (a running job is marked failed at the next start): the next run lists what the first didn't
+        # check.
         world.listing().count_checked(world.store, world.recheck)
         store = world.reopen()
         world.clock["t"] = NOW + timedelta(hours=1)
@@ -1248,30 +1290,25 @@ class TestChecksAreUsedOnlyOnceTheirFileRan:
         assert world.counters() == (None, None)
 
     @pytest.mark.parametrize("failing", ["mark_server_rechecks_taken", "record_failed_item_retries"])
-    def test_a_store_error_while_counting_is_logged_not_raised_and_the_other_count_still_happens(self, world, failing):
-        from loguru import logger
-
+    def test_a_store_error_while_counting_is_logged_not_raised_and_the_other_count_still_happens(
+        self, world, loguru_caplog, failing
+    ):
         path = world.recheck  # Jellyfin's empty answer for it is stored, so its mark shows in the counters
         # A file listed both to ask Jellyfin again and for item 7's retry.
         listing = reconcile.CheckServersListing(
             [], [], rechecks={path: frozenset({"jf-1"})}, retries={path: frozenset({("plex-1", "7")})},
             listed_at=NOW.isoformat(),
         )  # fmt: skip
-        lines: list[str] = []
-        handler = logger.add(lambda m: lines.append(m), level="WARNING", format="{level} {message}")
-        try:
-            with patch.object(world.store, failing, side_effect=sqlite3.OperationalError("locked")) as broken:
-                listing.count_checked(world.store, path)  # the job goes on to record the file's row
-        finally:
-            logger.remove(handler)
+        with patch.object(world.store, failing, side_effect=sqlite3.OperationalError("locked")) as broken:
+            listing.count_checked(world.store, path)  # the job goes on to record the file's row
         if failing == "mark_server_rechecks_taken":
             broken.assert_called_once_with([(path, "jf-1")])
             assert world.counters() == (None, (1, NOW.isoformat()))
         else:
             broken.assert_called_once_with([("plex-1", "7")], listed_at=NOW.isoformat())
             assert world.counters() == ((0, NOW.isoformat()), None)
-        assert [line.strip() for line in lines] == [
-            "WARNING Check servers couldn't count the checks of recheck.mkv: OperationalError"
+        assert warnings_in(loguru_caplog) == [
+            "Check servers couldn't count the checks of recheck.mkv: OperationalError('locked')"
         ]
 
 
@@ -1348,14 +1385,27 @@ class TestQueueing:
             queued = reconcile.run_markers_reconcile()
             assert (queued.job_id, queued.created) == ("r1", True)
 
-    def test_two_calls_at_once_queue_one_job(self, jm):
+    def test_two_calls_at_once_queue_one_job(self, jm, monkeypatch):
         created = []
         entered = threading.Event()
+        lock, second_waits = threading.Lock(), threading.Event()
+
+        class SaysWhenTaken:
+            def __enter__(self):
+                if not lock.acquire(blocking=False):
+                    second_waits.set()
+                    lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        monkeypatch.setattr(reconcile, "_queue_lock", SaysWhenTaken())
 
         def create(**kwargs):
             entered.set()
             job = MagicMock(id=f"r{len(created)}", kind=JOB_KIND_INTRO_CREDITS, config={"reconcile": True})
-            threading.Event().wait(0.1)  # the second call arrives while the first job is being created
+            # Hold the first job's creation until the second call is waiting for it; without the lock none ever waits.
+            second_waits.wait(2)
             created.append(job)
             jm.get_pending_jobs.return_value = list(created)
             return job

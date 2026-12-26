@@ -9,22 +9,41 @@ import json
 import logging  # stdlib logging only — required to mute werkzeug's own logger; app code must use loguru
 import os
 import secrets
-from datetime import UTC, datetime, timedelta
+import threading
+import time
+from datetime import timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from flask import Flask
+from flask import Flask, abort, jsonify, redirect, render_template, request, url_for
 from flask_cors import CORS
 from flask_socketio import SocketIO
-from flask_wtf.csrf import CSRFProtect
+from flask_wtf.csrf import CSRFError, CSRFProtect
 from loguru import logger
+from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.wrappers import Response as BaseResponse
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
+from ..job_kinds import (
+    JOB_KIND_INTRO_CREDITS,
+    JOB_KIND_LOUDNESS,
+    JOB_KIND_PREVIEWS,
+    JOB_KIND_VOICE,
+    JOB_KINDS,
+    SELF_PAUSED_KINDS,
+)
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
+from ..utils import get_config_dir, parse_bool
+from . import settings_manager
 from .auth import log_token_on_startup, validate_proxy_auth_config
-from .jobs import JobStatus, get_job_manager
+from .job_models import JobStatus
+from .jobs import get_job_manager
 from .scheduler import get_schedule_manager
+
+if TYPE_CHECKING:
+    from .settings_manager import SettingsManager
 
 # Global SocketIO instance
 socketio = SocketIO()
@@ -34,85 +53,54 @@ csrf = CSRFProtect()
 
 
 def run_scheduled_job(
-    library_id=None,
-    library_name="",
-    config=None,
-    priority=None,
-    server_id=None,
-    parent_schedule_id="",
-):
-    """Callback for running scheduled jobs.
+    library_id: str | None = None,
+    library_name: str = "",
+    config: dict | None = None,
+    priority: int | None = None,
+    server_id: str | None = None,
+    parent_schedule_id: str = "",
+) -> None:
+    """Create and start the previews job of a schedule tick.
 
-    Must be at module level (not inside create_app) so APScheduler
-    can pickle it for the SQLAlchemy jobstore.
+    Must be at module level (not inside create_app) so APScheduler can pickle it for the SQLAlchemy jobstore.
 
     Args:
-        library_id: Library section ID (vendor-agnostic)
-        library_name: Human-readable library name
-        config: Job configuration dict
-        priority: Dispatch priority (1=high, 2=normal, 3=low)
-        server_id: Optional configured-server id to pin the job to.
-        parent_schedule_id: id of the schedule that spawned this job.
-            Threaded onto the Job so the schedule's stop_time
-            cron can later find this job to pause it, and the next
-            start tick can find it to resume it.
-
+        library_id: The one library to scan. Several libraries arrive in ``config`` instead, as
+            ``selected_library_ids`` (one server) or ``libraries`` (``{server_id, library_id}`` pairs on several).
+        library_name: Human-readable library name.
+        config: Job configuration dict.
+        priority: Dispatch priority (1=high, 2=normal, 3=low).
+        server_id: The server the job publishes to: the schedule's own, or the one the scheduler inferred from its
+            libraries. None publishes to every server that owns the files.
+        parent_schedule_id: The schedule that spawned this job, so its stop time can pause the job and its next start
+            tick can resume it.
     """
-    from .jobs import PRIORITY_NORMAL
+    from ..job_kinds import PRIORITY_NORMAL
+    from .job_scope import set_library_scope
+    from .job_start import failed_unless_started
 
-    job_manager = get_job_manager()
-
-    # Resolve server context once so the job UI shows the originating server.
-    # When the schedule didn't pin a server explicitly but DID specify a
-    # library, infer the server from the library — without this, a
-    # scheduled "TV Shows on Plex" job fans out to every configured
-    # publisher (Emby/Jellyfin), which costs ~5s/item in not-in-library
-    # lookups for files those servers don't have. The manual /api/jobs
-    # POST path does the same inference (api_jobs.py); we mirror it
-    # here so the schedule path matches.
-    server_name = None
-    server_type = None
-    if not server_id and library_id:
-        try:
-            from .routes.api_jobs import _infer_server_from_library_id
-
-            server_id, server_name, server_type = _infer_server_from_library_id(library_id)
-        except Exception:
-            pass
-    if server_id and not server_name:
-        try:
-            from .settings_manager import get_settings_manager
-
-            raw = get_settings_manager().get("media_servers") or []
-            entry = next((e for e in raw if isinstance(e, dict) and e.get("id") == server_id), None)
-            if entry:
-                server_name = entry.get("name") or entry.get("id")
-                server_type = (entry.get("type") or "").lower() or None
-        except Exception:
-            pass
-
-    job = job_manager.create_job(
-        library_id=library_id,
-        library_name=library_name,
-        config=config or {},
-        priority=priority if priority is not None else PRIORITY_NORMAL,
-        server_id=server_id,
-        server_name=server_name,
-        server_type=server_type,
-        parent_schedule_id=parent_schedule_id or "",
-    )
-
-    job_config = dict(config) if config else {}
-    if library_id:
-        job_config["selected_libraries"] = [library_id]
-    else:
-        job_config["selected_libraries"] = []
+    job_config = dict(config or {})
+    # The scheduler already pinned the server it could infer. A deleted one keeps its pin: the job then says no
+    # enabled server matches, where an unpinned one would scan every server.
+    labels = settings_manager.saved_server_labels(server_id) if server_id else {}
+    set_library_scope(job_config, library_names=[library_id] if library_id else None)
     if server_id:
         job_config["server_id"] = server_id
 
-    from .routes import _start_job_async
+    job = get_job_manager().create_job(
+        library_id=library_id,
+        library_name=library_name,
+        config=dict(job_config),
+        priority=priority if priority is not None else PRIORITY_NORMAL,
+        server_id=server_id,
+        server_name=labels.get("server_name"),
+        server_type=labels.get("server_type"),
+        parent_schedule_id=parent_schedule_id or "",
+    )
+    from ..jobs.start import start_job_async
 
-    _start_job_async(job.id, job_config)
+    with failed_unless_started(job.id):
+        start_job_async(job.id, job_config)
 
 
 def get_cors_origins() -> tuple[str | list[str], bool]:
@@ -137,6 +125,29 @@ def get_cors_origins() -> tuple[str | list[str], bool]:
     if explicit:
         return ("*" if "*" in explicit else explicit), False
     return "*", True
+
+
+class TimezoneSettingError(RuntimeError):
+    """``TZ`` is neither a time zone name nor a zone file, so the scheduler can't be built."""
+
+
+def validate_timezone_setting() -> None:
+    """Refuse a ``TZ`` the scheduler can't read, before anything is started.
+
+    Raises:
+        TimezoneSettingError: With the value and what to set instead.
+    """
+    value = os.environ.get("TZ", "")
+    name = value.lstrip(":")
+    # Linux also takes TZ as the path of a zone file.
+    if not name or (os.path.isabs(name) and os.path.isfile(name)):
+        return
+    try:
+        ZoneInfo(name)
+    except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
+        raise TimezoneSettingError(
+            f"TZ is set to {value!r}, which isn't a time zone name. Use one such as America/New_York, or remove TZ."
+        ) from exc
 
 
 def _derive_secret(seed: bytes, config_dir: str) -> str:
@@ -226,58 +237,42 @@ def get_or_create_flask_secret(config_dir: str) -> str:
 
 
 def _prewarm_caches() -> None:
-    """Pre-warm GPU detection, Vulkan probe, ``tonemap_cuda`` probe, and version caches at startup.
+    """Fill the GPU, Vulkan, ``tonemap_cuda`` and version caches at startup, so the first page load doesn't wait for
+    them.
 
-    GPU detection and the Vulkan probe both run FFmpeg subprocess tests
-    and can take a second or two each.  Version checks hit the GitHub
-    API with network timeouts.  Pre-warming them means the first page
-    load returns instantly instead of blocking on these slow operations.
-
-    The Vulkan probe is pre-warmed **synchronously in this thread** (not
-    as a daemon thread like the others) because its cached env-override
-    dict is read from :func:`media_processing._run_ffmpeg` on the
-    libplacebo DV Profile 5 path. If a worker thread picks up a pending
-    job before the probe has run, it would see an empty override dict
-    and FFmpeg would fall back to software Vulkan — even when
-    Strategy 2 would have succeeded. Blocking startup by ~300 ms here
-    guarantees any worker thread started after create_app() returns
-    reads a populated cache. The probe result is module-level and
-    idempotent, so subsequent calls from HTTP endpoints are no-ops.
+    GPU detection and the version check (GitHub's API) run in background threads. The two FFmpeg probes run here: the
+    commands ``processing/ffmpeg_runner.py`` builds depend on their answers. A worker that needs one earlier, such as
+    one of a job resumed by this start, runs the probe itself.
     """
     import threading
 
     def _warm_gpu() -> None:
         try:
-            from .routes._helpers import _ensure_gpu_cache
+            from ..gpu.cache import ensure_gpu_cache
 
-            gpus = _ensure_gpu_cache()
+            gpus = ensure_gpu_cache()
             logger.debug("GPU cache pre-warmed")
             from ..gpu.vulkan_check import log_vulkan_warnings
-            from .routes.api_vulkan import _diagnose_vulkan_environment
 
-            log_vulkan_warnings(gpus, _diagnose_vulkan_environment)
+            log_vulkan_warnings(gpus)
         except Exception as exc:
             logger.debug("GPU cache pre-warm failed (non-fatal): {}", exc)
 
     def _warm_version() -> None:
         try:
-            from .routes.api_system import _get_version_info
+            from . import system_info
 
-            _get_version_info()
+            system_info.read_version_info()
             logger.debug("Version cache pre-warmed")
         except Exception as exc:
             logger.debug("Version cache pre-warm failed (non-fatal): {}", exc)
 
-    # Synchronous: must complete before worker threads start processing
-    # jobs on the libplacebo path (see docstring).
     try:
         from ..gpu.vulkan_probe import get_vulkan_device_info
 
         get_vulkan_device_info()
     except Exception as exc:
         logger.debug("Vulkan probe pre-warm failed (non-fatal): {}", exc)
-    # Synchronous for the same reason: it picks NVIDIA's Dolby Vision Profile 5 path, and a probe that would answer late
-    # would leave the first jobs waiting on it.
     try:
         from ..gpu.ffmpeg_capabilities import ffmpeg_has_tonemap_cuda_dovi
 
@@ -287,6 +282,77 @@ def _prewarm_caches() -> None:
 
     threading.Thread(target=_warm_gpu, name="prewarm-gpu", daemon=True).start()
     threading.Thread(target=_warm_version, name="prewarm-version", daemon=True).start()
+
+
+# The first wait before asking plex.tv again, doubling up to the longest one.
+_PLEX_WEBHOOK_RETRY_S = 60
+_PLEX_WEBHOOK_RETRY_MAX_S = 3600
+
+
+def _start_plex_webhook_secret_move() -> None:
+    """Move Plex webhooks still registered with another token (the access token) onto the webhook secret.
+
+    Runs in the background and keeps trying while plex.tv doesn't answer. The old URL keeps working meanwhile.
+    """
+
+    def _move() -> None:
+        wait = _PLEX_WEBHOOK_RETRY_S
+        attempted: set[str] = set()
+        while True:
+            try:
+                if _plex_webhooks_use_the_secret(settings_manager.get_settings_manager(), attempted):
+                    return
+            except Exception:
+                logger.exception("Couldn't check the Plex webhooks registered on plex.tv")
+            time.sleep(wait)
+            wait = min(wait * 2, _PLEX_WEBHOOK_RETRY_MAX_S)
+
+    threading.Thread(target=_move, name="plex-webhook-secret", daemon=True).start()
+
+
+def _plex_webhooks_use_the_secret(settings: Any, attempted: set[str] | None = None) -> bool:
+    """Put the webhook secret on the Plex webhooks plex.tv lists with another token.
+
+    Args:
+        settings: The settings manager.
+        attempted: The entries this start has already tried to replace; added to here. One that plex.tv still lists next
+            to its replacement is one it wouldn't delete, and is left for the next start.
+
+    Returns:
+        True when there is nothing left to do. False when plex.tv didn't answer, or a webhook was just re-registered
+        and has still to be seen with the secret.
+    """
+    from . import plex_webhook_registration as pwh
+    from .plex_webhook_registration import own_webhook_urls, server_token, stored_webhook_url
+
+    secret = str(settings.get("webhook_secret") or "").strip()
+    attempted = set() if attempted is None else attempted
+    outdated: set[str] = set()
+    for entry in settings.get("media_servers") or []:
+        if not isinstance(entry, dict) or (entry.get("type") or "").lower() != "plex":
+            continue
+        token = server_token(entry)
+        if not token or not stored_webhook_url(entry):
+            continue
+        try:
+            listed = pwh.list_webhooks(token)
+        except pwh.PlexWebhookError as exc:
+            # plex.tv unreachable, or an error it may not repeat. A rejected token or no Plex Pass won't change.
+            if exc.reason in ("network_error", "unknown"):
+                logger.debug("Couldn't list the Plex webhooks yet: {}", exc)
+                return False
+            logger.warning("Couldn't check the Plex webhook of {!r}: {}", entry.get("name") or entry.get("id"), exc)
+            continue
+        for webhook in pwh.app_webhooks(listed, own_webhook_urls(entry)):
+            base = pwh.base_url(webhook)
+            replaced = any(pwh.base_url(other) == base and pwh.has_token(other, secret) for other in listed)
+            if not pwh.has_token(webhook, secret) and not (webhook in attempted and replaced):
+                outdated.add(webhook)
+    if not outdated:
+        return True
+    pwh.reregister_plex_webhooks_after_secret_rotation(settings)
+    attempted |= outdated
+    return False
 
 
 def _start_node_registry() -> None:
@@ -300,121 +366,26 @@ def _start_node_registry() -> None:
     on_shutdown(registry.stop, name="node registry")
 
 
-# Chains whose `retry_started_at` is older than this at boot time are
-# NOT auto-resumed. Re-firing days-old webhook context risks publishing
-# against media that's been moved/deleted upstream. Users can manually
-# re-trigger the source webhook to recover.
+# A retry chain that started longer ago than this is failed at boot instead of resumed: its files may have been moved or
+# replaced since, and the user can start them again.
 _MAX_CHAIN_AGE_FOR_RESUME = timedelta(hours=24)
 
 
-def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
-    """Reconcile retry-chain Jobs at boot.
+def _resume_interrupted_retry_chains_on_startup() -> None:
+    """Fail the retry chains that nothing drives any more after a restart (``settle_interrupted_retry_chains``).
 
-    The 2026-05-13 refactor moved chain timing from in-process
-    ``threading.Timer`` to real child Jobs (``is_retry=true``,
-    ``parent_job_id=<chain>``). Those retry child Jobs are persisted to
-    ``jobs.db`` and revived by the generic
-    :func:`_requeue_interrupted_on_startup` path — their backoff wait
-    re-runs from the top, then they acquire the gate and dispatch
-    normally.
-
-    This function handles the residual case: a chain head that was
-    PENDING/RUNNING at restart but has NO living retry child (e.g.
-    a window between ``_spawn_retry_job`` creating the chain mutation
-    and ``_start_job_async`` actually persisting the child). Without
-    a child to drive the chain forward, the head would sit PENDING
-    forever. Mark such chains FAILED with a clear restart message;
-    the user can re-trigger via the source webhook or the manual
-    ``/reprocess`` endpoint.
-
-    Age cap: abandoned chains older than 24h aren't auto-recovered.
-    An intentional capacity wait with a living restored child keeps its
-    visible head, even when worker availability spans multiple days.
+    Call after :func:`_requeue_interrupted_on_startup`: run first, this would fail the chain of a retry the requeue is
+    about to make pending again.
     """
     try:
-        job_manager = get_job_manager()
-        chains = job_manager.consume_interrupted_retry_chains()
-        restored_chain_ids = job_manager.consume_restored_capacity_chain_ids()
-        if not chains:
-            return
-
-        now = datetime.now(UTC)
-        # Time the app was stopped doesn't age a chain.
-        age_now = job_manager.age_reference_now()
-        max_chain_age = _MAX_CHAIN_AGE_FOR_RESUME
-        revived = 0
-        orphaned = 0
-        for chain in chains:
-            # Completion/cancel and child creation share this lock. Read the
-            # current child set and settle the head in the same critical section.
-            with job_manager._lock:  # noqa: SLF001
-                all_jobs = job_manager.get_all_jobs()
-                # A restored watcher may finish before this later boot phase.
-                if chain.status not in (JobStatus.PENDING, JobStatus.RUNNING):
-                    continue
-                living_children = [
-                    job
-                    for job in all_jobs
-                    if job.config.get("is_retry")
-                    and job.config.get("parent_job_id") == chain.id
-                    and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
-                ]
-                # A restored attempt may already have queued its successor.
-                # Keep the chain's restoration identity, not just the identity
-                # of whichever child is currently waiting or running.
-                durable_wait = bool(living_children) and chain.id in restored_chain_ids
-                # Age check — chains older than 24h shouldn't suddenly spring
-                # back to life. The original webhook context is likely stale;
-                # better to surface the failure than re-fire against
-                # potentially-deleted media.
-                try:
-                    started_str = chain.config.get("retry_started_at") or chain.created_at
-                    started = datetime.fromisoformat(started_str.replace("Z", "+00:00")) if started_str else now
-                    if started.tzinfo is None:
-                        started = started.replace(tzinfo=UTC)
-                except (ValueError, AttributeError):
-                    started = now
-                if age_now - started > max_chain_age and not durable_wait:
-                    chain.status = JobStatus.FAILED
-                    chain.error = (
-                        "Chain resume: skipped: chain has been pending for >24h. "
-                        "Re-trigger the source webhook if you still want these files processed."
-                    )
-                    chain.completed_at = now.isoformat()
-                    job_manager._persist_job(chain)  # noqa: SLF001
-                    orphaned += 1
-                    continue
-
-                # Look for a living retry child. PENDING children will be
-                # revived by the generic requeue; RUNNING children… well,
-                # the generic load path marks RUNNING jobs FAILED, so by
-                # the time we get here a "running at restart" retry child
-                # has already been demoted to FAILED — its status here
-                # would be FAILED, not RUNNING.
-                if living_children:
-                    revived += 1
-                    continue
-
-                chain.status = JobStatus.FAILED
-                chain.error = (
-                    "Retry chain interrupted by restart: no pending child Job survived. "
-                    "Re-trigger the source webhook (or use the Reprocess action) to "
-                    "resume processing of the remaining files."
-                )
-                chain.completed_at = now.isoformat()
-                job_manager._persist_job(chain)  # noqa: SLF001
-                orphaned += 1
-
-        if revived:
+        resumed, failed = get_job_manager().settle_interrupted_retry_chains(_MAX_CHAIN_AGE_FOR_RESUME)
+        if resumed:
             logger.info(
                 "Found {} interrupted retry chain(s) with living children: generic requeue will resume them",
-                revived,
+                resumed,
             )
-        if orphaned:
-            logger.info(
-                "Marked {} retry chain(s) FAILED at restart (stale or no living child)",
-                orphaned,
-            )
+        if failed:
+            logger.info("Marked {} retry chain(s) FAILED at restart (stale or no living child)", len(failed))
     except Exception as e:
         logger.warning(
             "Retry chain reconciliation hit an unexpected error ({}: {}): "
@@ -424,12 +395,10 @@ def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
         )
 
 
-def _get_media_servers_from_settings(config_dir: str) -> list:
-    """Helper used by the chain-resume path. Mirrors the same source
-    the per-request handlers read from."""
-    from .settings_manager import get_settings_manager
+def get_media_servers_from_settings(config_dir: str) -> list:
+    """The saved media servers the mount checks read, ``[]`` when none are saved."""
 
-    settings = get_settings_manager(config_dir)
+    settings = settings_manager.get_settings_manager(config_dir)
     servers = settings.get("media_servers", []) or []
     return servers if isinstance(servers, list) else []
 
@@ -445,14 +414,9 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
 
     Returns the issue list (also handy for tests / API surfacing).
     """
-    from ..config import detect_unhealthy_media_mounts
+    from ..config import media_mount_issues
 
-    all_mappings: list[dict] = []
-    for server in media_servers or []:
-        if isinstance(server, dict):
-            all_mappings.extend(server.get("path_mappings") or [])
-
-    issues = detect_unhealthy_media_mounts(all_mappings)
+    issues = media_mount_issues(media_servers)
     for issue in issues:
         if issue["issue"] == "empty":
             logger.warning(
@@ -460,6 +424,12 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
                 "probably not mounted (stale bind-mount / unmounted NFS). Every preview job for "
                 "files on this disk will fail as 'missing on disk'. Recreate the container after "
                 "the share is mounted, or use slave bind-mount propagation.",
+                issue["path"],
+            )
+        elif issue["issue"] == "not_answering":
+            logger.warning(
+                "Media mount {!r} isn't answering: the share or disk behind it may be offline or stalled. Jobs for "
+                "files on it wait or fail until it answers. Check the share on the host.",
                 issue["path"],
             )
         else:
@@ -471,59 +441,62 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
     return issues
 
 
-def _fail_unrevived_own_runner_jobs() -> None:
-    """Settle the Intro & Credits, Plex loudness and Plex voice activity jobs a restart left behind and didn't revive.
+# How a job kind's leftover jobs are named in the log, and what they do while they stay pending.
+_LEFTOVER_JOBS = {
+    JOB_KIND_PREVIEWS: (
+        "preview",
+        "They stay pending and the next resume will start them; cancel them on the dashboard if you don't want them "
+        "to run",
+    ),
+    JOB_KIND_INTRO_CREDITS: (
+        "Intro & Credits",
+        "They stay pending until a later restart settles them or you cancel them on the dashboard; until then their "
+        "schedules skip every run and new webhook follow-ups for the same files can be folded into them instead of "
+        "running",
+    ),
+    JOB_KIND_LOUDNESS: ("Plex loudness", "Cancel them on the dashboard"),
+    JOB_KIND_VOICE: ("Plex voice activity", "Cancel them on the dashboard"),
+}
 
-    Left PENDING they would block their schedule and absorb webhook follow-ups for good. Failures are logged and
-    never stop the revived jobs from starting.
+
+def _settle_unrevived(kind: str) -> None:
+    """Mark a kind's jobs that a restart left behind and didn't revive as failed.
+
+    A failure is logged and goes no further, so the revived jobs still start.
+
+    Args:
+        kind: One of ``JOB_KINDS``.
     """
     try:
-        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_INTRO_CREDITS)
+        get_job_manager().fail_unrevived_interrupted_jobs(kind)
     except Exception as exc:
+        label, consequence = _LEFTOVER_JOBS.get(kind, (kind, "They stay pending; cancel them on the dashboard"))
         logger.warning(
-            "Couldn't mark the Intro & Credits jobs left over from before the restart as failed ({}: {}). They stay "
-            "pending until a later restart settles them or you cancel them on the dashboard; until then their "
-            "schedules skip every run (a leftover Check servers job blocks every Check servers run) and new webhook "
-            "follow-ups for the same files can be folded into them instead of running",
+            "Couldn't mark the {} jobs left over from before the restart as failed ({}: {}). {}",
+            label,
             type(exc).__name__,
             exc,
+            consequence,
         )
-    try:
-        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_LOUDNESS)
-    except Exception as exc:
-        logger.warning(
-            "Couldn't mark the Plex loudness jobs left over from before the restart as failed ({}: {}); cancel them on "
-            "the dashboard",
-            type(exc).__name__,
-            exc,
-        )
-    try:
-        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_VOICE)
-    except Exception as exc:
-        logger.warning(
-            "Couldn't mark the Plex voice activity jobs left over from before the restart as failed ({}: {}); cancel "
-            "them on the dashboard",
-            type(exc).__name__,
-            exc,
-        )
+
+
+def _fail_unrevived_own_runner_jobs() -> None:
+    """Settle the leftover jobs of every kind with its own runner.
+
+    Left PENDING they would block their schedule and absorb webhook follow-ups for good.
+    """
+    for kind in JOB_KINDS:
+        if kind in SELF_PAUSED_KINDS:
+            _settle_unrevived(kind)
 
 
 def _fail_unrevived_preview_jobs() -> None:
-    """Settle the preview jobs a restart left behind and didn't revive.
+    """Settle the leftover preview jobs.
 
-    Left PENDING with no thread behind them, the next resume (Resume all, a quiet-hours end, a Reprocess while
-    paused) would start them: work the restart decided not to revive. Its own failure is logged and never stops the
-    revived jobs from starting.
+    Left PENDING with no thread behind them, the next resume (Resume all, the end of a Pause schedule, a Reprocess while
+    paused) would start them: work the restart decided not to revive.
     """
-    try:
-        get_job_manager().fail_unrevived_interrupted_jobs(JOB_KIND_PREVIEWS)
-    except Exception as exc:
-        logger.warning(
-            "Couldn't mark the preview jobs left over from before the restart as failed ({}: {}). They stay pending "
-            "and the next resume will start them; cancel them on the dashboard if you don't want them to run",
-            type(exc).__name__,
-            exc,
-        )
+    _settle_unrevived(JOB_KIND_PREVIEWS)
 
 
 def _requeue_interrupted_on_startup(config_dir: str) -> None:
@@ -537,13 +510,8 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
     normal async path.
     """
     try:
-        from .settings_manager import get_settings_manager
-
-        settings = get_settings_manager(config_dir)
-        raw_enabled = settings.get("auto_requeue_on_restart", True)
-        auto_requeue_enabled = (
-            raw_enabled if isinstance(raw_enabled, bool) else str(raw_enabled).strip().lower() in ("true", "1", "yes")
-        )
+        settings = settings_manager.get_settings_manager(config_dir)
+        auto_requeue_enabled = parse_bool(settings.get("auto_requeue_on_restart", True), True)
         job_manager = get_job_manager()
         waiting = job_manager.restore_capacity_waits()
         paused = settings.processing_paused
@@ -579,13 +547,13 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
             return
 
         from ..jobs.admission import finish_admission, prepare_admissions
-        from .routes import _start_job_async
+        from ..jobs.start import start_job_async
 
         prepare_admissions(job_manager, revived)
 
         for job in revived:
             try:
-                _start_job_async(job.id, job.config)
+                start_job_async(job.id, job.config)
             except Exception:
                 finish_admission(job.id, None)
                 logger.exception("Could not launch recovered job {}; keeping the remaining queue available", job.id)
@@ -601,7 +569,7 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
         logger.warning(
             "Could not resume jobs that were running when the app last shut down ({}: {}). "
             "Those jobs are still recorded in the database but won't restart automatically: "
-            "you can re-run them manually from the Jobs page when ready.",
+            "you can re-run them manually from the Dashboard when ready.",
             type(e).__name__,
             e,
         )
@@ -628,30 +596,6 @@ def _log_build_provenance() -> None:
         sha = os.environ.get("GIT_SHA") or sha
         built = os.environ.get("BUILD_DATE") or built
     logger.info("Build: {} @ {}, built {}", branch, sha, built)
-    _log_image_deprecation_warning()
-
-
-def _log_image_deprecation_warning() -> None:
-    """Emit a startup warning when the running image is the deprecated name.
-
-    Mirrors the in-app notification card surfaced by
-    ``notifications._build_deprecated_image_notification`` so the same
-    information shows up in ``docker logs`` for ops who tail the log
-    rather than open the dashboard. Silent when the env var is unset
-    (local dev) or set to the canonical name.
-    """
-    from .notifications import CANONICAL_IMAGE_NAME, DEPRECATED_IMAGE_NAME
-
-    image_name = (os.environ.get("DOCKER_IMAGE_NAME") or "").strip()
-    if image_name != DEPRECATED_IMAGE_NAME:
-        return
-    logger.warning(
-        "Running RETIRED Docker image {!r}: it no longer receives updates. "
-        "Switch your compose 'image:' line to {!r} and re-pull to keep getting "
-        "updates. Your volumes and settings are unchanged.",
-        DEPRECATED_IMAGE_NAME,
-        CANONICAL_IMAGE_NAME,
-    )
 
 
 _CSRF_REFUSED_MESSAGE = (
@@ -675,10 +619,7 @@ def _install_csrf_protection(app: Flask) -> None:
     Args:
         app: The app.
     """
-    from flask import abort, jsonify, redirect, render_template, request, url_for
-    from flask_wtf.csrf import CSRFError
-
-    from .auth import _check_token_headers, is_authenticated, is_cross_site_request
+    from .auth import check_token_headers, is_authenticated, is_cross_site_request
 
     @app.before_request
     def _require_csrf_for_browser_requests():
@@ -692,9 +633,10 @@ def _install_csrf_protection(app: Flask) -> None:
             request.max_content_length = MAX_UPLOAD_BYTES
         if not app.config["WTF_CSRF_ENABLED"] or request.method not in app.config["WTF_CSRF_METHODS"]:
             return
-        if _check_token_headers():
-            return
+        # First: a receiver's token header holds its webhook secret, which isn't a wrong access token.
         if getattr(app.view_functions.get(request.endpoint), "is_webhook_receiver", False):
+            return
+        if check_token_headers():
             return
         if is_cross_site_request():
             raise CSRFError(
@@ -719,39 +661,64 @@ def _install_csrf_protection(app: Flask) -> None:
         return jsonify({"error": _CSRF_REFUSED_MESSAGE}), 400
 
 
-def create_app(config_dir: str | None = None) -> Flask:
-    """Create and configure the Flask application.
+def _install_error_answers(app: Flask) -> None:
+    """Answer an error the framework raises under /api with the JSON shape the routes use, ``{"error": message}``.
+
+    An unhandled exception arrives here as a 500, after Flask has logged its traceback. Pages keep their HTML answers.
+    A refused CSRF token has its own handler (:func:`_install_csrf_protection`).
 
     Args:
-        config_dir: Configuration directory path (default: /config or CONFIG_DIR env)
-
-    Returns:
-        Configured Flask application
-
+        app: The app.
     """
-    _log_build_provenance()
-    validate_proxy_auth_config()
 
-    if config_dir is None:
-        config_dir = os.environ.get("CONFIG_DIR", "/config")
+    @app.errorhandler(HTTPException)
+    def _http_error(error: HTTPException):
+        if error.code == 429 and request.endpoint == "main.login":
+            return render_template("login.html", rate_limited=True), 429
+        if not request.path.startswith("/api/"):
+            return error
+        if error.code == 500:
+            message = "This app hit an internal error. Its log has the details."
+        elif error.code == 429:
+            message = f"Too many requests: the limit is {error.description}. Try again later."
+        else:
+            message = error.description or error.name
+        # The error's own response has the headers that go with it, such as Allow on a 405.
+        response = error.get_response()
+        response.data = jsonify({"error": message}).data
+        response.mimetype = "application/json"
+        return response
 
-    # Preflight the config directory FIRST so a read-only / wrong-owner
-    # /config surfaces as one clear log line at boot (issue #278) instead of
-    # a flood of per-item "attempt to write a readonly database" failures.
-    # The dashboard reads the same probe via /api/system/config-health to
-    # render a banner; scan + schedule creation refuse to start when it fails.
-    from .config_health import log_config_health
 
-    log_config_health(config_dir)
+# The pages a browser needs before a server is saved.
+_PAGES_BEFORE_SETUP = frozenset({"main.login", "main.logout", "main.setup_wizard"})
 
-    # Create Flask app
-    app = Flask(__name__, template_folder="templates", static_folder="static")
 
-    # Configuration with persistent secret key
+def _install_setup_redirect(app: Flask) -> None:
+    """Send a signed-in browser from any page to the setup wizard until a server is saved.
+
+    Pages only: a script or a page's own request to /api would get the wizard's HTML in place of JSON. Each API route's
+    auth decorator decides who may call it before setup.
+
+    Args:
+        app: The app.
+    """
+    from .auth import is_authenticated
+
+    @app.before_request
+    def _redirect_to_setup() -> BaseResponse | None:
+        if request.blueprint != "main" or request.endpoint in _PAGES_BEFORE_SETUP or not is_authenticated():
+            return None
+        settings = settings_manager.get_settings_manager()
+        if settings.is_setup_complete() or settings.is_configured():
+            return None
+        return redirect(url_for("main.setup_wizard"))
+
+
+def _configure_app(app: Flask, config_dir: str) -> None:
+    """The session, CSRF, request size and reverse-proxy settings."""
     app.config["SECRET_KEY"] = get_or_create_flask_secret(config_dir)
     app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
-    # SESSION_COOKIE_SECURE is set dynamically via ProxyFix + Talisman or per-request.
-    # ProxyFix below trusts X-Forwarded-Proto so request.scheme == 'https' works.
     # SESSION_COOKIE_SECURE marks the cookie with the Secure flag so the
     # browser only sends it over HTTPS. Set HTTPS=true when deploying
     # behind a TLS-terminating proxy (nginx, traefik, Caddy, Cloudflare).
@@ -782,7 +749,9 @@ def create_app(config_dir: str | None = None) -> Flask:
     # so request.scheme and request.remote_addr are correct behind nginx/traefik/etc.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)  # type: ignore[method-assign]  # Werkzeug-documented WSGI wrapping idiom
 
-    # Get CORS configuration
+
+def _init_extensions(app: Flask) -> None:
+    """CORS, CSRF and SocketIO for the origins ``CORS_ORIGINS`` names."""
     cors_origins, cors_is_default_wildcard = get_cors_origins()
     if cors_is_default_wildcard:
         logger.warning(
@@ -791,7 +760,9 @@ def create_app(config_dir: str | None = None) -> Flask:
             "multiple) when the web UI is reachable from the public internet."
         )
 
-    # Allow cross-origin requests on all routes (token-auth, not cookie-based)
+    # Without CORS_ORIGINS a page of any site may read what this app answers without a sign-in: the API before setup is
+    # finished, and all of it with AUTH_METHOD=external. An answer to a request with cookies stays unreadable, because
+    # credentials aren't allowed here, and changes need the CSRF token.
     CORS(app, origins=cors_origins)
 
     csrf.init_app(app)
@@ -818,15 +789,20 @@ def create_app(config_dir: str | None = None) -> Flask:
         allow_upgrades=False,
     )
 
-    # Initialize settings manager with the config_dir FIRST
-    from .settings_manager import get_settings_manager
 
-    sm = get_settings_manager(config_dir)
+def _load_settings(config_dir: str) -> "SettingsManager":
+    """The settings manager for ``config_dir``, migrated to this version."""
 
-    # Run all pending settings migrations (env vars, schema upgrades)
+    sm = settings_manager.get_settings_manager(config_dir)
+
     from ..upgrade import run_migrations
 
     run_migrations(sm)
+
+    # An install set up by environment variables or by hand has no flag. Saved here, so deleting its last server
+    # can't open the app to anyone.
+    if not sm.load_failed and not sm.get("setup_complete") and sm.is_setup_complete():
+        sm.set("setup_complete", True)
 
     try:
         from ..results_versions.state import sync_versions
@@ -834,7 +810,11 @@ def create_app(config_dir: str | None = None) -> Flask:
         sync_versions()
     except Exception as exc:
         logger.warning("Couldn't record the results versions: {}", exc)
+    return sm
 
+
+def _start_logging(sm: "SettingsManager") -> None:
+    """Log as the settings ask, with the lines also sent to the Logs page."""
     # Create the SocketIO log broadcaster so the live /logs page can stream
     # log messages in real time.  Must be registered before setup_logging().
     from ..logging_config import (
@@ -858,6 +838,94 @@ def create_app(config_dir: str | None = None) -> Flask:
     # logs the first one at ERROR. The tab simply reconnects, so it's dropped here; other engine.io errors still log.
     logging.getLogger("engineio.server").addFilter(lambda record: not record.getMessage().startswith("Invalid session"))
 
+
+def _register_routes(app: Flask) -> None:
+    """The pages, the API, the webhooks and everything that runs around a request."""
+    # Importing webhook_router registers its routes onto webhooks_bp.
+    # Side-effect import is intentional and matches the pattern routes/__init__.py
+    # uses for its sub-modules.
+    from . import webhook_router  # noqa: F401  (module side effects)
+    from .routes import api, limiter, main, register_socketio_handlers
+    from .webhook_history import load_history_from_disk
+    from .webhooks import webhooks_bp
+
+    app.register_blueprint(main)
+    app.register_blueprint(api)
+    app.register_blueprint(webhooks_bp)
+
+    @app.context_processor
+    def _inject_navbar_version() -> dict:
+        from .system_info import navbar_version_info
+
+        return {"navbar_version": navbar_version_info()}
+
+    @app.context_processor
+    def _inject_plex_requirements() -> dict[str, str]:
+        from ..plex_db.errors import MIN_PMS_LABEL
+        from ..plex_db.remote import MIN_AGENT_VERSION
+
+        return {
+            "plex_min_version": MIN_PMS_LABEL,
+            "plex_db_node_version": MIN_AGENT_VERSION,
+        }
+
+    load_history_from_disk()
+
+    _install_csrf_protection(app)
+
+    limiter.init_app(app)
+
+    _install_error_answers(app)
+
+    register_socketio_handlers(socketio)
+
+    _install_setup_redirect(app)
+
+    @app.after_request
+    def set_security_headers(response):
+        """Add standard security headers to every response."""
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(APP_INSTANCE_HEADER, app.config["APP_INSTANCE_ID"])
+        return response
+
+
+def create_app(config_dir: str | None = None) -> Flask:
+    """Create and configure the Flask application.
+
+    Args:
+        config_dir: Configuration directory path (default: /config or CONFIG_DIR env)
+
+    Returns:
+        Configured Flask application
+
+    """
+    _log_build_provenance()
+    validate_proxy_auth_config()
+    validate_timezone_setting()
+
+    if config_dir is None:
+        config_dir = get_config_dir()
+
+    # Preflight the config directory FIRST so a read-only / wrong-owner
+    # /config surfaces as one clear log line at boot (issue #278) instead of
+    # a flood of per-item "attempt to write a readonly database" failures.
+    # The dashboard reads the same probe via /api/system/config-health to
+    # render a banner; scan + schedule creation refuse to start when it fails.
+    from .config_health import log_config_health
+
+    log_config_health(config_dir)
+
+    # Create Flask app
+    app = Flask(__name__, template_folder="templates", static_folder="static")
+
+    _configure_app(app, config_dir)
+    _init_extensions(app)
+
+    sm = _load_settings(config_dir)
+    _start_logging(sm)
+
     # Initialize job manager with SocketIO
     job_manager = get_job_manager(config_dir=config_dir, socketio=socketio)
     on_shutdown(job_manager.write_liveness, name="job manager liveness")
@@ -868,157 +936,16 @@ def create_app(config_dir: str | None = None) -> Flask:
     # Set up scheduled job callback (uses module-level function for pickling)
     schedule_manager.set_run_job_callback(run_scheduled_job)
 
-    # Apply multi-window quiet-hours config (registers per-
-    # window pause+resume crons that flip processing_paused) and gate
-    # startup so a restart that lands inside any active window is paused
-    # immediately, not silently active until the next boundary cron fires.
+    # Apply the Pause schedule at startup: it registers the recheck job that keeps processing paused during its
+    # windows, and pauses at once when the restart lands inside one rather than at the next recheck.
     try:
         # Applying settings recomputes only quiet-hours ownership, preserving
         # an independent manual hold and correcting missed boundaries.
         schedule_manager.apply_quiet_hours(sm.get("quiet_hours") or {}, drain=False)
     except Exception:
-        from loguru import logger as _qh_logger
+        logger.exception("Could not apply the Pause schedule on startup")
 
-        _qh_logger.exception("Could not apply the Pause schedule on startup")
-
-    # Register blueprints
-    # Importing webhook_router registers its routes onto webhooks_bp.
-    # Side-effect import is intentional and matches the pattern routes/__init__.py
-    # uses for its sub-modules.
-    from . import webhook_router  # noqa: F401  (module side effects)
-    from .routes import api, limiter, main, register_socketio_handlers
-    from .webhooks import _load_history_from_disk, webhooks_bp
-
-    app.register_blueprint(main)
-    app.register_blueprint(api)
-    app.register_blueprint(webhooks_bp)
-
-    @app.context_processor
-    def _inject_navbar_version() -> dict:
-        from .routes.api_system import navbar_version_info
-
-        return {"navbar_version": navbar_version_info()}
-
-    _load_history_from_disk()
-
-    _install_csrf_protection(app)
-
-    # Initialize rate limiter with app
-    limiter.init_app(app)
-
-    # Custom 429 handler — for the login page render the template with a
-    # friendly rate-limit banner instead of Flask's default text response.
-    @app.errorhandler(429)
-    def _rate_limited(e):
-        from flask import render_template, request
-
-        if request.endpoint == "main.login":
-            return (
-                render_template("login.html", rate_limited=True),
-                429,
-            )
-        return e, 429
-
-    # Register SocketIO handlers
-    register_socketio_handlers(socketio)
-
-    # Setup redirect middleware - redirect to setup wizard if not configured
-    @app.before_request
-    def check_setup():
-        """Redirect to setup wizard if not configured."""
-        from flask import redirect, request, url_for
-
-        from .auth import is_authenticated
-        from .settings_manager import get_settings_manager
-
-        # Skip for static files, API, login, setup, and logout
-        exempt_endpoints = [
-            "static",
-            "main.login",
-            "main.logout",
-            "main.setup_wizard",
-            # Auth endpoints
-            "api.auth_status",
-            "api.api_login",
-            "api.health_check",
-            # Setup wizard endpoints
-            "api.get_setup_status",
-            "api.get_setup_state",
-            "api.save_setup_state",
-            "api.complete_setup",
-            "api.get_setup_token_info",
-            "api.set_setup_token",
-            "api.validate_paths",
-            # Skip-setup is the wizard's escape hatch — has to work for
-            # both unauthed (typical fresh install) AND authed users
-            # (e.g. multi-vendor pivot from a half-completed wizard).
-            # Without this exemption an authed user POST'ing /api/setup/skip
-            # gets 302'd back to /setup before the route runs, so setup
-            # never gets marked complete and the user appears stuck.
-            "api.skip_setup",
-            # Plex OAuth + server discovery (needed during setup)
-            "api.create_plex_pin",
-            "api.check_plex_pin",
-            "api.get_plex_servers",
-            "api.get_plex_libraries",
-            "api.test_plex_connection",
-            # Multi-media-server registry endpoints used by the Add Server
-            # wizard before setup is complete. Without these, the
-            # before_request middleware 302s the JS-side fetch back to
-            # /setup, the frontend follows the redirect, gets HTML, fails
-            # to JSON-parse and surfaces a misleading "Authentication
-            # failed (HTTP 200)" / "Connection failed" message instead of
-            # the real backend reason.
-            "api.list_servers",
-            "api.get_server",
-            "api.create_server",
-            "api.test_server_connection",
-            "api.refresh_server_libraries",
-            # Vendor auth-flow helpers (Emby/Jellyfin password exchange,
-            # Jellyfin Quick Connect ceremony) — same exemption rationale.
-            "api.emby_password_auth",
-            "api.jellyfin_password_auth",
-            "api.jellyfin_quick_connect_initiate",
-            "api.jellyfin_quick_connect_poll",
-            "api.jellyfin_quick_connect_exchange",
-            # Settings (read/write during setup)
-            "api.get_settings",
-            "api.save_settings",
-            # System status (GPU detection during setup)
-            "api.get_system_status",
-            # Webhooks work pre-setup (return "disabled" gracefully)
-            "webhooks_bp.radarr_webhook",
-            "webhooks_bp.sonarr_webhook",
-        ]
-
-        # Only exempt specific setup-related API endpoints, not all api.*
-        if request.endpoint and (request.endpoint in exempt_endpoints):
-            return None
-
-        # Skip static files
-        if request.endpoint == "static" or request.path.startswith("/static"):
-            return None
-
-        # Check if setup is needed
-        try:
-            settings = get_settings_manager()
-            if not settings.is_setup_complete() and not settings.is_configured():
-                # Not configured and setup not complete - redirect to setup
-                if request.endpoint not in ["main.login", "main.setup_wizard"] and is_authenticated():
-                    return redirect(url_for("main.setup_wizard"))
-        except Exception as e:
-            logger.debug("Setup check error: {}", e)
-
-        return None
-
-    @app.after_request
-    def set_security_headers(response):
-        """Add standard security headers to every response."""
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault(APP_INSTANCE_HEADER, app.config["APP_INSTANCE_ID"])
-        return response
+    _register_routes(app)
 
     # Auto-requeue jobs that were interrupted by the server restart. Kept ahead of schedule ticks; leftover Intro &
     # Credits jobs that aren't revived are settled by fail_unrevived_interrupted_jobs, so no tick skips on them.
@@ -1035,25 +962,23 @@ def create_app(config_dir: str | None = None) -> Flask:
             if schedule_manager.scheduler.running:
                 schedule_manager.scheduler.shutdown(wait=False)
         except Exception:
-            logger.debug("Scheduler shutdown error during exit", exc_info=True)
+            logger.opt(exception=True).debug("Scheduler shutdown error during exit")
 
     on_shutdown(_shutdown_scheduler, name="scheduler")
 
     _start_node_registry()
+    _start_plex_webhook_secret_move()
 
     # Log token on startup
     log_token_on_startup()
 
-    # Re-arm Timers for retry-chain Jobs that were mid-backoff at restart.
-    # Must run AFTER settings/config are accessible (load_config + registry
-    # are both read by this function). Order doesn't matter relative to
-    # _requeue_interrupted_on_startup — they touch disjoint Job sets.
-    _resume_interrupted_retry_chains_on_startup(config_dir)
+    # After _requeue_interrupted_on_startup, which makes the retries these chains depend on pending again.
+    _resume_interrupted_retry_chains_on_startup()
 
     # Surface stale/unmounted media volumes loudly at boot rather than
     # letting them masquerade as per-file "missing on disk" failures.
     try:
-        _warn_unhealthy_media_mounts(_get_media_servers_from_settings(config_dir))
+        _warn_unhealthy_media_mounts(get_media_servers_from_settings(config_dir))
     except Exception as exc:  # never block startup on a health probe
         logger.debug("media-mount health probe skipped: {}", exc)
 

@@ -6,6 +6,8 @@
     --lh-hatch-intro: repeating-linear-gradient(45deg, var(--t-intro) 0 2px, transparent 2px 4px);
     --lh-hatch-chapters: repeating-linear-gradient(45deg, var(--t-chapters) 0 2px, transparent 2px 4px);
     display: grid;
+    /* Never wider than the page: the cards wrap instead of growing to their longest text. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
 }
 
@@ -27,7 +29,7 @@
 
 .lh-when {
     color: var(--muted);
-    font-size: 0.85rem;
+    font-size: 0.8125rem;
 }
 
 .lh-when b { color: var(--bs-body-color); font-weight: 600; }
@@ -56,7 +58,7 @@
 }
 
 .lh-attn + .lh-attn { margin-top: 0.5rem; }
-.lh-attn-detail { display: block; color: var(--muted); font-size: 0.85rem; margin-top: 0.15rem; max-width: 80ch; }
+.lh-attn-detail { display: block; color: var(--muted); font-size: 0.8125rem; margin-top: 0.15rem; max-width: 80ch; }
 .lh-attn-server { color: var(--muted); }
 
 .lh-legend {
@@ -64,7 +66,7 @@
     flex-wrap: wrap;
     gap: 0.5rem 1.25rem;
     color: var(--muted);
-    font-size: 0.8rem;
+    font-size: 0.8125rem;
 }
 
 .lh-sw {
@@ -77,12 +79,7 @@
 }
 
 .lh-sw-none { background: var(--lh-hatch-intro); }
-.lh-sw-previews { background: var(--t-previews); }
-.lh-sw-chapters { background: var(--t-chapters); }
-.lh-sw-loudness { background: var(--t-loud); }
-.lh-sw-voice { background: var(--t-voice); }
-.lh-sw-intro,
-.lh-sw-credits { background: var(--t-intro); }
+.lh-sw[data-kind] { background: var(--tk); }
 
 .lh-server,
 .lh-empty {
@@ -93,7 +90,7 @@
 }
 
 .lh-empty { padding: 2rem; text-align: center; }
-.lh-empty h2 { font-size: 1.15rem; }
+.lh-empty h2 { font-size: 1.125rem; }
 .lh-empty p { color: var(--muted); }
 
 .lh-server-h {
@@ -105,8 +102,8 @@
     border-bottom: 1px solid var(--line);
 }
 
-.lh-server-h h2 { font-size: 1.05rem; font-weight: 600; margin: 0; }
-.lh-meta { color: var(--muted); font-size: 0.85rem; }
+.lh-server-h h2 { font-size: 1.0625rem; font-weight: 600; margin: 0; }
+.lh-meta { color: var(--muted); font-size: 0.8125rem; }
 .lh-server-chips { margin-left: auto; display: flex; gap: 0.4rem; flex-wrap: wrap; }
 
 .lh-logo {
@@ -116,27 +113,15 @@
     height: 1.6rem;
     border-radius: var(--radius-xs);
     font-weight: 800;
-    font-size: 0.8rem;
+    font-size: 0.8125rem;
     color: #111;
-    background: var(--accent);
+    background: var(--v-plex);
 }
 
-.lh-logo-emby { background: #52b54b; }
-.lh-logo-jellyfin { background: #8b6fe0; color: #fff; }
+.lh-logo-emby { background: var(--v-emby); }
+.lh-logo-jellyfin { background: var(--v-jellyfin); }
 
-.lh-chip {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.1rem 0.55rem;
-    border-radius: 999px;
-    font-size: 0.75rem;
-    border: 1px solid var(--line-strong);
-}
 
-.lh-chip-ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
-.lh-chip-bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
-.lh-chip-warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
-.lh-chip-muted { color: var(--muted); }
 
 .lh-table { width: 100%; margin: 0; border-collapse: collapse; }
 
@@ -160,7 +145,7 @@
 .lh-table tbody tr:last-child > * { border-bottom: 0; }
 .lh-table td { min-width: 11rem; }
 .lh-lib b { font-weight: 600; }
-.lh-sub { color: var(--muted); font-size: 0.8rem; }
+.lh-sub { color: var(--muted); font-size: 0.8125rem; }
 
 .lh-cell { display: grid; gap: 0.3rem; justify-items: start; }
 .lh-todo {
@@ -172,7 +157,7 @@
 }
 
 .lh-todo .lh-num {
-    font-size: 1.05rem;
+    font-size: 1.0625rem;
     font-weight: 700;
     text-decoration: underline;
     text-decoration-color: var(--line-strong);
@@ -180,23 +165,23 @@
 }
 
 .lh-todo:hover .lh-num { text-decoration-color: currentColor; }
-.lh-todo small { color: var(--muted); font-size: 0.8rem; }
+.lh-todo small { color: var(--muted); font-size: 0.8125rem; }
 .lh-done { color: var(--ok); font-weight: 600; }
-.lh-na { color: var(--faint); font-size: 0.85rem; }
-.lh-err { color: var(--bad); font-size: 0.85rem; }
-.lh-note { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.lh-na { color: var(--faint); font-size: 0.8125rem; }
+.lh-err { color: var(--bad); font-size: 0.8125rem; overflow-wrap: anywhere; }
+.lh-note { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 
 .lh-warn-note {
     background: none;
     border: 0;
     padding: 0;
     color: var(--warn);
-    font-size: 0.8rem;
+    font-size: 0.8125rem;
     text-decoration: underline;
     text-underline-offset: 3px;
 }
 
-.lh-link { font-size: 0.85rem; }
+.lh-link { font-size: 0.8125rem; }
 
 .lh-bar {
     display: flex;
@@ -210,18 +195,13 @@
 
 .lh-fill { display: block; height: 100%; background: var(--muted); }
 .lh-hatch { display: block; height: 100%; background: var(--lh-hatch); }
-.lh-bar-previews .lh-fill { background: var(--t-previews); }
-.lh-bar-chapters .lh-fill { background: var(--t-chapters); }
-.lh-bar-chapters .lh-hatch { background: var(--lh-hatch-chapters); }
-.lh-bar-loudness .lh-fill { background: var(--t-loud); }
-.lh-bar-voice .lh-fill { background: var(--t-voice); }
-.lh-bar-intro .lh-fill,
-.lh-bar-credits .lh-fill { background: var(--t-intro); }
-.lh-bar-intro .lh-hatch,
-.lh-bar-credits .lh-hatch { background: var(--lh-hatch-intro); }
+.lh-bar[data-kind] .lh-fill { background: var(--tk); }
+.lh-bar[data-kind="chapters"] .lh-hatch { background: var(--lh-hatch-chapters); }
+.lh-bar[data-kind="intro"] .lh-hatch,
+.lh-bar[data-kind="credits"] .lh-hatch { background: var(--lh-hatch-intro); }
 .lh-bar-run .lh-fill { background: var(--run); transition: width 0.4s ease; }
 
-.lh-foot { color: var(--muted); font-size: 0.8rem; margin: 0; }
+.lh-foot { color: var(--muted); font-size: 0.8125rem; margin: 0; }
 
 /* File list modal */
 .lh-files { display: grid; }
@@ -237,7 +217,7 @@
 
 .lh-file-text { display: grid; min-width: 0; }
 .lh-file-name { overflow-wrap: anywhere; }
-.lh-file-folder { color: var(--muted); font-size: 0.78rem; overflow-wrap: anywhere; }
+.lh-file-folder { color: var(--muted); font-size: 0.75rem; overflow-wrap: anywhere; }
 .lh-file .lh-link { white-space: nowrap; }
 .lh-confirm-text { margin-right: auto; font-weight: 600; }
 
@@ -266,7 +246,7 @@
         content: attr(data-label);
         display: block;
         color: var(--muted);
-        font-size: 0.7rem;
+        font-size: 0.6875rem;
         text-transform: uppercase;
         letter-spacing: 0.04em;
     }

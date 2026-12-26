@@ -1,31 +1,9 @@
 // =========================================================================
-// Job Details modal — Logs tab + Files tab
-//
-// Contents previously lived inline in app.js (lines 1732 + 1862-2472)
-// and are the modal that opens from the Jobs page when a user clicks
-// a job row. Two functionally-related tabs:
-//
-//   * Logs tab: showLogsModal, refreshLogs, pollNewLogs, loadEarlierLogs,
-//     loadAllLogs, colorizeLogLine, filterLogs, clearLogSearch, copyLogs,
-//     downloadLogs, plus a 5-second polling interval for running jobs.
-//   * Files tab (Per-File Results): onFilesTabActivated, refreshFileResults,
-//     renderFileResultsTable, renderFilePagination, the page navigation
-//     helpers, and the outcome-filter dropdown handler.
-//
-// Kept together rather than as two files because the two tabs share the
-// same modal lifecycle (showLogsModal resets the Files tab state, and
-// the polling loop also refreshes files when the Files tab is active).
-//
-// External dependencies (defined in app.js, available as window globals):
-//   _lastNotifiedJobId, jobs, _renderPublishersBlock, escapeHtml,
-//   apiGet, copyToClipboard, showToast, plus bootstrap.Modal /
-//   bootstrap.Tab. Loaded AFTER app.js in base.html so those refs
-//   resolve at call time.
+// Job Details dialog: the Logs and Files tabs of one job.
 // =========================================================================
 
 let logsRefreshInterval = null;
 
-// Logs Functions
 let _rawLogs = [];
 let _logsModalJobId = null;
 let _modalJobSnapshot = null;
@@ -40,60 +18,35 @@ function _modalJob(jobId = _logsModalJobId) {
     }
     return _modalJobSnapshot?.id === jobId ? _modalJobSnapshot : null;
 }
-// When the modal's target Job is a retry-chain row, ``_logsModalAttemptId``
-// holds the UUID of the per-attempt child Job currently selected in the
-// Attempts dropdown. The three log-fetch functions (``refreshLogs``,
-// ``pollNewLogs``, ``loadEarlierLogs``) route their API calls to this
-// ID instead of ``_logsModalJobId`` so the user sees that attempt's
-// real INFO/WARNING-coloured log instead of the chain row's synthesized
-// status text.
+// On a retry chain, the attempt picked in the Attempts row. The log functions read that attempt's own log.
 let _logsModalAttemptId = null;
 let _logsTotalLines = 0;
 let _logsLoadedOffset = 0;
 let _logsKnownCount = 0;
+// Moves on whenever the loaded lines are replaced, so an answer to an older request is dropped.
+let _logsLoadToken = 0;
+// Log requests in flight: the 5 s poll waits for them, so two answers never append the same lines.
+let _logsRequests = 0;
 const _LOGS_CHUNK_SIZE = 500;
 
-// ID the log-fetch functions should target. For non-chain rows this is
-// just ``_logsModalJobId``; for chain rows it's the dropdown's
-// currently-selected per-attempt UUID. Centralised so every API call
-// site reads from one place — pre-fix this was duplicated and one
-// branch forgot to consult the dropdown.
 function _logsTargetId() {
     return _logsModalAttemptId || _logsModalJobId;
 }
 
-// Map a webhook ``source`` value to a Bootstrap-icon glyph. Falls back
-// to a generic globe so unknown sources still render with consistent
-// visual weight. Centralised so future sources (e.g. ``schedule``,
-// ``manual``) only need one place to register.
-const _SOURCE_ICON = {
-    plex:     'play-circle',
-    radarr:   'film',
-    sonarr:   'tv',
-    schedule: 'calendar-event',
-    manual:   'person',
-    webhook:  'plug',
-    library_health: 'heart-pulse',
-};
-const _SOURCE_LABEL = {
-    library_health: { text: 'Library Health', title: 'Started by: Library Health check (built-in)' },
-};
-function _sourceIcon(source) {
-    return _SOURCE_ICON[(source || '').toLowerCase()] || 'globe2';
+function _isFinalStatus(status) {
+    return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
 
-// Compute the wall-clock duration of a job — ``started_at`` (or
-// ``created_at`` when start is missing) to ``completed_at`` (or now
-// when status is ``running``/``pending``). Returns a short string
-// ("6s", "1m 8s", "2h 14m") or ``''`` when no timestamps are
-// available.
-//
-// Terminal-status guard: jobs that ended ``failed``/``cancelled`` can
-// have ``completed_at`` missing (worker crash, scheduler kill). Without
-// the guard, the duration chip would tick monotonically every time the
-// operator re-opened the modal, reading "2h 14m" for a job that
-// actually failed 6s in. For terminal jobs missing the end timestamp
-// we return ``''`` instead of pretending the job is still running.
+// Writes markup only when it changed: the open dialog is redrawn every 5 s, and a rewrite drops focus and tooltips.
+function _setHtml(el, html) {
+    if (el._renderedHtml === html && el.firstChild) return false;
+    el._renderedHtml = html;
+    el.innerHTML = html;
+    return true;
+}
+
+// Time from a job's start (or creation) to its end, or to now while it is pending or running. '' when unknown: a
+// failed or cancelled job can lack completed_at, and counting on from its start would invent a duration.
 function _jobDurationLabel(job) {
     if (!job) return '';
     const startStr = job.started_at || job.created_at;
@@ -108,92 +61,76 @@ function _jobDurationLabel(job) {
     } else if (job.status === 'running' || job.status === 'pending') {
         end = Date.now();
     } else {
-        // Terminal status with no completion timestamp — duration is
-        // unknown; don't fabricate a runaway clock from Date.now().
         return '';
     }
-    const secs = Math.max(0, Math.round((end - start) / 1000));
-    return _formatAttemptDuration(secs);
+    return formatDuration(Math.round((end - start) / 1000));
 }
 
-// Operator-grade modal header. Three rows:
-//   Row 1 — entity title (``library_name`` / ``retry_basename``) + status badge.
-//   Row 2 — up to four conditional chips: source (when ``cfg.source``),
-//           server (when ``job.server_name``), duration (when timestamps
-//           are available), runs (when ``isChain``).
-//   Row 3 — Job ID line lives separately in ``#logsJobId`` for copy/paste
-//           and future deep-linking; not part of this helper.
-// Falls back to the generic "Job Details" string when ``job`` is missing
-// (``undefined`` or ``null``). Real-world trigger: the modal was re-opened
-// after the job was cleaned from history mid-poll, so
-// ``_modalJob(targetId)`` returned ``undefined``. The
-// ``if (!job)`` guard handles both shapes.
+// A retry chain's attempts count the original: retry N is attempt N+1, of at most maxRetries+1.
+function _attemptOrdinal(retry, maxRetries) {
+    return { number: retry + 1, total: maxRetries + 1 };
+}
+
+// Title, status, Job ID and chips (job type, source, server, duration, attempts).
 function _renderModalHeader(job) {
     const headerEl = document.getElementById('logsModalHeader');
     if (!headerEl) return;
     const dialog = document.getElementById('logsModal');
-    if (dialog) dialog.dataset.kind = job && ['intro_credits', 'loudness', 'voice'].includes(job.kind) ? job.kind : 'previews';
+    if (dialog) dialog.dataset.kind = _hasOwnRunner(job) ? job.kind : JOB_KIND_PREVIEWS;
     if (!job) {
-        headerEl.innerHTML = '<h5 class="modal-title mb-0">Job details</h5>';
+        _setHtml(headerEl, '<h5 class="modal-title mb-0">Job details</h5>');
         return;
     }
     const cfg = job.config || {};
     const isChain = !!cfg.is_retry_chain;
     const title = cfg.retry_basename || job.library_name || '(Unknown job)';
-    const meta = (typeof _statusMeta === 'function')
-        ? _statusMeta(job.status)
-        : { label: job.status || '?', cls: 'bg-secondary', tip: '' };
+    const meta = _statusMeta(job.status);
     const tone = ({ 'bg-success': 'ok', 'bg-danger': 'bad', 'bg-warning': 'warn', 'bg-primary': 'run', 'bg-info': 'run' })[meta.cls.split(' ')[0]] || '';
-    const statusBadge = `<span class="ov-pill ${tone}"`
+    const statusBadge = `<span class="pill ${tone}"`
         + (meta.tip ? ` title="${escapeHtml(meta.tip)}"` : '')
         + `>${escapeHtml(meta.label)}</span>`;
 
     const chips = [];
-    if (typeof _jobKindBadgeHtml === 'function') {
-        chips.push(_jobKindBadgeHtml(job));
-    }
-    if (cfg.source) {
-        const sourceLabel = _SOURCE_LABEL[String(cfg.source).toLowerCase()];
-        chips.push('<span class="ov-tag"'
-            + (sourceLabel ? ' title="' + escapeHtml(sourceLabel.title) + '"' : '') + '>'
-            + '<i class="bi bi-' + _sourceIcon(cfg.source) + '" aria-hidden="true"></i>'
-            + escapeHtml(sourceLabel ? sourceLabel.text : cfg.source) + '</span>');
+    chips.push(_jobKindBadgeHtml(job));
+    const source = _triggerSource(job);
+    if (source) {
+        chips.push('<span class="ov-tag" title="' + escapeHtml(source.title) + '">'
+            + '<i class="bi bi-' + source.icon + '" aria-hidden="true"></i>' + escapeHtml(source.label) + '</span>');
     }
     if (job.server_name) {
         chips.push('<span class="ov-tag">'
             + escapeHtml(job.server_name) + '</span>');
     }
+    // The duration ticks on every redraw, so it is written into its own element after the markup.
     const dur = _jobDurationLabel(job);
     if (dur) {
         chips.push('<span class="ov-tag">'
-            + '<i class="bi bi-clock" aria-hidden="true"></i>' + escapeHtml(dur) + '</span>');
+            + '<i class="bi bi-clock" aria-hidden="true"></i><span class="job-duration"></span></span>');
     }
     if (isChain) {
         // While the next retry is waiting, ``retry_attempt`` is that retry's number, so it has not run yet.
         const ra = _chainRetriesStarted(job, cfg);
-        const rmax = cfg.retry_max_attempts || 5;
-        const totalRuns = ra + 1;
+        const attempts = _attemptOrdinal(ra, cfg.retry_max_attempts || 5);
         let runsLabel = ra
-            ? totalRuns + ' attempts · 1 original + ' + ra + ' retr' + (ra === 1 ? 'y' : 'ies')
+            ? attempts.number + ' attempts · 1 original + ' + ra + ' retr' + (ra === 1 ? 'y' : 'ies')
             : '1 attempt · original only';
         if (_chainRetryIsWaiting(job, cfg)) runsLabel += ' · retry ' + (cfg.retry_attempt || 0) + ' scheduled';
         chips.push('<span class="ov-tag">'
             + '<i class="bi bi-arrow-clockwise" aria-hidden="true"></i>' + escapeHtml(runsLabel)
-            + ' <span class="ov-faint">/ ' + (rmax + 1) + ' max</span></span>');
+            + ' <span class="ov-faint">/ ' + attempts.total + ' max</span></span>');
     }
 
-    // Job ID, copy-on-click: shared and pasted often, so it sits in the header (its own line on a phone). The id
-    // stays ``logsJobId`` so the modal's ``aria-describedby`` keeps working.
+    // The id stays ``logsJobId``: the dialog's ``aria-describedby`` points at it.
     const jid = escapeHtml(job.id || '');
     const jidBlock = '<div class="ov-jobid" id="logsJobId">'
         + '<span title="Job ID">' + jid + '</span>'
-        + '<button type="button" class="ov-ibtn" title="Copy Job ID" aria-label="Copy Job ID"'
+        + '<button type="button" class="ibtn ibtn-sm ov-ibtn" title="Copy Job ID" aria-label="Copy Job ID"'
         + ' onclick="onCopyJobId(\'' + escapeHtml(job.id || '') + '\', this)">'
         + '<i class="bi bi-clipboard" aria-hidden="true"></i>'
         + '</button>'
         + '</div>';
 
-    headerEl.innerHTML =
+    _setHtml(headerEl,
         '<div class="job-details-title-row">'
         +   '<h5 class="modal-title job-details-title mb-0">' + escapeHtml(title) + '</h5>'
         +   statusBadge
@@ -201,7 +138,9 @@ function _renderModalHeader(job) {
         + '</div>'
         + (chips.length
             ? '<div class="job-details-meta">' + chips.join('') + '</div>'
-            : '');
+            : ''));
+    const durationEl = headerEl.querySelector('.job-duration');
+    if (durationEl) durationEl.textContent = dur;
 }
 
 // True while the chain head is waiting for its next retry (counting down, or queued for a slot).
@@ -216,23 +155,26 @@ function _chainRetriesStarted(job, cfg) {
 }
 
 // Outcomes that explain why "processed" is not "generated"; clean outcomes (generated, already existed) add nothing.
+// Their labels are STATUS_META's, the same as on the Files badges.
 const _FILES_BREAKDOWN_OUTCOMES = [
-    ['skipped_not_indexed', 'not indexed yet'],
-    ['skipped_file_not_found', 'not found'],
-    ['skipped_source_gone', 'gone from disk'],
-    ['skipped_excluded', 'excluded'],
-    ['skipped_invalid_hash', 'invalid hash'],
-    ['no_media_parts', 'no media parts'],
-    ['failed', 'failed'],
+    'skipped_not_indexed',
+    'skipped_file_not_found',
+    'skipped_source_gone',
+    // Only in saved job history, like its neighbour (see STATUS_META).
+    'skipped_excluded',
+    'skipped_invalid_hash',
+    'no_media_parts',
+    'partly_failed',
+    'failed',
 ];
 
-// " · 1 gone from disk · 2 still waiting on Plex chapters", or '' when everything finished cleanly.
+// " · Gone from disk × 1 · 2 still waiting on Plex chapters", or '' when everything finished cleanly.
 function _filesBreakdownSuffix(job) {
     const outcome = (job.progress && job.progress.outcome) || {};
     const parts = [];
-    for (const [key, label] of _FILES_BREAKDOWN_OUTCOMES) {
+    for (const key of _FILES_BREAKDOWN_OUTCOMES) {
         const n = Number(outcome[key]) || 0;
-        if (n > 0) parts.push(n.toLocaleString() + ' ' + label);
+        if (n > 0) parts.push(_statusMeta(key).label + ' × ' + n.toLocaleString());
     }
     let chapterWaits = 0;
     for (const publisher of job.publishers || []) {
@@ -254,9 +196,9 @@ function _renderModalContext(job) {
     if (liveHint) liveHint.hidden = !(job && job.status === 'running');
     if (errorBox) {
         errorBox.hidden = !(job && job.error);
-        errorBox.innerHTML = job && job.error ? '<b>Job error</b>' + escapeHtml(job.error) : '';
+        _setHtml(errorBox, job && job.error ? '<b>Job error</b>' + escapeHtml(job.error) : '');
     }
-    if (!job) { body.replaceChildren(); return; }
+    if (!job) { _setHtml(body, ''); return; }
     const cfg = job.config || {};
     const progress = job.progress || {};
     const rows = [];
@@ -265,12 +207,12 @@ function _renderModalContext(job) {
     const total = Number(progress.total_items) || 0;
     const filesText = total ? processed.toLocaleString() + ' of ' + total.toLocaleString() + ' processed' : processed.toLocaleString() + ' processed · total unknown';
     add('Files', filesText + _filesBreakdownSuffix(job));
-    add('Priority', ({1: 'High', 2: 'Normal', 3: 'Low'})[job.priority] || 'Not recorded');
+    add('Priority', PRIORITY_LABELS[job.priority] || 'Not recorded');
     const requested = cfg.webhook_paths || cfg.file_paths;
     const requestedCount = Number(cfg.file_paths_count) || (Array.isArray(requested) ? requested.length : 0);
     if (requestedCount) add('Requested paths', requestedCount.toLocaleString());
     for (const [field, label] of [['created_at', 'Created'], ['started_at', 'Started'], ['completed_at', 'Finished']]) {
-        if (job[field]) add(label, typeof formatDate === 'function' ? formatDate(job[field]) : job[field]);
+        if (job[field]) add(label, formatDate(job[field]));
     }
     const waitReason = cfg.resource_wait?.reason;
     const current = waitReason || progress.current_item;
@@ -282,15 +224,45 @@ function _renderModalContext(job) {
             + (progress.current_file ? '<details class="job-file-path"><summary>Current file path</summary><code>' + escapeHtml(progress.current_file) + '</code></details>' : '')
             + '</div>'
         : '';
-    body.innerHTML = '<dl class="job-details-facts">' + rows.join('') + '</dl>' + activity;
+    const pathWasOpen = body.querySelector('details.job-file-path')?.open;
+    if (_setHtml(body, '<dl class="job-details-facts">' + rows.join('') + '</dl>' + activity) && pathWasOpen) {
+        body.querySelector('details.job-file-path')?.setAttribute('open', '');
+    }
 }
 
-// Attempt-scope subtitle above the Logs viewer — orients the reader
-// when they're looking at a per-retry log instead of the originating
-// dispatch's. Hidden for non-chain jobs and for the originating
-// attempt (the chain head's UUID itself). Reads the currently-active
-// pill via its `[data-attempt-id]` so we don't need to re-fetch the
-// attempts API for a label.
+// The per-server results block above the tabs.
+function _renderModalPublishers(job) {
+    const block = document.getElementById('logsModalPublishers');
+    if (block) {
+        const html = job ? _renderPublishersBlock(job, { filterLinks: true }) : '';
+        if (block._renderedHtml !== html) {
+            _disposeBootstrapTooltips(block);
+            block._renderedHtml = html;
+            block.innerHTML = html;
+            _initBootstrapTooltips(block);
+        }
+    }
+    const slowPathNote = document.getElementById('jobSlowPathNote');
+    if (slowPathNote) _setHtml(slowPathNote, job ? _renderSlowPathNote(job) : '');
+    const resultDetails = document.getElementById('jobServerResults');
+    if (resultDetails) {
+        resultDetails.hidden = !block?.textContent.trim();
+        const count = block?.querySelectorAll('.job-server-results').length || 0;
+        document.getElementById('jobServerResultsCount').textContent = count ? `${count} ${count === 1 ? 'server' : 'servers'}` : '';
+    }
+}
+
+// Everything above the tabs, and the footer's buttons: drawn when the dialog opens and again on every poll.
+function _renderModalJob(job) {
+    _renderModalHeader(job);
+    _renderModalContext(job);
+    _renderModalPublishers(job);
+    _updateOperatorActions(job);
+    const outcomeFilter = document.getElementById('fileOutcomeFilter');
+    if (outcomeFilter) _showFileOutcomesForKind(outcomeFilter, job ? job.kind : '', job);
+}
+
+// Says whose log is shown when a retry attempt is picked. The label is the picked pill's own title.
 function _renderLogsSubtitle() {
     const el = document.getElementById('logsSubtitle');
     if (!el) return;
@@ -307,9 +279,6 @@ function _renderLogsSubtitle() {
         el.innerHTML = '';
         return;
     }
-    // The pill's title attribute already carries the canonical label
-    // ("Run N of M (retry #N-1) · status · duration"). Reuse it so
-    // the subtitle stays in lockstep with the pill copy.
     const label = pill.getAttribute('title') || pill.getAttribute('aria-label') || 'Selected attempt';
     el.classList.remove('d-none');
     el.innerHTML = '<i class="bi bi-funnel me-1"></i>Showing logs for '
@@ -331,24 +300,16 @@ async function onCopyJobId(jobId, btn) {
 }
 window.onCopyJobId = onCopyJobId;
 
-// Find the first BIF path on disk across all servers' publisher rows.
-// Toggle the footer's operator-action buttons based on chain state.
-// Hide-vs-disable: a disabled button invites repeated clicks before the
-// operator reads the tooltip; hiding clearly signals "not available
-// right now". The full set of buttons is rendered hidden in the
-// template — we just flip ``d-none``.
-//
-// State -> visible buttons:
-//   * Chain pending (back-off countdown active) -> Retry now + Cancel chain
-//   * Chain running                              -> Cancel chain
-//   * Terminal job                               -> Re-run job
+// Footer buttons for the job's state; one that doesn't apply is hidden, not disabled:
+//   * retry chain waiting for its next retry -> Retry now + Stop retrying
+//   * retry chain pending or running         -> Stop retrying
+//   * finished job                           -> Re-run job
 function _updateOperatorActions(job) {
     const retryBtn = document.getElementById('opActionRetryNow');
     const cancelBtn = document.getElementById('opActionCancelChain');
     const reprocessBtn = document.getElementById('opActionReprocess');
     if (!retryBtn || !cancelBtn) return;
 
-    // Start hidden — each branch below opts in.
     retryBtn.classList.add('d-none');
     cancelBtn.classList.add('d-none');
     if (reprocessBtn) reprocessBtn.classList.add('d-none');
@@ -363,7 +324,7 @@ function _updateOperatorActions(job) {
 
     if (hasPendingRetry) retryBtn.classList.remove('d-none');
     if (isActiveChain) cancelBtn.classList.remove('d-none');
-    if (reprocessBtn && ['completed', 'failed', 'cancelled'].includes(status)) {
+    if (reprocessBtn && _isFinalStatus(status)) {
         reprocessBtn.classList.remove('d-none');
     }
 }
@@ -380,48 +341,31 @@ async function onOperatorReprocess() {
     }
 }
 
-// "Retry now" footer button — POST /api/jobs/<id>/retry-now and refresh
-// the modal state on success. The endpoint already invokes the retry
-// callback on a fresh thread, so the call returns ~immediately and the
-// modal's poll loop picks up the new attempt row within 5s.
+// Redraws the open dialog after one of its own buttons changed the job, without waiting for the poll.
+async function _redrawAfterAction(jobId) {
+    const opening = _modalOpenSequence;
+    const job = await _reloadModalJob(jobId);
+    if (opening !== _modalOpenSequence || !job) return;
+    _renderModalJob(job);
+    _syncAttemptsRow(job);
+}
+
 async function onOperatorRetryNow() {
-    if (!_logsModalJobId) return;
+    const jobId = _logsModalJobId;
+    if (!jobId) return;
     const btn = document.getElementById('opActionRetryNow');
     if (btn) { btn.disabled = true; btn.classList.add('disabled'); }
     try {
-        await apiPost('/api/jobs/' + encodeURIComponent(_logsModalJobId) + '/retry-now', {});
-        // Force-refresh the attempts dropdown so the new firing row
-        // appears without waiting the full 5s poll interval.
-        _refreshAttemptsDropdown(_logsModalJobId);
-        // Update operator-action visibility — once fired, the chain is
-        // briefly running and ``retry_eta`` clears, so "Retry now"
-        // should hide. Re-read the job from the global list.
-        const refreshed = _modalJob();
-        _updateOperatorActions(refreshed);
-    } catch (err) {
-        console.error('retry-now failed:', err);
-        showFailure('retry now', err);
+        await retryNowFromRow(jobId);
+        await _redrawAfterAction(jobId);
     } finally {
         if (btn) { btn.disabled = false; btn.classList.remove('disabled'); }
     }
 }
 
-// "Cancel chain" footer button — POST /api/jobs/<id>/cancel. The
-// existing endpoint already handles chain semantics (cancel timer +
-// mark child attempts cancelled). The confirmation prevents a
-// stray click from killing a chain that's making progress.
-// Overview tab + timeline + retry-reason banner + recent-log preview +
-// log-level filter + SSE streaming + keyboard shortcuts were stripped in
-// the simplification pass. They duplicated content already visible above
-// the tabs (header / Servers strip / Attempts pills / chain-state chip)
-// and added three concurrent state-update channels (poll + SSE + ticks)
-// for a homelab tool. The header + above-tabs strip + Logs / Files tabs
-// are sufficient. ``RetryScheduler.fire_now`` and its endpoint stay
-// because they power the still-useful "Retry now" footer button.
-
-
 async function onOperatorCancelChain() {
-    if (!_logsModalJobId) return;
+    const jobId = _logsModalJobId;
+    if (!jobId) return;
     if (!await appConfirm('Stop retrying this file? Any attempt running now is cancelled.',
         { title: 'Stop retrying', confirmText: 'Stop retrying', cancelText: 'Keep going' })) {
         return;
@@ -429,13 +373,8 @@ async function onOperatorCancelChain() {
     const btn = document.getElementById('opActionCancelChain');
     if (btn) { btn.disabled = true; btn.classList.add('disabled'); }
     try {
-        await apiPost('/api/jobs/' + encodeURIComponent(_logsModalJobId) + '/cancel', {});
-        // The global jobs poll picks up the new status within ~1s;
-        // refresh the attempts dropdown immediately so the modal
-        // reflects the cancellation without waiting.
-        _refreshAttemptsDropdown(_logsModalJobId);
-        const refreshed = _modalJob();
-        _updateOperatorActions(refreshed);
+        await requestJobCancel(jobId);
+        await _redrawAfterAction(jobId);
     } catch (err) {
         console.error('cancel-chain failed:', err);
         showFailure('stop retrying', err);
@@ -444,74 +383,99 @@ async function onOperatorCancelChain() {
     }
 }
 
-// Push the current modal state onto the browser history so the URL
-// reflects what's visible. Enables (a) browser back/forward navigation
-// inside the modal, (b) shareable URLs that deep-link a teammate
-// straight to a specific attempt/tab.
-function _pushModalState(jobId, attemptId, tab) {
-    if (!jobId) return;
-    const params = new URLSearchParams();
-    params.set('job', jobId);
-    if (attemptId) params.set('attempt', attemptId);
-    // Elide ``tab=logs`` because Logs is the SSR-default landing tab —
-    // shortest URL pleads the most-common case.
-    if (tab && tab !== 'logs') params.set('tab', tab);
-    const url = window.location.pathname + '?' + params.toString();
-    try {
-        history.pushState({ modal: 'jobDetails', jobId, attemptId, tab }, '', url);
-    } catch (e) { /* old browsers / file:// — silently no-op */ }
-}
-
+// Keeps the address a link to what the dialog shows (?job, ?attempt, ?tab), without adding history entries.
+// A null jobId takes those three out again.
 function _replaceModalState(jobId, attemptId, tab) {
-    if (!jobId) return;
-    const params = new URLSearchParams();
-    params.set('job', jobId);
-    if (attemptId) params.set('attempt', attemptId);
-    // Elide ``tab=logs`` because Logs is the SSR-default landing tab —
-    // shortest URL pleads the most-common case.
-    if (tab && tab !== 'logs') params.set('tab', tab);
-    const url = window.location.pathname + '?' + params.toString();
-    try {
-        history.replaceState({ modal: 'jobDetails', jobId, attemptId, tab }, '', url);
-    } catch (e) { /* silently no-op */ }
-}
-
-function _popModalState() {
-    // On modal close, strip our query params so the back/forward
-    // stack doesn't accumulate stale states.
-    if (window.location.search.includes('job=')) {
-        try {
-            history.pushState({}, '', window.location.pathname);
-        } catch (e) { /* silently no-op */ }
+    const url = new URL(window.location.href);
+    for (const key of ['job', 'attempt', 'tab']) url.searchParams.delete(key);
+    if (jobId) {
+        url.searchParams.set('job', jobId);
+        if (attemptId) url.searchParams.set('attempt', attemptId);
+        // Logs is the tab the dialog opens on, so the link leaves it out.
+        if (tab && tab !== 'logs') url.searchParams.set('tab', tab);
     }
+    history.replaceState(history.state, '', url);
 }
 
-// On initial page load: if the URL has ``?job=<id>`` params, auto-open
-// the modal. Run after the jobs list has populated so jobs.find()
-// resolves correctly.
+// Opens the dialog for a ``?job=<id>`` address. app.js calls it after the first jobs load.
 function _autoOpenModalFromUrl() {
     const params = new URLSearchParams(window.location.search);
     const jobId = params.get('job');
     if (!jobId) return;
-    const attemptId = params.get('attempt');
-    const tab = params.get('tab');
-    // Stash for showLogsModal to pick up via _initialDeepLinkAttempt/Tab.
-    _initialDeepLinkAttempt = attemptId;
-    _initialDeepLinkTab = tab;
-    showLogsModal(jobId);
+    showLogsModal(jobId, { attemptId: params.get('attempt'), tab: params.get('tab') });
 }
-let _initialDeepLinkAttempt = null;
-let _initialDeepLinkTab = null;
-let _initialFileView = null;
 
 function openJobDetails(jobId, tab = 'logs', fileView = 'results') {
-    _initialFileView = fileView === 'requested' ? 'requested' : 'results';
-    _initialDeepLinkTab = tab === 'files' ? 'files' : 'logs';
-    showLogsModal(jobId);
+    showLogsModal(jobId, { tab: tab === 'files' ? 'files' : 'logs', fileView });
 }
 
-async function showLogsModal(jobId) {
-    const targetId = jobId || _lastNotifiedJobId;
+// The job's latest record: the queue's row, or read from the server when the queue's page doesn't have it.
+async function _reloadModalJob(jobId) {
+    if (!jobs.some(job => job.id === jobId)) {
+        try {
+            const fresh = await apiGet('/api/jobs/' + encodeURIComponent(jobId));
+            if (jobId === _logsModalJobId) _modalJobSnapshot = fresh;
+        } catch (_) { /* Keep the last known job; the next poll tries again. */ }
+    }
+    return _modalJob(jobId);
+}
+
+function _hideAttemptsRow() {
+    const wrap = document.getElementById('attemptsDropdownWrap');
+    if (!wrap) return;
+    wrap.classList.add('d-none');
+    document.getElementById('attemptsDropdown').replaceChildren();
+    const reason = document.getElementById('retryReasonSubtitle');
+    if (reason) { reason.className = 'd-none small text-muted mt-2'; reason.textContent = ''; }
+    const hint = document.getElementById('attemptsHint');
+    if (hint) {
+        hint.className = 'badge attempts-state-chip d-none';
+        hint.textContent = '';
+    }
+}
+
+// Shows the Attempts row on a retry chain (loading it the first time) and hides it on any other job.
+function _syncAttemptsRow(job, attemptId) {
+    const wrap = document.getElementById('attemptsDropdownWrap');
+    if (!wrap) return;
+    if (!job?.config?.is_retry_chain) {
+        _hideAttemptsRow();
+    } else if (wrap.classList.contains('d-none')) {
+        wrap.classList.remove('d-none');
+        _loadAttemptsDropdown(job.id, attemptId);
+    } else {
+        _refreshAttemptsDropdown(job.id);
+    }
+}
+
+// Redraws the open dialog every 5 s until its job has finished and the last log lines are read. A retry chain is
+// polled for as long as it is open: it goes back to pending between retries.
+function _startModalPoll(jobId, opening) {
+    let status = _modalJob(jobId)?.status;
+    let ticking = false;
+    const timer = setInterval(async function() {
+        if (ticking || opening !== _modalOpenSequence) return;
+        ticking = true;
+        try {
+            const job = await _reloadModalJob(jobId);
+            if (opening !== _modalOpenSequence || !job) return;
+            if (job.status === 'running' && status !== 'running') document.getElementById('logsAutoScroll').checked = true;
+            status = job.status;
+            _renderModalJob(job);
+            _syncAttemptsRow(job);
+            const logsRead = await pollNewLogs();
+            if (opening !== _modalOpenSequence) return;
+            // Also while the Logs tab is in front, so the Files tab is current when it is opened.
+            if (_fileResultsLoaded) await refreshFileResults({ poll: true });
+            if (logsRead && _isFinalStatus(job.status) && !job.config?.is_retry_chain) clearInterval(timer);
+        } finally {
+            ticking = false;
+        }
+    }, 5000);
+    logsRefreshInterval = timer;
+}
+
+async function showLogsModal(targetId, { attemptId = null, tab = null, fileView = 'results' } = {}) {
     if (!targetId) return;
     const opening = ++_modalOpenSequence;
     let targetJob = jobs.find(job => job.id === targetId);
@@ -527,180 +491,58 @@ async function showLogsModal(jobId) {
     _modalJobSnapshot = targetJob;
     _logsModalJobId = targetId;
     _logsModalAttemptId = null;
-    // Deep-link override: a ?attempt= param takes precedence over the
-    // default "newest attempt" selection. Consumed once per modal open.
-    const _deepLinkAttempt = _initialDeepLinkAttempt;
-    const _deepLinkTab = _initialDeepLinkTab;
-    _initialDeepLinkAttempt = null;
-    _initialDeepLinkTab = null;
+    const job = _modalJob(targetId);
 
-    // ``#logsJobId`` is rendered inside ``_renderModalHeader`` now (no
-    // standalone row). The aria-describedby on the modal still points
-    // at the id; the JS-rendered element carries it.
     document.getElementById('logsSearchInput').value = '';
+    _resetLogsState();
 
-    // Render the per-publisher header for this job.
-    const _job = _modalJob(targetId);
-    // Operator header — title (library / retry basename), status badge,
-    // chips for source / server / duration / run count. Replaces the
-    // generic "Job Details" string with the entity name so an operator
-    // can identify the job at a glance.
-    _renderModalHeader(_job);
-    _renderModalContext(_job);
-    const _hdr = document.getElementById('logsModalPublishers');
-    if (_hdr) {
-        _disposeBootstrapTooltips(_hdr);
-        _hdr.innerHTML = _job ? _renderPublishersBlock(_job, { filterLinks: true }) : '';
-        _initBootstrapTooltips(_hdr);
-    }
-    const slowPathNote = document.getElementById('jobSlowPathNote');
-    if (slowPathNote) slowPathNote.innerHTML = _job ? _renderSlowPathNote(_job) : '';
-    const resultDetails = document.getElementById('jobServerResults');
-    if (resultDetails) {
-        resultDetails.hidden = !_hdr?.textContent.trim();
-        resultDetails.open = !window.matchMedia('(max-width:767.98px)').matches;
-        const count = _hdr?.querySelectorAll('.job-server-results').length || 0;
-        document.getElementById('jobServerResultsCount').textContent = count ? `${count} ${count === 1 ? 'server' : 'servers'}` : '';
-    }
-    // Clear any leftover attempt-scope subtitle from a previous modal
-    // open. _loadAttemptsDropdown re-renders it for chains.
-    _renderLogsSubtitle();
-    // Operator-action footer buttons (Retry now / Cancel chain /
-    // Open BIF) — visibility derived from current chain state. Re-run
-    // on every showLogsModal so a stale "Retry now" from a previously
-    // pending chain doesn't bleed into the next modal open.
-    _updateOperatorActions(_job);
-
-    // Retry-chain rows show the Attempts dropdown so the user can flip
-    // between per-firing logs (each is a real Job with its own log
-    // file on disk, hidden from the main list — see
-    // ``api_jobs.py``'s ``include_retry_attempts`` opt-in). Populating
-    // the dropdown sets ``_logsModalAttemptId``, which the log-fetch
-    // functions then target.
-    const _attemptsWrap = document.getElementById('attemptsDropdownWrap');
-    if (_attemptsWrap) {
-        const isChainRow = !!(_job && _job.config && _job.config.is_retry_chain);
-        if (isChainRow) {
-            // Wrap manages its own inner flex layout; we only toggle visibility.
-            _attemptsWrap.classList.remove('d-none');
-            // Stash any deep-link attempt-id so the loader picks it over
-            // the default newest-selectable.
-            if (_deepLinkAttempt) _pendingAttemptSelection = _deepLinkAttempt;
-            _loadAttemptsDropdown(targetId);
-        } else {
-            _attemptsWrap.classList.add('d-none');
-            document.getElementById('attemptsDropdown').innerHTML = '';
-            const _hint = document.getElementById('attemptsHint');
-            if (_hint) {
-                _hint.className = 'badge attempts-state-chip d-none';
-                _hint.textContent = '';
-            }
-        }
-    }
-
-    _rawLogs = [];
-    _logsTotalLines = 0;
-    _logsLoadedOffset = 0;
-    _logsKnownCount = 0;
-    _updateEarlierLogsButton();
-
-    // Reset Files tab state
+    // Reset the Files tab
     _fileResultsActiveFilter = '';
-    _fileView = _initialFileView === 'requested' ? 'requested' : 'results';
-    _initialFileView = null;
+    _fileView = fileView === 'requested' ? 'requested' : 'results';
     _fileResultsLoaded = false;
     _fileRequestSequence++;
     _filePage = 1;
     _fileProcessedTotal = 0;
-    _fileListTruncated = false;
+    _fileTruncatedOutcomes = [];
+    _fileRowsShown = null;
     _syncFilesTabCount();
     document.getElementById('fileResultsBody').innerHTML =
         '<tr><td colspan="5" class="text-muted text-center">Click to load file results</td></tr>';
     document.getElementById('fileResultsCount').textContent = '';
     document.getElementById('fileResultsSearch').value = '';
-    var _ofSel = document.getElementById('fileOutcomeFilter');
-    if (_ofSel) {
-        _ofSel.value = '';
-        _showFileOutcomesForKind(_ofSel, _job ? _job.kind : '', _job);
-    }
-    var pFooter = document.getElementById('filePaginationFooter');
-    if (pFooter) pFooter.classList.add('d-none');
-    _configureFileView();
+    const outcomeFilter = document.getElementById('fileOutcomeFilter');
+    if (outcomeFilter) outcomeFilter.value = '';
+    document.getElementById('filePaginationFooter')?.classList.add('d-none');
 
-    // Tab selection — deep-link param wins. Otherwise we land on the
-    // SSR default (Logs). Tier 2 had localStorage tab-restore via
-    // _restoreLastTab; that's gone with the Overview tab.
-    if (_deepLinkTab) {
-        const btnId = _deepLinkTab === 'files' ? 'filesTab' : 'logsTab';
-        const btn = document.getElementById(btnId);
+    _renderModalJob(job);
+    const resultDetails = document.getElementById('jobServerResults');
+    if (resultDetails) resultDetails.open = !window.matchMedia('(max-width:767.98px)').matches;
+    _configureFileView();
+    _renderLogsSubtitle();
+    _hideAttemptsRow();
+    _syncAttemptsRow(job, attemptId);
+
+    if (tab) {
+        const btn = document.getElementById(tab === 'files' ? 'filesTab' : 'logsTab');
         if (btn) new bootstrap.Tab(btn).show();
     }
     _syncJobDetailsFooter();
-    // Push the deep-link URL state so reload / back navigation works.
-    _pushModalState(targetId, _deepLinkAttempt, _deepLinkTab);
+    _replaceModalState(targetId, attemptId, tab);
 
-    const job = _modalJob(targetId);
-    const isRunning = job && job.status === 'running';
-    const isChainRow = !!(job && job.config && job.config.is_retry_chain);
-    const autoScrollEl = document.getElementById('logsAutoScroll');
-    autoScrollEl.checked = isRunning;
+    document.getElementById('logsAutoScroll').checked = job?.status === 'running';
 
-    const modal = new bootstrap.Modal(document.getElementById('logsModal'));
-    modal.show();
+    openModal(document.getElementById('logsModal'));
 
     refreshLogs();
 
-    // Files tab is sticky across modal opens: Bootstrap keeps the last
-    // active tab on the hidden (not destroyed) modal's DOM, so closing on
-    // Files and opening another job lands on Files again. ``onFilesTabActivated``
-    // only fires on a real tab *click*, never on an already-active tab — so
-    // without this, the "Click to load file results" placeholder we reset
-    // above would sit there until the user clicked away and back. Mirror the
-    // onAttemptSelected pattern: when Files is the active tab at open time
-    // (sticky default OR a ?tab=files deep-link), load its results now.
-    const _filesTabBtn = document.getElementById('filesTab');
-    if (_filesTabBtn && _filesTabBtn.classList.contains('active')) {
+    // Bootstrap keeps the last active tab across openings, and ``onFilesTabActivated`` only fires on a click, so a
+    // dialog that opens on Files loads its results here.
+    if (document.getElementById('filesTab')?.classList.contains('active')) {
         refreshFileResults();
     }
 
     if (logsRefreshInterval) clearInterval(logsRefreshInterval);
-    // Chain rows poll regardless of their current status because a
-    // PENDING chain can transition to RUNNING (mid-firing) and back to
-    // PENDING (next backoff) repeatedly while the modal is open. The
-    // poll also refreshes the Attempts dropdown so new firings appear
-    // as options without forcing the user to close+reopen. Pre-fix
-    // this gated only on ``isRunning`` captured at modal-open time,
-    // meaning a modal opened during a PENDING window never saw later
-    // attempts spawn.
-    if (isRunning || isChainRow) {
-        logsRefreshInterval = setInterval(async function() {
-            if (!jobs.some(job => job.id === targetId)) {
-                try {
-                    const refreshed = await apiGet('/api/jobs/' + encodeURIComponent(targetId));
-                    if (_logsModalJobId !== targetId || opening !== _modalOpenSequence) return;
-                    _modalJobSnapshot = refreshed;
-                } catch (_) { /* Keep the last known job facts; logs retain their own retry state. */ }
-            }
-            if (_logsModalJobId !== targetId || opening !== _modalOpenSequence) return;
-            pollNewLogs();
-            // Always refresh files (not just when the Files tab is
-            // active) so switching to the tab mid-run shows current
-            // data instantly, not a 5s-stale snapshot.
-            if (_fileResultsLoaded) refreshFileResults();
-            // For chain rows: re-fetch the attempts list so new firings
-            // appear in the dropdown without user intervention. Preserves
-            // the currently-selected option (no auto-switch).
-            if (isChainRow) _refreshAttemptsDropdown(targetId);
-            // Operator-action visibility — re-derive from the latest
-            // job snapshot in the global ``jobs`` list. Without this,
-            // a chain that transitioned ``pending`` → ``completed``
-            // mid-modal would still show "Retry now" / "Cancel chain"
-            // until the user closed and reopened.
-            const _polled = _modalJob(targetId);
-            _updateOperatorActions(_polled);
-            _renderModalContext(_polled);
-        }, 5000);
-    }
+    if (job && (!_isFinalStatus(job.status) || job.config?.is_retry_chain)) _startModalPoll(targetId, opening);
 
     document.getElementById('logsModal').addEventListener('hidden.bs.modal', function() {
         if (logsRefreshInterval) {
@@ -711,7 +553,7 @@ async function showLogsModal(jobId) {
             clearInterval(_chainStateTickInterval);
             _chainStateTickInterval = null;
         }
-        _popModalState();
+        _replaceModalState(null);
         _logsModalJobId = null;
         _modalJobSnapshot = null;
         _modalOpenSequence++;
@@ -724,10 +566,10 @@ function scrollLogsTo(position) {
     if (!el) return;
     _suppressScrollDetect = Date.now() + 600;
     if (position === 'top') {
-        el.scrollTo({ top: 0, behavior: 'smooth' });
+        el.scrollTo({ top: 0, behavior: scrollBehavior() });
         document.getElementById('logsAutoScroll').checked = false;
     } else {
-        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+        el.scrollTo({ top: el.scrollHeight, behavior: scrollBehavior() });
     }
 }
 
@@ -744,160 +586,155 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
-function colorizeLogLine(line) {
-    const escaped = escapeHtml(line);
-    let levelClass = '';
-    if (/\bDEBUG\b/i.test(line)) levelClass = 'log-level-debug';
-    else if (/\bINFO\b/i.test(line)) levelClass = 'log-level-info';
-    else if (/\bWARNING\b/i.test(line)) levelClass = 'log-level-warning';
-    else if (/\bERROR\b/i.test(line)) levelClass = 'log-level-error';
-    else if (/\bCRITICAL\b/i.test(line)) levelClass = 'log-level-critical';
-    return `<span class="log-line ${levelClass}">${escaped}</span>`;
+function _logQuery() {
+    return document.getElementById('logsSearchInput').value || '';
+}
+
+// One log line as HTML: its level's colour, hidden when the search doesn't match, the matches marked. The search
+// runs on the raw text and each piece is escaped after, so a match can't land inside an escaped character.
+function colorizeLogLine(line, query = '') {
+    const pattern = query ? new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi') : null;
+    const pieces = pattern ? line.split(pattern) : [line];
+    // split() with a capture group puts the matches at the odd positions.
+    const html = pieces
+        .map((piece, i) => (i % 2 ? `<mark class="log-highlight">${escapeHtml(piece)}</mark>` : escapeHtml(piece)))
+        .join('');
+    const hidden = pattern && pieces.length === 1 ? ' log-line-hidden' : '';
+    return `<span class="log-line ${logLevelClass(line)}${hidden}">${html}</span>`;
+}
+
+function _logLinesHtml(lines) {
+    const query = _logQuery();
+    return lines.map(line => colorizeLogLine(line, query)).join('\n');
+}
+
+function _setLogsLineCount() {
+    const el = document.getElementById('logsLineCount');
+    if (!el) return;
+    const total = _logsTotalLines.toLocaleString();
+    el.textContent = !_logsTotalLines ? ''
+        : _logsLoadedOffset > 0 ? `Showing last ${_rawLogs.length.toLocaleString()} of ${total} log lines`
+            : `${total} log lines`;
+}
+
+function _scrollLogsIfFollowing() {
+    if (!document.getElementById('logsAutoScroll').checked) return;
+    const logsContent = document.getElementById('logsContent');
+    _suppressScrollDetect = Date.now() + 600;
+    logsContent.scrollTo({ top: logsContent.scrollHeight, behavior: scrollBehavior() });
+}
+
+// Takes ``lines`` (starting at ``offset``) as the loaded log, in place of what was shown.
+function _replaceLogLines(lines, offset, total) {
+    _logsLoadToken++;
+    _rawLogs = lines;
+    _logsLoadedOffset = offset;
+    _logsKnownCount = offset + lines.length;
+    _logsTotalLines = total;
+    _setLogsLineCount();
+    _updateEarlierLogsButton();
 }
 
 async function refreshLogs() {
     const targetId = _logsTargetId();
     if (!targetId) return;
-
+    const token = ++_logsLoadToken;
+    const superseded = () => token !== _logsLoadToken || _logsTargetId() !== targetId;
+    const url = `/api/jobs/${encodeURIComponent(targetId)}/logs`;
+    _logsRequests++;
     try {
-        const probe = await apiGet(`/api/jobs/${encodeURIComponent(targetId)}/logs?offset=0&limit=0`);
-        if (_logsTargetId() !== targetId) return;
+        const probe = await apiGet(`${url}?offset=0&limit=0`);
+        if (superseded()) return;
         const total = probe.total_lines || 0;
-        _logsTotalLines = total;
-
         const logsContent = document.getElementById('logsContent');
-        const lineCountEl = document.getElementById('logsLineCount');
-        const autoScroll = document.getElementById('logsAutoScroll').checked;
 
         if (probe.log_cleared_by_retention) {
-            _rawLogs = [];
-            _logsLoadedOffset = 0;
-            _logsKnownCount = 0;
+            _replaceLogLines([], 0, 0);
             logsContent.innerHTML = [
                 '<div class="alert alert-info mb-0" role="alert">',
                 '<i class="bi bi-info-circle me-2"></i>',
                 'Logs for this job were removed by log retention.',
                 '</div>'
             ].join('');
-            if (lineCountEl) lineCountEl.textContent = '';
-            _updateEarlierLogsButton();
             return;
         }
 
         if (total === 0) {
-            _rawLogs = [];
-            _logsLoadedOffset = 0;
-            _logsKnownCount = 0;
+            _replaceLogLines([], 0, 0);
             logsContent.innerHTML = '<span class="text-muted">This job has not logged anything yet.</span>';
-            if (lineCountEl) lineCountEl.textContent = '';
-            _updateEarlierLogsButton();
             return;
         }
 
         const startOffset = Math.max(0, total - _LOGS_CHUNK_SIZE);
-        const data = await apiGet(`/api/jobs/${encodeURIComponent(targetId)}/logs?offset=${startOffset}&limit=${_LOGS_CHUNK_SIZE}`);
-        if (_logsTargetId() !== targetId) return;
+        const data = await apiGet(`${url}?offset=${startOffset}&limit=${_LOGS_CHUNK_SIZE}`);
+        if (superseded()) return;
         const lines = data.logs || [];
-
-        _rawLogs = lines;
-        _logsLoadedOffset = startOffset;
-        _logsKnownCount = total;
-
-        logsContent.innerHTML = lines.map(colorizeLogLine).join('\n');
-        filterLogs();
-
-        if (lineCountEl) {
-            const showing = startOffset > 0
-                ? `Showing last ${lines.length.toLocaleString()} of ${total.toLocaleString()} log lines`
-                : `${total.toLocaleString()} log lines`;
-            lineCountEl.textContent = showing;
-        }
-        _updateEarlierLogsButton();
-
-        if (autoScroll) {
-            _suppressScrollDetect = Date.now() + 600;
-            logsContent.scrollTo({ top: logsContent.scrollHeight, behavior: 'smooth' });
-        }
+        _replaceLogLines(lines, startOffset, data.total_lines || total);
+        logsContent.innerHTML = _logLinesHtml(lines);
+        _scrollLogsIfFollowing();
     } catch (error) {
         console.error('Failed to load logs:', error);
-        if (_logsTargetId() === targetId && _rawLogs.length === 0) {
+        if (superseded()) return;
+        if (_rawLogs.length === 0) {
             document.getElementById('logsContent').innerHTML = '<span class="text-danger">Couldn\'t load logs. Use Refresh to try again.</span>';
+        } else {
+            showFailure('refresh the logs', error);
         }
+    } finally {
+        _logsRequests--;
     }
 }
 
+// Appends the lines written since the last load. Returns true once every line on the server is shown.
 async function pollNewLogs() {
     const targetId = _logsTargetId();
-    if (!targetId) return;
-
+    if (!targetId || _logsRequests > 0) return false;
+    const token = _logsLoadToken;
+    _logsRequests++;
     try {
-        const data = await apiGet(`/api/jobs/${encodeURIComponent(targetId)}/logs?offset=${_logsKnownCount}&limit=${_LOGS_CHUNK_SIZE}`);
-        if (_logsTargetId() !== targetId) return;
-        const newLines = data.logs || [];
-        const newTotal = data.total_lines || _logsKnownCount;
+        for (;;) {
+            const data = await apiGet(`/api/jobs/${encodeURIComponent(targetId)}/logs?offset=${_logsKnownCount}&limit=${_LOGS_CHUNK_SIZE}`);
+            if (token !== _logsLoadToken || _logsTargetId() !== targetId) return false;
+            // The "removed by log retention" answer is a notice, not a line; refreshLogs already shows it.
+            if (data.log_cleared_by_retention) return true;
+            const newLines = data.logs || [];
+            _logsTotalLines = data.total_lines || _logsKnownCount;
+            if (newLines.length === 0) return true;
 
-        if (newLines.length === 0) {
-            _logsTotalLines = newTotal;
-            return;
-        }
-
-        const logsContent = document.getElementById('logsContent');
-        const lineCountEl = document.getElementById('logsLineCount');
-        const autoScroll = document.getElementById('logsAutoScroll').checked;
-
-        _rawLogs = _rawLogs.concat(newLines);
-        _logsKnownCount = newTotal;
-        _logsTotalLines = newTotal;
-
-        const fragment = document.createDocumentFragment();
-        const query = (document.getElementById('logsSearchInput').value || '').toLowerCase();
-        newLines.forEach(line => {
-            const wrapper = document.createElement('span');
-            wrapper.innerHTML = colorizeLogLine(line);
-            const el = wrapper.firstChild;
-            if (query && !(line.toLowerCase().includes(query))) {
-                el.classList.add('log-line-hidden');
-            }
-            fragment.appendChild(el);
-            fragment.appendChild(document.createTextNode('\n'));
-        });
-
-        const placeholder = logsContent.querySelector('.text-muted');
-        if (placeholder && !logsContent.querySelector('.log-line')) {
-            logsContent.innerHTML = '';
-        }
-
-        logsContent.appendChild(fragment);
-
-        if (lineCountEl) {
-            const loaded = _rawLogs.length;
-            const showing = _logsLoadedOffset > 0
-                ? `Showing ${loaded.toLocaleString()} of ${newTotal.toLocaleString()} log lines`
-                : `${newTotal.toLocaleString()} log lines`;
-            lineCountEl.textContent = showing;
-        }
-
-        if (autoScroll) {
-            _suppressScrollDetect = Date.now() + 600;
-            logsContent.scrollTo({ top: logsContent.scrollHeight, behavior: 'smooth' });
+            const logsContent = document.getElementById('logsContent');
+            if (!logsContent.querySelector('.log-line')) logsContent.replaceChildren();
+            const separator = logsContent.firstChild ? '\n' : '';
+            logsContent.insertAdjacentHTML('beforeend', separator + _logLinesHtml(newLines));
+            _rawLogs = _rawLogs.concat(newLines);
+            _logsKnownCount += newLines.length;
+            _setLogsLineCount();
+            _scrollLogsIfFollowing();
+            if (_logsKnownCount >= _logsTotalLines) return true;
         }
     } catch (error) {
+        // The next poll tries again.
         console.error('Failed to poll new logs:', error);
+        return false;
+    } finally {
+        _logsRequests--;
     }
 }
 
 async function loadEarlierLogs() {
     const targetId = _logsTargetId();
     if (!targetId || _logsLoadedOffset <= 0) return;
+    const token = _logsLoadToken;
+    const superseded = () => token !== _logsLoadToken || _logsTargetId() !== targetId;
 
     const btn = document.getElementById('logsLoadEarlierBtn');
     if (btn) { btn.disabled = true; btn.textContent = 'Loading...'; }
 
+    _logsRequests++;
     try {
         const newStart = Math.max(0, _logsLoadedOffset - _LOGS_CHUNK_SIZE);
         const limit = _logsLoadedOffset - newStart;
         const data = await apiGet(`/api/jobs/${encodeURIComponent(targetId)}/logs?offset=${newStart}&limit=${limit}`);
-        if (_logsTargetId() !== targetId) return;
+        if (superseded()) return;
         const earlierLines = data.logs || [];
 
         if (earlierLines.length === 0) {
@@ -911,35 +748,16 @@ async function loadEarlierLogs() {
 
         _rawLogs = earlierLines.concat(_rawLogs);
         _logsLoadedOffset = newStart;
-
-        const fragment = document.createDocumentFragment();
-        const query = (document.getElementById('logsSearchInput').value || '').toLowerCase();
-        earlierLines.forEach(line => {
-            const wrapper = document.createElement('span');
-            wrapper.innerHTML = colorizeLogLine(line);
-            const el = wrapper.firstChild;
-            if (query && !(line.toLowerCase().includes(query))) {
-                el.classList.add('log-line-hidden');
-            }
-            fragment.appendChild(el);
-            fragment.appendChild(document.createTextNode('\n'));
-        });
-
-        logsContent.insertBefore(fragment, logsContent.firstChild);
+        logsContent.insertAdjacentHTML('afterbegin', _logLinesHtml(earlierLines) + '\n');
         logsContent.scrollTop += logsContent.scrollHeight - prevScrollHeight;
 
-        const lineCountEl = document.getElementById('logsLineCount');
-        if (lineCountEl) {
-            const loaded = _rawLogs.length;
-            const showing = _logsLoadedOffset > 0
-                ? `Showing ${loaded.toLocaleString()} of ${_logsTotalLines.toLocaleString()} log lines`
-                : `${_logsTotalLines.toLocaleString()} log lines`;
-            lineCountEl.textContent = showing;
-        }
+        _setLogsLineCount();
         _updateEarlierLogsButton();
     } catch (error) {
         console.error('Failed to load earlier logs:', error);
+        if (!superseded()) showFailure('load earlier logs', error);
     } finally {
+        _logsRequests--;
         if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-arrow-up me-1"></i>Load earlier logs'; }
     }
 }
@@ -947,32 +765,24 @@ async function loadEarlierLogs() {
 async function loadAllLogs() {
     const targetId = _logsTargetId();
     if (!targetId) return;
+    const token = ++_logsLoadToken;
+    const superseded = () => token !== _logsLoadToken || _logsTargetId() !== targetId;
 
     const btn = document.getElementById('logsLoadAllBtn');
     if (btn) { btn.disabled = true; btn.textContent = 'Loading...'; }
 
+    _logsRequests++;
     try {
         const data = await apiGet(`/api/jobs/${encodeURIComponent(targetId)}/logs`);
-        if (_logsTargetId() !== targetId) return;
+        if (superseded()) return;
         const allLines = data.logs || [];
-
-        _rawLogs = allLines;
-        _logsTotalLines = allLines.length;
-        _logsLoadedOffset = 0;
-        _logsKnownCount = allLines.length;
-
-        const logsContent = document.getElementById('logsContent');
-        logsContent.innerHTML = allLines.map(colorizeLogLine).join('\n');
-        filterLogs();
-
-        const lineCountEl = document.getElementById('logsLineCount');
-        if (lineCountEl) {
-            lineCountEl.textContent = `${allLines.length.toLocaleString()} log lines`;
-        }
-        _updateEarlierLogsButton();
+        _replaceLogLines(allLines, 0, allLines.length);
+        document.getElementById('logsContent').innerHTML = _logLinesHtml(allLines);
     } catch (error) {
         console.error('Failed to load all logs:', error);
+        if (!superseded()) showFailure('load all the logs', error);
     } finally {
+        _logsRequests--;
         if (btn) { btn.disabled = false; btn.textContent = 'Load all'; }
     }
 }
@@ -981,27 +791,8 @@ async function loadAllLogs() {
 // Attempts dropdown — chain-row drill-down
 // ========================================================================
 //
-// Retry-chain rows surface as ONE row in the dashboard (commit
-// f0f08a6 introduced per-firing Jobs but they're hidden from the
-// main list by default — see api_jobs.py's ``include_retry_attempts``
-// flag). Drilling into a chain row's modal must let the user flip
-// between each firing's real log. This pair of helpers does the
-// fetch (``_loadAttemptsDropdown``) and the on-change redirect
-// (``onAttemptSelected``).
-//
-// The countdown timer (next-attempt-in-Ns) on the chain row is
-// rendered by the existing data-scheduled-at tick loop in app.js
-// (see ``_updateElapsedTimers``); the modal header doesn't need its
-// own — the user can glance back at the row for that.
-
-function _formatAttemptDuration(secs) {
-    if (secs === null || secs === undefined) return '';
-    const s = Math.max(0, Math.round(secs));
-    if (s < 60) return s + 's';
-    const m = Math.floor(s / 60);
-    const rem = s % 60;
-    return rem ? (m + 'm' + rem + 's') : (m + 'm');
-}
+// A retry chain is one row in the queue; each attempt is a job of its own with its own log. The dialog's Attempts
+// row picks whose log to show.
 
 // Status → Bootstrap badge class (background + text colour for the pill).
 const _ATTEMPT_STATUS_CLASS = {
@@ -1013,62 +804,11 @@ const _ATTEMPT_STATUS_CLASS = {
     'deleted':   'btn-outline-secondary',
 };
 
-// Build one <button> pill for the Attempts row. Handles three shapes:
-//   1. Originating dispatch (a.is_originating === true) — label is the
-//      run ordinal ``1`` prefixed with a ``bi-play-fill`` icon so it shares
-//      the same ordinal scheme as the retries below it. Tooltip spells out
-//      "Run 1 (original dispatch)".
-//   2. Retry firing — label is the run ordinal N prefixed with a
-//      ``bi-arrow-clockwise`` icon (run 2 = first retry, run 3 = second
-//      retry, etc.). Tooltip: "Run N (retry #N-1)".
-//   3. Deleted-original sentinel (a.id === null AND a.is_originating)
-//      — disabled pill labelled "Run 1 (deleted)" with greyed-out styling.
-//
-// The previous nomenclature ("Original" vs "Attempt 1") forced operators
-// to mentally translate — "Attempt 1" actually meant *first retry*, not
-// the first run. Run-based ordinals eliminate that mismatch: every pill
-// carries the same N-of-M counter and the operator reads the chain as a
-// sequence.
-//
-// Each pill carries its status colour via Bootstrap btn-outline-* classes —
-// the user sees green/red/amber at a glance and can spot the failure point
-// without opening every attempt. Tooltip provides the full label
-// (run ordinal + status + duration) on hover.
-// Bootstrap icon for a server type — mirrors the ``_MEDIA_SERVER_TYPE_ICONS``
-// map in app.js but is duplicated here to avoid load-order coupling
-// between the two files. Unknown types render with a generic database
-// icon so the pill still gets *some* per-server visual cue.
-//
-// Security note: values in this map are class-name literals
-// concatenated directly into the pill HTML (see
-// ``_renderPendingServerChips`` below). Do NOT extend this map by
-// reading user-controlled strings — keep it a hard-coded whitelist
-// and only the dict-lookup result reaches the DOM. Other interpolations
-// in the chip (title, aria-label) already pass through ``escapeHtml``,
-// so they're safe.
-const _PENDING_SERVER_ICON = {
-    plex:     'bi-play-btn',
-    emby:     'bi-emoji-laughing',
-    jellyfin: 'bi-cup-hot',
-};
-function _pendingServerIcon(type) {
-    return _PENDING_SERVER_ICON[(type || '').toLowerCase()] || 'bi-hdd-network';
-}
-
-// Build the per-pill chip suffix surfacing which servers were still
-// pending on a given attempt. Renders one tiny vendor icon per pending
-// server, inline after the run ordinal:
-//
-//   ↻ 2 [J]      ← Jellyfin was the holdout
-//   ↻ 3 [J] [E]  ← Jellyfin AND Emby were still pending
-//
-// Returns an empty string when ``pending_servers`` is empty or missing
-// (the originating-dispatch pill always gets an empty list from the
-// /attempts endpoint, so this collapses to nothing for run 1).
+// One small server-type icon per server an attempt was still waiting on, after its number. The first attempt has none.
 function _renderPendingServerChips(pendingServers) {
     if (!Array.isArray(pendingServers) || pendingServers.length === 0) return '';
     const chips = pendingServers.map(s => {
-        const icon = _pendingServerIcon(s.server_type);
+        const icon = _MEDIA_SERVER_TYPE_ICONS[(s.server_type || '').toLowerCase()] || 'bi-hdd-network';
         const name = s.server_name || s.server_type || '?';
         const count = s.count || 0;
         const title = escapeHtml(name + ' pending × ' + count);
@@ -1078,9 +818,7 @@ function _renderPendingServerChips(pendingServers) {
     return chips.join('');
 }
 
-// Build the tooltip's pending-server suffix, e.g.:
-//   "· pending: JellyTest × 4"
-//   "· pending: JellyTest × 4, EmbyTest × 1"
+// The same servers for the tooltip: " · pending: JellyTest × 4, EmbyTest × 1".
 function _pendingServerTooltipSuffix(pendingServers) {
     if (!Array.isArray(pendingServers) || pendingServers.length === 0) return '';
     const parts = pendingServers.map(s => {
@@ -1090,17 +828,14 @@ function _pendingServerTooltipSuffix(pendingServers) {
     return ' · pending: ' + parts.join(', ');
 }
 
+// One pill of the Attempts row: "▶ 1" for the original, "↻ N" for retry N-1, in its status colour. An attempt cleared
+// from history is a disabled "(deleted)" pill.
 function _renderAttemptOption(a, max) {
     const clsBase = _ATTEMPT_STATUS_CLASS[a.status] || 'btn-outline-secondary';
-    const dur = _formatAttemptDuration(a.duration_sec);
+    const dur = a.duration_sec == null ? '' : formatDuration(Math.round(a.duration_sec));
     const durSuffix = dur ? ' · ' + dur : '';
-    // Run ordinal: original = run 1, retry #1 = run 2, ... For the
-    // originating dispatch ``retry_attempt`` is 0; numbered retries
-    // are 1-based already.
-    const runOrdinal = a.is_originating ? 1 : (a.retry_attempt + 1);
-    const maxRuns = max + 1;
+    const ordinal = _attemptOrdinal(a.is_originating ? 0 : a.retry_attempt, max);
     if (a.is_originating && !a.id) {
-        // Sentinel — disabled pill, no value, can't be selected.
         return '<button type="button" class="btn btn-sm btn-outline-secondary disabled" disabled'
             + ' title="Attempt 1 was removed by log retention.">'
             + '<i class="bi bi-slash-circle me-1"></i>Attempt 1 (deleted)</button>';
@@ -1108,7 +843,7 @@ function _renderAttemptOption(a, max) {
     if (a.placeholder) {
         return '<button type="button" class="btn btn-sm btn-outline-secondary disabled" disabled'
             + ' title="Cleared from history">'
-            + '<i class="bi bi-slash-circle me-1"></i>Attempt ' + runOrdinal + ' (deleted)</button>';
+            + '<i class="bi bi-slash-circle me-1"></i>Attempt ' + ordinal.number + ' (deleted)</button>';
     }
     const pendingChips = _renderPendingServerChips(a.pending_servers);
     const pendingTip = _pendingServerTooltipSuffix(a.pending_servers);
@@ -1118,12 +853,8 @@ function _renderAttemptOption(a, max) {
         label = '<i class="bi bi-play-fill me-1"></i>1';
         tooltip = 'Attempt 1 (original) · ' + a.status + durSuffix + pendingTip;
     } else {
-        // ``bi-arrow-clockwise`` glyph tells the operator this is a retry
-        // firing, not the original. The ordinal is the run number
-        // (1-based across the chain), so a retry pill rendered as
-        // ``↻ 2`` reads as "run 2, which is retry #1".
-        label = '<i class="bi bi-arrow-clockwise me-1"></i>' + runOrdinal;
-        tooltip = 'Attempt ' + runOrdinal + ' of ' + maxRuns
+        label = '<i class="bi bi-arrow-clockwise me-1"></i>' + ordinal.number;
+        tooltip = 'Attempt ' + ordinal.number + ' of ' + ordinal.total
             + ' (retry #' + a.retry_attempt + ') · ' + a.status + durSuffix + pendingTip;
     }
     return '<button type="button" class="btn btn-sm ' + clsBase + ' attempts-pill"'
@@ -1134,43 +865,32 @@ function _renderAttemptOption(a, max) {
         + ' aria-label="' + escapeHtml(tooltip) + '">' + label + pendingChips + '</button>';
 }
 
-// Apply the "selected" visual treatment to one pill button — fill the
-// background with its status colour so the active attempt is unmissable
-// in a sea of identical outlined pills. The btn-outline-* class flips
-// to its solid btn-* counterpart.
+// Marks the picked pill: its outline colour becomes solid.
 function _setActivePill(button) {
     const wrap = document.getElementById('attemptsDropdown');
     if (!wrap) return;
-    // De-activate any previously-active pill.
     wrap.querySelectorAll('button.attempts-pill').forEach(b => {
         b.classList.remove('active');
         b.setAttribute('aria-current', 'false');
-        // Flip solid back to outline (matched on token swap).
         b.className = b.className.replace(/\bbtn-(success|danger|secondary|primary|warning)\b/g,
             'btn-outline-$1');
     });
     if (button) {
         button.classList.add('active');
         button.setAttribute('aria-current', 'true');
-        // Outline → solid for the active pill so it visually pops.
         button.className = button.className.replace(/\bbtn-outline-(success|danger|secondary|primary|warning)\b/g,
             'btn-$1');
     }
 }
 
-// Chain-state chip on the right of the pill row — shows countdown to
-// next attempt (PENDING + retry_eta), running indicator, or terminal
-// outcome. Driven by the chain Job's status + progress fields read out
-// of the global ``jobs`` array. Ticked once a second while the chip
-// is showing a countdown so users see Xm Ys decrement live.
+// The chip beside the pills: the countdown to the next retry, the running attempt or how the chain ended.
 let _chainStateTickInterval = null;
 
 function _renderChainStateChip(chainId) {
     const chip = document.getElementById('attemptsHint');
     if (!chip) return;
     if (_chainStateTickInterval) { clearInterval(_chainStateTickInterval); _chainStateTickInterval = null; }
-    const job = (typeof jobs !== 'undefined' && Array.isArray(jobs))
-        ? _modalJob(chainId) : null;
+    const job = _modalJob(chainId);
     if (!job) { chip.className = 'badge attempts-state-chip d-none'; chip.textContent = ''; return; }
     const status = job.status || '';
     const attempt = (job.config && job.config.retry_attempt) || 0;
@@ -1179,18 +899,12 @@ function _renderChainStateChip(chainId) {
     const retryEta = progress.retry_eta || null;
     chip.classList.remove('d-none', 'bg-success', 'bg-danger', 'bg-warning', 'bg-info', 'bg-secondary', 'text-dark');
     chip.classList.add('attempts-state-chip');
-    // Trailing info-icon (same template as the dashboard's Retry chip)
-    // so users can drill into the explanation without leaving the modal.
-    // The delegated click handler in app.js routes ``.info-icon`` clicks
-    // to the global info modal regardless of where they appear.
-    // Plex vs Jellyfin variant picked via ``_pickRetryInfoTpl`` so the
-    // copy matches the chain's actual server type.
-    const _tplId = (typeof _pickRetryInfoTpl === 'function')
-        ? _pickRetryInfoTpl(job)
-        : 'infoRetryChainJellyfinTpl';
-    const isLoudness = job.kind === 'loudness' || job.kind === 'voice';
-    const _infoIcon = isLoudness ? '' : ' <button type="button" class="info-icon btn btn-link p-0 ms-1 align-baseline"'
-        + ' data-explain-template="' + _tplId + '"'
+    // The same help as the queue row's Retry chip: an ⓘ for previews, a tooltip for the other job types.
+    const isLoudness = job.kind === JOB_KIND_LOUDNESS || job.kind === JOB_KIND_VOICE;
+    const ownRunner = _hasOwnRunner(job);
+    chip.title = ownRunner ? _ownRunnerRetryTip(job) : '';
+    const _infoIcon = ownRunner ? '' : ' <button type="button" class="info-icon btn btn-link p-0 ms-1 align-baseline"'
+        + ' data-explain-template="' + _pickRetryInfoTpl(job) + '"'
         + ' data-explain-title="Why this file is retrying"'
         + ' title="Why this file is being retried."'
         + ' aria-label="About retries"'
@@ -1210,56 +924,40 @@ function _renderChainStateChip(chainId) {
         _setChainChipHtml(chip, '<i class="bi bi-slash-circle me-1"></i>Cancelled' + _infoIcon);
     } else if (status === 'running') {
         chip.classList.add('bg-info', 'text-dark');
+        const ordinal = _attemptOrdinal(attempt, max);
         const label = attempt && max
-            ? `Attempt ${attempt}/${max} running`
+            ? `Attempt ${ordinal.number}/${ordinal.total} running`
             : 'Attempt running';
         _setChainChipHtml(chip, `<i class="bi bi-lightning-charge-fill me-1"></i>${label}${_infoIcon}`);
     } else if (status === 'pending' && retryEta) {
         chip.classList.add('bg-warning', 'text-dark');
+        const ofMax = (attempt && max) ? ` (retry ${attempt} of ${max})` : '';
+        _setChainChipHtml(chip, `<i class="bi bi-hourglass-split me-1"></i>Next attempt in <span class="attempts-countdown"></span>${ofMax}${_infoIcon}`);
+        // Only the time is rewritten each second, so the chip's ⓘ can keep focus.
         const tick = () => {
             const remaining = Math.max(0, Math.ceil((new Date(retryEta).getTime() - Date.now()) / 1000));
-            const label = _formatRetryRemaining(remaining);
-            const ofMax = (attempt && max) ? ` (retry ${attempt} of ${max})` : '';
-            _setChainChipHtml(chip, `<i class="bi bi-hourglass-split me-1"></i>Next attempt in ${label}${ofMax}${_infoIcon}`);
+            chip.querySelector('.attempts-countdown').textContent = formatDuration(remaining);
             if (remaining === 0) {
                 clearInterval(_chainStateTickInterval);
                 _chainStateTickInterval = null;
             }
         };
-        tick();
         _chainStateTickInterval = setInterval(tick, 1000);
+        tick();
     } else {
-        // PENDING without retry_eta — chain spawned, first attempt not
-        // yet scheduled. Rare transient state.
+        // Pending with no retry time yet.
         chip.classList.add('bg-secondary');
         _setChainChipHtml(chip, '<i class="bi bi-hourglass me-1"></i>Pending' + _infoIcon);
     }
 }
 
-// The chip is re-rendered every second while a retry counts down, so its ⓘ keeps a native title rather than a
-// Bootstrap tooltip that each re-render would leave behind; the app-wide ⓘ rule still sets its text and pointer.
+// The ⓘ keeps a native title, not a Bootstrap tooltip that a rewrite would leave behind; the app-wide ⓘ rule still
+// sets its text and pointer.
 function _setChainChipHtml(chip, html) {
-    chip.innerHTML = html;
+    if (!_setHtml(chip, html)) return;
     const icon = chip.querySelector('.info-icon');
-    if (icon && typeof window._applyInfoIconAffordance === 'function') window._applyInfoIconAffordance(icon);
+    if (icon) window._applyInfoIconAffordance(icon);
 }
-
-function _formatRetryRemaining(seconds) {
-    if (seconds <= 0) return '0s';
-    if (seconds < 60) return seconds + 's';
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    if (m < 60) return s ? `${m}m ${s}s` : `${m}m`;
-    const h = Math.floor(m / 60);
-    const rm = m % 60;
-    return rm ? `${h}h ${rm}m` : `${h}h`;
-}
-
-// Deep-link override consumed once by ``_loadAttemptsDropdown``.
-// Set by ``showLogsModal`` when the URL carries an ``?attempt=`` param;
-// cleared after the loader picks it up so subsequent reloads default
-// back to the newest-selectable.
-let _pendingAttemptSelection = null;
 
 // Retry rows cleared from history leave holes in the run numbers; fill them with disabled placeholders.
 function _withClearedPlaceholders(attempts) {
@@ -1283,15 +981,18 @@ function _withClearedPlaceholders(attempts) {
     return highest ? out : attempts;
 }
 
-async function _loadAttemptsDropdown(chainId) {
+async function _loadAttemptsDropdown(chainId, attemptId) {
     const wrap = document.getElementById('attemptsDropdown');
     if (!wrap) return;
-    wrap.innerHTML = '<small class="text-muted">Loading attempts…</small>';
+    const opening = _modalOpenSequence;
+    _setHtml(wrap, '<small class="text-muted">Loading attempts…</small>');
     try {
         const data = await apiGet('/api/jobs/' + encodeURIComponent(chainId) + '/attempts');
+        // The dialog was closed, or shows another job, since this was asked.
+        if (opening !== _modalOpenSequence) return;
         const attempts = data.attempts || [];
         if (attempts.length === 0) {
-            wrap.innerHTML = '<small class="text-muted">No attempts yet.</small>';
+            _setHtml(wrap, '<small class="text-muted">No attempts yet.</small>');
             _logsModalAttemptId = null;
             _renderChainStateChip(chainId);
             refreshLogs();
@@ -1302,17 +1003,9 @@ async function _loadAttemptsDropdown(chainId) {
         for (const a of _withClearedPlaceholders(attempts)) {
             html += _renderAttemptOption(a, max);
         }
-        wrap.innerHTML = html;
-        // Default-select the LATEST selectable pill (skip the deleted
-        // sentinel which has no id). Attempts are sorted ascending so
-        // the last is newest. A pending deep-link selection from a
-        // ``?attempt=`` URL param takes precedence over this default.
-        let defaultIdx = -1;
-        if (_pendingAttemptSelection) {
-            const found = attempts.findIndex(a => a.id === _pendingAttemptSelection);
-            if (found >= 0) defaultIdx = found;
-            _pendingAttemptSelection = null;
-        }
+        _setHtml(wrap, html);
+        // The ``?attempt=`` of a link, else the newest attempt that still has a log (they are listed oldest first).
+        let defaultIdx = attemptId ? attempts.findIndex(a => a.id === attemptId) : -1;
         if (defaultIdx < 0) {
             for (let i = attempts.length - 1; i >= 0; i--) {
                 if (attempts[i].id) { defaultIdx = i; break; }
@@ -1333,54 +1026,27 @@ async function _loadAttemptsDropdown(chainId) {
         refreshLogs();
     } catch (error) {
         console.error('Failed to load attempts:', error);
-        wrap.innerHTML = '<small class="text-danger">Couldn\'t load attempts. Reload the page to try again.</small>';
+        if (opening !== _modalOpenSequence) return;
+        _setHtml(wrap, '<small class="text-danger">Couldn\'t load attempts. Reload the page to try again.</small>');
         const chip = document.getElementById('attemptsHint');
         if (chip) { chip.className = 'badge attempts-state-chip d-none'; chip.textContent = ''; }
         _logsModalAttemptId = null;
     }
 }
 
-// Render the "Retried Nx because…" subtitle beneath the Attempts pill
-// row. Preferred source: the persisted ``retry_reason`` on each retry
-// child (captured at spawn time in ``job_runner._spawn_retry_job``).
-// Fallback: derive from the live ``pending_servers`` snapshot for
-// chains predating the persistence change.
-//
-// Persisted source matters because once a chain SUCCEEDS,
-// ``merge_chain_publishers_best_per_path`` refreshes every snapshot to
-// the best status per path — so the live ``pending_servers`` becomes
-// empty even though the chain DID retry (once,
-// the modal banner was blank because the retry resolved everything and
-// the snapshot showed only ``published``/``skipped_output_exists``).
-//
-// Output examples:
-//   "Retried 3× because JellyTest was still indexing"
-//   "Retried 2× because Plex + JellyTest were still indexing"
-//   "Retried 1× because path(s) couldn't be resolved by any server"
-//   "Retried 1× because file(s) were missing on disk"
-//   "Retried 2× because JellyTest was still indexing, and file(s) were missing on disk"
-//
-// Hidden when: no retries fired (only originating dispatch), or no
-// reason data is available from either source.
+// "Retried 3× because JellyTest was still indexing", under the pills. Read from each retry's stored retry_reason,
+// which outlives the success that clears the live pending_servers; a retry without one falls back to those. Hidden
+// when no retry has started or no reason is known.
 function _renderRetryReasonSubtitle(attempts) {
     const el = document.getElementById('retryReasonSubtitle');
     if (!el) return;
     const hide = () => { el.className = 'd-none small text-muted mt-2'; el.textContent = ''; };
     if (!Array.isArray(attempts) || attempts.length === 0) return hide();
 
-    // Originating-dispatch entry never carries a retry_reason (it
-    // wasn't a retry — it TRIGGERED the first retry). Walk children only.
+    // Only retries carry a reason; the first attempt is what triggered them.
     const children = attempts.filter(a => !a.is_originating);
     if (children.length === 0) return hide();
 
-    // Aggregate across children. PER-CHILD fallback: when a child has
-    // a persisted retry_reason use it, otherwise fall back to that
-    // child's live pending_servers snapshot. A chain-wide
-    // ``anyPersisted`` short-circuit would silently drop legacy
-    // children's data on a chain that spans the upgrade (older retries
-    // pre-patch with no retry_reason; newer retries post-patch with
-    // retry_reason set) — the legacy children would be invisible to
-    // the banner aggregator.
     const pendingCounts = new Map();  // server_name -> attempts-blocked count
     const chapterWaitCounts = new Map();  // server_name -> attempts that waited on chapter thumbnails
     let unresolvedAttempts = 0;
@@ -1406,10 +1072,7 @@ function _renderRetryReasonSubtitle(attempts) {
                 pendingCounts.set(name, (pendingCounts.get(name) || 0) + 1);
             }
         } else {
-            // Legacy / in-flight: no persisted reason — derive blockers
-            // from the live publisher snapshot. Set semantics within
-            // an attempt: a server with 4 pending files counts as 1
-            // "blocked on this attempt", not 4.
+            // No stored reason yet: a server with 4 pending files still counts once for this attempt.
             const pending = Array.isArray(a.pending_servers) ? a.pending_servers : [];
             const seen = new Set();
             for (const s of pending) {
@@ -1423,8 +1086,7 @@ function _renderRetryReasonSubtitle(attempts) {
 
     const phrases = [];
     if (pendingCounts.size > 0) {
-        // Pick the server(s) tied for most appearances. Single dominant
-        // → "because <name>"; ties → list with " + ".
+        // Name the server(s) that blocked the most attempts.
         const ranked = [...pendingCounts.entries()].sort((a, b) => b[1] - a[1]);
         const topCount = ranked[0][1];
         const blockers = ranked.filter(([, n]) => n === topCount).map(([name]) => name);
@@ -1460,9 +1122,6 @@ function _renderRetryReasonSubtitle(attempts) {
         ? phrases[0]
         : phrases.slice(0, -1).join(', ') + ', and ' + phrases[phrases.length - 1];
     el.className = 'small text-muted mt-2';
-    // Plain text — no HTML — escapeHtml not required. Server names
-    // come straight from the API which sources them from settings (no
-    // user-controlled HTML enters this path).
     // Count retries that started (the head's counter), not the child rows that survived "Clear job history".
     const head = _modalJob();
     const started = head && head.config ? _chainRetriesStarted(head, head.config) : children.length;
@@ -1470,24 +1129,26 @@ function _renderRetryReasonSubtitle(attempts) {
     el.textContent = 'Retried ' + started + '× because ' + reasonText;
 }
 
+// The poll's reload of the Attempts row: the picked pill stays picked and new attempts appear beside it.
 async function _refreshAttemptsDropdown(chainId) {
-    // Poll-driven refresh: re-fetch /attempts, rebuild pill row, restore
-    // the currently-selected pill so the user's selection survives the
-    // refresh. New attempts appear as additional pills without losing
-    // the user's place.
     const wrap = document.getElementById('attemptsDropdown');
     if (!wrap) return;
+    const opening = _modalOpenSequence;
     try {
         const data = await apiGet('/api/jobs/' + encodeURIComponent(chainId) + '/attempts');
+        if (opening !== _modalOpenSequence) return;
         const attempts = data.attempts || [];
-        if (attempts.length === 0) return;
+        if (attempts.length === 0) {
+            _renderChainStateChip(chainId);
+            return;
+        }
         const max = data.max_attempts || attempts[attempts.length - 1].retry_attempt || 0;
         const previouslySelected = _logsModalAttemptId;
         let html = '';
         for (const a of _withClearedPlaceholders(attempts)) {
             html += _renderAttemptOption(a, max);
         }
-        wrap.innerHTML = html;
+        _setHtml(wrap, html);
         // Restore previous selection, otherwise pick newest selectable.
         let targetId = null;
         if (previouslySelected) {
@@ -1511,16 +1172,10 @@ async function _refreshAttemptsDropdown(chainId) {
                 refreshLogs();
             }
         }
-        // Re-render the chain-state chip — the chain Job's status /
-        // retry_eta might have changed since modal-open (new firing,
-        // completion, exhaustion) and the poll caught it.
         _renderChainStateChip(chainId);
-        // Same poll tick: refresh the chain-summary subtitle so a new
-        // attempt that just landed updates "Retried N×…" without
-        // forcing the user to close+reopen the modal.
         _renderRetryReasonSubtitle(attempts);
     } catch (error) {
-        // Silent — user has last-good UI; next tick will retry.
+        // Silent: the row keeps what it shows and the next poll tries again.
         console.debug('Attempts poll-refresh failed:', error);
     }
 }
@@ -1528,10 +1183,12 @@ async function _refreshAttemptsDropdown(chainId) {
 
 // Forget the loaded log lines so the next refreshLogs() starts from the newly targeted job or attempt.
 function _resetLogsState() {
+    _logsLoadToken++;
     _rawLogs = [];
     _logsTotalLines = 0;
     _logsLoadedOffset = 0;
     _logsKnownCount = 0;
+    document.getElementById('logsLineCount').textContent = '';
     document.getElementById('logsContent').innerHTML = '<span class="text-muted">Loading…</span>';
     _updateEarlierLogsButton();
 }
@@ -1545,21 +1202,6 @@ function onAttemptSelected(button) {
     _resetLogsState();
     _renderLogsSubtitle();
     refreshLogs();
-    // Refresh the Files tab too: per-file results are written per
-    // dispatch Job (each retry firing has its own JSONL), so the user
-    // sees DIFFERENT files for attempt 1 vs attempt 5 (the latter
-    // recorded the final publish, the former a pending_registration).
-    _filePage = 1;
-    _fileResultsLoaded = false;
-    document.getElementById('fileResultsBody').innerHTML =
-        '<tr><td colspan="5" class="text-muted text-center">Loading…</td></tr>';
-    var filesTabBtn = document.getElementById('filesTab');
-    if (filesTabBtn && filesTabBtn.classList.contains('active')) {
-        refreshFileResults();
-    }
-    // Update the URL's ``attempt=`` param so a copy-link points at the
-    // newly-selected attempt. Tab detection: Logs is the only fallback
-    // (no Overview tab post-simplification).
     const filesActive = document.getElementById('filesTabPane') &&
         document.getElementById('filesTabPane').classList.contains('active');
     _replaceModalState(_logsModalJobId, _logsModalAttemptId, filesActive ? 'files' : 'logs');
@@ -1576,32 +1218,13 @@ function _updateEarlierLogsButton() {
 }
 
 function filterLogs() {
-    const query = (document.getElementById('logsSearchInput').value || '').toLowerCase();
-    const lines = document.querySelectorAll('#logsContent .log-line');
-
-    lines.forEach((line, idx) => {
-        const text = (_rawLogs[idx] || '').toLowerCase();
-        if (!query || text.includes(query)) {
-            line.classList.remove('log-line-hidden');
-            if (query) {
-                const escaped = escapeHtml(_rawLogs[idx]);
-                const re = new RegExp(`(${escapeHtml(query).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-                line.innerHTML = escaped.replace(re, '<mark class="log-highlight">$1</mark>');
-            }
-        } else {
-            line.classList.add('log-line-hidden');
-        }
-    });
+    if (_rawLogs.length === 0) return;
+    document.getElementById('logsContent').innerHTML = _logLinesHtml(_rawLogs);
 }
 
 function clearLogSearch() {
     document.getElementById('logsSearchInput').value = '';
     filterLogs();
-    // Re-render without highlights
-    const logsContent = document.getElementById('logsContent');
-    if (_rawLogs.length > 0) {
-        logsContent.innerHTML = _rawLogs.map(colorizeLogLine).join('\n');
-    }
 }
 
 async function copyLogs() {
@@ -1657,22 +1280,16 @@ var _fileView = 'results';
 var _fileTotalPages = 1;
 var _fileFilteredCount = 0;
 var _fileTotal = 0;
-// JSONL file-list is capped at 5k rows; processed_total is the real
-// run scope from job.progress.outcome, surfaced so the truncated pagination
-// wording can render "Showing 1–100 of 5,000 files in list (117,981 items
-// processed — list truncated for performance)". list_truncated is the
-// authoritative signal from the backend (presence of the "truncated"
-// sentinel row in the JSONL).
+// The server caps a job's file list per outcome: truncated_outcomes names the full ones (their later files aren't
+// listed or counted) and processed_total is how many files the job really did.
 var _fileProcessedTotal = 0;
-var _fileListTruncated = false;
+var _fileTruncatedOutcomes = [];
 var _fileSearchDebounce = null;
+// The query the rows on screen answer, so a failed poll keeps them only when it asked the same thing.
+var _fileRowsShown = null;
 
-// Every status chip reads from the unified STATUS_META map in
-// app.js so per-row file-outcome badges, per-server pills, and aggregate
-// badges all render the same label + color for the same status. Update
-// STATUS_META, not this shim.
-// A file whose scrubber previews already existed counts as generated when only its chapter thumbnails changed;
-// the badge says what actually changed so it doesn't read as a preview regeneration (#436).
+// A file whose previews already existed counts as generated when only its chapter thumbnails changed; the badge says
+// what actually changed (#436).
 function _onlyChaptersUpdated(file) {
     var servers = file.servers || [];
     // A Plex server keeps its scrubber result in artifacts.bif (its status turns "published"); others report it directly.
@@ -1682,16 +1299,23 @@ function _onlyChaptersUpdated(file) {
     }) && servers.some(function (s) { return ((s.artifacts || {}).chapters || {}).updated === true; });
 }
 
+// Outcome badges take their label and colour from STATUS_META (app.js).
 function _fileOutcomeMeta(key) {
-    var m = (typeof window !== 'undefined' && window._statusMeta)
-        ? window._statusMeta(key)
-        : { label: key, cls: 'bg-secondary' };
+    var m = _statusMeta(key);
     return { label: m.label, badge: m.cls };
+}
+
+// The list is capped under the outcome, or under one of these two groups for files whose chapter thumbnails didn't all
+// work (job_file_results.py, _file_result_bucket), which no file carries as its outcome.
+var _CHAPTER_BUCKET_LABELS = { chapter_incomplete: 'Chapters incomplete', chapter_skipped: 'Chapters skipped' };
+
+function _truncatedOutcomeLabel(outcome) {
+    return _CHAPTER_BUCKET_LABELS[outcome] || _fileOutcomeMeta(outcome).label;
 }
 
 // Each job kind has its own outcomes; options tagged with another kind are hidden (untagged ones are shared).
 function _showFileOutcomesForKind(select, kind, job) {
-    var current = kind === 'intro_credits' || kind === 'loudness' || kind === 'voice' ? kind : 'previews';
+    var current = _hasOwnRunner({ kind: kind }) ? kind : JOB_KIND_PREVIEWS;
     _syncChapterOutcomeOptions(select, current === 'previews' && _jobHasChapterResults(job));
     Array.prototype.forEach.call(select.querySelectorAll('option, optgroup'), function (opt) {
         var other = !!opt.dataset.kind && opt.dataset.kind !== current;
@@ -1784,20 +1408,25 @@ function _renderRequestedPaths(data) {
     _fileTotalPages = data ? data.total_pages : Math.max(1, Math.ceil(matches.length / _filePerPage));
     if (data) _filePage = data.page;
     _filePage = Math.min(_filePage, _fileTotalPages);
-    _fileListTruncated = false;
+    _fileTruncatedOutcomes = [];
     _fileProcessedTotal = 0;
     _fileResultsLoaded = true;
     _syncFilesTabCount();
     const offset = (_filePage - 1) * _filePerPage;
     const page = data ? data.files.map(file => file.file) : matches.slice(offset, offset + _filePerPage);
-    document.getElementById('fileResultsBody').innerHTML = page.length ? page.map(path => {
-        const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
-        return '<tr><td colspan="5" class="job-file-name"><div class="job-file-heading"><small class="text-truncate" title="'
-            + escapeHtml(path) + '">' + escapeHtml(name) + '</small></div><details class="job-file-path"><summary>Full path</summary><code>'
-            + escapeHtml(path) + '</code></details></td></tr>';
-    }).join('') : '<tr><td colspan="5" class="text-body-secondary text-center">No matching requested paths</td></tr>';
+    const tbody = document.getElementById('fileResultsBody');
+    if (page.length) {
+        _renderFileRows(tbody, page.map(path => {
+            const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+            return { key: path, html: '<tr><td colspan="5" class="job-file-name"><div class="job-file-heading"><small class="text-truncate" title="'
+                + escapeHtml(path) + '">' + escapeHtml(name) + '</small></div><details class="job-file-path"><summary>Full path</summary><code>'
+                + escapeHtml(path) + '</code></details></td></tr>' };
+        }));
+    } else {
+        tbody.innerHTML = '<tr><td colspan="5" class="text-body-secondary text-center">No matching requested paths</td></tr>';
+    }
     document.getElementById('fileResultsCount').textContent = page.length
-        ? 'Showing ' + (offset + 1).toLocaleString() + ' to ' + (offset + page.length).toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString() + ' requested paths'
+        ? ''
         : '0 of ' + _fileTotal.toLocaleString() + ' requested paths match';
     renderFilePagination();
 }
@@ -1822,11 +1451,7 @@ document.getElementById('logsTab')?.addEventListener('shown.bs.tab', () => _sync
 
 function onLogsTabActivated() {
     _syncJobDetailsFooter(false);
-    // Mirror onFilesTabActivated so the URL reflects whichever tab is
-    // visible. Without this, the deep-link contract is asymmetric:
-    // clicking Files updates the URL; clicking Logs leaves the URL
-    // pointing at the previous tab. Sharing the URL would then re-open
-    // the modal on the wrong pane.
+    // The address follows the tab in both directions, so a copied link opens on the tab being looked at.
     _replaceModalState(_logsModalJobId, _logsModalAttemptId, 'logs');
 }
 
@@ -1838,23 +1463,15 @@ function onFilesTabActivated() {
     _replaceModalState(_logsModalJobId, _logsModalAttemptId, 'files');
 }
 
-async function refreshFileResults() {
-    // Files panel ALWAYS queries the chain head's JSONL — never an
-    // individual retry attempt's. Post-2026-05-13 retry children write
-    // their per-file outcomes to the PARENT's JSONL (via the
-    // _file_result_cb redirect in job_runner.py), so the chain head
-    // accumulates the full audit trail. An individual retry child's
-    // JSONL is empty.
-    //
-    // Logs ARE still per-attempt (each retry Job has its own log
-    // file); that's why _logsTargetId still uses the selected pill
-    // for the Logs tab. Files diverges because the data model
-    // diverges: logs are per-run, files are per-lifecycle.
+// The Files tab always reads the job's own list, not a picked attempt's: retries record their files on it.
+// ``poll`` marks the 5 s refresh, which leaves a shown list in place when it fails.
+async function refreshFileResults({ poll = false } = {}) {
     var targetId = _logsModalJobId;
     if (!targetId) return;
     var requestSequence = ++_fileRequestSequence;
     const requested = _fileView === 'requested';
     if (requested && !_modalJob()?.config?.file_paths_ref) { _renderRequestedPaths(); return; }
+    var query = null;
     try {
         var params = 'page=' + _filePage + '&per_page=' + _filePerPage;
         if (requested) params += '&view=requested';
@@ -1862,8 +1479,10 @@ async function refreshFileResults() {
         var search = (document.getElementById('fileResultsSearch').value || '').trim();
         if (search) params += '&search=' + encodeURIComponent(search);
 
+        query = targetId + '?' + params;
         var data = await apiGet('/api/jobs/' + targetId + '/files?' + params);
         if (requestSequence !== _fileRequestSequence || targetId !== _logsModalJobId) return;
+        _fileRowsShown = query;
         if (requested) { _renderRequestedPaths(data); return; }
         _fileResultsLoaded = true;
         _filePage = data.page || 1;
@@ -1871,13 +1490,18 @@ async function refreshFileResults() {
         _fileFilteredCount = data.filtered_count || 0;
         _fileTotal = data.total || 0;
         _fileProcessedTotal = data.processed_total || 0;
-        _fileListTruncated = !!data.list_truncated;
+        _fileTruncatedOutcomes = data.truncated_outcomes || [];
         _syncFilesTabCount();
 
         renderFileResultsTable(data.files || []);
         renderFilePagination();
     } catch (e) {
         if (requestSequence !== _fileRequestSequence || targetId !== _logsModalJobId) return;
+        if (poll && query === _fileRowsShown) {
+            document.getElementById('fileResultsCount').textContent = "Couldn't refresh the list. Showing the last one loaded.";
+            return;
+        }
+        _fileRowsShown = null;
         document.getElementById('fileResultsCount').textContent = '';
         document.getElementById('filePaginationFooter').classList.add('d-none');
         document.getElementById('fileResultsBody').innerHTML =
@@ -1893,22 +1517,16 @@ function renderFileResultsTable(files) {
     if (!files || files.length === 0) {
         tbody.innerHTML = '<tr><td colspan="5" class="text-muted text-center">No matching files</td></tr>';
         countEl.textContent = _fileFilteredCount === 0 && _fileTotal > 0
-            ? '0 of ' + _fileTotal + ' files match'
+            ? '0 of ' + countNoun(_fileTotal, 'file') + (_fileTotal === 1 ? ' matches' : ' match')
             : '';
         return;
     }
 
-    var start = (_filePage - 1) * _filePerPage + 1;
-    var end = start + files.length - 1;
-    var label = 'Showing ' + start + ' to ' + end + ' of ' + _fileFilteredCount.toLocaleString();
-    if (_fileFilteredCount !== _fileTotal) label += ' (' + _fileTotal.toLocaleString() + ' in list)';
-    if (_fileListTruncated) label += ' (' + _fileProcessedTotal.toLocaleString() + ' items processed)';
-    countEl.textContent = label;
+    countEl.textContent = '';
 
     // Intro & Credits pills name each server's status: several servers can end differently for one file.
-    var showServerStatus = typeof _hasOwnRunner === 'function'
-        && _hasOwnRunner(_modalJob());
-    var html = '';
+    var showServerStatus = _hasOwnRunner(_modalJob());
+    var rows = [];
     for (var i = 0; i < files.length; i++) {
         var f = files[i];
         var meta = _fileOutcomeMeta(f.outcome);
@@ -1918,16 +1536,9 @@ function renderFileResultsTable(files) {
         var reason = escapeHtml(f.reason || '');
         var workerRaw = f.worker || '';
         var workerBadge = _compactWorkerBadge(workerRaw);
-        // Per-server pills tell the user which server each file
-        // landed on. For single-server installs it's one pill; for
-        // multi-server fan-out it's one per target.
         var serversHtml = _renderFileServerPills(f.servers || [], showServerStatus);
-        // Every row whose file is a full path opens the Inspector on that file: its preview frames and its intro
-        // & credits on one page, so a preview job's rows and an Intro & Credits job's rows both link there. A row
-        // without a full path but with a BIF opens just that preview's frames.
-        //
-        // The button sits in a flex row with `flex-shrink-0` so a long file name truncates around it instead of
-        // pushing it off-screen (Bootstrap text-truncate sets white-space:nowrap + overflow: hidden).
+        // A full path opens the Inspector on the file; a row with only a BIF opens that preview's frames. The button's
+        // `flex-shrink-0` keeps a long name from pushing it off-screen.
         var inspectorBtn = '';
         var inspectorHref = '';
         if (fileName.charAt(0) === '/') {
@@ -1938,12 +1549,12 @@ function renderFileResultsTable(files) {
         if (inspectorHref) {
             inspectorBtn = '<a href="' + inspectorHref
                 + '" target="_blank" rel="noopener" class="btn btn-sm btn-outline-secondary job-file-inspector ms-2 flex-shrink-0"'
-                + ' title="Open in the Inspector" aria-label="Open in the Inspector"><i class="bi bi-eye"></i></a>';
+                + ' title="Open in the Inspector" aria-label="Open in the Inspector: ' + escapeHtml(shortName) + '"><i class="bi bi-eye"></i></a>';
         }
 
         var serverNotes = _renderFileServerNotes(f.servers || [], showServerStatus);
 
-        html += '<tr>'
+        rows.push({ key: fileName, html: '<tr>'
             + '<td class="job-file-name">'
             +   '<div class="job-file-heading">'
             +     '<small class="text-truncate" title="' + escapeHtml(fileName) + '">' + escapeHtml(shortName) + '</small>'
@@ -1955,9 +1566,52 @@ function renderFileResultsTable(files) {
             + '<td data-label="Servers">' + serversHtml + '</td>'
             + '<td data-label="Details">' + serverNotes + '<small class="text-body-secondary" title="' + escapeHtml(f.reason || '') + '">' + reason + '</small></td>'
             + '<td data-label="Worker">' + (workerBadge || '<small class="text-body-secondary" aria-label="Worker not recorded">—</small>') + '</td>'
-            + '</tr>';
+            + '</tr>' });
     }
-    tbody.innerHTML = html;
+    _renderFileRows(tbody, rows);
+}
+
+// Updates the table row by row, keyed by file: an unchanged row keeps its element, and a changed one keeps its open
+// "Full path" and focus, so the 5 s refresh of a running job doesn't close what is being read.
+function _renderFileRows(tbody, rows) {
+    const old = new Map();
+    for (const row of Array.from(tbody.children)) {
+        if (row.dataset.key === undefined) row.remove();
+        else old.set(row.dataset.key, row);
+    }
+    const focused = tbody.contains(document.activeElement) ? document.activeElement : null;
+    const focusedKey = focused?.closest('tr').dataset.key;
+    const seen = new Map();
+    let before = tbody.firstElementChild;
+    for (const { key, html } of rows) {
+        // The same file can be listed twice.
+        const nth = seen.get(key) || 0;
+        seen.set(key, nth + 1);
+        const id = nth + ':' + key;
+        let row = old.get(id);
+        old.delete(id);
+        if (!row || row._markup !== html) {
+            const template = document.createElement('template');
+            template.innerHTML = html;
+            const fresh = template.content.firstElementChild;
+            fresh.dataset.key = id;
+            fresh._markup = html;
+            if (row) {
+                if (row.querySelector('details[open]')) fresh.querySelector('details')?.setAttribute('open', '');
+                if (before === row) before = fresh;
+                row.replaceWith(fresh);
+            }
+            row = fresh;
+        }
+        if (row !== before) tbody.insertBefore(row, before);
+        before = row.nextElementSibling;
+    }
+    old.forEach(row => row.remove());
+    // Replacing or moving a row drops focus; hand it to the same control of the same file.
+    if (focused && document.activeElement !== focused) {
+        const row = Array.from(tbody.children).find(tr => tr.dataset.key === focusedKey);
+        row?.querySelector(focused.tagName)?.focus({ preventScroll: true });
+    }
 }
 
 // One line per server whose outcome needs its own words: a server that hasn't indexed the file yet (a "Retry: …" job
@@ -2005,31 +1659,22 @@ function _renderFileServerNotes(servers, showMessages) {
     }).join('');
 }
 
-// Compact two-character worker badge for the Files table — "G0" / "C3".
-// The full "GPU Worker 1 (NVIDIA RTX 4090)" string was eating ~10% of
-// the table's width and crowded the filename column on Sonarr/Radarr
-// release-group basenames. Hover-tooltip preserves the full label so the
-// info isn't lost; click target stays the table row.
+// "G1" / "C2" in place of "GPU Worker 1 (card name)", which crowds out the file name. The tooltip has the full label.
 function _compactWorkerBadge(worker) {
     if (!worker) return '';
     var match = String(worker).match(/^(GPU|CPU)\s+Worker\s+(\d+)/i);
     if (!match) {
-        // Unknown format — fall back to the original muted-text rendering
-        // so future worker classes don't silently vanish from the column.
+        // A label of another shape is shown as it is.
         return '<small class="text-muted">' + escapeHtml(worker) + '</small>';
     }
     var prefix = match[1].toUpperCase() === 'GPU' ? 'G' : 'C';
     var idx = match[2];
     return '<span class="badge bg-light text-dark border font-monospace"'
-        + ' title="' + escapeHtml(worker) + '" aria-label="' + escapeHtml(worker) + '" style="font-size: 0.7rem;">'
+        + ' title="' + escapeHtml(worker) + '" aria-label="' + escapeHtml(worker) + '" style="font-size: 0.6875rem;">'
         + prefix + idx + '</span>';
 }
 
-// Render the per-server attribution pills for a file row. Each
-// `servers` entry has {id, name, type, status, frame_source?}. The
-// vendor palette colours the pill (so users can spot Plex vs Emby at a
-// glance), and STATUS_META in app.js drives the tooltip text so the
-// per-server pill says exactly what the file-outcome chip says. An Intro &
+// One pill per server for a file row, coloured by server type, with STATUS_META's words in the tooltip. An Intro &
 // Credits server with its own words (not a routine message) shows those.
 var _FILE_SERVER_PALETTE = {
     plex:     'bg-warning text-dark',
@@ -2043,11 +1688,9 @@ function _renderFileServerPills(servers, showStatus) {
         var s = servers[i] || {};
         var t = String(s.type || '').toLowerCase();
         var cls = _FILE_SERVER_PALETTE[t] || 'bg-secondary';
-        var label = s.name || (t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Server');
+        var label = s.name || window.MPGShared.serverTypeName(t) || 'Server';
         var status = String(s.status || '').toLowerCase();
-        // Dim the pill (lower opacity) when the publisher didn't actually
-        // publish \u2014 gives the user a one-glance "this server got it" vs
-        // "this server skipped it" signal without needing a second column.
+        // A server that didn't get the file published is dimmed.
         var dim = (status && status !== 'published' && status !== 'markers_written') ? ' style="opacity:.55;"' : '';
         var meta = _fileOutcomeMeta(status);
         var chapter = (s.artifacts || {}).chapters;
@@ -2078,47 +1721,23 @@ function renderFilePagination() {
     footer.classList.remove('d-none');
     perPageSelect.value = String(_filePerPage);
 
-    var start = (_filePage - 1) * _filePerPage + 1;
-    var end = Math.min(_filePage * _filePerPage, _fileFilteredCount);
-    var base = _fileFilteredCount ? 'Showing ' + start + ' to ' + end + ' of ' + _fileFilteredCount.toLocaleString() : '0 matches';
-    if (_fileView === 'requested') base += ' requested paths';
-    if (_fileListTruncated) {
-        base += ' files in list (' + _fileProcessedTotal.toLocaleString()
-             +  ' items processed, list truncated)';
-    }
-    info.textContent = base;
-
-    var pagesHtml = '';
-    pagesHtml += '<li class="page-item ' + (_filePage <= 1 ? 'disabled' : '') + '">'
-        + '<a class="page-link" href="#" onclick="goToFilePage(' + (_filePage - 1) + '); return false;" aria-label="Previous">&lsaquo;</a></li>';
-
-    var maxVisible = 5;
-    var rangeStart = Math.max(1, _filePage - Math.floor(maxVisible / 2));
-    var rangeEnd = Math.min(_fileTotalPages, rangeStart + maxVisible - 1);
-    if (rangeEnd - rangeStart + 1 < maxVisible) {
-        rangeStart = Math.max(1, rangeEnd - maxVisible + 1);
-    }
-
-    if (rangeStart > 1) {
-        pagesHtml += '<li class="page-item"><a class="page-link" href="#" onclick="goToFilePage(1); return false;">1</a></li>';
-        if (rangeStart > 2) {
-            pagesHtml += '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
+    // The range is written here only; the toolbar above the list speaks up when nothing matches.
+    var label = '';
+    if (_fileFilteredCount) {
+        var start = (_filePage - 1) * _filePerPage + 1;
+        var end = Math.min(_filePage * _filePerPage, _fileFilteredCount);
+        label = 'Showing ' + start.toLocaleString() + ' to ' + end.toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString();
+        if (_fileView === 'requested') label += ' requested paths';
+        var notes = [];
+        if (_fileFilteredCount !== _fileTotal) notes.push(_fileTotal.toLocaleString() + ' in list');
+        if (_fileTruncatedOutcomes.length) {
+            notes.push(_fileProcessedTotal.toLocaleString() + ' items processed, list truncated for ' + _fileTruncatedOutcomes.map(_truncatedOutcomeLabel).join(', '));
         }
+        if (notes.length) label += ' (' + notes.join('; ') + ')';
     }
-    for (var p = rangeStart; p <= rangeEnd; p++) {
-        pagesHtml += '<li class="page-item ' + (p === _filePage ? 'active' : '') + '">'
-            + '<a class="page-link" href="#" onclick="goToFilePage(' + p + '); return false;">' + p + '</a></li>';
-    }
-    if (rangeEnd < _fileTotalPages) {
-        if (rangeEnd < _fileTotalPages - 1) {
-            pagesHtml += '<li class="page-item disabled"><span class="page-link">&hellip;</span></li>';
-        }
-        pagesHtml += '<li class="page-item"><a class="page-link" href="#" onclick="goToFilePage(' + _fileTotalPages + '); return false;">' + _fileTotalPages + '</a></li>';
-    }
-    pagesHtml += '<li class="page-item ' + (_filePage >= _fileTotalPages ? 'disabled' : '') + '">'
-        + '<a class="page-link" href="#" onclick="goToFilePage(' + (_filePage + 1) + '); return false;" aria-label="Next">&rsaquo;</a></li>';
+    info.textContent = label;
 
-    controls.innerHTML = pagesHtml;
+    renderPager(controls, _filePage, _fileTotalPages, goToFilePage);
 }
 
 function goToFilePage(page) {

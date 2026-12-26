@@ -1,25 +1,10 @@
-"""Multi-strategy Vulkan device probe used by the DV Profile 5 libplacebo path.
+"""Find the Vulkan device FFmpeg's libplacebo would use, retrying with NVIDIA-specific fixes when it isn't NVIDIA's.
 
-Owns every module-level piece of Vulkan detection logic that used to live
-in :mod:`gpu_detection`:
+:func:`get_vulkan_device_info` answers with a :class:`VulkanProbeResult`, cached for the life of the process together
+with the environment variables FFmpeg needs to reach that device (:func:`get_vulkan_env_overrides`) and, when no fix
+worked, the Vulkan loader's trace (:func:`get_vulkan_debug_buffer`). :func:`_probe_vulkan_device` lists the strategies.
 
-* :class:`VulkanProbeResult` — frozen dataclass returned by
-  :func:`get_vulkan_device_info`, consumed by
-  :mod:`media_processing` and ``web/routes/api_system``.
-* Strategy branches 1 / 2 / 2c / 2d / 2b / 3 that walk through default
-  → ``__EGL_VENDOR_LIBRARY_FILENAMES`` → synthesised GLVND vendor JSON
-  → synthesised NVIDIA ICD JSON → ``VK_DRIVER_FILES`` → ``VK_LOADER_DEBUG=all`` diagnostic capture,
-  short-circuiting as soon as a usable hardware device appears.
-* NVIDIA-name detection hints used by :func:`_retry_is_useful` to
-  avoid accepting a dual-GPU host's Intel iGPU when the caller really
-  wanted NVIDIA.
-* Cached probe result + env overrides the FFmpeg subprocess needs to
-  inherit when it runs libplacebo.
-
-Public helpers are re-exported from :mod:`media_preview_generator.gpu`;
-``from media_preview_generator.gpu import get_vulkan_device_info`` is the
-canonical entry point.  Private helpers (underscore-prefixed names) stay
-module-private here; tests monkey-patch them on this module directly.
+The probe's names are re-exported from :mod:`media_preview_generator.gpu`; tests patch the private helpers here.
 """
 
 from __future__ import annotations
@@ -31,18 +16,20 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from loguru import logger
 
-from .. import utils
+from .. import bounded_process, utils
 from ..utils import is_node_mode, scratch_dir
-from .enumeration import _is_wsl2
+from .enumeration import NVIDIA_CONTROL_NODE, is_wsl2
 from .ffmpeg_capabilities import (
     FFmpegNoAnswerError,
-    _is_hwaccel_available,
+    dv5_uses_cuda,
     ffmpeg_binary,
     ffmpeg_has_tonemap_cuda_dovi,
+    is_hwaccel_available,
     no_answer_wait_s,
 )
 
@@ -50,6 +37,8 @@ _VULKAN_DEVICE_CACHE: str | None = None
 _VULKAN_DEVICE_PROBED: bool = False
 _VULKAN_ENV_OVERRIDES: dict = {}
 _VULKAN_DEBUG_BUFFER: str = ""
+# Whether the probe that filled the debug buffer had NVIDIA-specific fixes to try.
+_VULKAN_TRIED_NVIDIA_FIXES: bool = False
 # Why FFmpeg gave the last probe no answer; empty before the first probe and once one was answered. The next probe is
 # due at _VULKAN_RETRY_AT, after the wait for that many unanswered ones in a row (the last wait repeats).
 _VULKAN_FAILURE: str = ""
@@ -65,8 +54,9 @@ _VULKAN_PROBE_LOCK = threading.Lock()
 # thumbnails keep normal brightness but get a green and purple tint. Shared by
 # every log line below so they can't drift.
 DV5_NO_VULKAN_EFFECT = (
-    "Dolby Vision Profile 5 thumbnails will have the wrong colors, a green and purple tint (no tone mapping); "
-    "everything else (regular previews, HDR10, other Dolby Vision) is unaffected."
+    "Dolby Vision Profile 5 thumbnails that need Vulkan (those made on the CPU and by some GPUs) will have the wrong "
+    "colors, a green and purple tint (no tone mapping). Intel GPUs tone-map them without it, and everything else "
+    "(regular previews, HDR10, other Dolby Vision) is unaffected."
 )
 # The same for a container whose only GPUs are NVIDIA and whose FFmpeg has tonemap_cuda: on the GPU, Profile 5 doesn't
 # need Vulkan, only its retry does. The CPU still does.
@@ -94,9 +84,14 @@ NVIDIA_WSL2_CREDITS_FIX = (
 
 # What tells dv5_no_vulkan_fix which GPUs the container has.
 _RENDER_NODES_GLOB = "/dev/dri/renderD*"
-_NVIDIA_CONTROL_NODE = "/dev/nvidiactl"
 # The NVIDIA runtime (or --gpus all) mounts nvidia-smi in with the driver; the image ships none of its own.
 _NVIDIA_SMI = "nvidia-smi"
+
+
+def nvidia_graphics_requested() -> bool:
+    """Whether ``NVIDIA_DRIVER_CAPABILITIES`` asks for the ``graphics`` capability (by name or with ``all``)."""
+    caps = os.environ.get("NVIDIA_DRIVER_CAPABILITIES", "").lower()
+    return caps == "all" or "graphics" in caps
 
 
 def _nvidia_graphics_files_all_missing() -> bool:
@@ -109,13 +104,33 @@ def _nvidia_graphics_files_all_missing() -> bool:
 def _nvidia_only_container() -> bool:
     """Whether the container's only GPUs are NVIDIA: WSL2 (where only NVIDIA works), or NVIDIA's control node and no
     render node. An NVIDIA container that also has render nodes counts as mixed, so it keeps the Vulkan wording."""
-    return _is_wsl2() or (os.path.exists(_NVIDIA_CONTROL_NODE) and not glob.glob(_RENDER_NODES_GLOB))
+    return is_wsl2() or (os.path.exists(NVIDIA_CONTROL_NODE) and not glob.glob(_RENDER_NODES_GLOB))
 
 
 def dv5_uses_cuda_here() -> bool:
     """Whether every GPU in this container gets Dolby Vision Profile 5 from ``tonemap_cuda``, so lacks Vulkan only for
     the retry and credits text."""
     return _nvidia_only_container() and ffmpeg_has_tonemap_cuda_dovi()
+
+
+def dv5_uses_intel_opencl(gpu_type: str | None, device: str | None) -> bool:
+    """Whether Dolby Vision Profile 5 on this GPU is tone-mapped with VAAPI and ``tonemap_opencl``: Intel on a
+    ``/dev/dri`` render node."""
+    return gpu_type == "INTEL" and str(device or "").startswith("/dev/dri/")
+
+
+def dv5_needs_vulkan(gpu: dict) -> bool:
+    """Whether this GPU tone-maps Dolby Vision Profile 5 on Vulkan.
+
+    Intel on a ``/dev/dri`` render node uses VAAPI with ``tonemap_opencl``, and NVIDIA with ``tonemap_cuda`` uses CUDA;
+    neither opens a Vulkan device.
+
+    Args:
+        gpu: A detected GPU, with its ``type`` and ``device``.
+    """
+    if dv5_uses_intel_opencl(gpu.get("type"), gpu.get("device")):
+        return False
+    return not dv5_uses_cuda(gpu.get("type"))
 
 
 def dv5_no_vulkan_effect() -> str:
@@ -130,22 +145,22 @@ def dv5_no_vulkan_fix() -> str:
     at all (``/dev/nvidia*`` passed as devices without the NVIDIA runtime or ``--gpus all``). When the driver *was*
     mounted (nvidia-smi is there) and still brought none of its graphics files, the host either has none or doesn't
     pass them on (issue #419), so the host check is named; any other NVIDIA cause is left to the per-GPU check (on a
-    host with no other GPU, a missing ``nvidia_icd.json`` alone the probe fixes itself). The NVIDIA step is only given with an NVIDIA GPU in the container (or no GPU at all), and passing
-    /dev/dri only when it has no render node: an Intel or AMD GPU that is already there and still has no Vulkan has a
-    cause the per-GPU check names (``gpu.vulkan_check``), such as a host kernel too old (issue #408). Under WSL2 none
-    of that applies: only NVIDIA works there, its capabilities and graphics files never bring Vulkan, and /dev/dri
-    isn't a real GPU, so the one step is Mesa's Dozen driver (issue #460).
+    host with no other GPU, a missing ``nvidia_icd.json`` alone the probe fixes itself). The NVIDIA step is only given
+    with an NVIDIA GPU in the container (or no GPU at all), and passing /dev/dri only when it has no render node: an
+    Intel or AMD GPU that is already there and still has no Vulkan has a cause the per-GPU check names
+    (``gpu.vulkan_check``), such as a host kernel too old (issue #408). Under WSL2 none of that applies: only NVIDIA
+    works there, its capabilities and graphics files never bring Vulkan, and /dev/dri isn't a real GPU, so the one step
+    is Mesa's Dozen driver (issue #460).
 
     Returns:
         The steps, or "" when there are none to give.
     """
-    if _is_wsl2():
+    if is_wsl2():
         return NVIDIA_WSL2_CREDITS_FIX if ffmpeg_has_tonemap_cuda_dovi() else f"To fix: {NVIDIA_WSL2_FIX}."
     has_render_node = bool(glob.glob(_RENDER_NODES_GLOB))
     steps = []
-    if os.path.exists(_NVIDIA_CONTROL_NODE) or not has_render_node:
-        caps = os.environ.get("NVIDIA_DRIVER_CAPABILITIES", "").lower()
-        if caps == "all" or "graphics" in caps:
+    if os.path.exists(NVIDIA_CONTROL_NODE) or not has_render_node:
+        if nvidia_graphics_requested():
             if not shutil.which(_NVIDIA_SMI):
                 steps.append(
                     "on NVIDIA, the NVIDIA driver isn't in the container: start it with the NVIDIA runtime (Docker "
@@ -172,7 +187,7 @@ def _sentences(*parts: str) -> str:
 # A node has no dashboard and its diagnostic bundle isn't shown anywhere; its console has the loader's lines at DEBUG.
 _NODE_VULKAN_HELP = (
     "The dashboard's Nodes page says why this node's GPU can't use Vulkan; for more help, file a GitHub issue with "
-    "this node's docker logs taken at LOG_LEVEL=DEBUG."
+    "this node's console output taken at LOG_LEVEL=DEBUG (docker logs, or the node's log files on a Mac)."
 )
 
 _DASHBOARD_VULKAN_HELP = (
@@ -221,6 +236,11 @@ _NVIDIA_EGL_VENDOR_JSON_PATHS = (
 _VULKAN_DEBUG_BUFFER_CAP = 20_000
 
 
+def _vulkan_help() -> str:
+    """Where to look for more about a GPU without Vulkan, on this dashboard or node."""
+    return _NODE_VULKAN_HELP if is_node_mode() else _DASHBOARD_VULKAN_HELP
+
+
 def _is_software_vulkan_device(device: str | None) -> bool:
     """Return True if ``device`` is a software rasterizer (llvmpipe/lavapipe)."""
     if not device:
@@ -231,14 +251,7 @@ def _is_software_vulkan_device(device: str | None) -> bool:
 
 @dataclass(frozen=True)
 class VulkanProbeResult:
-    """Structured result of :func:`get_vulkan_device_info`.
-
-    Previously this function returned a plain ``dict`` with implicit
-    keys, which made the contract between gpu_detection and its
-    callers (api_system, media_processing, notifications) invisible
-    to type checkers.  Promoted to a frozen dataclass so downstream
-    code gets attribute access and misspellings surface at import
-    time.
+    """What :func:`get_vulkan_device_info` found.
 
     Attributes:
         device:      The Vulkan device description string FFmpeg
@@ -297,7 +310,7 @@ _NON_NVIDIA_VENDOR_PREFIXES = (
 )
 
 
-def _is_nvidia_vulkan_device(device: str | None) -> bool:
+def is_nvidia_vulkan_device(device: str | None) -> bool:
     """Return True if ``device`` is an NVIDIA GPU.
 
     Uses a two-step check to guard against hypothetical brand-string
@@ -318,30 +331,34 @@ def _is_nvidia_vulkan_device(device: str | None) -> bool:
     return any(hint in d for hint in _NVIDIA_DEVICE_NAME_HINTS)
 
 
-def _find_nvidia_icd_json() -> str | None:
+def _first_existing(paths: Iterable[str]) -> str | None:
+    """The first of ``paths`` that exists, or None."""
+    return next((path for path in paths if os.path.exists(path)), None)
+
+
+def _first_match(patterns: Iterable[str]) -> str | None:
+    """The first file matching one of the glob ``patterns``, tried in order, or None."""
+    return next((match for pattern in patterns for match in glob.glob(pattern)), None)
+
+
+def find_nvidia_icd_json() -> str | None:
     """Return the path to ``nvidia_icd.json`` if present at a standard location.
 
     Checks both the nvidia-container-toolkit mount path
     (``/etc/vulkan/icd.d/``) and the loader's legacy search path
     (``/usr/share/vulkan/icd.d/``). Returns the first match or None.
     """
-    for path in _NVIDIA_ICD_JSON_PATHS:
-        if os.path.exists(path):
-            return path
-    return None
+    return _first_existing(_NVIDIA_ICD_JSON_PATHS)
 
 
-def _find_nvidia_egl_vendor_json() -> str | None:
+def find_nvidia_egl_vendor_json() -> str | None:
     """Return the path to the GLVND NVIDIA EGL vendor JSON if present.
 
     Checks both the nvidia-container-toolkit mount path
     (``/usr/share/glvnd/egl_vendor.d/``) and the per-host override
     (``/etc/glvnd/egl_vendor.d/``). Returns the first match or None.
     """
-    for path in _NVIDIA_EGL_VENDOR_JSON_PATHS:
-        if os.path.exists(path):
-            return path
-    return None
+    return _first_existing(_NVIDIA_EGL_VENDOR_JSON_PATHS)
 
 
 # Glob patterns for ``libEGL_nvidia.so*``. nvidia-container-toolkit mounts
@@ -357,7 +374,7 @@ _LIBEGL_NVIDIA_GLOBS = (
 )
 
 
-def _find_libegl_nvidia() -> str | None:
+def find_libegl_nvidia() -> str | None:
     """Return the first path to ``libEGL_nvidia.so*`` if the library is present.
 
     Searches the standard Debian multiarch paths plus the classic
@@ -368,11 +385,7 @@ def _find_libegl_nvidia() -> str | None:
     library is absent, GLVND would route to a file that doesn't exist
     and the fix would no-op.
     """
-    for pattern in _LIBEGL_NVIDIA_GLOBS:
-        matches = glob.glob(pattern)
-        if matches:
-            return matches[0]
-    return None
+    return _first_match(_LIBEGL_NVIDIA_GLOBS)
 
 
 # Glob patterns for ``libGLX_nvidia.so*``, NVIDIA's Vulkan driver itself (nvidia_icd.json only points the loader at
@@ -387,11 +400,7 @@ _LIBGLX_NVIDIA_GLOBS = (
 
 def _find_libglx_nvidia() -> str | None:
     """Return the first path to ``libGLX_nvidia.so*`` if the library is present, else None."""
-    for pattern in _LIBGLX_NVIDIA_GLOBS:
-        matches = glob.glob(pattern)
-        if matches:
-            return matches[0]
-    return None
+    return _first_match(_LIBGLX_NVIDIA_GLOBS)
 
 
 def _write_scratch_json(filename: str, payload: dict) -> str | None:
@@ -419,8 +428,8 @@ def _run_vulkan_probe(
 
     Args:
         env_overrides: Optional env vars to merge into the subprocess
-            environment. Used by the Layer-3 retry strategy to force
-            ``VK_DRIVER_FILES`` and/or enable ``VK_LOADER_DEBUG=all``.
+            environment. The retry strategies use them to choose the
+            driver and the EGL vendor, and to turn on ``VK_LOADER_DEBUG=all``.
 
     Raises:
         FFmpegNoAnswerError: FFmpeg timed out, didn't start or printed nothing.
@@ -451,16 +460,18 @@ def _run_vulkan_probe(
         f" with env overrides {env_overrides}" if env_overrides else "",
     )
     try:
-        result = subprocess.run(
+        result = bounded_process.run_bounded(
             cmd,
-            capture_output=True,
             text=True,
+            # The loader's trace holds file and driver names in any encoding.
+            encoding="utf-8",
+            errors="replace",
             timeout=_VULKAN_PROBE_TIMEOUT_S,
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
         raise FFmpegNoAnswerError(f"didn't answer within {_VULKAN_PROBE_TIMEOUT_S} seconds") from exc
-    except Exception as exc:
+    except OSError as exc:
         raise FFmpegNoAnswerError(f"couldn't start: {exc}") from exc
     stderr = result.stderr or ""
     if not stderr.strip():
@@ -475,66 +486,40 @@ def _run_vulkan_probe(
 
 
 def _probe_vulkan_device() -> str | None:
-    """Return the Vulkan device libplacebo will use, running up to three strategies.
+    """Return the Vulkan device libplacebo will use, trying these strategies in turn until one gives hardware.
 
-    **Strategy 1** — default probe with inherited environment. Lets the
-    Vulkan loader pick whichever ICD it wants. This is the happy path
-    for correctly-configured hosts.
+    **Strategy 1**: the loader picks a driver with the inherited environment. This is all a correctly set up host needs.
+    A hardware device that isn't NVIDIA's is taken only when there is no ``nvidia_icd.json``; the retries below are
+    for NVIDIA.
 
-    **Strategy 2** — if Strategy 1 returned a software rasterizer
-    (``llvmpipe``/``lavapipe``) or nothing AND the GLVND NVIDIA EGL
-    vendor JSON is present, retry the probe with
-    ``__EGL_VENDOR_LIBRARY_FILENAMES`` pointing at it. See the comment
-    on :data:`_NVIDIA_EGL_VENDOR_JSON_PATHS` above for the full
-    mechanism; the short version is that NVIDIA's
-    ``libGLX_nvidia.so.0`` runs a ``dlopen("libEGL.so.1")`` probe
-    during Vulkan ICD init, GLVND picks the Mesa vendor by default on
-    the linuxserver/ffmpeg base image, and that causes NVIDIA's
-    ``vk_icdGetInstanceProcAddr`` to return NULL for
-    ``vkCreateInstance``. The env var forces GLVND to pick the NVIDIA
-    vendor, and the ICD wakes up. Verified empirically on an NVIDIA
-    GPU + driver 590.48.01 + linuxserver/ffmpeg 8.0.1-cli-ls56.
+    **Strategy 2**: point GLVND at NVIDIA's EGL vendor file with ``__EGL_VENDOR_LIBRARY_FILENAMES`` (see
+    :data:`_NVIDIA_EGL_VENDOR_JSON_PATHS` for why NVIDIA's Vulkan driver needs it).
 
-    **Strategy 2c** — no EGL vendor JSON on disk but ``libEGL_nvidia.so``
-    is: write the vendor JSON ourselves and retry as in Strategy 2.
+    **Strategy 2c**: no EGL vendor file but ``libEGL_nvidia.so`` is there: write the file and retry as in Strategy 2.
 
-    **Strategy 2d** — no ``nvidia_icd.json`` but ``libGLX_nvidia.so`` (the
-    driver it points at) is there, as under ``--gpus all`` without the
-    NVIDIA runtime: write the ICD JSON ourselves and retry with
-    ``VK_DRIVER_FILES`` at it plus the EGL vendor JSON.
+    **Strategy 2d**: no ``nvidia_icd.json`` but ``libGLX_nvidia.so`` (the driver it points at) is there, as under
+    ``--gpus all`` without the NVIDIA runtime: write that file and retry with ``VK_DRIVER_FILES`` at it, plus the EGL
+    vendor file.
 
-    **Strategy 2b** — if the EGL vendor JSON is not present but the
-    NVIDIA ICD JSON is (or if Strategy 2 ran but did not fix things),
-    fall back to forcing ``VK_DRIVER_FILES`` at the NVIDIA ICD. This
-    is the older heuristic; kept as a secondary because some
-    nvidia-container-toolkit releases inject the ICD JSON but not the
-    GLVND vendor config (see
-    `nvidia-container-toolkit#1559 <https://github.com/NVIDIA/nvidia-container-toolkit/issues/1559>`_).
-    If the forced probe succeeds, the env override is stashed in
-    ``_VULKAN_ENV_OVERRIDES`` so :func:`get_vulkan_env_overrides` can
-    feed it into the real FFmpeg invocation on the libplacebo path.
+    **Strategy 2b**: force ``VK_DRIVER_FILES`` at the ``nvidia_icd.json`` there is, with the EGL vendor file when there
+    is one (some toolkit releases bring the first without the second, nvidia-container-toolkit#1559).
 
-    **Strategy 3** — if 1 and both 2 branches failed, run one final
-    probe with ``VK_LOADER_DEBUG=all`` (plus whichever env vars are
-    available) and capture the full stderr into
-    ``_VULKAN_DEBUG_BUFFER`` so users can copy-paste it into a GitHub
-    issue via ``GET /api/system/vulkan/debug``. The strategy does NOT
-    attempt to return a device from the diagnostic probe — it just
-    captures the trace for human diagnosis.
+    **Strategy 3**: run once more with ``VK_LOADER_DEBUG=all`` and keep the output for a bug report. It only captures
+    the trace; no device is taken from it.
+
+    The environment variables of the strategy that worked are kept for FFmpeg (:func:`get_vulkan_env_overrides`).
 
     Returns:
-        The Vulkan device description the libplacebo path will actually
-        use (Strategy 1 or Strategy 2 success), the software rasterizer
-        from Strategy 1 if nothing else worked, or ``None`` if Vulkan is
-        completely unavailable.
+        The device of the strategy that worked, else what Strategy 1 found (a software renderer, or hardware that isn't
+        NVIDIA's), or ``None`` when there is no Vulkan device.
 
     Raises:
         FFmpegNoAnswerError: FFmpeg didn't say whether it has Vulkan, or
             no hardware device was found and at least one try got no answer.
     """
-    global _VULKAN_ENV_OVERRIDES, _VULKAN_DEBUG_BUFFER
+    global _VULKAN_ENV_OVERRIDES, _VULKAN_DEBUG_BUFFER, _VULKAN_TRIED_NVIDIA_FIXES
 
-    if not _is_hwaccel_available("vulkan"):
+    if not is_hwaccel_available("vulkan"):
         # DEBUG only: get_vulkan_device_info() logs the user-facing line.
         logger.debug("Vulkan probe: FFmpeg was built without Vulkan hwaccel support. {}", dv5_no_vulkan_effect())
         return None
@@ -568,7 +553,7 @@ def _probe_vulkan_device() -> str | None:
         # speed ~40% from the cross-GPU frame shuttle.  So when the
         # NVIDIA ICD is present but strategy 1 didn't select NVIDIA,
         # fall through to the NVIDIA-specific retries.
-        if _is_nvidia_vulkan_device(device) or _find_nvidia_icd_json() is None:
+        if is_nvidia_vulkan_device(device) or find_nvidia_icd_json() is None:
             logger.debug("Vulkan probe: FFmpeg selected hardware device: {}", device)
             return device
         logger.debug(
@@ -580,8 +565,8 @@ def _probe_vulkan_device() -> str | None:
     else:
         logger.debug("Vulkan probe: no 'Device N selected:' line; will attempt NVIDIA-specific retries")
 
-    nvidia_egl_vendor = _find_nvidia_egl_vendor_json()
-    nvidia_icd = _find_nvidia_icd_json()
+    nvidia_egl_vendor = find_nvidia_egl_vendor_json()
+    nvidia_icd = find_nvidia_icd_json()
 
     # When NVIDIA ICD is present, strategies 2 and 2c should only
     # consider a retry a "success" if it actually returned NVIDIA.  On
@@ -593,7 +578,7 @@ def _probe_vulkan_device() -> str | None:
     def _retry_is_useful(retry_device: str | None) -> bool:
         if not retry_device or _is_software_vulkan_device(retry_device):
             return False
-        if require_nvidia and not _is_nvidia_vulkan_device(retry_device):
+        if require_nvidia and not is_nvidia_vulkan_device(retry_device):
             return False
         return True
 
@@ -660,7 +645,7 @@ def _probe_vulkan_device() -> str | None:
     synth_vendor_path: str | None = None
     synth_icd_path: str | None = None
     if nvidia_egl_vendor is None:
-        libegl_nvidia = _find_libegl_nvidia()
+        libegl_nvidia = find_libegl_nvidia()
         if libegl_nvidia:
             synth_vendor_path = _write_scratch_json(
                 "plex_previews_nvidia_egl_vendor.json",
@@ -716,7 +701,7 @@ def _probe_vulkan_device() -> str | None:
                     retry_env,
                 )
                 retry_device = _try_probe(retry_env)
-                if retry_device and _is_nvidia_vulkan_device(retry_device):
+                if retry_device and is_nvidia_vulkan_device(retry_device):
                     logger.info(
                         "Vulkan probe: success with {!r} via generated NVIDIA ICD file at {}",
                         retry_device,
@@ -772,20 +757,7 @@ def _probe_vulkan_device() -> str | None:
     except FFmpegNoAnswerError as exc:
         diag_stderr = f"FFmpeg {exc}"
     _VULKAN_DEBUG_BUFFER = (diag_stderr or "")[-_VULKAN_DEBUG_BUFFER_CAP:]
-    # One-line WARNING at Strategy-3 exit is fine because it only runs
-    # once per probe (first call to get_vulkan_device_info), and only
-    # when everything else has already failed — i.e. the user DOES have
-    # a real problem worth seeing in the main log.
-    if is_node_mode():
-        more_help = _NODE_VULKAN_HELP
-    else:
-        more_help = _DASHBOARD_VULKAN_HELP.format(size=len(_VULKAN_DEBUG_BUFFER))
-    tried = " even after trying NVIDIA-specific fixes" if nvidia_icd or nvidia_egl_vendor or synth_icd_path else ""
-    logger.warning(
-        "Vulkan hardware setup couldn't be detected on this container{}. {}",
-        tried,
-        _sentences(dv5_no_vulkan_effect(), dv5_no_vulkan_fix(), more_help),
-    )
+    _VULKAN_TRIED_NVIDIA_FIXES = bool(nvidia_icd or nvidia_egl_vendor or synth_icd_path)
     if _VULKAN_DEBUG_BUFFER:
         # Surface the last few informative lines to the main log at
         # DEBUG level so a user reading `docker logs --tail` in the
@@ -822,32 +794,46 @@ def _run_vulkan_probe_once() -> None:
     _VULKAN_FAILURE = ""
     _VULKAN_DEVICE_PROBED = True
 
-    # First-time probe finished — log the outcome exactly once.
-    # Every subsequent call returns the cached dict silently. The
-    # three branches below are intentionally mutually exclusive:
-    #   - INFO on success (single line, user-friendly)
-    #   - WARNING on software fallback (action needed)
-    #   - INFO on no-Vulkan (informational, harmless)
-    probe_device = _VULKAN_DEVICE_CACHE
-    if probe_device is None:
+    _log_probe_outcome(_VULKAN_DEVICE_CACHE)
+
+
+def _log_probe_outcome(device: str | None) -> None:
+    """Say what the finished probe found: ready (INFO), a software renderer or nothing (WARNING).
+
+    An FFmpeg built without Vulkan is only INFO: it never ran a probe, so there is no loader trace and nothing about the
+    host to fix.
+    """
+    if device is None and not _VULKAN_DEBUG_BUFFER:
         logger.info(
             "Vulkan not available in this container. {}", _sentences(dv5_no_vulkan_effect(), dv5_no_vulkan_fix())
         )
-    elif _is_software_vulkan_device(probe_device):
-        more_help = (
-            _NODE_VULKAN_HELP if is_node_mode() else _DASHBOARD_VULKAN_HELP.format(size=len(_VULKAN_DEBUG_BUFFER))
-        )
+        return
+    tried = " even after trying NVIDIA-specific fixes" if _VULKAN_TRIED_NVIDIA_FIXES else ""
+    if device is None:
         logger.warning(
-            "Vulkan picked a software rasterizer ({}) instead of your GPU. {}",
-            probe_device,
-            _sentences(dv5_no_vulkan_effect(), dv5_no_vulkan_fix(), more_help),
+            "Vulkan hardware setup couldn't be detected on this container{}. {}",
+            tried,
+            _sentences(dv5_no_vulkan_effect(), dv5_no_vulkan_fix(), _vulkan_help()),
+        )
+    elif _is_software_vulkan_device(device):
+        logger.warning(
+            "Vulkan picked a software rasterizer ({}) instead of your GPU{}. {}",
+            device,
+            tried,
+            _sentences(dv5_no_vulkan_effect(), dv5_no_vulkan_fix(), _vulkan_help()),
         )
     else:
         via = ""
         if _VULKAN_ENV_OVERRIDES:
             override_keys = ", ".join(sorted(_VULKAN_ENV_OVERRIDES))
             via = f" (via {override_keys} override)"
-        logger.info("Vulkan ready for Dolby Vision Profile 5 tone-mapping: {}{}", probe_device, via)
+        logger.info("Vulkan ready for Dolby Vision Profile 5 tone-mapping: {}{}", device, via)
+        if not is_nvidia_vulkan_device(device) and find_nvidia_icd_json() is not None:
+            logger.warning(
+                "NVIDIA's Vulkan driver is in the container but didn't start, so Vulkan work for the NVIDIA GPU runs "
+                "on {} instead. For help, file a GitHub issue with the docker logs taken at LOG_LEVEL=DEBUG.",
+                device,
+            )
 
 
 def _note_unanswered_probe(reason: str) -> None:
@@ -865,7 +851,8 @@ def _note_unanswered_probe(reason: str) -> None:
 
 
 def retry_unanswered_vulkan_probe() -> None:
-    """Make a probe FFmpeg gave no answer to due now, its waits starting over (a GPU rescan). An answered one is kept."""
+    """Make a probe FFmpeg gave no answer to due now, its waits starting over (a GPU rescan). An answered one is
+    kept."""
     global _VULKAN_FAILURES, _VULKAN_RETRY_AT
     _VULKAN_FAILURES, _VULKAN_RETRY_AT = 0, 0.0
 
@@ -873,10 +860,7 @@ def retry_unanswered_vulkan_probe() -> None:
 def get_vulkan_device_info() -> VulkanProbeResult:
     """Return cached Vulkan device info for libplacebo diagnostics.
 
-    The underlying probe (including Strategy-2 retry and Strategy-3
-    diagnostic capture) is cached across calls at module level because
-    it runs subprocesses and its result does not change during the
-    app's lifetime — the container's Vulkan environment is fixed at
+    The answer is cached: the probe runs subprocesses, and the container's Vulkan setup is fixed at
     startup. A probe FFmpeg gave no answer to is run again by a later
     call, after a wait that grows to 15 minutes; while one caller runs
     it, the others go on without Vulkan.
@@ -911,20 +895,10 @@ def get_vulkan_device_info() -> VulkanProbeResult:
 def get_vulkan_env_overrides() -> dict:
     """Return env vars to inject into FFmpeg subprocess calls on the libplacebo path.
 
-    Populated by the Strategy-2 (or Strategy-2b) retry in
-    :func:`_probe_vulkan_device` when the default Vulkan ICD search
-    did not yield a hardware device. Returns an empty dict when no
-    overrides are needed (happy path: the loader finds the right ICD
-    on its own).
+    Set by whichever retry strategy of :func:`_probe_vulkan_device` found the device; empty when the loader found it
+    by itself.
 
-    **Side effect by design:** if the probe has not yet run (e.g. the
-    worker thread calling from :func:`media_processing._run_ffmpeg`
-    on the libplacebo DV Profile 5 path beats the first
-    ``/api/system/vulkan`` poll), this function triggers the probe
-    synchronously via :func:`get_vulkan_device_info` before returning.
-    Without this auto-trigger, any job that starts before an HTTP
-    endpoint is hit would get an empty override dict and would fall
-    back to software Vulkan even when the retry would have fixed it.
+    Runs the probe first when it hasn't run yet, so a job that starts before anything else asked still gets them.
     """
     if not _VULKAN_DEVICE_PROBED:
         get_vulkan_device_info()
@@ -934,16 +908,10 @@ def get_vulkan_env_overrides() -> dict:
 def get_vulkan_debug_buffer() -> str:
     """Return the captured ``VK_LOADER_DEBUG=all`` stderr from the last probe.
 
-    Populated by Strategy 3 in :func:`_probe_vulkan_device` when both
-    the default probe and the ``VK_DRIVER_FILES`` retry failed. Empty
-    string when no diagnostic capture was needed. Consumed by the
-    ``GET /api/system/vulkan/debug`` endpoint and the "Copy diagnostic
-    bundle" button on the dashboard/settings warning banner.
+    Filled by Strategy 3 of :func:`_probe_vulkan_device` when no retry helped; empty when none was needed. The
+    diagnostic bundle of ``GET /api/system/vulkan/debug`` carries it.
 
-    Same auto-trigger behaviour as :func:`get_vulkan_env_overrides`:
-    if the probe has not yet run, it runs synchronously first so the
-    caller never sees an empty buffer just because no HTTP endpoint
-    has been hit yet.
+    Runs the probe first when it hasn't run yet.
     """
     if not _VULKAN_DEVICE_PROBED:
         get_vulkan_device_info()
@@ -965,3 +933,5 @@ def _reset_vulkan_device_cache() -> None:
     _VULKAN_DEVICE_PROBED = False
     _VULKAN_ENV_OVERRIDES = {}
     _VULKAN_DEBUG_BUFFER = ""
+    global _VULKAN_TRIED_NVIDIA_FIXES
+    _VULKAN_TRIED_NVIDIA_FIXES = False
