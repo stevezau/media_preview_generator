@@ -16,6 +16,10 @@ which takes seconds.
    - `tests/test_<name>.py` and `tests/test_<name>_*.py`
    - `tests/<area>/test_<name>.py` and `tests/<area>/test_<name>_*.py`
 
+   Some names differ: `web/routes/api_<x>.py` and `pages.py` -> `tests/test_routes_<x>.py` / `test_routes_pages.py`,
+   `markers/credits/detector*.py` -> `tests/markers/credits/test_detector*.py`, `jobs/preview_*.py` ->
+   `tests/journeys/test_journey_preview_retry*.py` and `test_journey_start_job_async_branches.py`.
+
    Tests are mostly flat `tests/test_<topic>.py`, plus folders for `markers`, `loudness`, `nodes`,
    `library_health`, `e2e` and others. `.claude/hooks/stop_gate.py` uses this same mapping.
 3. If nothing matches by name, find the tests that import the module:
