@@ -229,7 +229,7 @@ class NotCallingError(requests.ConnectionError):
     """A link's message the node never took (``nodes.link.session``)."""
 
 
-def _unreachable(base: str, exc: requests.RequestException) -> NodeUnreachableError:
+def unreachable(base: str, exc: requests.RequestException) -> NodeUnreachableError:
     """A request that got no answer, saying why in plain words (never the exception's class name)."""
     if isinstance(exc, NotCallingError):
         return NodeUnreachableError(f"{base} isn't calling this app", reason=UNREACHABLE_NOT_CALLING)
@@ -530,9 +530,9 @@ class NodeClient:
         except requests.ConnectionError as exc:
             if _answer_lost(exc) and not isinstance(exc, requests.exceptions.SSLError):
                 raise NodeTimeoutError(f"{self._address.name} dropped the connection before answering") from exc
-            raise _unreachable(self._address.name, exc) from exc
+            raise unreachable(self._address.name, exc) from exc
         except requests.RequestException as exc:
-            raise _unreachable(self._address.name, exc) from exc
+            raise unreachable(self._address.name, exc) from exc
         except (HTTPError, ValueError, UnicodeError) as exc:
             # urllib3 refuses some addresses requests prepared (an empty host label: LocationParseError) before it
             # connects; such a node can never answer.

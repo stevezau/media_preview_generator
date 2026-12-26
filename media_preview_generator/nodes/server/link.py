@@ -20,15 +20,16 @@ from ... import __version__
 from .. import protocol
 from ..link import wire
 from .identity import Link, NodeIdentity, load_link, store_link
-from .link_app import CONNECT_TIMEOUT_S, AppConnection, AppProblem, Timing
+from .link_app import CONNECT_TIMEOUT_S, AppConnection, AppProblem, AppUnreachable, Timing
 from .link_messages import MessageRunner
 
-# More than the app has waiting at once for one node; status questions run beside a result being sent.
-MESSAGE_THREADS = 8
+# A thread is held for as long as its result takes to send, and a node with many workers can have many results on the
+# way: there must be threads left for the app's questions, or it takes the node for gone.
+MESSAGE_THREADS = 32
 # The ids kept so a message the app sends again isn't run again. It does so right after a lost connection.
 SEEN_MESSAGES = 1000
 
-# The app's verdicts on a code: trying again with it, a node that already has a link uses that instead.
+# What the app may say about a code. A node that already has a link then goes on using that.
 _CODE_REFUSALS = (wire.KIND_CODE, wire.KIND_VERSION, wire.KIND_BUILD, wire.KIND_ROLE, wire.KIND_OTHER_NODE)
 _CODE_DEAD = "This code no longer works. Open Add node in the app and copy a new command."
 _REMOVED = (
@@ -199,6 +200,8 @@ class LinkRunner:
                 return self._paired(self._app.post(wire.ROUTE_PAIR, body=body))
             except AppProblem as problem:
                 message = _CODE_DEAD if problem.kind == wire.KIND_CODE else str(problem)
+                if isinstance(problem, AppUnreachable):
+                    message += " Check the address in the command."
                 if old is not None and problem.kind in _CODE_REFUSALS:
                     self._refusal = f"{message} The node keeps the connection it already has."
                     self._status = ("connecting", self._refusal)
@@ -209,7 +212,7 @@ class LinkRunner:
                 if problem.kind == wire.KIND_CODE:
                     return None
                 if problem.kind in (wire.KIND_VERSION, wire.KIND_BUILD):
-                    wait_s = self._timing.version_retry_s
+                    wait_s = self._timing.refused_retry_s
             except OSError as exc:
                 message = f"Couldn't save the connection in node.json: {exc.strerror or type(exc).__name__}"
                 self._status = ("connecting", message)
@@ -249,16 +252,16 @@ class LinkRunner:
                     other_since = time.monotonic() if other_since is None else other_since
                     if time.monotonic() - other_since >= self._timing.other_machine_after_s:
                         self._say(message)
-                self._stopping.wait(self._delay(attempt))
+                refused = problem.kind == wire.KIND_AUTH
+                self._stopping.wait(self._timing.refused_retry_s if refused else self._delay(attempt))
                 attempt += 1
                 continue
             attempt, other_since = 0, None
             self._status = ("connected", self._refusal)
             self._say(f"Connected to the app at {self._app.url}", "INFO")
-            messages = answer.get("messages")
-            messages = [m for m in messages if isinstance(m, dict) and isinstance(m.get("id"), str)] if isinstance(
-                messages, list
-            ) else []  # fmt: skip
+            sent = answer.get("messages")
+            messages = [m for m in sent if isinstance(m, dict)] if isinstance(sent, list) else []
+            messages = [m for m in messages if isinstance(m.get("id"), str)]
             # Named in the next request, also the ones seen before: the app sends a message until it is named.
             got = [m["id"] for m in messages]
             for message in messages:

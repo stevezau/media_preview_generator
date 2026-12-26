@@ -36,8 +36,8 @@ class Timing:
     """How long a node waits between tries; tests shorten them."""
 
     retry_delays_s: tuple[float, ...] = wire.RETRY_DELAYS_S
-    # The app or the node has to be updated first.
-    version_retry_s: float = 60.0
+    # When the next try will most likely get the same answer: another version, or a key the app counts as wrong.
+    refused_retry_s: float = 60.0
     # A piece of an answer is sent again for this long.
     piece_retry_s: float = 30.0
     piece_retry_delay_s: float = 1.0
@@ -57,6 +57,10 @@ class AppProblem(Exception):
     def __init__(self, message: str, *, kind: str = "") -> None:
         super().__init__(message)
         self.kind = kind
+
+
+class AppUnreachable(AppProblem):
+    """Nothing that could be the app answered at its address."""
 
 
 class AppConnection:
@@ -113,12 +117,12 @@ class AppConnection:
                         raise AppProblem(f"{self.url} didn't answer as the app. Check the address in the command.")
         except (requests.RequestException, HTTPError, OSError, ValueError) as exc:
             self._generation += 1
-            raise AppProblem(self._unreachable(exc)) from exc
+            raise AppUnreachable(self._unreachable(exc)) from exc
         return self._read(response, bytes(raw), route)
 
     def _unreachable(self, exc: Exception) -> str:
-        reason = client._unreachable(self.url, exc).reason if isinstance(exc, requests.RequestException) else ""
-        return f"Can't reach {self.url} ({_REASONS.get(reason, 'no connection')}). Check the address in the command."
+        reason = client.unreachable(self.url, exc).reason if isinstance(exc, requests.RequestException) else ""
+        return f"Can't reach {self.url} ({_REASONS.get(reason, 'no connection')})."
 
     def _read(self, response: requests.Response, raw: bytes, route: str) -> dict[str, Any]:
         status = response.status_code
@@ -138,7 +142,7 @@ class AppConnection:
         # A proxy answers with a page of its own while the app is down: that is no sign-in page.
         if status < 500 and "html" in response.headers.get("Content-Type", "").lower():
             raise AppProblem(SIGN_IN_PAGE)
-        raise AppProblem(f"Can't reach {self.url} (HTTP {status}). Check the address in the command.")
+        raise AppUnreachable(f"Can't reach {self.url} (HTTP {status}).")
 
     def _redirected(self, location: str, route: str) -> str:
         here = urllib.parse.urlsplit(self.url)
