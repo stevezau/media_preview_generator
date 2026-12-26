@@ -1617,7 +1617,8 @@ job covers the whole library.
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
 - **N from an older version** under Intro or Credits counts results an earlier version of this app made. **Redo** reads
-  both intros and credits again for those files in that library. The nightly check never redoes them.
+  both intros and credits again for those files in that library. The number changes at the next check, not when the redo
+  ends. The nightly check never redoes them.
 - Checking only reads. **Check again** runs it, as does the [nightly check](https://mediapreviewgenerator.dev/guides/#built-in-jobs).
 
 Without access to Plex's database (directly or through a
@@ -2145,8 +2146,8 @@ A database that had no entry for a file is asked again after 14 to 28 days, by t
 regular re-checks, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**.
 
 After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings → Intro &
-Credits** ([After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)). Locked markers stay
-unchanged.
+Credits**. **Redo** on [Library Health](https://mediapreviewgenerator.dev/guides/#library-health) does one library.
+([After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)) Locked markers stay unchanged.
 
 When a file is replaced by one of the same length and no source finds a marker in the new one, the old marker stays.
 
@@ -4975,7 +4976,7 @@ When you start a job, choose **Regenerate all** instead of **Missing only**.
 
 No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** redoes only the older results. **Keep** leaves them, until a later upgrade improves results again.
 
-The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on, until a redo finishes without errors.
+The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on, until a redo of every library finishes without errors. A redo of one library from [Library Health](https://mediapreviewgenerator.dev/guides/#library-health) leaves the line in place.
 
 **Regenerate preview** and **Re-detect Intro & Credits** in the Inspector always use the newest version. Locked markers, Plex's own chapter images and Plex's own loudness analysis are never redone.
 

@@ -207,13 +207,17 @@
     function redoKey(serverId, libraryId) { return JSON.stringify([serverId, libraryId]); }
 
     // The results an earlier version made. They work, so they are never part of "to do".
-    function olderLine(server, lib, feature, cell) {
+    function olderLine(server, lib, cell) {
         if (!cell.older) return '';
-        const text = `<span>${n(cell.older)} from an older version ·</span>`;
-        if (cell.redo_running) return `<span class="lh-older">${text} <span>Redoing</span></span>`;
-        const label = `Redo ${n(cell.older)} older ${FEATURE_LABEL[feature]} ${cell.older === 1 ? 'result' : 'results'} in ${lib.name}`;
+        // The dot wraps only together with what follows it.
+        const line = function (action) {
+            return `<span class="lh-older">${n(cell.older)} from an older version <span class="lh-older-act">· ${action}</span></span>`;
+        };
+        if (cell.redo_running) return line('Redoing');
+        // The same name in both columns: one job redoes both.
+        const label = `Redo older Intro & Credits results in ${lib.name}`;
         const disabled = state.redoPosting.has(redoKey(server.server_id, lib.library_id)) ? ' disabled' : '';
-        return `<span class="lh-older">${text} <button type="button" class="lh-redo" data-action="redo" data-server="${escapeHtml(server.server_id)}" data-library="${escapeHtml(lib.library_id)}" aria-label="${escapeHtml(label)}"${disabled}>Redo</button></span>`;
+        return line(`<button type="button" class="lh-redo" data-action="redo" data-server="${escapeHtml(server.server_id)}" data-library="${escapeHtml(lib.library_id)}" aria-label="${escapeHtml(label)}"${disabled}>Redo</button>`);
     }
 
     function renderCell(server, lib, feature) {
@@ -233,14 +237,14 @@
             const lastKnown = cell.todo > 0
                 ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>`
                 : `<span class="lh-na">${n(cell.done)} done</span>`;
-            return `${lastKnown}${olderLine(server, lib, feature, cell)}${failure}<span class="lh-note">Numbers from the last check that worked</span>`;
+            return `${lastKnown}${olderLine(server, lib, cell)}${failure}<span class="lh-note">Numbers from the last check that worked</span>`;
         }
 
         const total = cell.total || 0;
         if (!total) return '<span class="lh-na">—</span>';
         const donePct = (cell.done / total) * 100;
         const nonePct = ((cell.nothing_found + (cell.cant_do || 0)) / total) * 100;
-        const older = olderLine(server, lib, feature, cell);
+        const older = olderLine(server, lib, cell);
         // With older results and nothing to do, their line stands where "All checked" would.
         const head = cell.todo > 0
             ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>${older}`

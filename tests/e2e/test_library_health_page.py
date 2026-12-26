@@ -519,9 +519,37 @@ class TestOlderResults:
         expect(credits.locator(".lh-older")).to_have_text(re.compile(r"^63,600 from an older version · Redo$"))
         order = credits.locator(".lh-cell > *").evaluate_all("els => els.map(e => e.className)")
         assert order[:3] == ["lh-big", "lh-older", "lh-bar"]
-        button = credits.get_by_role("button", name="Redo 63,600 older Credits results in Movies")
+        button = credits.get_by_role("button", name="Redo older Intro & Credits results in Movies")
         assert button.bounding_box()["height"] >= 24
-        expect(intro.get_by_role("button", name="Redo 1 older Intro result in Movies")).to_be_visible()
+        expect(intro.get_by_role("button", name="Redo older Intro & Credits results in Movies")).to_be_visible()
+
+    def test_the_dot_stays_on_the_line_with_redo(
+        self, authed_page: Page, app_url: str, health_store: HealthStore, redo_offered
+    ) -> None:
+        _posts, older = redo_offered
+        older["credits"] = 63_593
+        health_store.replace_server(_older_result())
+        authed_page.set_viewport_size({"width": 1440, "height": 900})
+
+        authed_page.goto(f"{app_url}/library-health")
+
+        line = authed_page.locator('.lh-table td[data-label="Credits"] .lh-older')
+        expect(line).to_have_text("63,593 from an older version · Redo")
+        dot, button = line.evaluate(
+            """el => {
+                const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                let node;
+                while ((node = walker.nextNode()) && !node.data.includes('·')) {}
+                const range = document.createRange();
+                range.setStart(node, node.data.indexOf('·'));
+                range.setEnd(node, node.data.indexOf('·') + 1);
+                return [range.getBoundingClientRect(), el.querySelector('button').getBoundingClientRect()]
+                    .map(r => ({ left: r.left, right: r.right, middle: (r.top + r.bottom) / 2,
+                                 top: r.top, bottom: r.bottom }));
+            }"""
+        )
+        assert button["top"] < dot["middle"] < button["bottom"], (dot, button)
+        assert dot["right"] <= button["left"], (dot, button)
 
     def test_nothing_older_changes_nothing(
         self, authed_page: Page, app_url: str, health_store: HealthStore, redo_offered
@@ -542,9 +570,9 @@ class TestOlderResults:
         health_store.replace_server(_older_result())
         authed_page.goto(f"{app_url}/library-health")
 
-        authed_page.get_by_role("button", name="Redo 63,600 older Credits results in Movies").click()
-
         credits = authed_page.locator('.lh-table td[data-label="Credits"]')
+        credits.get_by_role("button", name="Redo older Intro & Credits results in Movies").click()
+
         expect(credits.locator(".lh-older")).to_have_text("63,600 from an older version · Redoing")
         expect(credits.locator(".lh-older button")).to_have_count(0)
         assert posts == [{"server_id": "e2e-plex", "library_id": "1"}]

@@ -5,9 +5,9 @@ from __future__ import annotations
 from flask import jsonify, request
 
 from ...library_health.models import Feature, ServerResult
+from ...library_health.older import show_older_results
 from ...library_health.runner import FILES_PER_JOB, get_runner
 from ...library_health.store import default_store
-from ...results_versions import actions, report
 from ...servers.base import ServerType, chapter_thumbnails_on
 from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
@@ -30,25 +30,6 @@ def _next_nightly_iso() -> str | None:
     return next_run.isoformat() if next_run else None
 
 
-def _show_older_results(servers: list[dict]) -> None:
-    """Hide the older counts while no redo is on offer, and say which libraries a redo is reading now.
-
-    The page polls this every 2 s during a check: settings and the job list only.
-    """
-    offered = report.redo_since("intro_credits") is not None
-    redos = actions.live_older_redos()
-    for server in servers:
-        for library in server["libraries"]:
-            running = actions.redo_covering(redos, server["server_id"], library["library_id"]) is not None
-            for feature in (Feature.INTRO, Feature.CREDITS):
-                cell = library["cells"].get(feature.value)
-                if cell is None:
-                    continue
-                if not offered:
-                    cell["older"] = 0
-                cell["redo_running"] = running
-
-
 def _configured_server_count() -> int:
     """How many enabled media servers are saved."""
     from ...servers.registry import saved_server_configs
@@ -68,7 +49,7 @@ def get_library_health():
         entry = server.to_dict()
         entry["error"] = runner.server_error(server.server_id) or entry.get("error", "")
         payload.append(entry)
-    _show_older_results(payload)
+    show_older_results(payload)
     stored_ids = {server.server_id for server in servers}
     for server_id, name, server_type, error in runner.failed_servers():
         if server_id not in stored_ids:

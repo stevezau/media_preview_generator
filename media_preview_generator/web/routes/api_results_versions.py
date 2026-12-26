@@ -56,9 +56,9 @@ def redo_results_version(feature: str):
 
 def _redo_library(feature: str, server_id: object, library_id: object):
     if feature != "intro_credits":
-        return jsonify({"error": "Only Intro & Credits can redo one library."}), 400
+        return jsonify({"error": "Couldn't start the redo: only Intro & Credits can redo one library."}), 400
     if not isinstance(server_id, str) or not server_id or not isinstance(library_id, str) or not library_id:
-        return jsonify({"error": "server_id and library_id go together, each as text."}), 400
+        return jsonify({"error": "Couldn't start the redo: server_id and library_id must both be given as text."}), 400
     try:
         job_ids = actions.redo_library(server_id, library_id)
     except ValueError as exc:

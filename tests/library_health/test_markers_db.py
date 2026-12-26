@@ -5,6 +5,7 @@ import unicodedata
 
 import pytest
 
+from media_preview_generator.library_health import markers_db
 from media_preview_generator.library_health.markers_db import (
     MarkersDbError,
     markers_db_path,
@@ -42,6 +43,30 @@ def test_nothing_found_reads_real_schema(tmp_path):
     conn.close()
 
     assert nothing_found(db) == {"/a.mkv": {Feature.INTRO}, "/b.mkv": {Feature.CREDITS}}
+
+
+def test_nothing_found_comes_back_as_one_row_however_many_files(tmp_path, monkeypatch):
+    """Each row costs a turn of the GIL while jobs run."""
+    db = str(tmp_path / "markers.db")
+    MarkerStore(db).close()
+    conn = sqlite3.connect(db)
+    paths = ['/a "quoted".mkv', "/back\\slash.mkv", "/emoji \U0001f3ac.mkv"]
+    for number, path in enumerate(paths, 1):
+        _add(conn, number, path, [("intro", "no_evidence"), ("credits", "needs_review")])
+    conn.commit()
+    conn.close()
+    rows = []
+    real = markers_db.open_readonly
+
+    def counting(db_path):
+        opened = real(db_path)
+        opened.row_factory = lambda _cursor, row: rows.append(row) or row
+        return opened
+
+    monkeypatch.setattr(markers_db, "open_readonly", counting)
+
+    assert nothing_found(db) == {path: {Feature.INTRO, Feature.CREDITS} for path in paths}
+    assert len(rows) == 1
 
 
 def test_missing_file_returns_empty(tmp_path):

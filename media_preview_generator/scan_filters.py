@@ -23,6 +23,18 @@ def pick_filter_config(config: dict | None) -> dict:
     return {key: value for key, value in (config or {}).items() if key in FILTER_CONFIG_KEYS}
 
 
+def has_scan_filters(config: dict) -> bool:
+    """Whether a job config carries a filter that can exclude items (``ScanFilters.active`` plus the date keys).
+
+    The UI always sends ``added_filter="all"`` and null values, which filter nothing.
+    """
+    return (
+        config.get("added_filter") not in (None, "all")
+        or any(config.get(key) is not None for key in ("latest_seasons", "movie_year_from", "movie_year_to"))
+        or any(config.get(key) for key in ("added_last_days", "added_from", "added_to"))
+    )
+
+
 def _positive_integer(value: Any, name: str, *, maximum: int | None = None) -> int:
     if type(value) is not int or value < 1 or (maximum is not None and value > maximum):
         limit = f" between 1 and {maximum}" if maximum else " greater than zero"

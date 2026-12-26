@@ -22,6 +22,7 @@ from media_preview_generator.library_health.runner import REREAD_INTERVAL_S, Hea
 from media_preview_generator.library_health.store import HealthStore
 from media_preview_generator.results_versions import registry as results_registry
 from media_preview_generator.servers.base import ServerType
+from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.library_health.runner_helpers import FakeRegistry, _catch_up_result, _cfg
 
 
@@ -1058,9 +1059,10 @@ def _intro_result(server_id="a", **cell):
 
 
 def test_a_check_reads_the_older_answers_once_and_saves_their_count(store, monkeypatch, plex_server):
+    get_settings_manager().set("markers", {"sources": [{"id": "credits_text", "enabled": False}]})
     older = {Feature.INTRO: frozenset({"/tv/a.mkv"})}
     asked = []
-    monkeypatch.setattr(runner_module, "older_answers", lambda db, settings: asked.append(db) or older)
+    monkeypatch.setattr(runner_module, "older_answers", lambda db, settings: asked.append((db, settings)) or older)
     given = []
 
     def count(cfg, server, **kwargs):
@@ -1072,20 +1074,37 @@ def test_a_check_reads_the_older_answers_once_and_saves_their_count(store, monke
 
     _check(runner, "manual")
 
-    assert asked == ["/nope"]
+    ((db_path, settings),) = asked
+    assert db_path == "/nope"
+    assert (settings.reads_credit_text, settings.matches_season_audio) == (False, True)
     assert given == [older, older]
     assert store.load()[0].libraries[0].cells[Feature.INTRO].older == 4
 
 
-def test_older_answers_that_cant_be_read_make_intro_and_credits_errors(store, monkeypatch, plex_server):
-    monkeypatch.setattr(runner_module, "older_answers", MagicMock(side_effect=runner_module.MarkersDbError("broken")))
-    counter = MagicMock(return_value=_intro_result(total=9))
-    monkeypatch.setattr(runner_module.plex_counter, "count_plex", counter)
+@pytest.mark.parametrize("error", [runner_module.MarkersDbError("broken"), RuntimeError("broken")])
+def test_older_answers_that_cant_be_read_keep_the_last_older_count(
+    store, monkeypatch, plex_server, loguru_caplog, error
+):
+    store.replace_server(_intro_result("a", total=9, done=5, older=4))
+    store.replace_server(_intro_result("b", total=9, done=5, older=2))
+    monkeypatch.setattr(runner_module, "older_answers", MagicMock(side_effect=error))
+    given = []
 
-    _check(_make_runner(store, FakeRegistry([(_cfg("a"), plex_server)])), "manual")
+    def count(cfg, server, **kwargs):
+        given.append((kwargs["markers_error"], kwargs["older"]))
+        return _intro_result(cfg.id, total=10, done=8)
 
-    assert counter.call_args.kwargs["markers_error"] == "broken"
-    assert counter.call_args.kwargs["older"] == {}
+    monkeypatch.setattr(runner_module.plex_counter, "count_plex", count)
+
+    _check(_make_runner(store, FakeRegistry([(_cfg("a"), plex_server), (_cfg("b"), plex_server)])), "manual")
+
+    assert given == [("", {}), ("", {})]
+    cells = {server.server_id: server.libraries[0].cells[Feature.INTRO] for server in store.load()}
+    assert {sid: (c.state, c.total, c.done, c.older) for sid, c in cells.items()} == {
+        "a": (CellState.COUNTED, 10, 8, 4),
+        "b": (CellState.COUNTED, 10, 8, 2),
+    }
+    assert loguru_caplog.text.count("older version") == 1
 
 
 def test_a_failed_cell_keeps_the_last_older_count(store, monkeypatch, plex_server):

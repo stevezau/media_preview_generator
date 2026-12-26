@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import unicodedata
@@ -14,8 +15,9 @@ from ..sqlite_maintenance import open_readonly
 from ..utils import get_config_dir
 from .models import Feature
 
+# One row for the lot: each row costs a turn of the GIL, so a row per file crawls while jobs run.
 _NOTHING_FOUND_SQL = (
-    "SELECT f.canonical_path, d.type FROM files f JOIN decisions d ON d.file_id = f.id "
+    "SELECT json_group_array(json_array(f.canonical_path, d.type)) FROM files f JOIN decisions d ON d.file_id = f.id "
     "WHERE d.type IN ('intro','credits') AND d.status IN ('no_evidence','needs_review')"
 )
 
@@ -58,7 +60,8 @@ def nothing_found(db_path: str) -> dict[str, set[Feature]]:
         # Read-only, so the health check can never write to or lock-upgrade the live markers database.
         conn = open_readonly(db_path)
         try:
-            for path, kind in conn.execute(_NOTHING_FOUND_SQL):
+            (rows,) = conn.execute(_NOTHING_FOUND_SQL).fetchone()
+            for path, kind in json.loads(rows):
                 found.setdefault(nfc_path(path), set()).add(Feature(kind))
         finally:
             conn.close()
@@ -69,7 +72,7 @@ def nothing_found(db_path: str) -> dict[str, set[Feature]]:
 
 
 def older_answers(db_path: str, settings: GlobalMarkersSettings) -> dict[Feature, frozenset[str]]:
-    """Files whose intro/credits answer an earlier version made and a redo would read again.
+    """Files whose intro/credits answer an earlier version made, from a detector these settings run.
 
     Args:
         db_path: Path to markers.db.
@@ -85,6 +88,5 @@ def older_answers(db_path: str, settings: GlobalMarkersSettings) -> dict[Feature
         return {}
     older = older_answer_paths(db_path, settings)
     if older is None:
-        logger.warning("Library Health: couldn't read the Intro & Credits results in {}", db_path)
-        raise MarkersDbError("Couldn't read the Intro & Credits results")
+        raise MarkersDbError(f"Couldn't read the Intro & Credits results in {db_path}")
     return {Feature(mtype.value): frozenset(map(nfc_path, paths)) for mtype, paths in older.items()}

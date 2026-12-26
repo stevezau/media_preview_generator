@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW
+from ..scan_filters import has_scan_filters
 from ..web import jobs
 from ..web.job_models import JobStatus
 from . import registry, state
@@ -103,7 +104,8 @@ def _start_job(key: str, title: str) -> str:
 
 
 def live_older_redos() -> list[Job]:
-    """The pending and running Intro & Credits jobs that redo older results across libraries (not chosen files)."""
+    """The pending and running Intro & Credits jobs that redo older results of whole libraries: not those for chosen
+    files or with scan filters, which read only part of one."""
     return [
         job
         for job in jobs.get_job_manager().get_all_jobs()
@@ -111,6 +113,7 @@ def live_older_redos() -> list[Job]:
         and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
         and (job.config or {}).get("redo_older")
         and not job.config.get("file_paths")
+        and not has_scan_filters(job.config)
     ]
 
 
@@ -130,7 +133,9 @@ def redo_library(server_id: str, library_id: str) -> list[str]:
     """Start a job that redoes one library's older Intro & Credits results.
 
     A redo already pending or running that reads the library is returned instead. The offer and the redone time stay as
-    they are: one library says nothing about the others.
+    they are: one library says nothing about the others. A redo from the bell can start while a library's redo runs, and
+    a retry of either (it has a file list) isn't counted. That is harmless: a file already redone is current, so the
+    second job skips it.
 
     Args:
         server_id: The configured server.
@@ -153,7 +158,7 @@ def redo_library(server_id: str, library_id: str) -> list[str]:
         raise ValueError("that server isn't set up or is turned off.")
     library = next((lib for lib in cfg.libraries if lib.id == library_id), None)
     if library is None:
-        raise ValueError(f"{cfg.name} has no library with that id.")
+        raise ValueError(f"{cfg.name} doesn't list that library. Check its Libraries tab.")
     if library not in marker_libraries(cfg):
         raise ValueError(f"Intro & Credits is off for {library.name}.")
 

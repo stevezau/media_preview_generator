@@ -158,20 +158,19 @@
 .lh-note { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 
 .lh-older {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    column-gap: 0.3rem;
+    display: block;
     color: var(--muted);
     font-size: 0.8125rem;
     font-variant-numeric: tabular-nums;
 }
 
+.lh-older-act { white-space: nowrap; }
+
 .lh-redo {
     min-height: 24px;
     background: none;
     border: 0;
-    padding: 0 0.2rem;
+    padding: 0;
     color: var(--bs-link-color);
     text-decoration: underline;
     text-underline-offset: 3px;

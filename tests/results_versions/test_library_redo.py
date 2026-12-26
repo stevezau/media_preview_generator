@@ -92,8 +92,10 @@ def test_a_running_redo_of_every_library_covers_it(world, auth_headers):
     [
         {"redo_older": True, "libraries": [], "file_paths": ["/media/tv/a.mkv"]},
         {"libraries": [], "file_paths": []},
+        {"redo_older": True, "libraries": [], "file_paths": [], "added_filter": "last_days", "added_last_days": 7},
+        {"redo_older": True, "libraries": [], "file_paths": [], "latest_seasons": 1},
     ],
-    ids=["files-only", "not-a-redo"],
+    ids=["files-only", "not-a-redo", "added-filter", "latest-seasons"],
 )
 def test_other_intro_credits_jobs_dont_cover_it(world, auth_headers, config):
     other = get_job_manager().create_job(library_name="Other", config=config, kind="intro_credits")
@@ -121,14 +123,14 @@ def test_a_library_redo_leaves_the_offer_alone_even_after_it_ends_clean(world, a
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        ({"server_id": "one"}, "server_id and library_id go together"),
-        ({"library_id": "1"}, "server_id and library_id go together"),
-        ({"server_id": "one", "library_id": ""}, "server_id and library_id go together"),
-        ({"server_id": 1, "library_id": "1"}, "server_id and library_id go together"),
-        ({"server_id": "one", "library_id": None}, "server_id and library_id go together"),
+        ({"server_id": "one"}, "server_id and library_id must both be given as text."),
+        ({"library_id": "1"}, "server_id and library_id must both be given as text."),
+        ({"server_id": "one", "library_id": ""}, "server_id and library_id must both be given as text."),
+        ({"server_id": 1, "library_id": "1"}, "server_id and library_id must both be given as text."),
+        ({"server_id": "one", "library_id": None}, "server_id and library_id must both be given as text."),
         ({"server_id": "nope", "library_id": "1"}, "isn't set up or is turned off"),
         ({"server_id": "off", "library_id": "1"}, "isn't set up or is turned off"),
-        ({"server_id": "one", "library_id": "9"}, "has no library"),
+        ({"server_id": "one", "library_id": "9"}, "one doesn't list that library. Check its Libraries tab."),
         ({"server_id": "one", "library_id": "3"}, "Intro & Credits is off for Home videos"),
     ],
 )
@@ -147,7 +149,7 @@ def test_only_intro_credits_can_redo_one_library(world, auth_headers, feature):
     )
 
     assert response.status_code == 400
-    assert "Only Intro & Credits" in response.get_json()["error"]
+    assert "only Intro & Credits can redo one library." in response.get_json()["error"]
     assert _jobs() == []
 
 
