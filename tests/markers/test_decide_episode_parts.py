@@ -91,3 +91,8 @@ def test_credits_mid_file_in_a_single_episode_are_refused() -> None:
 
 def test_credits_away_from_an_episodes_end_in_a_double_episode_are_refused() -> None:
     assert sanity_problem(_credits(400_000), _ctx(2)) is not None
+
+
+@pytest.mark.parametrize("start_ms", [671_175, 741_825], ids=["earliest", "latest"])
+def test_the_ends_of_an_episodes_edge_are_part_of_it(start_ms: int) -> None:
+    assert sanity_problem(_credits(start_ms), _ctx(2)) is None

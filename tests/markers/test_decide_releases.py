@@ -13,6 +13,7 @@ from media_preview_generator.markers.decide_agreement import (
     file_clock_may_matter,
     listing_shift_ms,
     moved_listings,
+    on_file_clock,
 )
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
@@ -323,6 +324,8 @@ class TestListingShift:
             ((84_000, 97_000), 10_000),
             ((103_000, 118_000), -10_000),
             ((83_000, 94_000), None),
+            ((83_000, 101_000), 8_500),
+            ((83_000, 101_001), None),
         ],
     )
     def test_only_titles_of_one_length_are_the_same(self, listed, shift):
@@ -572,3 +575,69 @@ class TestHowCloseAMovedListingMustBeHeard:
     def test_without_a_shift_for_its_source_nothing_moves(self):
         heard = intro(S.SEASON_AUDIO, 83_000, 98_000)
         assert moved_listings([heard, intro(S.THEINTRODB, 83_000, 98_000)], ctx()) is None
+
+
+class TestWhichTimesOfAScaledAnswerCount:
+    """A 25 fps file and an IntroDB answer from a film-rate release."""
+
+    FRAME_RATE = 25.0
+
+    @pytest.mark.parametrize(
+        ("raw_start", "audio_start", "read_start"),
+        [(100_000, 98_952, 95_904), (100_024, 98_976, 100_024)],
+        ids=["2000-ms-further-once-scaled", "2001-ms-further"],
+    )
+    def test_an_intro_keeps_its_start_when_scaling_takes_it_over_2_s_further_off(
+        self, raw_start, audio_start, read_start
+    ):
+        answers = [intro(S.INTRODB, raw_start, 200_000), intro(S.SEASON_AUDIO, audio_start, 191_808)]
+        read = on_file_clock(answers, replace(ctx(), frame_rate=self.FRAME_RATE))
+        assert (read[0].start_ms, read[0].end_ms) == (read_start, 191_808)
+
+    def test_credits_are_read_scaled_even_where_the_raw_start_is_nearer(self):
+        """The raw answer ends past the file, so only its scaled reading counts, although its raw start agrees too."""
+        short = replace(ctx(duration=390_000), frame_rate=self.FRAME_RATE)
+        answers = [credits(S.INTRODB, 310_000, 396_000), credits(S.SKIPDB, 306_800)]
+        read = on_file_clock(answers, short)
+        assert [(c.source, c.start_ms) for c in read] == [(S.INTRODB, 297_303), (S.SKIPDB, 306_800)]
+
+
+class TestWhenTheFrameRateIsNotRead:
+    def test_sources_that_disagree_without_an_online_answer_do_not_need_it(self):
+        answers = [intro(S.SEASON_AUDIO, 5_000, 35_000), intro(S.CHAPTERS, 5_000, 90_000)]
+        assert file_clock_may_matter(answers, DUR) is False
+
+    def test_nothing_is_past_the_end_of_a_file_of_unknown_length(self):
+        answers = [credits(S.INTRODB, 1_250_000), credits(S.CREDITS_TEXT, 1_252_000)]
+        assert file_clock_may_matter(answers, 0) is False
+
+    def test_an_answer_starting_where_the_file_ends_is_outside_it(self):
+        answers = [credits(S.INTRODB, DUR), credits(S.CREDITS_TEXT, DUR - 1_000)]
+        assert file_clock_may_matter(answers, DUR) is True
+
+
+class TestWhatStopsAListingBeingMoved:
+    """TheIntroDB lists the titles 10 s before the file plays them; other episodes are off by the same."""
+
+    LISTED = intro(S.THEINTRODB, 20_000, 80_000)
+    HEARD = intro(S.SEASON_AUDIO, 30_000, 90_000)
+
+    def _ctx(self):
+        return replace(ctx(), listing_shifts_ms={S.THEINTRODB: 10_000})
+
+    @pytest.mark.parametrize(
+        "chapter",
+        [credits(S.CHAPTERS, 1_200_000), intro(S.CHAPTERS, 900_000, 930_000)],
+        ids=["a-credits-chapter", "an-intro-chapter-too-late-to-be-one"],
+    )
+    def test_only_a_sane_intro_chapter_does(self, chapter):
+        moved = moved_listings([self.LISTED, self.HEARD, chapter], self._ctx())
+        assert moved is not None
+        assert (moved[0].start_ms, moved[0].end_ms) == (30_000, 90_000)
+
+    def test_another_listing_at_the_moved_time_is_no_hearing(self):
+        assert moved_listings([self.LISTED, intro(S.INTRODB, 30_000, 90_000)], self._ctx()) is None
+
+    def test_a_listed_recap_stays_where_it_is(self):
+        recap = Candidate(T.RECAP, 20_000, 80_000, S.THEINTRODB)
+        assert moved_listings([recap, self.HEARD], self._ctx()) is None

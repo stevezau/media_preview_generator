@@ -25,6 +25,7 @@ from media_preview_generator.markers.decide_model import (
     episode_parts,
     fit_markers_to_end,
     fit_to_readable_end,
+    fits_anywhere,
     heard_after_a_scene,
     overlap_ms,
     part_edges_ms,
@@ -499,7 +500,17 @@ class TestSupportOfASeasonAudioAnswer:
 
     @pytest.mark.parametrize(
         ("label", "support"),
-        [("8/9", 8), ("1/1", 1), ("12/23", 12), ("", 0), ("3", 0), ("Title Sequence", 0), ("a/b", 0)],
+        [
+            ("8/9", 8),
+            ("1/1", 1),
+            ("12/23", 12),
+            ("", 0),
+            ("3", 0),
+            ("Title Sequence", 0),
+            ("a/b", 0),
+            ("/9", 0),
+            ("x/9", 0),
+        ],
     )
     def test_it_is_read_from_the_label_and_0_without_one(self, label, support):
         assert support_of(intro(S.SEASON_AUDIO, 60_000, 90_000, label)) == support
@@ -627,3 +638,43 @@ class TestWhatTwoAnswersOverlapBy:
         a = self._answer(T.INTRO, (0, 30_000))
         assert overlap_ms(a, self._answer(T.RECAP, (30_000, 40_000))) == 0
         assert overlap_ms(a, self._answer(T.RECAP)) == 0
+
+
+@pytest.mark.parametrize(
+    ("shows_name", "audio_start", "listed", "outweighs"),
+    [
+        (False, 60_000, (90_000, 120_000), True),
+        (False, 60_000, (30_000, 60_000), True),
+        (False, 60_000, (89_999, 120_000), False),
+        (False, 60_000, (30_000, 60_001), False),
+        (True, 60_000, (200_000, 230_000), False),
+        (False, 19_999, (200_000, 230_000), False),
+        (False, 20_000, (200_000, 230_000), True),
+    ],
+    ids=[
+        "listing-starts-where-the-titles-end",
+        "listing-ends-where-they-start",
+        "listing-holds-their-end",
+        "listing-holds-their-start",
+        "the-name-is-on-screen",
+        "no-scene-before-them",
+        "a-scene-before-them",
+    ],
+)
+def test_which_heard_titles_outweigh_a_listing(shows_name, audio_start, listed, outweighs):
+    """Only titles without the show's name, after a scene, that no listing holds a part of: touching is no part."""
+    audio = replace(intro(S.SEASON_AUDIO, audio_start, 90_000, "3/9"), shows_name=shows_name)
+    assert heard_after_a_scene(audio, [intro(S.INTRODB, *listed)], DUR) is outweighs
+
+
+def test_only_an_intro_may_start_anywhere_in_the_file():
+    anywhere = replace(ctx(types=(T.INTRO, T.RECAP)), intro_anywhere=True)
+    late_recap = Candidate(T.RECAP, 900_000, 930_000, S.SKIPDB)
+    assert sanity_problem(intro(S.SKIPDB, 900_000, 930_000), anywhere) is None
+    assert sanity_problem(late_recap, anywhere) == "recap starts after 35% of the file"
+
+
+def test_a_credits_answer_never_passes_for_a_late_intro_listing():
+    """Season audio's lookup hands every online answer to this check, credits included."""
+    assert fits_anywhere(intro(S.INTRODB, 900_000, 930_000), DUR)
+    assert not fits_anywhere(credits(S.INTRODB, 1_200_000), DUR)

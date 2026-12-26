@@ -449,6 +449,10 @@ class TestWhichReadAnswersAreSections:
     def test_a_lone_flagged_start_without_words_is_no_section(self):
         assert credit_text_sections([_text(7400, 7450, words="", roll=True)], ctx()) == []
 
+    def test_a_chapter_hint_is_not_credit_words(self):
+        hint = chapter_hint(sec(7400), moves=False)
+        assert credit_text_sections([_text(7400, 7450, words=hint)], ctx()) == []
+
     def test_an_empty_span_is_left_out(self):
         assert credit_text_sections([_text(7400, 7400), _text(7500, 7550)], ctx()) == [_text(7500, 7550)]
 
