@@ -127,7 +127,7 @@ def _recovery_scenario(
 
     from media_preview_generator.jobs import start as start_mod
     from media_preview_generator.jobs.group_runtime import admission_options
-    from media_preview_generator.web import routes, settings_manager
+    from media_preview_generator.web import settings_manager
 
     app_module = importlib.import_module("media_preview_generator.web.app")
     manager = lifecycle.manager
@@ -182,7 +182,6 @@ def _recovery_scenario(
         threads.append(thread)
         thread.start()
 
-    monkeypatch.setattr(routes, "start_job_async", start)
     monkeypatch.setattr(start_mod, "start_job_async", start)
     if trigger == "startup":
         app_module._requeue_interrupted_on_startup(str(manager.config_dir))
