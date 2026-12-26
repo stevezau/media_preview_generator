@@ -10,8 +10,8 @@ from typing import NamedTuple
 import numpy as np
 
 from ..decide import MAX_INTRO_MS, MIN_SEASON_OPENINGS
-from . import POINT_S, season_files, title_text
-from .matcher import GAP_PTS, MAX_BIT_DIFF, IntroSegment, Run, pair_runs, popcount32
+from . import POINT_S, matcher, season_files, title_text
+from .matcher import GAP_PTS, MAX_BIT_DIFF, IntroSegment, Run, popcount32
 from .season_files import season_and_episode
 from .season_matching import FILE_START_S, MIN_SHORT_OPENING_S, mostly_silence, opens_like_a_logo
 
@@ -94,7 +94,7 @@ def _runs_from_heads(own: np.ndarray, own_head: np.ndarray, other: np.ndarray, l
     """The runs of ``own_head`` and another episode's head, to where their sound stops being alike when a head cuts them
     off (The Pacific's titles last 155 s). One longer than any intro is another copy of the episode, and left out."""
     runs, longest = [], round(MAX_INTRO_MS / 1000 / POINT_S)
-    for run in pair_runs(own_head, _head(other), least_s):
+    for run in matcher.pair_runs(own_head, _head(other), least_s):
         if max(run.a_end_s - len(own_head) * POINT_S, run.b_end_s - OPENING_HEAD_S) > -PIECE_END_TOLERANCE_S:
             a, b = (own[round(run.a_start_s / POINT_S) :], other[round(run.b_start_s / POINT_S) :])
             n = min(len(a), len(b), longest)
@@ -116,7 +116,7 @@ def _shares_opening(run: Run, opening: IntroSegment) -> bool:
 def _parts_shared(own: np.ndarray, opening: IntroSegment, other: np.ndarray) -> tuple[Run | None, Run | None]:
     """The first part of an episode's titles and the rest of them, as another file shares them (both files' heads): the
     rest follows within ``RETURN_MAX_GAP_S`` in both. None for a part the other file doesn't have."""
-    runs = pair_runs(own, other, RETURN_MIN_RUN_S)
+    runs = matcher.pair_runs(own, other, RETURN_MIN_RUN_S)
     first = next((run for run in runs if _shares_opening(run, opening)), None)
     if first is None:
         return None, None
@@ -173,7 +173,7 @@ def turned_down_opening(target: str, files: Sequence[str], points: Mapping[str, 
     own = _head(points[target])
     shared: dict[tuple[int, int] | None, Run] = {}
     for path in files:
-        for run in pair_runs(own, _head(points[path]), MIN_SHORT_OPENING_S) if path != target else ():
+        for run in matcher.pair_runs(own, _head(points[path]), MIN_SHORT_OPENING_S) if path != target else ():
             if opens_like_a_logo(run.a_start_s, run.a_end_s):
                 shared[season_and_episode(path)] = run
     shared.pop(season_and_episode(target), None)
@@ -290,7 +290,7 @@ def season_titles(
     starts = [
         (run.a_start_s - run.b_start_s, n)
         for n, head in enumerate(heads)
-        for run in pair_runs(own, head[:moments], PIECE_START_MIN_RUN_S)
+        for run in matcher.pair_runs(own, head[:moments], PIECE_START_MIN_RUN_S)
         if run.b_start_s < FILE_START_S
     ]
     agree = [{n for other_s, n in starts if abs(other_s - at_s) <= PIECE_START_TOLERANCE_S} for at_s, _n in starts]

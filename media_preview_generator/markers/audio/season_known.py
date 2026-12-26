@@ -21,8 +21,8 @@ from ..decide import (
 )
 from ..models import Candidate, Marker, MarkerType, Source
 from ..speed import play_alike, playback_speed
-from . import POINT_S, season_files, title_pictures
-from .matcher import IntroSegment, Run, pair_runs
+from . import POINT_S, matcher, season_files, title_pictures
+from .matcher import IntroSegment, Run
 from .season_files import season_and_episode
 from .season_matching import FILE_START_S, mostly_silence, opens_like_a_logo, told_like_a_logo
 from .season_members import (
@@ -269,7 +269,7 @@ def _compared_with_known_titles(ctx: PipelineContext, rec: FileRecord) -> _Known
     ends: list[tuple[float, float]] = []
     only_part_of = 0
     for titles in known.values():
-        shared, titles_s = pair_runs(own, titles, MIN_HEARD_RUN_S), len(titles) * POINT_S
+        shared, titles_s = matcher.pair_runs(own, titles, MIN_HEARD_RUN_S), len(titles) * POINT_S
         runs = longest_in_step(shared)
         if not runs:
             continue

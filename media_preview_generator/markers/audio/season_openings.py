@@ -35,9 +35,9 @@ from ..decide import (
 )
 from ..models import ONLINE_SOURCES, Candidate, MarkerType, Source
 from ..speed import play_alike, playback_speed
-from . import POINT_S
+from . import POINT_S, matcher
 from .fingerprint import cached_stretches, points_of, window_s
-from .matcher import Run, pair_runs
+from .matcher import Run
 from .season_clock import heard_in
 from .season_files import sample, season_and_episode
 from .season_matching import MIN_FILE_START_LENGTH_S
@@ -431,7 +431,7 @@ def shared_runs(
         )
 
     def runs_in(their_start_s: float, theirs: np.ndarray) -> list[Run]:
-        runs = [r for r in pair_runs(sound, theirs, MIN_HEARD_RUN_S) if heard_in([r], sound, first=True)]
+        runs = [r for r in matcher.pair_runs(sound, theirs, MIN_HEARD_RUN_S) if heard_in([r], sound, first=True)]
         return [
             Run(
                 r.a_start_s + start_s,

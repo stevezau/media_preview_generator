@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 import numpy as np
 
 from ..decide import MIN_ONLINE_INTRO_AT_START_MS, MIN_SHORT_OPENING_MS, ONLINE_LOGO_BEFORE_MS
-from . import POINT_S, end_picture
+from . import POINT_S, end_picture, matcher
 from .matcher import (
     GAP_PTS,
     MAX_BIT_DIFF,
@@ -27,7 +27,6 @@ from .matcher import (
     intro_candidates,
     meets_opening_quorum,
     meets_quorum,
-    pair_runs,
     popcount32,
 )
 from .season_files import season_and_episode
@@ -172,7 +171,7 @@ def slow_to_match(a: np.ndarray, b: np.ndarray) -> bool:
 
 def season_pair_runs(a: np.ndarray, b: np.ndarray) -> list[Run]:
     """The matcher's runs between two episodes, or none for a pair that provably holds no intro-length run."""
-    return [] if holds_no_intro(a, b) else pair_runs(a, b)
+    return [] if holds_no_intro(a, b) else matcher.pair_runs(a, b)
 
 
 def mostly_silence(points: np.ndarray, segment: IntroSegment) -> bool:
