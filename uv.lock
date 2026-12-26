@@ -1074,7 +1074,7 @@ requires-dist = [
     { name = "plexapi", specifier = "==4.18.3" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.6.0" },
     { name = "pyclipper", specifier = "==1.4.0" },
-    { name = "pymediainfo", specifier = "==7.0.1" },
+    { name = "pymediainfo", specifier = "==8.0.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=7.0.0" },
     { name = "pytest-cov", marker = "extra == 'test'", specifier = ">=4.0.0" },
     { name = "pytest-mock", marker = "extra == 'test'", specifier = ">=3.10.0" },
@@ -1648,15 +1648,16 @@ wheels = [
 
 [[package]]
 name = "pymediainfo"
-version = "7.0.1"
+version = "8.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4d/80/80a6fb21005b81e30f6193d45cba13857df09f5d483e0551fa6fbb3aaeed/pymediainfo-7.0.1.tar.gz", hash = "sha256:0d5df59ecc615e24c56f303b8f651579c6accab7265715e5d429186d7ba21514", size = 441563, upload-time = "2025-02-12T14:33:15.038Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/65/4a/e4d7dacab4a4ccfdfc129f7731aa8fb1e2f32a22e8ef28ed7bc09f4e72d8/pymediainfo-8.0.0.tar.gz", hash = "sha256:ec77eabf7979f49c64e9e9b4014edf1304945bf82760f3b61b2a0b3105d014c7", size = 540717, upload-time = "2026-12-17T23:23:27.171Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a6/4a/d895646df3d3ff617b54d7f06a02ed9d6f5b86673030a543927310e0f7ed/pymediainfo-7.0.1-py3-none-macosx_10_10_universal2.whl", hash = "sha256:286f3bf6299be0997093254e0f371855bc5cf2aaf8641d19455a011e3ee3a84d", size = 6983332, upload-time = "2025-02-12T14:42:47.412Z" },
-    { url = "https://files.pythonhosted.org/packages/77/df/bc6b5a08e908c64a81f6ff169716d408ce7380ceff44e1eceb095f49e0dc/pymediainfo-7.0.1-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:3648e2379fa67bd02433d1e28c707df3a53834dd480680615a9fefd2266f1182", size = 5768082, upload-time = "2025-02-12T14:33:10.543Z" },
-    { url = "https://files.pythonhosted.org/packages/02/10/a9bc1446a48d3a15940eb1af79a71978f368f27e2cc86f9ec3ec2d206a20/pymediainfo-7.0.1-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:cde98112f1ce486589b17a12e5da42085faea996224f7c67fa45b8c1dca719c6", size = 6001553, upload-time = "2025-02-12T14:33:12.663Z" },
-    { url = "https://files.pythonhosted.org/packages/ed/7f/c48f8514cb60c9ff9be81b6f383e73e66c7461ef854a1b62628e3c823f13/pymediainfo-7.0.1-py3-none-win32.whl", hash = "sha256:01bcaf82b72cefbf4b96f13b2547e1b2e0e734bab7173d7c33f7f01acc07c98b", size = 3125046, upload-time = "2025-02-12T15:04:39.89Z" },
-    { url = "https://files.pythonhosted.org/packages/e7/26/9d50c2a330541bc36c0ea7ce29eeff5b0c35c2624139660df8bcfa9ae3ce/pymediainfo-7.0.1-py3-none-win_amd64.whl", hash = "sha256:13224fa7590e198763b8baf072e704ea81d334e71aa32a469091460e243893c7", size = 3271232, upload-time = "2025-02-12T15:07:13.672Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/d2/c9b33d2d18d0efa6f0f34ea473701ca599ebdfbdae2e3b0b414c8c47aaf7/pymediainfo-8.0.0-py3-none-macosx_10_10_universal2.whl", hash = "sha256:442af455875f31fe37cf3754d963c21e5c3a5c6ad538626dbc7037313a78579b", size = 10964467, upload-time = "2026-12-17T23:23:15.468Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/89/605c67baf2eff0800a9a06dda501e8b4852c708162e8477432529d4e7078/pymediainfo-8.0.0-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:64077411a8c123936ca5a496b01dcdaf9479f46690508181253012c27922f120", size = 9800978, upload-time = "2026-12-17T23:23:17.562Z" },
+    { url = "https://files.pythonhosted.org/packages/61/ea/954c35e413c10771d6f028212f08a1b487fbc5da8ee838c437291848bbaa/pymediainfo-8.0.0-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:d378f552b47a1caa46b573ac2a5a13736e52c0ff71fc9194c252e286df0c97f5", size = 9399803, upload-time = "2026-12-17T23:23:19.942Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/e1/e71ca314cc2acb9734d76722b3f7d9b3f6bab56d4a5b6e284ddb5b266047/pymediainfo-8.0.0-py3-none-win32.whl", hash = "sha256:0346ae28ee64096dcafa0032fd33cd18d4e2b6f5a394eccd98d23b242e1d20ed", size = 4649766, upload-time = "2026-12-17T23:23:21.71Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/4c/ca2816539f9b9b3e072e96355a9f98cf07912247729964ed15e7f25595a5/pymediainfo-8.0.0-py3-none-win_amd64.whl", hash = "sha256:e145465d0a01095dc0a189d8e60a7d9ffe0e2d9feed4d59c80a2355251b2cd96", size = 4897228, upload-time = "2026-12-17T23:23:23.307Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/8d/2b58462c2c03b7eaad4745c50e1578228f654a97c09071625136ab4527bf/pymediainfo-8.0.0-py3-none-win_arm64.whl", hash = "sha256:cdf912d4712917bd0456e69e916bba7595f3ca1f2ed7614a093b13d70143ae8e", size = 9832639, upload-time = "2026-12-17T23:23:25.212Z" },
 ]
 
 [[package]]
