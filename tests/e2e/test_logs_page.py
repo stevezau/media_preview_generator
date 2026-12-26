@@ -8,7 +8,7 @@ from urllib.parse import quote_plus
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import wait_until
+from ._helpers import _logs, wait_until
 from ._mocks import _fulfill_json
 
 # A stand-in for socket.io, so a test decides when the page connects and which lines arrive live.
@@ -257,3 +257,74 @@ def test_the_logs_page_fits_the_window(
         assert page.evaluate("document.documentElement.scrollHeight") == 900
     finally:
         context.close()
+
+
+@pytest.mark.e2e
+def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, app_url):
+    _logs(authed_page)
+    authed_page.goto(app_url + "/logs")
+    expect(authed_page.locator(".log-line")).to_have_count(2)
+    authed_page.locator("#logViewBtn").click()
+    authed_page.locator("#logGroupSource").check()
+    expect(authed_page.locator(".log-source-heading")).to_have_count(2)
+    authed_page.locator("#logSource").select_option("publisher")
+    expect(authed_page.locator("#logCount")).to_have_text("1 of 2 lines")
+    authed_page.locator(".log-line:not(.log-line-hidden)").click()
+    authed_page.locator("#logViewBtn").click()
+    authed_page.locator("#logView").select_option("raw")
+    expect(authed_page.locator(".log-line:not(.log-line-hidden) .log-detail")).to_be_hidden()
+    expect(authed_page.locator(".log-line:not(.log-line-hidden) .log-raw")).to_contain_text("publisher.publish:17")
+    with authed_page.expect_download() as download_info:
+        authed_page.locator("#logDownloadBtn").click()
+    content = download_info.value.path().read_text()
+    assert "publisher.publish:17" in content and "2026-10-04 10:01:00.000" in content
+    assert "Permission denied <script>alert(1)</script>" in content
+    assert "Processing" not in content
+    authed_page.locator("#logSearchRegex").click()
+    authed_page.locator("#logSearch").fill("[")
+    expect(authed_page.locator("#logFeedback")).to_contain_text("invalid")
+
+
+@pytest.mark.e2e
+def test_older_logs_failure_remains_visible_after_filtering(authed_page, app_url):
+    _logs(authed_page)
+
+    def history(route):
+        if "before=" in route.request.url:
+            _fulfill_json(route, {"error": "offline"}, status=503)
+        else:
+            _fulfill_json(
+                route,
+                {
+                    "lines": [{"ts": "2026-10-04 10:00:00.000", "msg": "Existing message"}],
+                    "has_more": True,
+                    "oldest_ts": "2026-10-04 10:00:00.000",
+                },
+            )
+
+    authed_page.route("**/api/logs/history**", history)
+    authed_page.goto(app_url + "/logs")
+    authed_page.locator("#loadOlderBtn").click()
+    expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load older messages")
+    authed_page.locator("#logSearch").fill("Existing")
+    expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load older messages")
+    expect(authed_page.locator("#loadOlderBtn")).to_be_enabled()
+
+
+@pytest.mark.e2e
+def test_an_empty_older_page_says_there_is_nothing_older(authed_page, app_url):
+    _logs(authed_page)
+
+    def history(route):
+        if "before=" in route.request.url:
+            _fulfill_json(route, {"lines": [], "has_more": False})
+        else:
+            line = {"ts": "2026-10-04 10:00:00.000", "msg": "Existing message"}
+            _fulfill_json(route, {"lines": [line], "has_more": True, "oldest_ts": line["ts"]})
+
+    authed_page.route("**/api/logs/history**", history)
+    authed_page.goto(app_url + "/logs")
+    expect(authed_page.locator("#logOldestNote")).to_be_hidden()
+    authed_page.locator("#loadOlderBtn").click()
+    expect(authed_page.locator("#loadOlderBtn")).to_be_hidden()
+    expect(authed_page.locator("#logOldestNote")).to_be_visible()
