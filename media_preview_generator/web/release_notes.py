@@ -17,6 +17,14 @@ KEPT = 30
 _APP_TAG = re.compile(r"^v?\d+\.\d+\.\d+$")
 
 
+def is_release(version: str) -> bool:
+    """Whether a version or tag is one of the app's releases, which have an image tag and a Mac download of their own.
+
+    A dev build's version goes on after the third number.
+    """
+    return _APP_TAG.match(version) is not None
+
+
 def app_releases(releases: list[dict]) -> list[dict]:
     """The app's newest published releases out of GitHub's list, in the order given.
 
@@ -35,5 +43,5 @@ def app_releases(releases: list[dict]) -> list[dict]:
             "url": release.get("html_url") or "",
         }
         for release in releases
-        if not release.get("draft") and _APP_TAG.match(release.get("tag_name") or "")
+        if not release.get("draft") and is_release(release.get("tag_name") or "")
     ][:KEPT]

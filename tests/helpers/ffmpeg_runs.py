@@ -188,6 +188,7 @@ def make_ffmpeg_run(mock_config, tmp_path):
         duration_s=DURATION_S,
         runner_factory=None,
         track_fields=None,
+        cancel_check=None,
     ):
         calls: list = []
         out = str(tmp_path / "frames")
@@ -230,7 +231,9 @@ def make_ffmpeg_run(mock_config, tmp_path):
             ):
                 mock_mediainfo.parse.return_value = MagicMock(video_tracks=[track])
                 try:
-                    result = generate_images(str(tmp_path / "movie.mkv"), out, gpu, DEVICE_FOR[gpu], mock_config)
+                    result = generate_images(
+                        str(tmp_path / "movie.mkv"), out, gpu, DEVICE_FOR[gpu], mock_config, cancel_check=cancel_check
+                    )
                 except (CodecNotSupportedError, WorkingFolderError) as exc:
                     result = exc
                 failures = get_failures()

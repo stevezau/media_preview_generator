@@ -232,7 +232,7 @@ if ($BootTask) {
 }
 "  Address: http://${address}:$Port"
 "  Key:     $key"
-"Paste both into the app: Settings > Nodes > Add node."
+"Paste both into the app: Settings > Nodes > Add node > Connect by address instead."
 if ($failure) {
     Write-Warning "The administrator step didn't run: $failure"
     if ($AtStartup -and -not $KeptTask) {

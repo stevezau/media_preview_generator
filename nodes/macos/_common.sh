@@ -163,7 +163,7 @@ print_connection() {
     echo "The $1 is running and starts at every login of $(id -un)."
     echo "  Address: http://$(lan_address):$2"
     echo "  Key:     $3"
-    echo "Paste both into the app: Settings → Nodes → Add node."
+    echo "Paste both into the app: Settings → Nodes → Add node → Connect by address instead."
 }
 
 # firewall_hint <whether --allow-firewall was given>

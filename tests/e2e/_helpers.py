@@ -962,6 +962,14 @@ def open_add_node(page: Page) -> Locator:
     return page.locator("#addNodeModal")
 
 
+def open_add_node_by_address(page: Page) -> Locator:
+    """Open Add node and switch from the command to the address and key fields."""
+    modal = open_add_node(page)
+    page.locator("#addNodeByAddress").click()
+    expect(page.locator("#addNodeUrl")).to_be_focused()
+    return modal
+
+
 # Servers page
 
 

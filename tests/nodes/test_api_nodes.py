@@ -31,6 +31,8 @@ NODE_ROW_KEYS = {
     "id",
     "name",
     "url",
+    "connects",
+    "last_called",
     "enabled",
     "state",
     "reason",
@@ -79,6 +81,7 @@ class FakeNode:
             "lines": [{"time": "2026-10-15T09:00:00+00:00", "level": "INFO", "message": "one"}, "two"]
         }
         self.access_requests: list = []
+        self.folders: list[str] = []
 
     def info(self):
         if isinstance(self.info_answer, Exception):
@@ -95,13 +98,19 @@ class FakeNode:
                 {"path": f["path"], "ok": self.visible, "node_path": "/n" + f["path"], "kind": "", "message": ""}
                 for f in files
             ],
-            "nearby": {},
+            "nearby": {folder: [] for folder in self.folders},
         }
 
     def log(self, lines=200):
         if isinstance(self.log_answer, Exception):
             raise self.log_answer
         return self.log_answer
+
+
+def _use_clients(monkeypatch, make):
+    """Answer for every node by address: the ones being added (``api_nodes``) and the saved ones (``registry``)."""
+    monkeypatch.setattr(api_nodes, "make_client", make)
+    monkeypatch.setattr(reg, "make_client", make)
 
 
 @pytest.fixture
@@ -115,7 +124,7 @@ def nodes(client, monkeypatch):
     def fake(url: str) -> FakeNode:
         return fakes.setdefault(url, FakeNode())
 
-    monkeypatch.setattr(api_nodes, "make_client", lambda url, key: fake(url))
+    _use_clients(monkeypatch, lambda url, key: fake(url))
     monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("connected", "1.3.0"))
     monkeypatch.setattr(api_nodes, "app_version", lambda: APP_VERSION)
     reg.set_registry(
@@ -241,10 +250,11 @@ class TestListAndProbe:
         info = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()["info"]
         assert info["node"]["version"] == "1.3.0"
 
-    def test_probe_suggests_one_row_per_library_folder(self, client, nodes, tmp_path):
+    def test_probe_suggests_one_row_per_library_folder_where_the_node_has_it(self, client, nodes, tmp_path):
         movies = _library(tmp_path)
+        nodes("http://nuc:9494").folders = [f"/media/{movies.name}"]
         info = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()["info"]
-        assert info["suggested_path_mappings"] == [{"app_prefix": str(movies), "node_prefix": str(movies)}]
+        assert info["suggested_path_mappings"] == [{"app_prefix": str(movies), "node_prefix": f"/media/{movies.name}"}]
 
     @pytest.mark.parametrize(("node_build", "match"), [("b" * 40, False), ("a" * 7, True), ("", True)])
     def test_probe_compares_the_build_of_the_same_version(self, client, nodes, monkeypatch, node_build, match):
@@ -395,7 +405,7 @@ class TestListAndProbe:
     def test_probe_with_the_mask_uses_the_stored_key_and_isnt_its_own_twin(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         keys = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: keys.append(key) or nodes(url))
         resp = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "****", "id": node_id})
         assert resp.get_json()["info"]["already_added"] is None and keys == ["node-key"]
 
@@ -404,7 +414,7 @@ class TestListAndProbe:
     ):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://nuc:9494/", "key": "****", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).get_json()["ok"] is True
         assert asked == [("http://nuc:9494", "node-key")]
@@ -412,7 +422,7 @@ class TestListAndProbe:
     def test_probe_with_the_mask_at_another_address_never_sends_the_stored_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked, pinged = [], []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: asked.append((url, key)) or nodes(url))
         monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
         body = {"url": "http://attacker:9494", "key": "****", "id": node_id}
         resp = client.post("/api/nodes/probe", json=body)
@@ -423,7 +433,7 @@ class TestListAndProbe:
     def test_probe_of_another_address_with_a_typed_key_sends_that_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://moved:9494", "key": "typed-key", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).status_code == 200
         assert asked == [("http://moved:9494", "typed-key")]
@@ -453,7 +463,7 @@ class TestListAndProbe:
                 raise NodeProtocolError("another protocol", node=node)
 
         pinged = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: OtherProtocol())
+        _use_clients(monkeypatch, lambda url, key: OtherProtocol())
         monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["ok"] is False and body["error"]["kind"] == "protocol"
@@ -552,8 +562,9 @@ def test_probe_of_a_media_server_address_says_it_is_not_a_node(client):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _NotANode)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
+        url, key = f"http://127.0.0.1:{server.server_address[1]}", "k" * 32
         with client.application.app_context():
-            answer = api_nodes._probe(f"http://127.0.0.1:{server.server_address[1]}", "k" * 32)
+            answer = api_nodes._probe(api_nodes.make_client(url, key), url, key)
     finally:
         server.shutdown()
         server.server_close()
@@ -1051,9 +1062,10 @@ class TestTestAccess:
         before = client.get(f"/api/nodes/{node_id}/suggested-mappings").get_json()
         assert before == {"path_mappings": [], "media_setup": {"servers": 0, "libraries": 0}}
         movies = _library(tmp_path)
+        nodes("http://nuc:9494").folders = [f"/media/{movies.name}"]
         after = client.get(f"/api/nodes/{node_id}/suggested-mappings").get_json()
         assert after == {
-            "path_mappings": [{"app_prefix": str(movies), "node_prefix": str(movies)}],
+            "path_mappings": [{"app_prefix": str(movies), "node_prefix": f"/media/{movies.name}"}],
             "media_setup": {"servers": 1, "libraries": 1},
         }
         assert _sm().nodes[0]["path_mappings"] == []
@@ -1242,7 +1254,7 @@ class TestAuth:
     def test_an_unauthenticated_caller_is_refused(self, client, monkeypatch, setup_complete):
         client.application.config["WTF_CSRF_ENABLED"] = False
         monkeypatch.setattr(type(_sm()), "is_setup_complete", lambda self: setup_complete)
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: pytest.fail("a node was asked"))
+        _use_clients(monkeypatch, lambda url, key: pytest.fail("a node was asked"))
         body = {"id": "n1", "url": "http://attacker:9494", "key": "****"}
         # Read from the app, so a route added later is covered without being listed here.
         routes = [
@@ -1474,7 +1486,7 @@ class TestBadAddresses:
         _sm().reload()
 
         keys: list[object] = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: keys.append(key) or nodes(url))
 
         assert client.get(f"/api/nodes/{node_id}/log").status_code == 200
         assert client.post(f"/api/nodes/{node_id}/test-access", json={}).status_code == 200
@@ -1721,7 +1733,7 @@ class TestTheReference:
         missing = []
         for rule in client.application.url_map.iter_rules():
             if rule.rule.startswith("/api/nodes"):
-                path = rule.rule.replace("<node_id>", "{id}")
+                path = re.sub(r"<[^>]+>", "{id}", rule.rule)
                 methods = sorted(rule.methods - {"HEAD", "OPTIONS"})
                 missing += [f"{m} {path}" for m in methods if f"| {m} | `{path}` |" not in text]
         assert missing == []

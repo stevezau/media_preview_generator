@@ -8,6 +8,9 @@ Plex database node's new id replaces the old one only when its Plex is the serve
 (which clears the saved id) confirms it. The key
 is a secret: it leaves the app only in the node's Authorization header. The API never returns it in any form; posting
 ``****`` for it keeps the stored one.
+
+A worker node that calls the app itself (``nodes.link``) also has ``"connects": "node"``, an empty ``url``, and as its
+``key`` the one it calls the app with. A record without the field is reached by address.
 """
 
 from __future__ import annotations
@@ -18,15 +21,18 @@ import re
 import unicodedata
 import urllib.parse
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
-from .protocol import KEY_MAX_LEN, PathMapping, sendable_key
+from .protocol import KEY_MAX_LEN, PathMapping, sendable_key, split_http_address
 
 KEY_MASK = "****"
 NAME_MAX_LEN = 80
 URL_MAX_LEN = 500
 MAX_MAPPINGS = 50
+# A record's ``connects`` when the node calls the app.
+CONNECTS_NODE = "node"
 # "/v1", or a route under it, at the end of an address ("http://nuc:9494/v1/health").
 _NODE_ROUTE_TAIL = re.compile(r"/v1(?:/[a-z/-]*)?$")
 # One label of a host name as requests sends it (IDNA-encoded): letters, digits, hyphens and underscores (Docker
@@ -41,6 +47,11 @@ def new_node_id() -> str:
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def is_linked(record: dict) -> bool:
+    """Whether the node calls the app (``nodes.link``), so has no address of its own."""
+    return record.get("connects") == CONNECTS_NODE
 
 
 def _sendable_host(url: str) -> bool:
@@ -87,19 +98,15 @@ def normalise_url(raw: object) -> tuple[str | None, str]:
     if not url:
         return None, "Enter the node's address, e.g. http://nuc.lan:9494"
     shape_err = "The node's address must be an http(s) address, e.g. http://nuc.lan:9494"
-    try:
-        parsed = urllib.parse.urlsplit(url)
-        port = parsed.port  # Raises ValueError for a port that isn't a number from 0 to 65535.
-    except ValueError:
-        return None, shape_err
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or port == 0 or any(c.isspace() for c in url):
+    parsed = split_http_address(url)
+    if parsed is None:
         return None, shape_err
     # A bare "?" or "#" parses as an empty query or fragment, and would swallow every route path sent after it.
     if "@" in parsed.netloc or "?" in url or "#" in url or len(url) > URL_MAX_LEN:
         return None, "The node's address must be a plain address with no username, password or query"
     if not _sendable_host(url):
         return None, "The node's address has a host name that can't be used, e.g. two dots in a row. Check it."
-    return urllib.parse.urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path, "", "")), ""
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc.lower(), parsed.path, "", "")), ""
 
 
 # Where a node's key can be read. A Windows or macOS node never writes it to its log: its installer prints it.
@@ -217,9 +224,16 @@ def validate_node(raw: object, *, existing: dict | None, others: list[dict]) -> 
         return None, "Give the node a name"
     if any(name_key(str(o.get("name") or "").strip()) == name_key(name) for o in others):
         return None, f"Another node is already called {name}"
-    url, err = normalise_url(raw.get("url", base.get("url")))
-    if url is None:
-        return None, err
+    linked = is_linked(base)
+    if linked:
+        if raw.get("url"):
+            return None, "This node connects to the app, so it has no address"
+        url = ""
+    else:
+        checked, err = normalise_url(raw.get("url", base.get("url")))
+        if checked is None:
+            return None, err
+        url = checked
     key, err = normalise_key(raw.get("key"), str(base.get("key") or ""))
     if key is None:
         return None, err
@@ -231,7 +245,8 @@ def validate_node(raw: object, *, existing: dict | None, others: list[dict]) -> 
         return None, "enabled must be true or false"
     uid = base.get("node_uid") if existing is not None else raw.get("node_uid")
     key_typed = raw.get("key") not in (None, KEY_MASK)
-    if existing is not None and (url != normalise_url(base.get("url"))[0] or key_typed):
+    address_changed = not linked and url != normalise_url(base.get("url"))[0]
+    if existing is not None and (address_changed or key_typed):
         # A new address may be another machine, and typing the key again is how the user confirms a Plex database
         # node that reports a new id: either way the id is recorded on its next answer.
         uid = None
@@ -244,7 +259,34 @@ def validate_node(raw: object, *, existing: dict | None, others: list[dict]) -> 
         "enabled": enabled,
         "path_mappings": mappings,
         "added_at": str(base.get("added_at") or "") or _now_iso(),
+        **({"connects": CONNECTS_NODE} if linked else {}),
     }, ""
+
+
+def linked_record(
+    *, name: str, key: str, node_uid: str, existing: dict | None = None, others: Iterable[dict] = ()
+) -> dict:
+    """The record of a node that has just paired.
+
+    Args:
+        name: What the node calls itself. Made into a name a node can have, and numbered when another node has it.
+        key: The key the node calls the app with from now on.
+        node_uid: The id in its ``node.json``.
+        existing: The record it takes over; it keeps everything but its address and key.
+        others: Every other stored node.
+
+    Returns:
+        The record to store.
+    """
+    if existing is not None:
+        return {**copy.deepcopy(existing), "connects": CONNECTS_NODE, "url": "", "key": key, "node_uid": node_uid}
+    wanted = visible_name(name)[:NAME_MAX_LEN].strip() or "Node"
+    taken = {name_key(str(o.get("name") or "").strip()) for o in others}
+    free, number = wanted, 1
+    while name_key(free) in taken:
+        number += 1
+        free = f"{wanted[: NAME_MAX_LEN - 5]} {number}"
+    return default_record(name=free, key=key, node_uid=node_uid, connects=CONNECTS_NODE)
 
 
 def _record_label(entry: dict, fallback: str) -> str:
@@ -291,6 +333,7 @@ def validate_nodes(raw: object, saved: list[dict] | None = None) -> tuple[list[d
             "url": entry.get("url"),
             "key": str(entry.get("key") or ""),
             "added_at": entry.get("added_at"),
+            "connects": entry.get("connects"),
         }
         record, err = validate_node({**entry, "key": None}, existing=stored, others=out)
         if record is None:

@@ -43,6 +43,7 @@ from ..utils import (
 )
 from .exit_signals import signal_name
 from .ffmpeg_exits import (
+    FFMPEG_SIGNALLED_EXIT,
     FFMPEG_STALL_TIMEOUT_SEC,
     FOLDER_WRITE_TEXT,
     GPU_CANT_DECODE_LINE,
@@ -1061,11 +1062,11 @@ def _log_how_it_ended(
             returncode,
             video_file,
         )
-    elif is_signal_killed(returncode):
+    elif is_signal_killed(returncode) or (returncode == FFMPEG_SIGNALLED_EXIT and refused is None):
         per_file_logger.info(
             "FFmpeg was stopped by {} (exit code {}) while processing {}: something outside this file "
             "stopped it, such as the container stopping or restarting, or someone ending the process.",
-            signal_name(returncode),
+            signal_name(returncode) if is_signal_killed(returncode) else "a signal",
             returncode,
             video_file,
         )
