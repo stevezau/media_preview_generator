@@ -19,8 +19,10 @@ from media_preview_generator.markers.audio import (
     season_files,
     season_members,
 )
-from media_preview_generator.markers.decide_chapters import LONG_INTRO_CHAPTER_REASON
-from media_preview_generator.markers.decide_model import DecisionStatus
+from media_preview_generator.markers.decide_model import (
+    DecisionStatus,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.external_ids import ids_from_path
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
@@ -64,8 +66,12 @@ class TestSeasonIntroChapters:
         # counts the file as written. E06 then has nothing of ours there and nothing to send.
         assert [outs[e].outcome_key for e in (5, 6)] == [FileOutcome.PUBLISHED.value, FileOutcome.NO_MARKERS.value]
         for e in (5, 6):
-            assert f"intro: none ({LONG_INTRO_CHAPTER_REASON})" in outs[e].message
-            assert _intro_decision(store, paths[e - 1]) == (DecisionStatus.NO_EVIDENCE, LONG_INTRO_CHAPTER_REASON, None)
+            assert f"intro: none ({Rule.LONG_INTRO_CHAPTER.phrase})" in outs[e].message
+            assert _intro_decision(store, paths[e - 1]) == (
+                DecisionStatus.NO_EVIDENCE,
+                Rule.LONG_INTRO_CHAPTER.phrase,
+                None,
+            )
         for e in (1, 2, 3, 4):
             assert outs[e].outcome_key == FileOutcome.PUBLISHED.value
             assert _intro_decision(store, paths[e - 1])[:2] == (DecisionStatus.DECIDED, "chapters")
@@ -80,7 +86,7 @@ class TestSeasonIntroChapters:
             chapters.probed.clear()
             _check(ctx, paths[1], chapters)
         assert out.outcome_key == FileOutcome.NO_MARKERS.value
-        assert _intro_decision(store, paths[0]) == (DecisionStatus.NO_EVIDENCE, LONG_INTRO_CHAPTER_REASON, None)
+        assert _intro_decision(store, paths[0]) == (DecisionStatus.NO_EVIDENCE, Rule.LONG_INTRO_CHAPTER.phrase, None)
         assert chapters.probed == []  # the season step stored its siblings' chapters: nothing is read twice
 
     def test_fewer_than_two_other_intro_chapters_is_no_check(self, store, show):
@@ -155,7 +161,7 @@ class TestSeasonChapterState:
         # E3's others are 10 s and 40 s (median 25 s, limit 55 s). Its own 75 s isn't one of them: with it, the median
         # would be 40 s and the limit 80 s.
         assert limits == [(True, 115_000), (True, 85_000), (True, 55_000)]
-        assert _intro_decision(store, paths[3]) == (DecisionStatus.NO_EVIDENCE, LONG_INTRO_CHAPTER_REASON, None)
+        assert _intro_decision(store, paths[3]) == (DecisionStatus.NO_EVIDENCE, Rule.LONG_INTRO_CHAPTER.phrase, None)
         assert all(c.args[1].canonical_path == paths[1] for c in decided.call_args_list)  # siblings' limits held
 
     def test_a_member_read_with_older_chapter_rules_is_probed_again(self, store, season_folder):

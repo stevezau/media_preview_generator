@@ -24,7 +24,7 @@ from media_preview_generator.markers.audio import (
 )
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.audio.title_text import NameShown
-from media_preview_generator.markers.decide import KNOWN_PICTURES_REASON
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, Audio, season_spec
 from tests.markers.audio.season_helpers import (
@@ -217,7 +217,7 @@ class TestTheSeasonStep:
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0, 4: 80.0}, length_s=9.0)
         audio = _job(store, paths[0], film(at, 9.0))
         assert _intro(store, paths[0]) == [(100, 109)]
-        assert _decide(store, paths[0])[MarkerType.INTRO].reason.startswith(KNOWN_PICTURES_REASON)
+        assert _decide(store, paths[0])[MarkerType.INTRO].rule is Rule.KNOWN_PICTURES
         # Its own from a minute before the earliest to a minute after the last, a minute at a time; then theirs.
         assert audio.decoded == [
             (paths[0], 0.0, 60.0, False),

@@ -21,8 +21,11 @@ import pytest
 from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import job_runner, pipeline, pipeline_context, pipeline_publish, reconcile
-from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
-from media_preview_generator.markers.decide_sources import NO_EVIDENCE_REASON
+from media_preview_generator.markers.decide_model import (
+    DecisionStatus,
+    TypeDecision,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.locks import KeyedLocks
 from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, FileOutcome, kept_own_reason
 from media_preview_generator.markers.publishers import plex_db
@@ -2024,7 +2027,7 @@ class TestSeasonAudioAnswerLost:
     @pytest.mark.parametrize(
         ("now", "reason", "proposed"),
         [
-            ((), NO_EVIDENCE_REASON, (None, None)),
+            ((), Rule.NO_EVIDENCE.phrase, (None, None)),
             # A previous season's hint never decides alone (``decide_sources.AGREEMENT_ONLY``); it stays the proposal.
             (
                 (TITLE_HINT,),

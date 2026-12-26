@@ -12,6 +12,7 @@ from media_preview_generator.markers.decide_chapters import chapter_hint
 from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus
 from media_preview_generator.markers.decide_refine import SECTIONS_REASON, shortened_by
 from media_preview_generator.markers.decide_sources import took_start_from_text
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.job_log import type_phrase
 from media_preview_generator.markers.store_rows import read_sentence
 from tests.markers.decision_helpers import spans
@@ -96,6 +97,11 @@ class TestWinterSoldier:
 
 
 class TestReaderAndDecidedStart:
+    def test_two_wordless_starts_with_no_flagged_roll_are_not_sections(self):
+        cands = [credits(S.CREDITS_TEXT, 220, 225), credits(S.CREDITS_TEXT, 232.5, 237.5)]
+        d = decide(cands, ctx(duration=sec(240)), {})[T.CREDITS]
+        assert (d.status, d.rule) == (DecisionStatus.NO_EVIDENCE, Rule.SOURCE_DISAGREES_WITH_ITSELF)
+
     def test_reader_moves_chapter_start_earlier_within_a_section(self):
         candidates = [credits(S.CHAPTERS, 7700.0), text(7584.7, 7790.0, "Directed by"), text(8142.7, None, "Cast")]
 

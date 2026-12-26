@@ -1,7 +1,8 @@
-"""The ids of the rules behind a marker decision, and the sentence each stands for.
+"""The ids of the rules behind a marker decision and of a stored answer's state, and the sentence each stands for.
 
-Code asks a decision for its rule and notes, never for the words of its reason: the sentence is written here once and
-can change without changing a rule. markers.db stores the ids, so an id never changes meaning.
+Code asks a decision for its rule and notes, and a stored answer for its state, never for the words of the sentence:
+the sentence is written here once and can change without changing a rule. markers.db stores the ids, so an id never
+changes meaning.
 """
 
 from __future__ import annotations
@@ -175,3 +176,49 @@ class Note(StrEnum):
     # A server's own marker moved the start later (rule 7); the servers are ``shortening_servers``.
     SHORTENED = "shortened", "start shortened to the server's own marker"
     LATER_SECTIONS = "later_sections", "plus {n} later {sections} from server markers"
+
+
+class RowState(StrEnum):
+    """What a stored answer (an ``evidence`` row) says about itself, when code asks it.
+
+    ``phrase`` is the row's whole ``detail``, which the Inspector shows. A row is in at most one state.
+    """
+
+    phrase: str
+
+    def __new__(cls, value: str, phrase: str) -> RowState:
+        member = str.__new__(cls, value)
+        member._value_ = value
+        member.phrase = phrase
+        return member
+
+    # A server's own marker made for an earlier file at this path (``Candidate.stale``).
+    MADE_FOR_EARLIER_FILE = (
+        "made_for_earlier_file",
+        "Made for an earlier file at this path (the file was replaced since); not a second opinion",
+    )
+    # A Plex answer stored while Plex couldn't tell which of its markers were made for an earlier file (a busy
+    # database): counted as before, and asked again like an unusable answer until Plex can tell.
+    STALENESS_UNKNOWN = (
+        "staleness_unknown",
+        "Plex couldn't tell yet whether these markers were made for this file; asked again",
+    )
+    UNUSABLE = (
+        "unusable",
+        "Couldn't read this server's markers, they may describe another cut, or its library hides a type in Plex",
+    )
+    PLUGINS_UNKNOWN = "plugins_unknown", "Couldn't read this server's plugins, so its markers aren't used"
+    # What a reader older than ``PLEX_CHECKED_SINCE`` stored from a Plex server that shows our markers now: it can't
+    # be read again (Plex can't tell ours from its own), so it is never checked for markers made for an earlier file,
+    # and counts for nothing.
+    OURS_SHOWN = "ours_shown", "This server shows our markers now; what an older version read from it isn't used"
+    # The same, where only the server's item may show our markers.
+    OURS_ON_ITEM = (
+        "ours_on_item",
+        "This server's item may show our markers now; what an older version read from it isn't used",
+    )
+    # The credits reader's roll candidate (``Candidate.credit_roll``).
+    CREDIT_ROLL = "credit_roll", "The credit roll: the last credits section the reader found"
+    # Titles whose frames were read (``Candidate.shows_name``).
+    NAME_SHOWN = "name_shown", "The show's name is on screen"
+    NAME_NOT_SHOWN = "name_not_shown", "No frame shows the show's name on its own"

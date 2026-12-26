@@ -17,9 +17,14 @@ from media_preview_generator.markers import intro_passes, pipeline_context
 from media_preview_generator.markers.audio import gpu_decode, season, season_files, season_listed, title_text
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.credits import frames, textdet_helper
-from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON
-from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
-from media_preview_generator.markers.decide_sources import NAME_SHOWN_REASON
+from media_preview_generator.markers.decide import (
+    UNCONFIRMED_OPENING_REASON,
+)
+from media_preview_generator.markers.decide_model import (
+    DecisionStatus,
+    TypeDecision,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.executor import Placement, placed_on
 from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise
@@ -323,7 +328,7 @@ NAME, LOGO = (lambda _path: [[], ["TOP GEAR"]]), (lambda _path: [["BBC"], []])
 
 class TestTheDetector:
     @pytest.mark.parametrize(
-        ("words", "shown", "reason"), [(NAME, True, NAME_SHOWN_REASON), (LOGO, False, UNCONFIRMED_OPENING_REASON)]
+        ("words", "shown", "reason"), [(NAME, True, Rule.NAME_SHOWN.phrase), (LOGO, False, UNCONFIRMED_OPENING_REASON)]
     )
     def test_a_short_opening_counts_when_it_shows_the_shows_name(self, store, episodes, words, shown, reason):
         with Audio(points=_points(14.0), words=words) as audio:

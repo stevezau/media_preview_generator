@@ -100,14 +100,6 @@ LISTED_PAST_OPENING_MS = 10_000
 # How far past a confirmed short opening a listing may run and still be the same opening (:func:`_holds_the_opening`):
 # one show's listing ran 13.7 s past, the channel's ident and card included.
 HOLDS_OPENING_MS = 15_000
-# The reason of a type no source gave a candidate of (not even one failing sanity): nothing to go on.
-NO_EVIDENCE_REASON = Rule.NO_EVIDENCE.phrase
-# A short opening decided by the season's other episodes (:func:`_season_confirms`) or by where else its sound plays:
-# ``audio.season_openings`` keeps it confirmed when those episodes are deleted or can't be read.
-SEASON_CONFIRMED_REASON = Rule.SEASON_CONFIRMED.phrase
-LISTED_PAST_REASON = Rule.LISTED_PAST.phrase
-NAME_SHOWN_REASON = Rule.NAME_SHOWN.phrase
-PLAYS_LATER_REASON = Rule.PLAYS_LATER.phrase
 LATE_NEEDS_PROOF_REASON = Rule.LATE_NEEDS_PROOF.phrase.format(percent=LATEST_INTRO_START_PERCENT)
 # Two answers whose starts and ends are both this close are one answer copied, for a late intro and for a short opening
 # (:func:`copied_times`; Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene). The limit sits

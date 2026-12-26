@@ -9,19 +9,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from ..marker_types import (
-    CREDITS_ROLL_DETAIL,
-    NAME_SHOWN_DETAILS,
-    STALE_SERVER_MARKERS_DETAIL,
-    Candidate,
-    Marker,
-    MarkerType,
-    MediaIds,
-    Source,
-)
+from ..marker_types import Candidate, Marker, MarkerType, MediaIds, Source
 from .decide_chapters import story_chapter_ms
 from .decide_model import DecisionStatus
-from .decision_rules import Note, Rule
+from .decision_rules import Note, RowState, Rule
 from .importers import importer_database
 
 SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
@@ -33,20 +24,27 @@ SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPOR
 LEGACY_NEEDS_REVIEW = "needs_review"
 
 
-def row_detail(candidate: Candidate, detail: str) -> str:
-    """The detail one evidence row stores: a flag a candidate carries is its detail, else the call's."""
+def candidate_state(candidate: Candidate) -> RowState | None:
+    """The state a candidate's own flags put its evidence row in; None without a flag."""
     if candidate.stale:
-        return STALE_SERVER_MARKERS_DETAIL
+        return RowState.MADE_FOR_EARLIER_FILE
     if candidate.credit_roll:
-        return CREDITS_ROLL_DETAIL
+        return RowState.CREDIT_ROLL
     if candidate.shows_name is not None:
-        return NAME_SHOWN_DETAILS[candidate.shows_name]
-    return detail
+        return RowState.NAME_SHOWN if candidate.shows_name else RowState.NAME_NOT_SHOWN
+    return None
 
 
-def _shows_name(detail: str | None) -> bool | None:
-    """``Candidate.shows_name`` from its stored detail."""
-    return next((shown for shown, stored in NAME_SHOWN_DETAILS.items() if stored == detail), None)
+def read_detail(detail: str) -> RowState | None:
+    """The state a detail says, for a row stored before the ``state`` column; None for any other detail."""
+    return next((state for state in RowState if state.phrase == detail), None)
+
+
+def stored_state(row: sqlite3.Row) -> RowState | None:
+    """An ``evidence`` row's state. An id a newer version wrote is left out."""
+    if row["state"] is None:
+        return read_detail(row["detail"])
+    return {state.value: state for state in RowState}.get(row["state"])
 
 
 def row_candidate(row: sqlite3.Row) -> Candidate:
@@ -55,10 +53,10 @@ def row_candidate(row: sqlite3.Row) -> Candidate:
     Its ``origin`` is rebuilt from the row's own ``label`` (e.g. a chapter title) when set, falling back to the
     replace/lookup key in ``origin``: the two differ for chapters, which share one lookup key ("") across many
     differently-titled candidates. An importer plugin's copy gets ``copied_from`` from the plugin names its row's detail
-    carries, so rows stored before the database was read get it too; the flags come from the detail the same way
-    (:func:`row_detail`).
+    carries, so rows stored before the database was read get it too. The flags come from the row's state
+    (:func:`stored_state`).
     """
-    detail = row["detail"]
+    state = stored_state(row)
     return Candidate(
         type=MarkerType(row["type"]),
         start_ms=row["start_ms"],
@@ -66,10 +64,10 @@ def row_candidate(row: sqlite3.Row) -> Candidate:
         source=Source(row["source"]),
         confidence=row["confidence"] if row["confidence"] is not None else 1.0,
         origin=row["label"] or row["origin"],
-        copied_from=importer_database(detail) if row["source"] == Source.SERVER_MARKERS_IMPORTED.value else "",
-        stale=detail == STALE_SERVER_MARKERS_DETAIL,
-        credit_roll=detail == CREDITS_ROLL_DETAIL,
-        shows_name=_shows_name(detail),
+        copied_from=importer_database(row["detail"]) if row["source"] == Source.SERVER_MARKERS_IMPORTED.value else "",
+        stale=state is RowState.MADE_FOR_EARLIER_FILE,
+        credit_roll=state is RowState.CREDIT_ROLL,
+        shows_name={RowState.NAME_SHOWN: True, RowState.NAME_NOT_SHOWN: False}.get(state) if state else None,
     )
 
 
@@ -91,8 +89,12 @@ class DecisionSaid(NamedTuple):
 
 
 def _phrase_pattern(phrase: str) -> str:
-    """A phrase as a regular expression, each ``{placeholder}`` standing for any text."""
-    return ".*?".join(re.escape(part) for part in re.split(r"\{\w+\}", phrase))
+    """A phrase as a regular expression: ``{count}`` and ``{n}`` stand for a number, any other ``{placeholder}`` for any
+    text."""
+    parts = re.split(r"\{(\w+)\}", phrase)  # text and placeholder names in turn
+    return "".join(
+        (r"\d+" if part in ("count", "n") else ".*?") if i % 2 else re.escape(part) for i, part in enumerate(parts)
+    )
 
 
 # Rules whose sentence is the whole reason: a reason that only starts like one is something else.
@@ -190,6 +192,7 @@ class EvidenceRow:
     """One stored evidence row; ``type`` is None for "looked it up, nothing there".
 
     ``label`` is the candidate's own title, e.g. a chapter name or season audio's "10/10" (empty when it has none).
+    ``state`` is what code asks; ``detail`` is for people.
     """
 
     source: Source
@@ -201,6 +204,7 @@ class EvidenceRow:
     detail: str
     fetched_at: str
     label: str = ""
+    state: RowState | None = None
 
     @property
     def found_nothing(self) -> bool:

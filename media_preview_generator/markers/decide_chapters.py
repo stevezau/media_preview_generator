@@ -48,11 +48,9 @@ from .decide_model import (
 )
 from .decision_rules import Note, Rule
 
-LONG_INTRO_CHAPTER_REASON = Rule.LONG_INTRO_CHAPTER.phrase
 TEXT_CHECKS_CHAPTER_REASON = Rule.TEXT_CHECKS_CHAPTER.phrase
 TEXT_OVER_CHAPTER_REASON = Rule.TEXT_OVER_CHAPTER.phrase
 TEXT_MOVES_CHAPTER_REASON = Rule.TEXT_MOVES_CHAPTER.phrase
-AUDIO_CHECKS_CHAPTER_REASON = Rule.AUDIO_CHECKS_CHAPTER.phrase
 AUDIO_OVER_CHAPTER_REASON = Rule.AUDIO_OVER_CHAPTER.phrase
 # :func:`chapter_hint`'s label, read back.
 _CHAPTER_HINT_RE = re.compile(r"^the frames (move|keep) the credits chapter at (\d+) ms(?: to (\d+) ms)?$")

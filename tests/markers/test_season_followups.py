@@ -15,6 +15,7 @@ from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.jobs import lifecycle
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.audio import season
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.job_models import JobStatus
@@ -389,8 +390,9 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
 
     def test_a_new_episode_leaves_its_sibling_until_the_next_scheduled_run(self, engine, tmp_path, monkeypatch):
         from media_preview_generator.markers import pipeline
-        from media_preview_generator.markers.decide_chapters import LONG_INTRO_CHAPTER_REASON
-        from media_preview_generator.markers.decide_model import DecisionStatus
+        from media_preview_generator.markers.decide_model import (
+            DecisionStatus,
+        )
         from media_preview_generator.markers.pipeline_context import PipelineContext
         from media_preview_generator.markers.settings import load_global, validate_global
         from tests.markers.fakes import FakeRegistry, server_config
@@ -448,7 +450,7 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
                 assert _intro_decision(store, e2)[0] is DecisionStatus.DECIDED
                 assert jm.get_job(arrival.id).config[lifecycle.FILES_SEALED] is True
                 run(library_name="My season schedule", priority=3, source="schedule", file_paths=[e1, e2, e3])
-            assert _intro_decision(store, e2) == (DecisionStatus.NO_EVIDENCE, LONG_INTRO_CHAPTER_REASON, None)
+            assert _intro_decision(store, e2) == (DecisionStatus.NO_EVIDENCE, Rule.LONG_INTRO_CHAPTER.phrase, None)
             assert len(jm.get_all_jobs()) == 3
 
         finally:

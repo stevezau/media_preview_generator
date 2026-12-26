@@ -16,14 +16,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.ffprobe import MediaProbe
-from media_preview_generator.marker_types import (
-    STALE_SERVER_MARKERS_DETAIL,
-    Candidate,
-    FileIdentity,
-    Marker,
-    MarkerType,
-    Source,
-)
+from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import intro_passes, pipeline_context, pipeline_detectors
 from media_preview_generator.markers.audio import (
     POINT_S,
@@ -41,13 +34,12 @@ from media_preview_generator.markers.decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
     HEARD_OPENING_REASON,
-    KNOWN_TITLES_REASON,
-    LATE_NAME_REASON,
-    LISTED_CHAPTER_REASON,
-    LISTED_TITLES_REASON,
     LISTING_MOVED_REASON,
 )
-from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_model import (
+    DecisionStatus,
+    TypeDecision,
+)
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
@@ -162,7 +154,7 @@ class TestListedOpeningHeardInTheSeason:
         assert _intro(store, paths[0]) == intro
 
     @pytest.mark.parametrize(
-        ("listed_s", "reason"), [(24, HEARD_OPENING_REASON), (26, LISTED_TITLES_REASON)], ids=["short", "long"]
+        ("listed_s", "reason"), [(24, HEARD_OPENING_REASON), (26, Rule.LISTED_TITLES.phrase)], ids=["short", "long"]
     )
     def test_a_listing_of_well_over_20_s_isnt_a_short_opening(self, store, episodes, listed_s, reason):
         """The rule for titles listed anywhere (:class:`TestListedTitles`) takes those."""
@@ -724,7 +716,7 @@ def test_a_borrowed_intro_kept_through_a_rule_change_still_tells_no_other_episod
     paths = episodes(*(f"S01E{e:02}" for e in range(1, 13)))
     _show(store, paths, dict.fromkeys(range(1, 13)) | {2: 40.0, 3: 90.0, 4: 200.0, 5: 150.0, 6: 60.0})
     borrower, listed_with_the_recap = paths[3], (140_000, 212_000)
-    assert _job(store, borrower, listed_with_the_recap).reason.startswith(KNOWN_TITLES_REASON)
+    assert _job(store, borrower, listed_with_the_recap).rule is Rule.KNOWN_TITLES
     for episode in (2, 3):
         _know(store, paths[episode - 1], (400.0, 430.0))
     store.record_version_reruns([(borrower, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
@@ -1095,8 +1087,7 @@ def test_a_servers_marker_for_an_earlier_file_doesnt_make_it_their_intro(store, 
     paths = episodes(*SIX[:2])
     _fingerprint(store, paths, _points(_at_the_start(1, 2)))
     marker = Candidate(MarkerType.INTRO, 0, 18_000, Source.SERVER_MARKERS, stale=stale)
-    detail = STALE_SERVER_MARKERS_DETAIL if stale else ""
-    store.replace_evidence(store.get_file(paths[1]).id, Source.SERVER_MARKERS, [marker], detail=detail)
+    store.replace_evidence(store.get_file(paths[1]).id, Source.SERVER_MARKERS, [marker])
     ctx = _context(store, paths[0], sources=("server_markers", "season_audio"))
     other = store.get_file(paths[1])
     assert season_openings._is_their_intro(ctx, other, [Run(0.0, 18.0, 0.0, 18.0)]) is theirs
@@ -1203,7 +1194,7 @@ class TestIntroListedAfter35Percent:
         season_.lists(1, 2, 3, 4, at_s=listed)
         season_.detect()
         decision = _decide(season_.store, season_.paths[0])[MarkerType.INTRO]
-        assert decision.reason.startswith(LISTED_TITLES_REASON)
+        assert decision.rule is Rule.LISTED_TITLES
         assert set(decision.markers[0].decided_by) == {"introdb", "season_audio"}
         assert season_.intro() == [(600, 700)]
 
@@ -1216,7 +1207,7 @@ class TestIntroListedAfter35Percent:
         ctx_sources = (*ONLINE, "chapters", "season_audio")
         season_.detect(sources=ctx_sources)
         decision = _decide(season_.store, season_.paths[0], sources=ctx_sources)[MarkerType.INTRO]
-        assert decision.reason.startswith(LISTED_CHAPTER_REASON)
+        assert decision.rule is Rule.LISTED_CHAPTER
 
     @pytest.mark.parametrize(
         ("names", "at_s", "listed"),
@@ -1375,7 +1366,7 @@ class TestTheNameWhereAnIntroIsListedLate:
     def test_a_card_with_only_the_name_tells_it(self, late, source):
         season_ = self._detect(late, lambda _path: [[]] * 4 + [["SHOW"]] * 5, source)
         decision = _decide(season_.store, season_.paths[0], sources=self.sources)[MarkerType.INTRO]
-        assert decision.reason.startswith(LATE_NAME_REASON)
+        assert decision.rule is Rule.LATE_NAME
         marker = decision.markers[0]
         assert self.LISTED[0] * 1000 <= marker.start_ms < marker.end_ms <= self.LISTED[1] * 1000
 

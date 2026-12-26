@@ -86,7 +86,6 @@ from ..marker_types import (
     ONLINE_SOURCES,
     SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
-    STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     Marker,
     MarkerType,
@@ -147,7 +146,7 @@ from .decide_sources import (
     openings,
     without_audio_openings,
 )
-from .decision_rules import Note, Rule
+from .decision_rules import Note, RowState, Rule
 
 # These rules' version: a change that can decide stored answers differently raises it, and every file decided under
 # older rules is decided again from what it has stored (``markers.versions``; each run records the version a file was
@@ -169,14 +168,9 @@ UNCONFIRMED_OPENING_REASON = Rule.UNCONFIRMED_OPENING.phrase.format(
     shortest=MIN_SHORT_OPENING_MS // 1000, longest=MIN_ONLINE_INTRO_AT_START_MS // 1000
 )
 HEARD_OPENING_REASON = Rule.HEARD_OPENING.phrase
-KNOWN_TITLES_REASON = Rule.KNOWN_TITLES.phrase
-KNOWN_PICTURES_REASON = Rule.KNOWN_PICTURES.phrase
-LISTED_TITLES_REASON = Rule.LISTED_TITLES.phrase
 HEARD_OVER_LISTED_REASON = Rule.HEARD_OVER_LISTED.phrase
-LISTED_CHAPTER_REASON = Rule.LISTED_CHAPTER.phrase
 LATE_SOURCES_REASON = Rule.LATE_SOURCES.phrase
 LATE_INTRO_NOTE = Note.LATE_INTRO.phrase
-LATE_NAME_REASON = Rule.LATE_NAME.phrase
 # A title card this close before the credits is the end title (Foe: the name, then the credits; The Bad Guy S01E01: the
 # name, the next episode's trailer, then the credits). False cards ended up to 35 s before the credits, the real ones
 # found so far nine minutes or more, so the limit sits between the two.
@@ -763,7 +757,7 @@ def _outcome(
 
     kind, source = candidate.type.value, candidate.source
     if candidate.stale:
-        return set_aside(STALE_SERVER_MARKERS_DETAIL)
+        return set_aside(RowState.MADE_FOR_EARLIER_FILE.phrase)
     if source.value not in ctx.source_order:
         return set_aside("this source is turned off")
     if decision.status is DecisionStatus.DISABLED:

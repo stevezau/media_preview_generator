@@ -18,14 +18,7 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.ffprobe import Chapter, ProbeError
-from media_preview_generator.marker_types import (
-    STALE_SERVER_MARKERS_DETAIL,
-    Candidate,
-    Marker,
-    MarkerType,
-    MediaIds,
-    Source,
-)
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers import (
     job_runner,
     pipeline,
@@ -35,7 +28,9 @@ from media_preview_generator.markers import (
     pipeline_lookups,
     titles,
 )
-from media_preview_generator.markers.decide import decide
+from media_preview_generator.markers.decide import (
+    decide,
+)
 from media_preview_generator.markers.decide_chapters import (
     AUDIO_OVER_CHAPTER_REASON,
     TEXT_MOVES_CHAPTER_REASON,
@@ -48,8 +43,8 @@ from media_preview_generator.markers.decide_model import (
     DecisionContext,
     DecisionStatus,
 )
-from media_preview_generator.markers.decide_refine import LATEST_START_REASON
 from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
+from media_preview_generator.markers.decision_rules import RowState, Rule
 from media_preview_generator.markers.job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -1005,8 +1000,9 @@ def _publisher_by_item(publishers, paths):
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-def _row(source, mtype=None, start=None, end=None, *, origin="", label="", detail=""):
-    return EvidenceRow(source, origin, mtype, start, end, None, detail, "2026-09-27T00:00:00+00:00", label)
+def _row(source, mtype=None, start=None, end=None, *, origin="", label="", detail="", state=None):
+    detail = state.phrase if state else detail
+    return EvidenceRow(source, origin, mtype, start, end, None, detail, "2026-09-27T00:00:00+00:00", label, state)
 
 
 def _decided(mtype, start, end, *sources, reason="", locked=False):
@@ -1019,7 +1015,7 @@ NONE_DECIDED = {
     T.CREDITS: said(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
 }
 BOTH = frozenset({T.INTRO, T.CREDITS})
-UNUSABLE = {"unusable": "couldn't be used (unreadable, another cut, or its library hides a type in Plex)"}
+UNUSABLE = {RowState.UNUSABLE: "couldn't be used (unreadable, another cut, or its library hides a type in Plex)"}
 
 
 def _lines_for(source_ids, rows, notes, *, skipped=None, decisions=NONE_DECIDED, is_episode=True, servers=()):
@@ -1395,20 +1391,20 @@ class TestSourceLines:
                 [
                     _row(
                         Source.SERVER_MARKERS, T.CREDITS, 2_508_000, 2_590_000, origin="plex-1",
-                        detail=STALE_SERVER_MARKERS_DETAIL,
+                        state=RowState.MADE_FOR_EARLIER_FILE,
                     )
                 ],
                 True,
                 "Checking Plex's own markers… credits 41:48–43:10 (made for an earlier file; asked now)",
             ),
             (
-                [_row(Source.SERVER_MARKERS, origin="plex-1", detail="unusable")],
+                [_row(Source.SERVER_MARKERS, origin="plex-1", state=RowState.UNUSABLE)],
                 True,
-                f"Checking Plex's own markers… {UNUSABLE['unusable'][:-1]}; asked now)",
+                f"Checking Plex's own markers… {UNUSABLE[RowState.UNUSABLE][:-1]}; asked now)",
             ),
             (
                 # A reason and "(saved <date>)" join inside the reason's own bracket, not stack a second one.
-                [_row(Source.SERVER_MARKERS, origin="plex-1", detail="unusable")],
+                [_row(Source.SERVER_MARKERS, origin="plex-1", state=RowState.UNUSABLE)],
                 False,
                 "Checking Plex's own markers… couldn't be used (unreadable, another cut, or its library hides a "
                 "type in Plex; saved 2026-09-27)",
@@ -1477,7 +1473,7 @@ class TestDecidedLine:
              "intro 0:41–1:12 (IntroDB, SkipDB and season audio agree)"),
             (_decided(T.INTRO, 41_000, 72_000, "chapters", "introdb", "skipdb", reason=f"{SHARED_PART_REASON}: x"),
              "intro 0:41–1:12 (chapters, IntroDB and SkipDB disagree, so only the part they share is used)"),
-            (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", "skipdb", reason=f"{LATEST_START_REASON}: x"),
+            (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", "skipdb", reason=f"{Rule.LATEST_START.phrase}: x"),
              "credits 41:48–43:10 (chapters and SkipDB disagree, so only the latest start is used)"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "credits_text"), "credits 41:48–43:10 (credit text)"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", reason="chapters"),

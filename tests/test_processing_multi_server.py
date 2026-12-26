@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-import requests
 from loguru import logger
 
 from media_preview_generator.output import JellyfinTrickplayAdapter, adapter_for_server
@@ -855,6 +854,8 @@ class TestPlexLocalPublishing:
     def test_unindexed_file_needs_no_plex_calls(
         self, mock_config, tmp_path, monkeypatch, regenerate, check_only, item_hint, queued_plex_refresh
     ):
+        import requests
+
         from media_preview_generator.output.plex_bundle import PlexBundleAdapter
         from media_preview_generator.output.plex_hash import calculate_plex_hash
 

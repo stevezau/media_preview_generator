@@ -8,8 +8,12 @@ import pytest
 
 from media_preview_generator.marker_types import Candidate, MarkerType, Source
 from media_preview_generator.markers import decide, intro_passes
-from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus, TypeDecision
-from media_preview_generator.markers.decide_sources import NO_EVIDENCE_REASON
+from media_preview_generator.markers.decide_model import (
+    DecisionContext,
+    DecisionStatus,
+    TypeDecision,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from tests.markers.said_helpers import said
 
 INTRO, CREDITS, RECAP = MarkerType.INTRO, MarkerType.CREDITS, MarkerType.RECAP
@@ -184,7 +188,7 @@ class TestDecideStages:
         assert stages.calls[-1] == "settled"
 
     def test_a_copied_unheard_opening_is_not_settled(self, monkeypatch):
-        stages = Stages(monkeypatch, reason=NO_EVIDENCE_REASON)
+        stages = Stages(monkeypatch, reason=Rule.NO_EVIDENCE.phrase)
         out = stages.decide(copied_opening_unheard=True)
         assert out[INTRO].reason == decide.COPIED_OPENING_REASON
         assert stages.calls == ["usual", "short opening"]
@@ -196,7 +200,7 @@ class TestDecideStages:
 
     @pytest.mark.parametrize("settle_intro", [True, False])
     def test_a_short_opening_nothing_confirms_says_so(self, monkeypatch, settle_intro):
-        stages = Stages(monkeypatch, reason=NO_EVIDENCE_REASON)
+        stages = Stages(monkeypatch, reason=Rule.NO_EVIDENCE.phrase)
         heard = Candidate(INTRO, 0, 15_000, Source.SEASON_AUDIO)
         out = stages.decide(candidates=[heard], settle_intro=settle_intro)
         assert out[INTRO].reason == decide.UNCONFIRMED_OPENING_REASON
@@ -205,6 +209,6 @@ class TestDecideStages:
 
     def test_what_settling_says_is_kept(self, monkeypatch):
         settled = {INTRO: _intro(NONE, "sources contradict"), RECAP: _recap(NONE)}
-        stages = Stages(monkeypatch, reason=NO_EVIDENCE_REASON, settled=settled)
+        stages = Stages(monkeypatch, reason=Rule.NO_EVIDENCE.phrase, settled=settled)
         heard = Candidate(INTRO, 0, 15_000, Source.SEASON_AUDIO)
         assert stages.decide(candidates=[heard])[INTRO].reason == "sources contradict"

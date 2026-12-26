@@ -9,18 +9,24 @@ import pytest
 from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.decide import (
     END_TITLE_BEFORE_CREDITS_MS,
-    LATE_NAME_REASON,
     LATE_SOURCES_REASON,
-    LISTED_CHAPTER_REASON,
-    LISTED_TITLES_REASON,
     decide,
     late_intro,
     rests_on_an_intro_chapter,
     with_late_intro,
 )
-from media_preview_generator.markers.decide_chapters import chapter_over_story
-from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus, TypeDecision
-from media_preview_generator.markers.decide_sources import LATE_NEEDS_PROOF_REASON
+from media_preview_generator.markers.decide_chapters import (
+    chapter_over_story,
+)
+from media_preview_generator.markers.decide_model import (
+    DecisionContext,
+    DecisionStatus,
+    TypeDecision,
+)
+from media_preview_generator.markers.decide_sources import (
+    LATE_NEEDS_PROOF_REASON,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
@@ -250,7 +256,7 @@ class TestHeard:
         marker = found.markers[0]
         assert (marker.start_ms, marker.end_ms) == (start + 3_000, end + 14_000)
         assert set(marker.decided_by) == {source.value, "season_audio"}
-        reason = LISTED_CHAPTER_REASON if source is S.CHAPTERS else LISTED_TITLES_REASON
+        reason = Rule.LISTED_CHAPTER.phrase if source is S.CHAPTERS else Rule.LISTED_TITLES.phrase
         assert found.reason.startswith(reason)
 
     def test_the_sound_wins_over_a_pair(self):
@@ -366,7 +372,7 @@ class TestTheShowsNameOnScreen:
     @pytest.mark.parametrize("source", [S.THEINTRODB, S.SKIPDB, S.CHAPTERS])
     def test_the_card_and_one_listing_are_two_proofs(self, source):
         found = late([intro(source, self.START, self.END)], named=self.CARD)
-        assert found.reason.startswith(LATE_NAME_REASON)
+        assert found.rule is Rule.LATE_NAME
         assert (found.markers[0].start_ms, found.markers[0].end_ms) == (self.CARD.start_ms, self.CARD.end_ms)
         assert set(found.markers[0].decided_by) == {source.value, "season_audio"}
 

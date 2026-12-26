@@ -12,7 +12,6 @@ from media_preview_generator.ffprobe import Chapter
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers import (
     decide_model,
-    decide_sources,
     intro_passes,
     pipeline_context,
     pipeline_currency,
@@ -20,9 +19,14 @@ from media_preview_generator.markers import (
     pipeline_lookups,
 )
 from media_preview_generator.markers.audio import season_files, season_members
-from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION
-from media_preview_generator.markers.decide_model import DecisionStatus
-from media_preview_generator.markers.decide_sources import SEASON_CONFIRMED_REASON
+from media_preview_generator.markers.decide import (
+    DECIDE_RULES,
+    DECIDE_RULES_VERSION,
+)
+from media_preview_generator.markers.decide_model import (
+    DecisionStatus,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.outcomes import (
     FileOutcome,
     ServerStatus,
@@ -182,7 +186,7 @@ class TestEvidenceAndDecisions:
                     tidb.end_ms,
                 )
             elif cell == "none":
-                assert decisions[mtype].reason == decide_sources.NO_EVIDENCE_REASON
+                assert decisions[mtype].reason == Rule.NO_EVIDENCE.phrase
 
     def test_recap_is_detected_for_episodes_when_turned_on(self, store, media):
         chapters = (Chapter(0, 40_000, "Previously"), *CHAPTERS_BOTH[1:])
@@ -570,7 +574,7 @@ class TestSeasonOpenings:
             store.replace_evidence(store.get_file(path).id, Source.SEASON_AUDIO, [opening])
         d = self._decided(store, media)
         assert d.markers == ((Marker(T.INTRO, 0, 16_000, ("season_audio",)),) if decided else ())
-        assert d.reason.startswith(SEASON_CONFIRMED_REASON) is decided
+        assert (d.rule is Rule.SEASON_CONFIRMED) is decided
 
     def test_another_season_in_the_same_folder_confirms_nothing(self, store, media):
         for name in ("Show S02E02", "Show S02E03"):

@@ -16,9 +16,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.marker_types import STALE_SERVER_MARKERS_DETAIL, Candidate, Marker, MarkerType, Source
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import pipeline, pipeline_facts, pipeline_publish, pipeline_server_markers
 from media_preview_generator.markers.decide_model import DecisionStatus
+from media_preview_generator.markers.decision_rules import RowState
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
 from media_preview_generator.markers.publishers.plex_db import STALE_READ_WAIT_S
@@ -391,7 +392,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         [plex_credits] = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
         assert (plex_credits.type, plex_credits.stale) == (T.CREDITS, True)
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == STALE_SERVER_MARKERS_DETAIL
+        assert row.detail == RowState.MADE_FOR_EARLIER_FILE.phrase
 
     @pytest.mark.parametrize(("stale", "read_again"), [(frozenset({T.CREDITS}), True), (frozenset(), False)])
     def test_a_stale_answer_is_read_again_while_the_file_still_needs_evidence(self, store, movie, stale, read_again):
@@ -419,14 +420,14 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         _job(store, reg, movie, detectors, {"plex-1": plex})
         rec = store.get_file(movie)
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == pipeline_facts.STALENESS_UNKNOWN_DETAIL
+        assert row.detail == RowState.STALENESS_UNKNOWN.phrase
         detectors.credits.assert_not_called()
 
         plex.types_not_made_for_file.return_value = frozenset({T.CREDITS})
         _job(store, reg, movie, detectors, {"plex-1": plex})
 
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == STALE_SERVER_MARKERS_DETAIL
+        assert row.detail == RowState.MADE_FOR_EARLIER_FILE.phrase
         assert detectors.credits.call_count == 1
 
     def test_a_server_that_cant_use_its_database_isnt_asked_again(self, store, movie):
@@ -592,7 +593,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         assert ("server_markers" in _decision(store, media, T.INTRO).reason) is counts
         if not counts:
             [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-            assert row.detail == pipeline_facts.OURS_SHOWN_DETAIL
+            assert row.detail == RowState.OURS_SHOWN.phrase
         # Kept or emptied, the answer counts as today's reader's, so it isn't due on every run from now on.
         assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1") == READER_VERSION + 1
         assert reg.get("plex-1").get_markers.call_count == reads  # ours are there: never read back
@@ -602,14 +603,14 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         # marker away wherever Plex can never tell (an agent older than the answer), a real marker thrown away again.
         reg, detectors, plex, rec = _published_with_plexs_intro(store, media, stale=None)
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == pipeline_facts.STALENESS_UNKNOWN_DETAIL
+        assert row.detail == RowState.STALENESS_UNKNOWN.phrase
         for module in (pipeline_facts, pipeline_server_markers):
             monkeypatch.setattr(module, "READER_VERSION", READER_VERSION + 1)
 
         _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
 
         assert [r.detail for r in store.evidence_rows(rec.id) if r.origin == "plex-1"] == [
-            pipeline_facts.STALENESS_UNKNOWN_DETAIL
+            RowState.STALENESS_UNKNOWN.phrase
         ]
         assert _decision(store, media, T.INTRO).reason == "sources agree: introdb, server_markers"
 
@@ -628,7 +629,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
 
         assert [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"] == before
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == STALE_SERVER_MARKERS_DETAIL
+        assert row.detail == RowState.MADE_FOR_EARLIER_FILE.phrase
         assert "server_markers" not in _decision(store, media, T.INTRO).reason
 
     def _older_answer_beside_an_item_that_may_show_ours(self, store, media, item_state, version):
@@ -682,7 +683,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         assert [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"] == (before if counts else [])
         if not counts:
             [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-            assert row.detail == pipeline_server_markers.OURS_ON_ITEM_DETAIL
+            assert row.detail == RowState.OURS_ON_ITEM.phrase
         # "Keep Plex's" asks Plex what it shows on every run; the evidence read of the item is what stays skipped.
         assert reg.get("plex-1").get_markers.call_count - reads <= 1
         assert ("server_markers" in _decision(store, media, T.INTRO).reason) is counts
@@ -734,7 +735,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
         assert (row.type, row.detail, store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1")) == (
             None,
-            pipeline_server_markers.OURS_ON_ITEM_DETAIL,
+            RowState.OURS_ON_ITEM.phrase,
             READER_VERSION,
         )
 
@@ -997,7 +998,7 @@ class TestReadAsBefore:
         ["emby-plugins-unreadable", "no-item-id", "settings-unreadable", "plex-markers-raise", "plex-parts-unknown"],
     )
     def test_whatever_can_t_be_read_reads_the_file(self, store, movie, monkeypatch, failure):
-        if failure == "emby-plugins-unreadable":  # its markers may be an importer's copy (PLUGINS_UNKNOWN_DETAIL)
+        if failure == "emby-plugins-unreadable":  # its markers may be an importer's copy (RowState.PLUGINS_UNKNOWN)
             reg = _registry(movie, ServerType.EMBY)
             reg.configs_by_id["emby-1"] = _emby_config(movie, "keep_emby")
             reg.get("emby-1").get_chapter_markers.return_value = [EMBY_CREDITS]

@@ -66,16 +66,6 @@ SEASON_AUDIO_SOURCES: frozenset[Source] = frozenset({Source.SEASON_AUDIO, Source
 # Markers already on a server: agreement evidence that may shorten a skip and add the credits it marks again after a
 # scene, never a type's sole source.
 SERVER_SOURCES: frozenset[Source] = frozenset({Source.SERVER_MARKERS, Source.SERVER_MARKERS_IMPORTED})
-# The evidence detail of a server's own marker made for an earlier file at this path (``Candidate.stale``): how the flag
-# is stored, and what the Inspector shows beside it.
-STALE_SERVER_MARKERS_DETAIL = (
-    "Made for an earlier file at this path (the file was replaced since); not a second opinion"
-)
-# The evidence detail of the credits reader's roll candidate (``Candidate.credit_roll``): how the flag is stored.
-CREDITS_ROLL_DETAIL = "The credit roll: the last credits section the reader found"
-# The evidence detail of titles whose frames were read (``Candidate.shows_name``): how the flag is stored, and
-# what the Inspector shows beside it.
-NAME_SHOWN_DETAILS = {True: "The show's name is on screen", False: "No frame shows the show's name on its own"}
 
 
 @dataclass(frozen=True)
@@ -99,13 +89,13 @@ class Candidate:
             imports, "introdb" (IntroDB or TheIntroDB), "skipdb" or "aniskip"; "" when it can't be told.
         stale: For a server's own marker: it was made for an earlier file at this path (Plex keeps an item's markers
             when its file is replaced). ``decide`` drops it on entry, so it confirms, decides and shortens nothing,
-            as an unusable server answer doesn't; stored with :data:`STALE_SERVER_MARKERS_DETAIL` as its detail.
+            as an unusable server answer doesn't; stored as ``RowState.MADE_FOR_EARLIER_FILE``.
         credit_roll: For the credits reader's candidates: this one holds the credit roll (its other candidates are
             sections read before it). The origin can't say it (a chapter label, or no words); stored with
-            :data:`CREDITS_ROLL_DETAIL` as its detail.
+            ``RowState.CREDIT_ROLL``.
         shows_name: For season audio's short opening, or titles it heard that people list elsewhere: whether the show's
             name is on screen during them, None when that wasn't read. True for titles it found by the name. Stored with
-            :data:`NAME_SHOWN_DETAILS` as its detail.
+            ``RowState.NAME_SHOWN`` or ``NAME_NOT_SHOWN``.
     """
 
     type: MarkerType

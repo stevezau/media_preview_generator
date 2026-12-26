@@ -6,10 +6,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from media_preview_generator import marker_types
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import store_decisions, store_schema
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decision_rules import RowState
 from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
 from tests.markers.store_seeds import count_rows, duration_remeasured, lock_marker
@@ -163,7 +163,7 @@ def test_a_stale_server_marker_keeps_its_flag_and_says_why(store):
 
     assert sorted(store.get_evidence(rec.id), key=lambda c: c.start_ms) == [stale, fresh]
     details = {r.type: r.detail for r in store.evidence_rows(rec.id)}
-    assert details == {T.INTRO: marker_types.STALE_SERVER_MARKERS_DETAIL, T.CREDITS: ""}
+    assert details == {T.INTRO: RowState.MADE_FOR_EARLIER_FILE.phrase, T.CREDITS: ""}
 
 
 def test_never_looked_up_source_has_no_fetched_at(store):

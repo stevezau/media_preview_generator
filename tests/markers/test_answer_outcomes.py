@@ -2,9 +2,10 @@
 
 import pytest
 
-from media_preview_generator.marker_types import STALE_SERVER_MARKERS_DETAIL, Candidate, Marker, MarkerType, Source
+from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.decide import answer_outcomes, decide
 from media_preview_generator.markers.decide_model import DecisionContext
+from media_preview_generator.markers.decision_rules import RowState
 
 T, S = MarkerType, Source
 DUR = 1_320_000
@@ -65,7 +66,7 @@ def test_an_undecided_type_gives_its_own_reason_for_each_answer():
 @pytest.mark.parametrize(
     ("answer", "context", "over", "why"),
     [
-        (intro(S.SERVER_MARKERS, 10_000, 70_000, stale=True), ctx(), {}, STALE_SERVER_MARKERS_DETAIL),
+        (intro(S.SERVER_MARKERS, 10_000, 70_000, stale=True), ctx(), {}, RowState.MADE_FOR_EARLIER_FILE.phrase),
         (intro(S.SKIPDB, 10_000, 70_000), ctx(order=("chapters",)), {}, "this source is turned off"),
         (intro(S.SKIPDB, 10_000, 70_000), ctx(types=(T.CREDITS,)), {}, "detection off"),
         (

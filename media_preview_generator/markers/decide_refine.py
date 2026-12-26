@@ -58,8 +58,6 @@ _DETECTOR_OF = {MarkerType.INTRO: Source.SEASON_AUDIO, MarkerType.CREDITS: Sourc
 SECTIONS_REASON = Rule.CREDIT_SECTIONS.phrase
 SECTIONS_WORDS_SHOWN = 3
 LATER_SECTIONS_REASON = Note.LATER_SECTIONS.phrase
-# Credits whose agreeing sources and chapter start apart (:func:`_part_the_sides_share`).
-LATEST_START_REASON = Rule.LATEST_START.phrase
 # Two chapters of a type this close are one opening or roll cut in two (:func:`_from_another_chapter`).
 TOUCHING_CHAPTERS_MS = 1_000
 

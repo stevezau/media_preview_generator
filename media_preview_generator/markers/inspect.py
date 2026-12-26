@@ -23,7 +23,6 @@ from ..marker_types import (
     MAX_CREDITS_SPANS,
     SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
-    STALE_SERVER_MARKERS_DETAIL,
     Candidate,
     Marker,
     MarkerType,
@@ -42,7 +41,7 @@ from .decide_agreement import marker_agreement
 from .decide_model import DecisionStatus
 from .decide_refine import shortened_by
 from .decide_sources import CHAPTER_OVER_STORY_DETAIL
-from .decision_rules import Rule
+from .decision_rules import RowState, Rule
 from .external_ids import ids_from_path, season_label
 from .job_log import show_name
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
@@ -1269,7 +1268,7 @@ def _evidence_dict(
         "detail": CHAPTER_OVER_STORY_DETAIL if on_story else row.detail,
         "fetched_at": row.fetched_at,
         "label": row.label,
-        "stale": row.detail == STALE_SERVER_MARKERS_DETAIL,
+        "stale": row.state is RowState.MADE_FOR_EARLIER_FILE,
         "verdict": verdict,
     }
 

@@ -204,7 +204,7 @@ def _wait_and_run(
     retry_head_id = row.config.get("parent_job_id") if row and is_retry else None
     cancelled = False
     # Saved without its paths it has no limit, and would scan every library of every server.
-    if is_retry and not parked_reference and not row.config.get("webhook_paths"):
+    if row and is_retry and not parked_reference and not row.config.get("webhook_paths"):
         job_manager.add_log(job_id, f"ERROR - {RETRY_WITHOUT_FILES}")
         job_manager.complete_job(job_id, error=RETRY_WITHOUT_FILES)
         return

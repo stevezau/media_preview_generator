@@ -10,8 +10,11 @@ import pytest
 from media_preview_generator.marker_types import Marker, MarkerType
 from media_preview_generator.markers import store as store_mod
 from media_preview_generator.markers import store_rows, store_schema
-from media_preview_generator.markers.decide import KNOWN_PICTURES_REASON, KNOWN_TITLES_REASON, LISTED_TITLES_REASON
-from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_model import (
+    DecisionStatus,
+    TypeDecision,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.store import MarkerStore
 
 T = MarkerType
@@ -155,7 +158,7 @@ def test_a_database_from_before_the_flag_learns_which_intros_other_episodes_told
     for stmt in store_schema.SCHEMA:
         raw.execute(stmt.replace("told_by_others INTEGER NOT NULL DEFAULT 0,", ""))
     raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '4')")
-    reasons = (KNOWN_TITLES_REASON, KNOWN_PICTURES_REASON, LISTED_TITLES_REASON)
+    reasons = (Rule.KNOWN_TITLES.phrase, Rule.KNOWN_PICTURES.phrase, Rule.LISTED_TITLES.phrase)
     for file_id, reason in enumerate(reasons, start=1):
         raw.execute(
             "INSERT INTO files (id, canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "

@@ -35,7 +35,7 @@ from .credits.detector import CPU_RECHECK_PHASE
 from .credits.frames import gpu_failure_lines
 from .decide import DECIDE_RULES, DECIDE_RULES_VERSION
 from .decide_model import DecisionStatus, TypeDecision
-from .decision_rules import Rule
+from .decision_rules import RowState, Rule
 from .external_ids import ids_from_path, is_extra
 from .intro_passes import decide_from_stored, outcomes_of_answers
 from .job_log import (
@@ -90,9 +90,6 @@ from .pipeline_detectors import (
     run_detector,
 )
 from .pipeline_facts import (
-    OURS_SHOWN_DETAIL,
-    PLUGINS_UNKNOWN_DETAIL,
-    UNUSABLE_SERVER_MARKERS_DETAIL,
     Owning,
     identity_changed,
     no_phase,
@@ -144,7 +141,7 @@ from .pipeline_lookups import (
     unstored_lookup,
 )
 from .pipeline_publish import publish_to
-from .pipeline_server_markers import OURS_ON_ITEM_DETAIL, kept_by_every_destination, refresh_server_markers
+from .pipeline_server_markers import kept_by_every_destination, refresh_server_markers
 from .source_counts import decided_groups
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.online import LookupResult, Refusal
@@ -839,10 +836,10 @@ class _FileRun:
 
 # Plain words for a server's stored markers answer that says they weren't used.
 _UNUSED_SERVER_MARKERS = {
-    UNUSABLE_SERVER_MARKERS_DETAIL: "couldn't be used (unreadable, another cut, or its library hides a type in Plex)",
-    PLUGINS_UNKNOWN_DETAIL: "not used (couldn't read its plugins)",
-    OURS_SHOWN_DETAIL: "not used (read by an older version; it shows this app's markers now)",
-    OURS_ON_ITEM_DETAIL: "not used (read by an older version; its item may show this app's markers now)",
+    RowState.UNUSABLE: "couldn't be used (unreadable, another cut, or its library hides a type in Plex)",
+    RowState.PLUGINS_UNKNOWN: "not used (couldn't read its plugins)",
+    RowState.OURS_SHOWN: "not used (read by an older version; it shows this app's markers now)",
+    RowState.OURS_ON_ITEM: "not used (read by an older version; its item may show this app's markers now)",
 }
 
 

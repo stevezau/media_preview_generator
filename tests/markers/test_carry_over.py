@@ -13,9 +13,13 @@ from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import carry_over as co
 from media_preview_generator.markers import job_log, missing, pipeline_currency, pipeline_log
-from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON
-from media_preview_generator.markers.decide_model import DecisionStatus
-from media_preview_generator.markers.decide_sources import NO_EVIDENCE_REASON
+from media_preview_generator.markers.decide import (
+    UNCONFIRMED_OPENING_REASON,
+)
+from media_preview_generator.markers.decide_model import (
+    DecisionStatus,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline_context import DetectorAnswer
 from media_preview_generator.markers.sources.online import LookupResult
@@ -35,7 +39,7 @@ WANTED = frozenset({MarkerType.INTRO})
 NOTHING = {"sources": [{"id": "theintrodb", "enabled": False}], "detect": {"intro": True, "credits": True}}
 
 
-def _none(mtype, reason=NO_EVIDENCE_REASON):
+def _none(mtype, reason=Rule.NO_EVIDENCE.phrase):
     return said(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
 
@@ -604,7 +608,7 @@ class TestContentDetectorsReadingTheNewFile:
         assert store.evidence_version(rec.id, source) == 7
         assert mtype not in store.get_markers(rec.id)
         decision = store.get_decisions(rec.id)[mtype]
-        assert (decision.status, decision.reason) == (DecisionStatus.NO_EVIDENCE, NO_EVIDENCE_REASON)
+        assert (decision.status, decision.reason) == (DecisionStatus.NO_EVIDENCE, Rule.NO_EVIDENCE.phrase)
 
     @pytest.mark.parametrize("case", ["season-audio", "credit-text"])
     def test_the_same_version_finding_nothing_keeps_it_carried(self, tmp_path, store, case):

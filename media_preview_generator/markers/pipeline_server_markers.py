@@ -9,12 +9,11 @@ from ..marker_types import SERVER_SOURCES, MarkerType, Source, unusable_server_m
 from ..plex_db.locks import cancellable_waits
 from ..servers.base import ServerType
 from ..utils import log_swallowed
+from .decision_rules import RowState
 from .job_log import RunNotes
 from .pipeline_context import PipelineContext
 from .pipeline_facts import (
     SETTINGS_ANSWERS,
-    STALENESS_UNKNOWN_DETAIL,
-    UNUSABLE_SERVER_MARKERS_DETAIL,
     Owning,
     capability_within,
     counted_as,
@@ -35,7 +34,6 @@ from .store_rows import FileRecord
 _ITEM_WIDE_MARKERS = frozenset({ServerType.PLEX, ServerType.EMBY})
 # The same for a Plex item this file left nothing of ours on that may show ours all the same: another version's, or a
 # type kept as Plex's own that can hold a marker of ours (``MarkerStore.published_to_item``). The reader skips it too.
-OURS_ON_ITEM_DETAIL = "This server's item may show our markers now; what an older version read from it isn't used"
 
 
 def refresh_server_markers(
@@ -104,7 +102,7 @@ def refresh_server_markers(
         if item_wide and ctx.store.published_to_item(cfg.id, item_id):
             if notes is not None:
                 notes.server_not_read[cfg.id] = "another version of this item shows this app's markers"
-            if cfg.type is ServerType.PLEX and drop_older_reader_answer(ctx, rec, cfg.id, OURS_ON_ITEM_DETAIL):
+            if cfg.type is ServerType.PLEX and drop_older_reader_answer(ctx, rec, cfg.id, RowState.OURS_ON_ITEM):
                 dropped.add(cfg.id)
             continue
         found = servers.markers(owner, item_id, rec.duration_ms)
@@ -119,7 +117,7 @@ def refresh_server_markers(
                     Source.SERVER_MARKERS,
                     [],
                     origin=cfg.id,
-                    detail=UNUSABLE_SERVER_MARKERS_DETAIL,
+                    state=RowState.UNUSABLE,
                     version=READER_VERSION,
                     also_replaces=SERVER_SOURCES - {Source.SERVER_MARKERS},
                 )
@@ -136,15 +134,15 @@ def refresh_server_markers(
             # Another version of this item was published while the read was out: it may show ours.
             if notes is not None:
                 notes.server_not_read[cfg.id] = "another version of this item shows this app's markers"
-            if cfg.type is ServerType.PLEX and drop_older_reader_answer(ctx, rec, cfg.id, OURS_ON_ITEM_DETAIL):
+            if cfg.type is ServerType.PLEX and drop_older_reader_answer(ctx, rec, cfg.id, RowState.OURS_ON_ITEM):
                 dropped.add(cfg.id)
             continue
-        source, found, detail = counted_as(ctx, owner, found)
+        source, found, detail, state = counted_as(ctx, owner, found)
         if found and cfg.type is ServerType.PLEX:
             stale = plex_types_not_made_for_file(ctx, servers, owner, item_id)
             if stale is None:
                 # Counted as before, and kept due so the next run asks Plex again (``server_markers_due``).
-                detail = STALENESS_UNKNOWN_DETAIL
+                state = RowState.STALENESS_UNKNOWN
             else:
                 # Stored flagged, so decide counts them for nothing (``Candidate.stale``) and the Inspector says why.
                 found = [replace(c, stale=True) if c.type in stale else c for c in found]
@@ -154,6 +152,7 @@ def refresh_server_markers(
             list(found),
             origin=cfg.id,
             detail=detail,
+            state=state,
             version=READER_VERSION,
             also_replaces=SERVER_SOURCES - {source},
         )
@@ -167,7 +166,7 @@ def staleness_known_now(ctx: PipelineContext, rec: FileRecord, servers: ItemServ
     Then the answer is read again and stored flagged even on a run that needs no more evidence, so decide stops
     counting markers Plex now says were made for an earlier file.
     """
-    if not any(r.detail == STALENESS_UNKNOWN_DETAIL for r in server_rows(ctx, rec, owner.config.id)):
+    if not any(r.state is RowState.STALENESS_UNKNOWN for r in server_rows(ctx, rec, owner.config.id)):
         return False
     item_id = servers.item_id(owner)
     return bool(item_id) and plex_types_not_made_for_file(ctx, servers, owner, cast(str, item_id)) is not None
@@ -246,7 +245,7 @@ def _own_types_now(
     found = servers.markers(owner, item_id, rec.duration_ms)
     if found is None:
         return frozenset()
-    source, found, _detail = counted_as(ctx, owner, found)
+    source, found, _detail, _state = counted_as(ctx, owner, found)
     if source is not Source.SERVER_MARKERS:
         return frozenset()
     own = frozenset(c.type for c in found) - ours

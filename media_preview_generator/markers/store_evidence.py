@@ -7,8 +7,9 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 from ..marker_types import SERVER_SOURCES, Candidate, MarkerType, Source
+from .decision_rules import RowState
 from .store_base import StoreBase, read_memoised
-from .store_rows import SERVER_SOURCE_VALUES, EvidenceRow, row_candidate, row_detail
+from .store_rows import SERVER_SOURCE_VALUES, EvidenceRow, candidate_state, row_candidate, stored_state
 
 # The lookup key of the version row that marks a file whose stored length was measured again.
 DURATION_REMEASURED = "duration-remeasured"
@@ -27,6 +28,7 @@ class EvidenceMixin(StoreBase):
         *,
         origin: str = "",
         detail: str = "",
+        state: RowState | None = None,
         version: int | None = None,
         also_replaces: Iterable[Source] = (),
     ) -> None:
@@ -44,14 +46,18 @@ class EvidenceMixin(StoreBase):
             candidates: The answer's candidates.
             origin: The lookup key.
             detail: Shown with every row (the Inspector); never a secret.
+            state: What the answer says about itself, in place of ``detail``: its phrase is the stored detail. A
+                candidate's own flag says it for its row instead.
             version: The chapter rules / parser / reader version that made the answer (None: unknown).
             also_replaces: Other sources whose rows and version under the same ``origin`` this answer replaces.
         """
         now = self._now()
+        if state is not None:
+            detail = state.phrase
         with self._tx(season_reads_unchanged={source, *also_replaces} <= SERVER_SOURCES) as conn:
             if source in SERVER_SOURCES and origin:
                 self._count_server_reread(conn, file_id, origin, has_markers=bool(candidates))
-            self._write_evidence(conn, file_id, source, candidates, origin, detail, version, also_replaces, now)
+            self._write_evidence(conn, file_id, source, candidates, origin, detail, state, version, also_replaces, now)
 
     def replace_detector_answer(
         self,
@@ -77,7 +83,7 @@ class EvidenceMixin(StoreBase):
         now = self._now()
         with self._tx() as conn:
             for source in sorted(answers, key=lambda s: s.value):
-                self._write_evidence(conn, file_id, source, answers[source], "", "", version, (), now)
+                self._write_evidence(conn, file_id, source, answers[source], "", "", None, version, (), now)
             if run is not None:
                 conn.execute(
                     "INSERT OR REPLACE INTO detector_runs (file_id, source, signature, run_at) VALUES (?,?,?,?)",
@@ -122,6 +128,7 @@ class EvidenceMixin(StoreBase):
         candidates: list[Candidate],
         origin: str,
         detail: str,
+        state: RowState | None,
         version: int | None,
         also_replaces: Iterable[Source],
         now: str,
@@ -140,13 +147,14 @@ class EvidenceMixin(StoreBase):
             )
         if not candidates:
             conn.execute(
-                "INSERT INTO evidence (file_id, source, origin, detail, fetched_at) VALUES (?,?,?,?,?)",
-                (file_id, source.value, origin, detail, now),
+                "INSERT INTO evidence (file_id, source, origin, detail, state, fetched_at) VALUES (?,?,?,?,?,?)",
+                (file_id, source.value, origin, detail, state and state.value, now),
             )
         for c in candidates:
+            said = candidate_state(c) or state
             conn.execute(
                 "INSERT INTO evidence (file_id, source, origin, label, type, start_ms, end_ms, confidence, "
-                "detail, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "detail, state, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     file_id,
                     source.value,
@@ -156,7 +164,8 @@ class EvidenceMixin(StoreBase):
                     c.start_ms,
                     c.end_ms,
                     c.confidence,
-                    row_detail(c, detail),
+                    said.phrase if said else detail,
+                    said and said.value,
                     now,
                 ),
             )
@@ -240,6 +249,7 @@ class EvidenceMixin(StoreBase):
                 detail=r["detail"],
                 fetched_at=r["fetched_at"],
                 label=r["label"] or "",
+                state=stored_state(r),
             )
             for r in self._evidence_query(file_id)
         ]
