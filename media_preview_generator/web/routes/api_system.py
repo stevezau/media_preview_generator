@@ -241,12 +241,7 @@ def get_system_status():
 
 
 def _current_media_mount_issues() -> list[dict[str, str]]:
-    """Live re-probe of configured media mounts for the dashboard banner.
-
-    A stale bind-mount (empty underlay), an unmounted share or one that has stopped answering is visible the same
-    way a read-only /config is, instead of surfacing job-by-job as "missing on disk" failures. Recomputed per poll
-    so the banner clears once the share mounts, without a restart.
-    """
+    """The configured media folders with a problem now, asked again for each request."""
     from ...config import media_mount_issues
     from ..app import get_media_servers_from_settings
 
@@ -257,10 +252,11 @@ def _current_media_mount_issues() -> list[dict[str, str]]:
 @api.route("/system/config-health")
 @setup_or_auth_required
 def get_config_health():
-    """Report config-dir writability + media-mount health for the UI banner.
+    """Report config-dir writability for the UI banner, and the media folders with a problem.
 
     Kept intentionally cheap (no GPU detection) so every page can poll it to
-    render the "config folder isn't writable" / "media mount missing" banner.
+    render the "config folder isn't writable" banner. The bell shows the media
+    folders (``notifications.py``).
     Available during setup too, since a read-only /config blocks the wizard.
     """
     from ..config_health import (
@@ -286,7 +282,7 @@ def get_config_health():
         payload["media_mount_issues"] = _current_media_mount_issues()
     except Exception:
         # A settings-read failure must never break the health banner itself.
-        logger.opt(exception=True).debug("Could not probe media-mount health for the config-health banner")
+        logger.opt(exception=True).debug("Could not probe media-mount health for config-health")
         payload["media_mount_issues"] = []
     return jsonify(payload)
 

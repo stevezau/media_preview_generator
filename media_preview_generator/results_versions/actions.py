@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW
+from ..scan_filters import has_scan_filters
 from ..web import jobs
 from ..web.job_models import JobStatus
 from . import registry, state
@@ -75,8 +77,6 @@ def _live_redo_job_id(key: str, ignore: tuple[str | None, ...] = ()) -> str | No
 
 
 def _start_job(key: str, title: str) -> str:
-    from ..job_kinds import PRIORITY_LOW
-
     if key in ("previews", "chapter_thumbnails"):
         from ..jobs.scan_jobs import create_scan_job
         from ..jobs.start import start_job_async
@@ -101,6 +101,80 @@ def _start_job(key: str, title: str) -> str:
     else:
         raise KeyError(key)
     return job.id
+
+
+def live_older_redos() -> list[Job]:
+    """The pending and running Intro & Credits jobs that redo older results of whole libraries: not those for chosen
+    files or with scan filters, which read only part of one."""
+    return [
+        job
+        for job in jobs.get_job_manager().get_all_jobs()
+        if job.kind == JOB_KIND_INTRO_CREDITS
+        and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        and (job.config or {}).get("redo_older")
+        and not job.config.get("file_paths")
+        and not has_scan_filters(job.config)
+    ]
+
+
+def redo_covering(redos: list[Job], server_id: str, library_id: str) -> str | None:
+    """The id of the first of ``redos`` that reads this library: one of every library, or one that lists it."""
+    wanted = (server_id, library_id)
+    for job in redos:
+        libraries = job.config.get("libraries") or []
+        if not libraries or any(
+            (entry.get("server_id"), str(entry.get("library_id"))) == wanted for entry in libraries
+        ):
+            return job.id
+    return None
+
+
+def redo_library(server_id: str, library_id: str) -> list[str]:
+    """Start a job that redoes one library's older Intro & Credits results.
+
+    A redo already pending or running that reads the library is returned instead. The offer and the redone time stay as
+    they are: one library says nothing about the others. A redo from the bell can start while a library's redo runs, and
+    a retry of either (it has a file list) isn't counted. That is harmless: a file already redone is current, so the
+    second job skips it.
+
+    Args:
+        server_id: The configured server.
+        library_id: One of its libraries.
+
+    Returns:
+        The ids of the jobs that do the redo.
+
+    Raises:
+        ValueError: When the server or library isn't there, or Intro & Credits is off for it. The text is for the user.
+    """
+    from ..markers.ownership import marker_libraries
+    from ..markers.triggers import create_intro_credits_job
+    from ..servers.registry import saved_server_configs
+    from ..web.settings_manager import get_settings_manager
+
+    servers = saved_server_configs(get_settings_manager().get("media_servers"))
+    cfg = next((c for c in servers if c.id == server_id and c.enabled), None)
+    if cfg is None:
+        raise ValueError("that server isn't set up or is turned off.")
+    library = next((lib for lib in cfg.libraries if lib.id == library_id), None)
+    if library is None:
+        raise ValueError(f"{cfg.name} doesn't list that library. Check its Libraries tab.")
+    if library not in marker_libraries(cfg):
+        raise ValueError(f"Intro & Credits is off for {library.name}.")
+
+    with _redo_lock:
+        existing = redo_covering(live_older_redos(), server_id, library_id)
+        if existing:
+            return [existing]
+        job = create_intro_credits_job(
+            library_name=f"Redo older Intro & Credits: {library.name}",
+            priority=PRIORITY_LOW,
+            source="results_versions",
+            libraries=[{"server_id": server_id, "library_id": library_id}],
+            redo_older=True,
+        )
+    logger.info("Redo older Intro & Credits in {} started as job {}", library.name, job.id)
+    return [job.id]
 
 
 def redo(key: str) -> list[str]:
