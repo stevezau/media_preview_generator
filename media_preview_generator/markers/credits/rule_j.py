@@ -1229,6 +1229,35 @@ def refined_start(
     return start_s, fine_rows
 
 
+def credits_start(
+    rows: Sequence[Row],
+    rule_rows: Sequence[Row],
+    coarse: Coarse | None,
+    overlays: Sequence[Box],
+    read_1fps: Callable[[float, float], list[Row]],
+    on_refine: Callable[[], None] = lambda: None,
+    params: RuleParams = RULE_J,
+) -> tuple[float, list[Row]] | None:
+    """The refined credits start of the run at ``coarse``, unless it is no roll (:func:`no_roll`).
+
+    Args:
+        rows: The keyframe rows as decoded.
+        rule_rows: The rows rule J read (``coarse`` indexes them).
+        coarse: The coarse start, or None when rule J found no run.
+        overlays: The tail's overlays.
+        read_1fps: The 1 fps rows of a window, given its start and length in seconds.
+        on_refine: Called once, before the first of those reads.
+        params: Rule thresholds.
+
+    Returns:
+        :func:`refined_start`'s answer, or None when there should be none.
+    """
+    if coarse is None or no_roll(rows, rule_rows, coarse, overlays, params):
+        return None
+    on_refine()
+    return refined_start(rule_rows, coarse, overlays, read_1fps, params)
+
+
 def _run_rows(rows: Sequence[Row], coarse: Coarse) -> Sequence[Row]:
     """The chosen run's own rows, from its anchored start to where it stops.
 
