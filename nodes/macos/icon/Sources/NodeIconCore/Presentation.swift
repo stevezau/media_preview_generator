@@ -93,7 +93,8 @@ private func summarize(_ status: NodeStatus) -> NodeSummary {
         summary.statusLine = count > 0 ? "Working on \(files(count))" : askedLine(status.askedSeconds)
         return summary
     }
-    summary.paused = app.paused
+    // The app holds the switch, so it can be turned only while the node reaches the app.
+    summary.paused = app.state == "connected" ? app.paused : nil
     summary.appPage = appPage(app.url)
     summary.reason = nonEmpty(app.problem)
     if app.state != "connected" {

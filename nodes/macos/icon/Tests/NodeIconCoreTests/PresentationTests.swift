@@ -81,6 +81,7 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(summarize(status(app())).paused, false)
         XCTAssertEqual(summarize(status(app(paused: true))).paused, true)
         XCTAssertNil(summarize(status(app(paused: nil))).paused)
+        XCTAssertNil(summarize(status(app("connecting", paused: true, problem: "no route"))).paused)
         XCTAssertEqual(summarize(status(app())).appPage?.absoluteString, "http://a:8080/nodes")
         XCTAssertEqual(
             summarize(status(app(url: "https://h/mpg"))).appPage?.absoluteString, "https://h/mpg/nodes")

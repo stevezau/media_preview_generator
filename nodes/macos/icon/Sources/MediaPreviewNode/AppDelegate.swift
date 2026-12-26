@@ -202,13 +202,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         busy = true
         DispatchQueue.global().async {
             let problem = NodeClient.installedNodes().compactMap { Launchctl.stop(label: $0.kind.label) }.first
+            if problem == nil { Launchctl.unloadSelf() }
             DispatchQueue.main.async {
                 self.busy = false
                 if let problem {
                     self.report("Couldn't stop the node", problem)
                     return
                 }
-                Launchctl.unloadSelf()
                 NSApp.terminate(nil)
             }
         }

@@ -35,10 +35,10 @@ source ./_common.sh
 """
 
 
-def _download(root: Path, version: str) -> Path:
+def _download(root: Path, version: str, build: str = "") -> Path:
     program = root / f"zip-{version}" / "Media Preview Node.app" / "Contents" / "MacOS" / "MediaPreviewNode"
     program.parent.mkdir(parents=True)
-    program.write_text(version)
+    program.write_text(f"{version} {build}".strip())
     program.chmod(0o755)
     return root / f"zip-{version}"
 
@@ -117,20 +117,26 @@ def test_uninstalling_keeps_the_icon_for_the_other_node(tmp_path, other_installe
 @needs_bash
 @pytest.mark.parametrize(
     ("installed", "new", "kept"),
-    [("5.9.0", "5.8.0", "5.9.0"), ("5.10.0", "5.9.9", "5.10.0"), ("5.8.0", "5.8.0", "new"), ("5.8.0", "5.9.0", "new")],
+    [
+        ("5.9.0", "5.8.0", "5.9.0 first"),
+        ("5.10.0", "5.9.9", "5.10.0 first"),
+        ("5.8.0", "5.8.0", "5.8.0 second"),
+        ("5.8.0", "5.9.0", "5.9.0 second"),
+    ],
 )
 def test_an_older_icon_never_replaces_a_newer_one(tmp_path, installed, new, kept):
-    # The stand-in plutil reads the version the download's folder is named for, from its program.
-    plutil = 'plutil() { if [[ "$1" == -extract ]]; then cat "${6%/Info.plist}/MacOS/MediaPreviewNode"; fi; }\n'
-    assert _install(tmp_path, _download(tmp_path / "a", installed)) == "added"
-    download = _download(tmp_path / "b", new)
+    # The stand-in plutil reads the version from the stand-in program: its first word.
+    program = '"${6%/Info.plist}/MacOS/MediaPreviewNode"'
+    plutil = f'plutil() {{ if [[ "$1" == -extract ]]; then cut -d" " -f1 {program}; fi; }}\n'
+    assert _install(tmp_path, _download(tmp_path / "a", installed, "first")) == "added"
+    download = _download(tmp_path / "b", new, "second")
 
     script = _stubs(tmp_path) + plutil + f'install_icon "{download}" && echo added'
     result = run_bash(script)
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == "added\n"
-    assert _installed(tmp_path) == (new if kept == "new" else kept)
+    assert _installed(tmp_path) == kept
 
 
 @pytest.mark.parametrize(

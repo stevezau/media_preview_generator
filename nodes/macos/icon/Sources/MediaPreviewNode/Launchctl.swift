@@ -13,6 +13,10 @@ enum Launchctl {
         process.standardOutput = pipe
         process.standardError = pipe
         do { try process.run() } catch { return (-1, error.localizedDescription) }
+        // One that hangs would leave the menu as it is, and Quit without effect, for good.
+        let giveUp = DispatchWorkItem { process.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: giveUp)
+        defer { giveUp.cancel() }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
@@ -55,7 +59,7 @@ enum Launchctl {
         return said ?? "launchd didn't stop it."
     }
 
-    /// For this app's own job, which can't wait for itself to be gone.
+    /// For this app's own job, which can't wait for itself to be gone: launchd ends this app.
     static func unloadSelf() {
         _ = run(["bootout", "gui/\(uid)/\(iconLabel)"])
     }
