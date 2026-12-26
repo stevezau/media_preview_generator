@@ -137,6 +137,15 @@ class TestANewNode:
         assert len(joined.key) >= 40
         assert registry.reported == [joined.node_id]
         assert forgotten_capability == [joined.node_id]
+
+    def test_reads_as_connected_once_it_has_called_with_its_key(self, codes, links, clock):
+        offer = codes.offer(None)
+        joined = codes.join(_hello(offer.code))
+        assert codes.state(offer.id)["state"] == "waiting"
+
+        ask(links, node=joined.node_id)
+
+        clock.now += wire.CODE_TTL_S
         assert codes.state(offer.id) == {
             "state": "connected",
             "kind": "",
@@ -144,6 +153,14 @@ class TestANewNode:
             "node_id": joined.node_id,
             "was_here": False,
         }
+
+    def test_a_code_whose_node_never_called_runs_out(self, codes, clock):
+        offer = codes.offer(None)
+        codes.join(_hello(offer.code))
+
+        clock.now += wire.CODE_TTL_S
+
+        assert codes.state(offer.id)["state"] == "expired"
 
     def test_two_codes_give_two_keys(self, codes):
         first = codes.join(_hello(codes.offer(None).code))
@@ -303,7 +320,7 @@ class TestRefusalsAfterARightCode:
         }
         assert _sm().nodes == []
         assert codes.join(_hello(offer.code)).node_id == _sm().nodes[0]["id"]
-        assert codes.state(offer.id)["state"] == "connected"
+        assert codes.state(offer.id)["state"] == "waiting"
 
     def test_two_dev_builds_are_told_apart_by_their_builds(self, codes, monkeypatch):
         monkeypatch.setattr(pairing, "app_version", lambda: "5.7.1.dev5")

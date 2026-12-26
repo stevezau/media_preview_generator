@@ -25,6 +25,7 @@ STATE_WAITING = "waiting"
 STATE_REFUSED = "refused"
 STATE_CONNECTED = "connected"
 STATE_EXPIRED = "expired"
+_EXPIRED = {"state": STATE_EXPIRED, "kind": "", "message": "", "node_id": "", "was_here": False}
 
 # The oldest goes when another is made, so opening the dialog again and again can't grow without end.
 MAX_CODES = 20
@@ -211,10 +212,15 @@ class Pairings:
         """What became of a code: ``{state, kind, message, node_id, was_here}``."""
         with self._lock:
             entry = self._codes.get(pairing_id)
-            if entry is None or (entry.state != STATE_CONNECTED and self._clock() >= entry.deadline):
-                return {"state": STATE_EXPIRED, "kind": "", "message": "", "node_id": "", "was_here": False}
+            if entry is None:
+                return dict(_EXPIRED)
+            state = entry.state
+            if state == STATE_CONNECTED and not self._has_called(entry):
+                state = STATE_WAITING  # the node was given its key and may not have been able to keep it
+            if state != STATE_CONNECTED and self._clock() >= entry.deadline:
+                return dict(_EXPIRED)
             return {
-                "state": entry.state,
+                "state": state,
                 "kind": entry.kind,
                 "message": entry.message,
                 "node_id": entry.node_id or entry.for_node or "",
@@ -268,8 +274,13 @@ class Pairings:
         return found
 
     @staticmethod
+    def _has_called(entry: _Code) -> bool:
+        """Whether the node has called with the key this code gave it."""
+        return get_links().last_called(entry.node_id) != entry.called_before
+
+    @staticmethod
     def _may_repeat(entry: _Code, node_uid: str) -> bool:
-        if node_uid != entry.node_uid or get_links().last_called(entry.node_id) != entry.called_before:
+        if node_uid != entry.node_uid or Pairings._has_called(entry):
             return False
         record = _saved_node(entry.node_id)
         return record is not None and record.get("key") == entry.key

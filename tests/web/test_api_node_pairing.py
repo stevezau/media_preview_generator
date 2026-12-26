@@ -127,7 +127,7 @@ class TestMakingACode:
 
 
 class TestTheDialogsState:
-    def test_follows_the_node(self, user, registry):
+    def test_follows_the_node(self, user, links, registry):
         made = user.post("/api/nodes/pairing", json={}).get_json()
         url = f"/api/nodes/pairing/{made['id']}"
         assert user.get(url).get_json() == {
@@ -141,6 +141,7 @@ class TestTheDialogsState:
         }
 
         joined = user.post(wire.ROUTE_PAIR, json=_hello(made["code"])).get_json()
+        ask(links, node=joined["node_id"])
 
         connected = user.get(url).get_json()
         assert connected == {
