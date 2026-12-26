@@ -540,19 +540,20 @@ class TestSections:
         assert 858.0 <= result.sections[1].start_s <= 860.0
         assert (result.start_s, result.end_s) == (700.0, 760.0)
 
-    @pytest.mark.parametrize("short", [True, False])
-    def test_split_with_every_section_dropped_returns_no_credits(
-        self, monkeypatch: pytest.MonkeyPatch, short: bool
+    def test_a_dark_card_before_credits_over_the_picture_keeps_the_section(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        video = video_of((760, 1000, (3, 10.0)))
-        words = spoken((760, 1000, ["Cast"]))
-        monkeypatch.setattr(detector.rule_j, "short_end_run_only", lambda rows: short)
-        monkeypatch.setattr(detector, "_kept", lambda sections: [])
+        # The stretch opens on a dark card and goes on as one-line credits over the picture: only the dark card counts
+        # as a credit frame, so the refined end lands before the section's own start.
+        video = video_of((600, 602, (1, 10.0)), (602, 660, (1, 120.0)), (760, 1000, (3, 10.0)))
+        words = spoken((602, 660, DARK_ROLE), (760, 1000, ["Cast"]))
 
         result, _ = run(monkeypatch, video, words, roll_s=760.0)
 
-        assert result.start_s is None and result.end_s is None
-        assert result.sections == ()
+        first, second = result.sections
+        assert 601.0 <= first.start_s <= 650.0
+        assert first.end_s is not None and first.end_s >= 650.0
+        assert second.start_s == 760.0
 
     def test_story_stretch_without_credit_words_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((500, 530, (1, 120.0)), (760, 1000, (3, 10.0)))

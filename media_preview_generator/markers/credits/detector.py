@@ -1826,6 +1826,10 @@ def _sections(
             start_s = min(start_s, roll_start) if has_roll else start_s
         holds_roll = holds_roll or has_roll
         end_s = _section_end(rows, first, last, next_first_s, found, duration_s, one_fps)
+        if end_s is not None and end_s <= start_s:
+            # Only dark cards and three-box frames end a roll, so a stretch opening on a dark card and going on as one
+            # or two lines over the picture would end on that card, before the section starts, and be dropped.
+            end_s = rows[last][0]
         sections.append(Section(start_s, end_s, proof.words))
         doubtful = sections[-1] if in_doubt else doubtful
 
