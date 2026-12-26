@@ -26,8 +26,8 @@ You need:
 
 Steps:
 
-1. In the app, open **Settings → Nodes → Add node**. Choose what the node runs on and enter where that machine has your
-   media.
+1. In the app, open **Settings → Nodes → Add node**. Choose what the node runs on. For Docker, enter where that machine
+   has your media.
 2. Copy the command and run it on the other machine. The node connects to the app by itself. Prefer Compose? Use
    [`worker/docker-compose.yml`](worker/docker-compose.yml).
 3. Click **Next: where it sees your media**. Map each library folder to the folder the node sees, click
@@ -63,7 +63,8 @@ Update the node to the app's tag whenever you update the app. Until then the nod
 
 ### Remove a worker node
 
-Click the bin icon on its card under **Settings → Nodes**. It leaves its worker groups too. Then stop it on its machine:
+Click **Remove** (the bin) on its card under **Settings → Nodes**. It leaves its worker groups, and a group with no other
+device is removed too. Then stop it on its machine:
 `docker stop media-preview-node && docker rm media-preview-node`.
 
 ## Plex database node

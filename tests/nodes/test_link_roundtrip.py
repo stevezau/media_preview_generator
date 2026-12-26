@@ -112,9 +112,7 @@ class Node:
         self._stopped = True
         self.state.close(wait_s=2.0)
         if self.runner is not None:
-            self.runner.stop(2.0)
-            self.runner._asker.join(WAIT_S)
-            assert not self.runner._asker.is_alive()
+            self.runner.stop(WAIT_S)
         # urllib3 closes a pooled connection when its pool is collected, and after a lost connection a reference cycle
         # through the exception keeps it: the server thread would not end while it is open.
         gc.collect()

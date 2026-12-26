@@ -279,18 +279,23 @@ class TestPairing:
         assert len(fake.pairs) == 4
         assert lines.count(text) == 1
 
-    @pytest.mark.parametrize(("kind", "waits"), [("version", 60.0), ("build", 60.0), ("busy", 1.0)])
-    def test_how_long_it_waits_after_each_refusal_to_pair(self, me, config_dir, local, fake, kind, waits):
-        runner = link.LinkRunner(fake.url, CODE, config_dir, me, local.url, ["worker"])
+    @pytest.mark.parametrize(
+        ("kind", "timing"),
+        [
+            ("version", Timing(refused_retry_s=0.01, retry_delays_s=(60.0,), bye_timeout_s=0.5)),
+            ("build", Timing(refused_retry_s=0.01, retry_delays_s=(60.0,), bye_timeout_s=0.5)),
+            ("busy", Timing(refused_retry_s=60.0, retry_delays_s=(0.01,), bye_timeout_s=0.5)),
+        ],
+    )
+    def test_which_wait_follows_each_refusal_to_pair(self, fake, start, kind, timing):
         fake.pair_always = refusal(kind)
-        asked: list[float] = []
-        runner._stopping.wait = lambda seconds: asked.append(seconds) or True  # type: ignore[method-assign]
 
-        runner.start()
-        wait_for(lambda: "node-link-ask" not in link_threads())
-        runner.stop(1.0)
+        start(fake.url, timing=timing)
 
-        assert asked == [waits]
+        fake.wait_for(lambda: len(fake.pairs) >= 3)  # the other wait is a minute
+
+    def test_another_version_is_tried_again_once_a_minute(self):
+        assert Timing().refused_retry_s == 60.0
 
 
 class TestWhatItSays:

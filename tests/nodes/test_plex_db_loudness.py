@@ -9,6 +9,7 @@ delegation is what's under test, not a second code path.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -711,14 +712,15 @@ class TestAWriteWaitsForPlexInSlices:
         plex = self._plex_holds_the_write_lock(folder)
         try:
             with pytest.raises(DatabaseBusyError) as caught:
-                loudness_db.mark_item(db, 1, deadline=time.monotonic() + 1.0)
+                loudness_db.mark_item(db, 1, deadline=time.monotonic() + 2.0)
         finally:
             plex.rollback()
             plex.close()
         assert session.paths.count("/v1/loudness/mark") >= 2
         assert session.bodies["/v1/loudness/mark"]["deadline_s"] <= locks.WAIT_SLICE_S
-        # The message counts the whole wait, not the last slice.
-        assert "for 1 s" in str(caught.value)
+        # The message counts the whole wait: the last slice alone would read 1 s. A busy machine waits a little longer.
+        waited = re.search(r"for (\d+) s", str(caught.value))
+        assert waited is not None and int(waited.group(1)) >= 2
         assert _extra(folder, "metadata_items", 1) is None
 
     def test_a_write_waits_out_another_writer_holding_the_nodes_lock(self, node, folder, monkeypatch):

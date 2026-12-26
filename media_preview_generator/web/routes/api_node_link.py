@@ -13,7 +13,7 @@ from collections.abc import Callable
 from functools import wraps
 from typing import Any
 
-from flask import jsonify, request
+from flask import g, jsonify, request
 from loguru import logger
 from werkzeug.exceptions import RequestEntityTooLarge, TooManyRequests
 
@@ -49,7 +49,9 @@ def _node_key_required(view: Callable) -> Callable:
 
     @wraps(view)
     def checked(*args: Any, **kwargs: Any) -> Any:
-        record = node_record(request.headers.get(wire.NODE_HEADER))
+        node_id = request.headers.get(wire.NODE_HEADER)
+        g.link_generation = get_links().generation(str(node_id))
+        record = node_record(node_id)
         header = request.headers.get("Authorization", "")
         key = header[7:].strip() if header.startswith("Bearer ") else ""
 
@@ -59,7 +61,7 @@ def _node_key_required(view: Callable) -> Callable:
         try:
             # The right key first: a stranger may use up the limit, or send the node's address as their own.
             if not matches() and not check_credentials(matches, scope=_WRONG_KEYS):
-                return refuse_node(wire.KIND_AUTH, "This app doesn't know this node's key")
+                return refuse_node(wire.KIND_AUTH, wire.UNKNOWN_KEY)
         except TooManyRequests:
             return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Wait a minute")
         try:
@@ -116,7 +118,7 @@ def node_link_next(record: dict):
     raw_url = data.get("app_url")
     app_url = wire.clean_app_url(raw_url)[0] if isinstance(raw_url, str) else None
     _require(app_url is not None, "app_url")
-    messages = get_links().next(record["id"], process, got, str(app_url))
+    messages = get_links().next(record["id"], process, got, str(app_url), generation=g.link_generation)
     # Read now, not from ``record``: the switch may have been flipped while the request was held.
     saved = node_record(record["id"]) or record
     return jsonify({"messages": messages, "enabled": bool(saved.get("enabled", True))})

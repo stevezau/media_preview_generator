@@ -126,7 +126,7 @@ class TestTheRoute:
 
     @pytest.mark.parametrize("paused", [False, True], ids=["running", "paused"])
     def test_next_says_what_the_switch_is_now(self, flask_app, two_nodes, changed, links, monkeypatch, paused):
-        def wait(node_id, process, got, app_url):
+        def wait(node_id, process, got, app_url, *, generation):
             # Flipped while the request was held.
             if paused:
                 switch.set_enabled(node_id, False)

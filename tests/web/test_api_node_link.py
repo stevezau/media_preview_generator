@@ -8,7 +8,10 @@ import pytest
 
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.link import wire
+from media_preview_generator.nodes.link.hub import get_links
 from media_preview_generator.nodes.settings import default_record, linked_record
+from media_preview_generator.web.auth import tokens_match
+from media_preview_generator.web.routes import api_node_link
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.nodes.link_hub_fakes import APP_URL, Background, Waits
 
@@ -105,6 +108,16 @@ class TestKey:
         response = client.post(url, headers=headers, json=_next_body())
 
         assert _error(response) == (401, wire.KIND_AUTH)
+
+    def test_a_key_replaced_while_its_request_arrives_is_refused(self, client, monkeypatch):
+        def pairs_again_meanwhile(sent, stored):
+            matched = tokens_match(sent, stored)
+            get_links().forget("n1")
+            return matched
+
+        monkeypatch.setattr(api_node_link, "tokens_match", pairs_again_meanwhile)
+
+        assert _error(client.post(NEXT, headers=_headers(), json=_next_body())) == (401, wire.KIND_AUTH)
 
     def test_the_key_is_checked_before_the_body_is_read(self, client):
         body = io.BytesIO(b"x" * (2 * 1024 * 1024))

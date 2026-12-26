@@ -1056,7 +1056,7 @@ class TestNodeDialog:
         self, authed_page: Page, app_url: str
     ) -> None:
         reason = (
-            "It opens Plex's database for Plex server Home. "
+            'It opens Plex\'s database for Plex server "Home". '
             "First choose something else under Plex database on the server's Connection tab."
         )
         api = _open_nodes(authed_page, app_url, _four_nodes())
@@ -1078,7 +1078,7 @@ class TestNodeDialog:
         authed_page.locator("#nodeRemove").click()
         accept_app_confirm(authed_page)
         expect(authed_page.locator("#nodeRemoveResult")).to_have_text(
-            "It opens Plex's database for Plex server Home. "
+            'It opens Plex\'s database for Plex server "Home". '
             "First choose something else under Plex database on the server's Connection tab."
         )
         expect(authed_page.locator("#nodeModal")).to_be_visible()
@@ -1089,17 +1089,17 @@ class TestNodeDialog:
             ([], "This app stops using it. The node itself keeps running."),
             (
                 [("GPUs", False), ("CPU Workers", False)],
-                "This app stops using it and takes it out of worker groups GPUs, CPU Workers. "
+                'This app stops using it and takes it out of worker groups "GPUs", "CPU Workers". '
                 "The node itself keeps running.",
             ),
             (
                 [("GPUs", False), ("Laptop", True)],
-                "This app stops using it and takes it out of worker group GPUs. Worker group Laptop has no other "
+                'This app stops using it and takes it out of worker group "GPUs". Worker group "Laptop" has no other '
                 "device, so it is removed too. The node itself keeps running.",
             ),
             (
                 [("Laptop", True), ("Night", True)],
-                "This app stops using it. Worker groups Laptop, Night have no other device, so they are removed too. "
+                'This app stops using it. Worker groups "Laptop", "Night" have no other device, so they are removed too. '
                 "The node itself keeps running.",
             ),
         ],
