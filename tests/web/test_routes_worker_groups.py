@@ -251,11 +251,11 @@ class TestGetSettingsWorkerGroupsEcho:
 
 class TestIdleWorkerRowsPerMember:
     def test_synthesised_rows_carry_group_and_member_ids_per_member(self, app):
-        from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
+        from media_preview_generator.web.routes.api_workers import _build_idle_workers_from_config
 
         _save_groups(("off", [shapes.member("g1", "gpu", "cuda:0", 2), shapes.member("c1", count=1)]))
         gpus = [{"device": "cuda:0", "name": "RTX", "type": "nvidia", "status": "ok"}]
-        with patch("media_preview_generator.web.routes.api_jobs.ensure_gpu_cache", return_value=gpus):
+        with patch("media_preview_generator.web.routes.api_workers.ensure_gpu_cache", return_value=gpus):
             rows = _build_idle_workers_from_config()
         keys = [(r["group_id"], r["member_id"], r["worker_type"], r["worker_name"], r["slot_number"]) for r in rows]
         assert keys == [
@@ -266,9 +266,9 @@ class TestIdleWorkerRowsPerMember:
         assert all(r["group_resource"] == ("gpu" if r["worker_type"] == "GPU" else "cpu") for r in rows)
 
     def test_member_with_missing_gpu_gets_no_rows_but_cpu_member_does(self, app):
-        from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
+        from media_preview_generator.web.routes.api_workers import _build_idle_workers_from_config
 
         _save_groups(("off", [shapes.member("g1", "gpu", "cuda:1", 2), shapes.member("c1", count=1)]))
-        with patch("media_preview_generator.web.routes.api_jobs.ensure_gpu_cache", return_value=[]):
+        with patch("media_preview_generator.web.routes.api_workers.ensure_gpu_cache", return_value=[]):
             rows = _build_idle_workers_from_config()
         assert [(r["member_id"], r["worker_type"]) for r in rows] == [("c1", "CPU")]

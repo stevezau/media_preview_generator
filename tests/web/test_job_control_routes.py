@@ -10,7 +10,7 @@ from media_preview_generator.jobs.dispatcher import JobDispatcher, reset_dispatc
 from media_preview_generator.web.auth import load_auth_config
 from media_preview_generator.web.job_models import RETRY_STATE_CONFIG_KEYS, JobStatus
 from media_preview_generator.web.jobs import get_job_manager
-from media_preview_generator.web.routes import api_jobs
+from media_preview_generator.web.routes import api_jobs, api_workers
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.pools import counted_pool
 from tests.helpers.sign_in import sign_in
@@ -326,7 +326,7 @@ def test_idle_rows_are_named_and_numbered_like_the_live_pool(client):
         dispatcher.shutdown()
         reset_dispatcher()
 
-    with patch.object(api_jobs, "ensure_gpu_cache", return_value=[]):
-        idle = [row["worker_name"] for row in api_jobs._build_idle_workers_from_config()]
+    with patch.object(api_workers, "ensure_gpu_cache", return_value=[]):
+        idle = [row["worker_name"] for row in api_workers._build_idle_workers_from_config()]
 
     assert idle == live == ["CPU Worker 1", "CPU Worker 2", "CPU Worker 3"]

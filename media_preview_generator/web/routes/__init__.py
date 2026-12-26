@@ -29,6 +29,7 @@ def reset_routes_enabled() -> bool:
 # Import sub-modules to register their route decorators with the blueprints.
 # Order doesn't matter; each module imports `main` or `api` from this package.
 from . import (  # noqa: E402
+    api_auth,  # noqa: F401
     api_backups,  # noqa: F401
     api_bif,  # noqa: F401
     api_inspector,  # noqa: F401
@@ -37,9 +38,11 @@ from . import (  # noqa: E402
     api_library_health,  # noqa: F401
     api_loudness,  # noqa: F401
     api_markers,  # noqa: F401
+    api_media_search,  # noqa: F401
     api_nodes,  # noqa: F401
     api_plex,  # noqa: F401
     api_plex_webhook,  # noqa: F401
+    api_processing,  # noqa: F401
     api_results_versions,  # noqa: F401
     api_schedules,  # noqa: F401
     api_server_auth,  # noqa: F401
@@ -50,6 +53,7 @@ from . import (  # noqa: E402
     api_voice,  # noqa: F401
     api_vulkan,  # noqa: F401
     api_worker_groups,  # noqa: F401
+    api_workers,  # noqa: F401
     pages,  # noqa: F401
 )
 
