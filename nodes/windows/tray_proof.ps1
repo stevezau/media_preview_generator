@@ -152,20 +152,20 @@ foreach ($window in [Windows32]::WindowsOf($first, "SystemTrayIcon", $false)) {
     # pystray's notification (WM_USER + 11) with WM_RBUTTONUP.
     [Windows32]::PostMessage($window, 0x40B, [IntPtr]::Zero, [IntPtr]0x205) | Out-Null
 }
-Check (Wait-Until { (Get-Popup).Count -eq 1 }) "a right click opens the running icon's menu"
-$popup = (Get-Popup)[0]
+Check (Wait-Until { @(Get-Popup).Count -eq 1 }) "a right click opens the running icon's menu"
+$popup = @(Get-Popup)[0]
 $texts = @([Windows32]::MenuTexts($popup))
 Check ($texts.Count -eq 6 -and $texts[0] -like "Ready.*" -and $texts[1] -like "*, version *" -and
     ($texts[3..5] -join ",") -eq "Show log,Restart,Quit") "the menu reads: $($texts -join ' | ')"
 Save-Screen "menu-open"
 Start-Sleep -Seconds 12
-Check (@(Get-Popup).Count -eq 1 -and (Get-Popup)[0] -eq $popup) "it stays open while the icon looks again"
+Check (@(Get-Popup).Count -eq 1 -and @(Get-Popup)[0] -eq $popup) "it stays open while the icon looks again"
 Check ((@([Windows32]::MenuTexts($popup)) -join "|") -eq ($texts -join "|")) "and its text doesn't change under the pointer"
 # WM_CANCELMODE closes a menu.
 foreach ($window in [Windows32]::WindowsOf($first, "SystemTrayIcon", $false)) {
     [Windows32]::PostMessage($window, 0x1F, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 }
-Check (Wait-Until { (Get-Popup).Count -eq 0 }) "and closes"
+Check (Wait-Until { @(Get-Popup).Count -eq 0 }) "and closes"
 
 $second = Start-Process -FilePath $TrayExe -ArgumentList "--port $Port" -PassThru
 Check ($second.WaitForExit(30000)) "a second start exits"
