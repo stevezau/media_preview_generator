@@ -17,8 +17,10 @@ from .preview_retry import (
     FileTally,
     Resolution,
     RetryBudget,
+    RetryNotStartedError,
     RetryPlan,
     end_retry_chain,
+    end_unstarted_retry_chain,
     plan_retry,
     queue_retry,
     results_job_id,
@@ -71,17 +73,21 @@ def finish_preview_run(
         if is_shutting_down():
             job_manager.leave_for_revive(job_id)
             return
-        retry_job_id = queue_retry(
-            job_manager,
-            job_id,
-            current_job,
-            budget,
-            resolution,
-            tally,
-            plan,
-            run_warning=result.warning,
-            start=start_retry,
-        )
+        try:
+            retry_job_id = queue_retry(
+                job_manager,
+                job_id,
+                current_job,
+                budget,
+                resolution,
+                tally,
+                plan,
+                run_warning=result.warning,
+                start=start_retry,
+            )
+        except RetryNotStartedError as exc:
+            end_unstarted_retry_chain(job_manager, job_id, budget, str(exc))
+            return
 
     if budget.is_retry and not retry_job_id and status != "cancelled":
         end_retry_chain(job_manager, job_config, budget, plan, tally)
