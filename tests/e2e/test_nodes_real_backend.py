@@ -375,7 +375,7 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
     for press, chip, enabled in (("Pause", "Paused", False), ("Resume", None, True)):
         card.get_by_role("button", name=f"{press} e2e-node-again").click()
         if chip:
-            expect(card.locator(".nd-status .pill")).to_have_text(chip, timeout=15000)
+            expect(card.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text(chip, timeout=15000)
         expect(card.locator('[data-act="pause"]')).to_have_text("Resume" if not enabled else "Pause", timeout=15000)
         (stored,) = tab_b.request.get(f"{real_app}/api/nodes").json()["nodes"]
         assert stored["enabled"] is enabled
