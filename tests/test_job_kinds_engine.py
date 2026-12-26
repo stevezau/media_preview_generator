@@ -157,6 +157,7 @@ def test_none_from_check_routes_item_to_worker_with_kwargs(make_dispatcher):
         "fallback_callback",
         "gpu_worker",
         "worker_name",
+        "gpu_label",
     }
     assert kwargs["gpu"] is None and kwargs["gpu_device_path"] is None
     assert kwargs["ffmpeg_threads"] is None  # a CPU worker: FFmpeg's own thread count
@@ -512,6 +513,25 @@ def test_a_kinds_process_fn_gets_the_workers_own_ffmpeg_threads_on_its_gpu_only(
     assert calls == expected
     # The worker's own type on every run, its CPU rerun included (gpu None): text detection sizes helpers by it.
     assert gpu_workers == [worker_type == "GPU"] * len(expected)
+
+
+def test_a_kinds_process_fn_gets_the_gpus_name_from_a_group_worker():
+    # A group's workers are named after the group, so the kind can't read the GPU out of the worker's name.
+    from media_preview_generator.jobs.worker import Worker
+
+    names = []
+
+    def process(item, **kwargs):
+        names.append((kwargs["worker_name"], kwargs["gpu_label"]))
+        if kwargs["gpu"] is not None:
+            raise CodecNotSupportedError("hevc")
+        return ItemOutcome("markers_published")
+
+    w = Worker(1, "GPU", gpu="INTEL", gpu_device="/dev/dri/renderD128", gpu_name="Intel UHD 770")
+    w.display_name = "Living room · 1"
+    _run_custom(w, process)
+
+    assert names == [("Living room · 1", "Intel UHD 770"), ("Living room · 1", "")]
 
 
 @pytest.mark.parametrize("pickup", ["own", "none", "raises"])

@@ -53,7 +53,6 @@ from .job_log import (
     server_source_line,
     source_line,
     titled,
-    worker_device,
     write_line,
 )
 from .missing import adopt_moved, mark_if_missing
@@ -204,6 +203,7 @@ class _FileRun:
         local: bool,
         gpu: str | None,
         gpu_device_path: str | None,
+        gpu_label: str,
         phase: Callable[[str], None],
         cancel_check: Callable[[], bool] | None,
         pause_check: Callable[[], bool] | None,
@@ -223,6 +223,7 @@ class _FileRun:
         self.local = local
         self.gpu = gpu
         self.gpu_device_path = gpu_device_path
+        self.gpu_label = gpu_label
         self.phase = phase
         self.cancel_check = cancel_check
         self.pause_check = pause_check
@@ -630,12 +631,11 @@ class _FileRun:
         fell_back: list[str] = []
         phases: list[str] = []
         on_gpu = self.gpu is not None
-        device = worker_device(notes.worker) if on_gpu else ""
         node = node_label(self.gpu, self.gpu_device_path)
         # A detector is about to read the file, which can take a while: log from here on, live.
         flush_held(notes)
         log_live(
-            lambda: titled(title, reading_line(source, on_gpu=on_gpu, device=device, node=node)),
+            lambda: titled(title, reading_line(source, on_gpu=on_gpu, device=self.gpu_label, node=node)),
             notes=notes,
         )
         read_started = ctx.monotonic()
@@ -885,12 +885,13 @@ def _run(
     fallback_callback: Callable[[str], None] | None = None,
     gpu_worker: bool = False,
     worker_name: str | None = None,
+    gpu_label: str = "",
 ) -> ItemOutcome | None:
     """Run one stage of a file under its run lock (``check_item``, ``process_item``).
 
     ``pause_check`` goes to the detectors (a worker's ``ctx.freeze_check``); ``job_paused`` is the dispatcher's pause
     for the job, which only decides whether a worker waiting for another job's run of the file gives it back.
-    ``worker_name`` names the worker in the file's job log lines.
+    ``worker_name`` and ``gpu_label`` name the worker and its GPU in the file's job log lines.
     """
     started = ctx.monotonic()
     if cancel_check and cancel_check():
@@ -965,6 +966,7 @@ def _run(
                             local=local,
                             gpu=gpu,
                             gpu_device_path=gpu_device_path,
+                            gpu_label=gpu_label,
                             phase=phase_callback or no_phase,
                             cancel_check=cancel_check,
                             pause_check=pause_check,
@@ -1046,6 +1048,7 @@ def process_item(
     fallback_callback: Callable[[str], None] | None = None,
     gpu_worker: bool = False,
     worker_name: str | None = None,
+    gpu_label: str = "",
 ) -> ItemOutcome:
     """Worker stage: the same steps plus local detectors on the worker's GPU/CPU.
 
@@ -1073,6 +1076,7 @@ def process_item(
         gpu_worker: Whether a GPU worker runs the file, its CPU rerun included (``gpu`` None): CPU text detection it
             asks for then is its own, not one of the CPU workers' (``TextDetectorPool.detect_boxes``).
         worker_name: The worker's display name, for the file's job log lines.
+        gpu_label: The name of the worker's GPU, for the same lines.
 
     Returns:
         The item's outcome.
@@ -1094,6 +1098,7 @@ def process_item(
             fallback_callback=fallback_callback,
             gpu_worker=gpu_worker,
             worker_name=worker_name,
+            gpu_label=gpu_label,
         ),
     )
     _told_library_health(item.canonical_path, outcome)

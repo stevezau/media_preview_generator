@@ -1052,6 +1052,7 @@ class Worker:
                     # True on a GPU worker's CPU rerun too: CPU work it does is its own, not a CPU worker's.
                     gpu_worker=self.worker_type == "GPU",
                     worker_name=self.display_name,
+                    gpu_label=self.gpu_label if gpu is not None else "",
                 )
 
             attempt = self._run_with_gpu_fallback(_run, display_name, logger)

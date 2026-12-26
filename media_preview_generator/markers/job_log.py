@@ -105,8 +105,6 @@ _GROUP_RE = re.compile(r"(?<=[\]\}])-[^\s\[\]\{\}()]+$")
 _SEPARATOR_RUN_RE = re.compile(r"\s*-(?:\s*-)+\s*")
 # A release year in a file or folder name ("Heat (1995)").
 _YEAR_RE = re.compile(r"\(((?:19|20)\d\d)\)")
-# A worker's display name without its device ("GPU Worker 2 (Intel UHD 770)" → "GPU Worker 2").
-_DEVICE_RE = re.compile(r"\s*\(([^()]*)\)$")
 # A marker carried over from a replaced file names no source (``carry_over.CARRIED_OVER``; web/static/js/app.js too).
 CARRIED_OVER_LABEL = "the file it replaced"
 
@@ -432,13 +430,6 @@ def checking_phrase(types: Collection[MarkerType], *, is_episode: bool) -> str:
     if not types:
         return "nothing to check (detection of every type it could have is off)"
     return f"checking {_types(types)}" + ("" if is_episode else " (films get credits only)")
-
-
-def worker_device(worker: str) -> str:
-    """The device a worker's display name carries in parentheses ("GPU Worker 2 (Intel UHD 770)" → "Intel UHD 770");
-    "" for a worker name with none (a CPU worker, or a checking thread's "" name)."""
-    found = _DEVICE_RE.search(worker)
-    return found.group(1) if found else ""
 
 
 def file_start_line(title: str, types: Collection[MarkerType], *, is_episode: bool, worker: str = "") -> str:

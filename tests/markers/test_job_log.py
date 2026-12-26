@@ -66,7 +66,6 @@ from media_preview_generator.markers.job_log import (
     totals_line,
     type_phrase,
     worker_completed_line,
-    worker_device,
 )
 from media_preview_generator.markers.models import (
     STALE_SERVER_MARKERS_DETAIL,
@@ -311,7 +310,7 @@ class TestApprovedLayouts:
         pipeline.log_pickup(ProcessableItem(canonical_path=movie_path, server_id="plex-1"), worker, ctx=ctx)
         out, _ = _run(
             ctx, movie_path, {"plex-1": publisher}, probe=probe, stage="process", gpu="cuda", worker_name=worker,
-            gpu_worker=True,
+            gpu_worker=True, gpu_label="NVIDIA GeForce RTX 3060",
         )  # fmt: skip
 
         job = SimpleNamespace(parent_schedule_id="")
@@ -359,7 +358,7 @@ class TestApprovedLayouts:
         pipeline.log_pickup(ProcessableItem(canonical_path=episode, server_id="plex-1"), worker, ctx=ctx)
         out, _ = _run(
             ctx, episode, {"plex-1": publisher}, probe=probe, stage="process", gpu="intel", worker_name=worker,
-            gpu_worker=True,
+            gpu_worker=True, gpu_label="Intel UHD 770",
         )  # fmt: skip
 
         assert _messages(job_log) == [
@@ -684,7 +683,7 @@ class TestFileBlocks:
         worker = "GPU Worker 1 (NVIDIA TITAN RTX)"
         with pytest.raises(CodecNotSupportedError):
             _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(), stage="process", gpu="nvidia",
-                 gpu_worker=True, worker_name=worker)  # fmt: skip
+                 gpu_worker=True, worker_name=worker, gpu_label="NVIDIA TITAN RTX")  # fmt: skip
         # The GPU try's own steps are already live-logged: a later CPU rerun doesn't erase them.
         assert _messages(job_log) == [
             f"{EPISODE} · Checking chapters… none (asked now)",
@@ -720,10 +719,10 @@ class TestFileBlocks:
                 raise CodecNotSupportedError(str(exc)) from exc
 
         ctx.local_detectors[0].detect.side_effect = detect
-        worker = "GPU Worker 2 (Intel UHD 770)"
+        worker = "Living room · 2"
         with pytest.raises(CodecNotSupportedError):
             _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(), stage="process", gpu="intel",
-                 gpu_worker=True, worker_name=worker)  # fmt: skip
+                 gpu_worker=True, worker_name=worker, gpu_label="Intel UHD 770")  # fmt: skip
         warnings = [message for level, message in job_log if level == "WARNING"]
         assert warnings == [
             f"{EPISODE} · Credit text: couldn't be read on the GPU ({reason}). FFmpeg's last lines: "
@@ -2081,18 +2080,6 @@ class TestLineWords:
     )  # fmt: skip
     def test_file_start_line(self, types, is_episode, worker, expected):
         assert file_start_line("X", types, is_episode=is_episode, worker=worker) == expected
-
-    @pytest.mark.parametrize(
-        ("worker", "expected"),
-        [
-            ("GPU Worker 2 (Intel UHD 770)", "Intel UHD 770"),
-            ("CPU Worker 1", ""),
-            ("", ""),
-        ],
-        ids=["gpu", "cpu", "checking-thread"],
-    )
-    def test_worker_device(self, worker, expected):
-        assert worker_device(worker) == expected
 
     @pytest.mark.parametrize(
         ("rows", "expected"),
