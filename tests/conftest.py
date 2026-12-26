@@ -963,7 +963,7 @@ def _sync_start_job_async(request, monkeypatch):
     surviving threads pile up in a single xdist worker and stall progress
     for ~10 minutes before the last batch drains.
 
-    Replacing ``threading.Thread`` (only inside the runners and ``jobs.admission``)
+    Replacing ``threading.Thread`` (only inside ``jobs.admission``, which starts every runner)
     with a synchronous shim means ``run_job`` runs to completion *before*
     the route handler returns. Patches on ``run_processing`` /
     ``load_config`` / etc. are still in effect, coverage of ``run_job`` /
@@ -978,9 +978,8 @@ def _sync_start_job_async(request, monkeypatch):
 
     import threading as _real_threading
 
-    from media_preview_generator.audio_jobs import runner as audio_job_runner
+    from media_preview_generator.job_kinds import JOB_KINDS
     from media_preview_generator.jobs import admission
-    from media_preview_generator.markers import job_runner as markers_job_runner
 
     class _SyncThread:
         """Drop-in for ``threading.Thread`` that runs ``target`` inline."""
@@ -1002,25 +1001,16 @@ def _sync_start_job_async(request, monkeypatch):
         def join(self, timeout=None):
             return
 
-    # Shim: only the ``Thread`` attribute is overridden; everything else
-    # (Lock, Event, current_thread, …) delegates to the real threading
-    # module so worker-pool code keeps working.
-    class _ThreadingShim:
-        Thread = _SyncThread
+    # ``start_job_thread`` starts every kind's runner. Only those threads run inline; the module's locks are real.
+    def _start_runner(*args, name="", **kwargs):
+        inline = name.startswith(tuple(f"run_job_{kind}_" for kind in JOB_KINDS))
+        return (_SyncThread if inline else _real_threading.Thread)(*args, name=name, **kwargs)
+
+    class _AdmissionThreading:
+        Thread = staticmethod(_start_runner)
 
         def __getattr__(self, name):
             return getattr(_real_threading, name)
-
-    for module in (markers_job_runner, audio_job_runner):
-        monkeypatch.setattr(module, "threading", _ThreadingShim())
-
-    # ``start_job_thread`` starts every kind's runner: previews, Intro & Credits, loudness and voice run inline.
-    def _start_runner(*args, name="", **kwargs):
-        inline = name.startswith(("run_job_previews_", "run_job_intro_credits_", "run_job_loudness_", "run_job_voice_"))
-        return (_SyncThread if inline else _real_threading.Thread)(*args, name=name, **kwargs)
-
-    class _AdmissionThreading(_ThreadingShim):
-        Thread = staticmethod(_start_runner)
 
     monkeypatch.setattr(admission, "threading", _AdmissionThreading())
 

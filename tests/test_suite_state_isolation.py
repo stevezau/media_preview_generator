@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 
 from media_preview_generator import plex_client
-from media_preview_generator.audio_jobs import runner as audio_job_runner
 from media_preview_generator.config import Config
-from media_preview_generator.jobs import start
-from media_preview_generator.markers import job_runner as markers_job_runner
+from media_preview_generator.job_kinds import JOB_KINDS
+from media_preview_generator.jobs.admission import start_job_thread
+from media_preview_generator.web.jobs import JobManager
 from tests.helpers.probe_run import run_probe
 
 pytestmark = pytest.mark.tooling
@@ -146,12 +146,18 @@ def test_what_one_test_leaves_for_the_next(tmp_path, probe):
     assert "2 passed" in run_probe(tmp_path, probe)
 
 
-@pytest.mark.parametrize(
-    "module", [start, markers_job_runner, audio_job_runner], ids=["previews", "markers", "loudness-and-voice"]
-)
-def test_a_job_runners_thread_runs_inline(module):
+@pytest.mark.parametrize("kind", JOB_KINDS)
+def test_a_job_runners_thread_runs_inline(kind, tmp_path):
+    manager = JobManager(config_dir=str(tmp_path))
+    job = manager.create_job(kind=kind)
     ran_on = []
-    module.threading.Thread(target=lambda: ran_on.append(threading.current_thread()), daemon=True).start()
+    start_job_thread(
+        manager,
+        job.id,
+        lambda: ran_on.append(threading.current_thread()),
+        name=f"run_job_{kind}_{job.id}",
+        last_seen=job,
+    )
     assert ran_on == [threading.current_thread()]
 
 
