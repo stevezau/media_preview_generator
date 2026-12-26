@@ -51,7 +51,7 @@ services:
     # Jellyfin's data folder and so setup can drop the plugin in. PUID/PGID
     # default to the invoking user (up.sh / CI export $(id -u)/$(id -g)) so the
     # bind dir is writable by the test process.
-    image: lscr.io/linuxserver/jellyfin:10.11.0
+    image: lscr.io/linuxserver/jellyfin:10.11.11
     container_name: previews-test-jellyfin
     environment:
       PUID: "${PUID:-1000}"
