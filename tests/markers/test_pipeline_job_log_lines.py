@@ -8,8 +8,8 @@ from dataclasses import replace
 import pytest
 from loguru import logger
 
-from media_preview_generator.ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.markers.outcomes import EXTRAS_NOT_CHECKED, FileOutcome
+from media_preview_generator.media.ffprobe import ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher
 from tests.markers.older_build_rows import unstamp

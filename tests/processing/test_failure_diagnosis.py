@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.ffmpeg_text import extract_ffmpeg_error_summary
+from media_preview_generator.media.ffmpeg_text import extract_ffmpeg_error_summary
 from media_preview_generator.processing.ffmpeg_exits import (
     NO_DECODER_SUMMARY,
     diagnose_ffmpeg_exit_code,

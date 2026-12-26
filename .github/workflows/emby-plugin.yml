@@ -66,7 +66,7 @@ jobs:
           dotnet-version: "9.0.x"
 
       - name: Build
-        working-directory: emby-plugin
+        working-directory: plugins/emby
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
@@ -91,9 +91,9 @@ jobs:
             Install: copy the DLL for your Emby version into Emby's `plugins` folder (`/config/plugins` in the official
             container), rename it to `MediaPreviewBridge.Emby.dll`, and restart Emby.
           files: |
-            emby-plugin/dist/MediaPreviewBridge.Emby-4.9.dll
-            emby-plugin/dist/MediaPreviewBridge.Emby-4.10.dll
-            emby-plugin/dist/MediaPreviewBridge.Emby-4.11.dll
+            plugins/emby/dist/MediaPreviewBridge.Emby-4.9.dll
+            plugins/emby/dist/MediaPreviewBridge.Emby-4.10.dll
+            plugins/emby/dist/MediaPreviewBridge.Emby-4.11.dll
           fail_on_unmatched_files: true
 
   owner-pushes-only:

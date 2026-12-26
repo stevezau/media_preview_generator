@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 
 from media_preview_generator import utils
-from media_preview_generator.freeze import Freeze
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.frames import (
     DecodeCancelledError,
@@ -22,6 +21,7 @@ from media_preview_generator.markers.credits.frames import (
     GpuDecodeError,
     GpuReadNothingError,
 )
+from media_preview_generator.subprocesses.freeze import Freeze
 from tests.helpers.waiting import wait_for
 from tests.markers.credits.frames_helpers import BRIGHT_BOXES, _assert_gone, _detector, _gone, _reapers
 from tests.markers.credits.helpers import VERDICT, cant_decode_lines, fake_ffmpeg

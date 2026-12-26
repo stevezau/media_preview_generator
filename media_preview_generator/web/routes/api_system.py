@@ -17,10 +17,9 @@ from typing import Any
 from flask import current_app, jsonify, request
 from loguru import logger
 
-from ... import release_notes
 from ...gpu.cache import ensure_gpu_cache, gpu_check_error, gpu_check_unfinished, rescan_gpu_cache
 from ...logging_config import LEVEL_ORDER, get_app_log_path
-from .. import system_info
+from .. import release_notes, system_info
 from ..auth import api_token_required, setup_or_auth_required
 from ..jobs import get_job_manager
 from ..notifications import (
@@ -751,7 +750,7 @@ def _version_to_mark_seen(current: str) -> str | None:
         ``local build``) the newest known release, so the stored value can always be compared. None when the version
         is unknown or no release is known: store nothing and try again later.
     """
-    from ...version_check import parse_version
+    from ..version_check import parse_version
 
     if not current or current in _UNKNOWN_VERSIONS:
         return None
@@ -800,7 +799,7 @@ def get_whats_new():
     if last_seen == current:
         return jsonify({"has_new": False, "entries": []})
 
-    from ...version_check import parse_version
+    from ..version_check import parse_version
 
     # A stored value that isn't a version number (``dev@sha``, a hand edit) counts as older than every release, so
     # the notes still show after an upgrade.

@@ -17,7 +17,7 @@ from playwright.sync_api import Locator, Page, Request, Route, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from werkzeug.serving import make_server
 
-from media_preview_generator.job_sources import source_label
+from media_preview_generator.jobs.sources import source_label
 
 from ._mocks import (
     _fulfill_json,

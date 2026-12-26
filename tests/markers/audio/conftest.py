@@ -5,8 +5,8 @@ import functools
 
 import pytest
 
-from media_preview_generator import ffprobe
 from media_preview_generator.markers.audio import fingerprint
+from media_preview_generator.media import ffprobe
 from tests.markers.audio.season_helpers import episode_files
 
 

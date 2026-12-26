@@ -10,10 +10,10 @@ from unittest.mock import patch
 import pytest
 from loguru import logger
 
-from media_preview_generator import bounded_process
 from media_preview_generator.gpu import vulkan_check as vc
 from media_preview_generator.gpu import vulkan_probe as vp
 from media_preview_generator.gpu.vulkan_check import get_vulkan_checks as real_get_vulkan_checks
+from media_preview_generator.subprocesses import bounded_process
 
 INTEL_DEVICE = "Intel(R) Iris(R) Xe Graphics (RPL-P) (integrated) (0xa7a0)"
 INTEL = {"type": "INTEL", "name": "Iris Xe", "device": "/dev/dri/renderD128", "status": "ok"}

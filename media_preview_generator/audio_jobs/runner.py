@@ -15,7 +15,6 @@ from loguru import logger
 
 from ..config import load_config
 from ..job_kinds import PARTLY_FAILED, ItemOutcome, KindHandlers
-from ..job_sources import sent_by_a_sender
 from ..jobs.admission import start_job_thread
 from ..jobs.dispatcher import get_or_create_dispatcher
 from ..jobs.file_results import set_file_result_callback
@@ -53,6 +52,7 @@ from ..jobs.lifecycle import (
 )
 from ..jobs.orchestrator import build_multi_server_registry, fold_publisher_rows_into_aggregate
 from ..jobs.parking import JobParked, park_if_unavailable
+from ..jobs.sources import sent_by_a_sender
 from ..jobs.worker import JOB_LOG_SKIP, register_job_thread, unregister_job_thread
 from ..markers.job_log import display_name
 from ..processing.failures import clear_failures, failure_scope

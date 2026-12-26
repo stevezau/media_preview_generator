@@ -8,8 +8,8 @@ from collections.abc import Callable
 from loguru import logger
 
 from ..config import Config
-from ..ffprobe import ProbeError, ffprobe_path_for, last_video_time_s
-from ..media_length import is_cut_short
+from ..media.ffprobe import ProbeError, ffprobe_path_for, last_video_time_s
+from ..media.media_length import is_cut_short
 from . import media_details
 
 # Issue #238 / #256 — how many byte-identical thumbnails we tolerate before

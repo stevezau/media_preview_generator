@@ -134,7 +134,7 @@ the bare version (`5.2.3`, no `v`). The plugins and the Plex database node have 
 Pick the Jellyfin version with `-p:JellyfinAbi` (default `10.11`):
 
 ```bash
-cd jellyfin-plugin
+cd plugins/jellyfin
 # Jellyfin 10.11 (.NET 9)
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:9.0 \
     dotnet build -c Release -p:JellyfinAbi=10.11 -o out/10.11

@@ -62,7 +62,7 @@ The [**Setup Health**](guides/previews-readiness.md) tab (**Servers → Edit**) 
 
 ## When you need the Media Preview Bridge plugin
 
-The plugin tells Jellyfin about trickplay this app wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md)).
+The plugin tells Jellyfin about trickplay this app wrote ([plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/plugins/jellyfin/README.md)).
 
 Previews next to the media (the default): the plugin is optional.
 

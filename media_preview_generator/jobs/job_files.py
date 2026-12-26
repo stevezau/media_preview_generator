@@ -60,7 +60,7 @@ def build_items(
         empty for a listing.
     """
     from ..allowed_paths import PATH_OUTSIDE_MEDIA_ROOT
-    from ..plex_client import expand_directory_to_media_files
+    from ..servers.plex_client import expand_directory_to_media_files
     from . import orchestrator
 
     warnings: list[str] = []

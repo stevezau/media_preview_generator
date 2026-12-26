@@ -2,10 +2,10 @@
 
 import pytest
 
-from media_preview_generator import bounded_process
 from media_preview_generator.gpu import (
     detect,
 )
+from media_preview_generator.subprocesses import bounded_process
 
 
 @pytest.fixture(autouse=True)

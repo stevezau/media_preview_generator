@@ -9,12 +9,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from media_preview_generator.ffprobe import AudioStream, ProbeError, ProbeStalledError
 from media_preview_generator.marker_types import MIN_SEGMENT_MS
 from media_preview_generator.markers.credits import detector, detector_due, detector_scene, final_scene, frames
 from media_preview_generator.markers.credits.cards import RETRY_SCALE
 from media_preview_generator.markers.credits.detector_reads import CreditsTextResult, Section
 from media_preview_generator.markers.decide_chapters import chapter_hint, chapter_over_story
+from media_preview_generator.media.ffprobe import AudioStream, ProbeError, ProbeStalledError
 from media_preview_generator.voice import analyze as voice_analyze
 
 EPISODE = "/media/Show/Season 01/Show (2020) - S01E01.mkv"

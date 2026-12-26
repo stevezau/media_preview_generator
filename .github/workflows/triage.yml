@@ -10,10 +10,11 @@ name: Triage
 #   non-owners in a day, no model runs at all. The CLI installs from a lockfile whose integrity hashes are the
 #   defence against a changed package.
 # - A comment, or an author other than the owner editing their issue: no model. The script recomputes `needs reply`
-#   (the last person to write isn't the owner) and `waiting response` (the bot asked the author for details, and the
-#   author hasn't answered since) from the issue's comments and label history, never from the event, so a cancelled
-#   run can't leave a label behind. `.github/workflows/stale.yml` closes issues left in `waiting response`.
-# - A closed issue: no model. `needs reply` comes off, since the comment job skips closed issues, except those
+#   (the last person to write isn't the owner) and `waiting response` (the owner replied or the bot asked for
+#   details, and the author hasn't answered since) from the issue's comments and label history, never from the event,
+#   so a cancelled run can't leave a label behind. `.github/workflows/stale.yml` closes issues left in
+#   `waiting response`.
+# - A closed issue: no model. Both labels come off, since the comment job skips closed issues, except those
 #   the stale job closed: a late reply there gets `needs reply` (the issue stays closed).
 #
 # Runs on the maintainer's Claude subscription (secret CLAUDE_CODE_OAUTH_TOKEN, made with `claude setup-token`).
@@ -113,9 +114,9 @@ jobs:
         # binary from the next step, which runs it with the secret.
         run: |
           set -euo pipefail
-          npm ci --prefix tools/issue-bot --ignore-scripts --no-audit --no-fund
-          node tools/issue-bot/node_modules/@anthropic-ai/claude-code/install.cjs
-          tools/issue-bot/node_modules/.bin/claude --version
+          npm ci --prefix scripts/claude-cli --ignore-scripts --no-audit --no-fund
+          node scripts/claude-cli/node_modules/@anthropic-ai/claude-code/install.cjs
+          scripts/claude-cli/node_modules/.bin/claude --version
       - name: Classify the issue (no tools)
         if: steps.gather.outputs.model == 'true'
         env:
@@ -125,7 +126,7 @@ jobs:
           set -euo pipefail
           # An empty working directory, so no project settings, hooks or CLAUDE.md load.
           cd "$(mktemp -d)"
-          "$GITHUB_WORKSPACE/tools/issue-bot/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
+          "$GITHUB_WORKSPACE/scripts/claude-cli/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
             --no-session-persistence --output-format json --json-schema "$(cat "$RUNNER_TEMP/bot/answer.schema")" \
             < "$RUNNER_TEMP/bot/prompt.txt" > "$RUNNER_TEMP/bot/raw.json" || {
             # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.

@@ -82,7 +82,7 @@ def bif_info():
     Query params:
         path: Absolute path to a .bif file.
     """
-    from ...bif_reader import read_bif_metadata
+    from ...output.bif_reader import read_bif_metadata
 
     path = request.args.get("path", "")
     resolved = _validate_bif_path(path)
@@ -128,7 +128,7 @@ def bif_frame():
         path: Absolute path to a .bif file.
         index: Zero-based frame index.
     """
-    from ...bif_reader import read_bif_frame
+    from ...output.bif_reader import read_bif_frame
 
     path = request.args.get("path", "")
     resolved = _validate_bif_path(path)

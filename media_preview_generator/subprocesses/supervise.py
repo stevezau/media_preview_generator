@@ -16,10 +16,10 @@ from typing import IO
 
 from loguru import logger
 
+from ..media.ffprobe import refuse_if_stalled
+from ..utils import dies_with_caller, niced
 from .bounded_process import kill_and_collect, reap_in_background, stuck_processes
-from .ffprobe import refuse_if_stalled
 from .freeze import Freeze
-from .utils import dies_with_caller, niced
 
 MIN_TIMEOUT_S = 600.0
 MAX_TIMEOUT_S = 4 * 3600.0

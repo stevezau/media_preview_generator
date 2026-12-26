@@ -9,19 +9,19 @@ import time
 
 import pytest
 
-from media_preview_generator.ffprobe import (
+from media_preview_generator.markers.credits import frames
+from media_preview_generator.markers.credits.frames import (
+    DecodeCancelledError,
+    DecodeTimeoutError,
+    KeyframeThinning,
+)
+from media_preview_generator.media.ffprobe import (
     MediaProbe,
     ProbeError,
     ProbeStalledError,
     ProbeTimeoutError,
     VideoPacket,
     VideoPackets,
-)
-from media_preview_generator.markers.credits import frames
-from media_preview_generator.markers.credits.frames import (
-    DecodeCancelledError,
-    DecodeTimeoutError,
-    KeyframeThinning,
 )
 from tests.markers.credits.frames_helpers import FF, MOVIE
 from tests.markers.credits.helpers import RENDER

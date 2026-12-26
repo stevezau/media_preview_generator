@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from media_preview_generator.bif_reader import read_bif_frame, read_bif_metadata, unpack_bif_to_jpegs
+from media_preview_generator.output.bif_reader import read_bif_frame, read_bif_metadata, unpack_bif_to_jpegs
 from media_preview_generator.output.journal import write_meta
 from media_preview_generator.processing.frame_cache import reset_frame_cache
 from media_preview_generator.processing.multi_server import process_canonical_path

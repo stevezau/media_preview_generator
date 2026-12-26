@@ -32,11 +32,9 @@ TAG_PREFIX = "marker-agent-v"
 VERSION_FILE = "media_preview_generator/nodes/server/plex_db.py"
 # Each plugin's tag prefix (the version after it has four parts) and the folder its DLL is built from.
 PLUGINS = (
-    ("Emby plugin", "emby-plugin-v", "emby-plugin/"),
-    ("Jellyfin plugin", "plugin-v", "jellyfin-plugin/"),
+    ("Emby plugin", "emby-plugin-v", "plugins/emby/"),
+    ("Jellyfin plugin", "plugin-v", "plugins/jellyfin/"),
 )
-# In a plugin's folder but not in its DLL: a change here alone releases nothing.
-PLUGIN_UNSHIPPED = (":(exclude,glob)*-plugin/tests/**", ":(exclude,glob)*-plugin/**/*.md")
 VERSION_RE = re.compile(r'^AGENT_VERSION = "(\d+)\.(\d+)\.(\d+)"$', re.M)
 # The other places the version is written; tests/nodes/test_plex_db_role.py keeps them equal to AGENT_VERSION.
 IMAGE_TAG_FILES = ("nodes/plex-db/README.md", "nodes/plex-db/docker-compose.yml")
@@ -75,8 +73,18 @@ def last_node_tag() -> str:
 
 
 def changed_since(tag: str, ref: str, paths: list[str]) -> list[str]:
-    """The files under ``paths`` that differ between ``tag`` and ``ref``."""
-    return _git("diff", "--name-only", f"{tag}..{ref}", "--", *paths).splitlines()
+    """The files among ``paths`` (files, or folders ending in ``/``) that differ between ``tag`` and ``ref``.
+
+    A file that only moved is unchanged, so the diff covers the whole repository: git pairs a file with its old path
+    only when it sees both.
+    """
+    lines = [line.split("\t") for line in _git("diff", "--name-status", "-M", f"{tag}..{ref}").splitlines()]
+    wanted = tuple(path for path in paths if path.endswith("/"))
+    return [
+        names[-1]
+        for status, *names in lines
+        if status != "R100" and (names[-1] in paths or names[-1].startswith(wanted))
+    ]
 
 
 def check_plugins(ref: str) -> int:
@@ -88,7 +96,12 @@ def check_plugins(ref: str) -> int:
             print(f"No {prefix}* tag found; can't tell what changed in the {name}.")
             code = 2
             continue
-        changed = changed_since(tag, ref, [folder, *PLUGIN_UNSHIPPED])
+        # The tests and READMEs aren't in the DLL: a change there alone releases nothing.
+        changed = [
+            path
+            for path in changed_since(tag, ref, [folder])
+            if not path.startswith(f"{folder}tests/") and not path.endswith(".md")
+        ]
         if not changed:
             print(f"{name} unchanged since {tag}: no release needed.")
             continue

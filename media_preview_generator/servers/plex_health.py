@@ -9,8 +9,8 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
-from .. import plex_client
 from ..utils import redact_secrets
+from . import plex_client
 from ._flag_targets import flag_refusal
 from ._readiness import has_no_critical_failure
 from .base import (

@@ -13,9 +13,9 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from media_preview_generator import ffprobe as probe_module
-from media_preview_generator.ffprobe import MediaProbe, ProbeError, ProbeStalledError, ProbeTimeoutError
-from media_preview_generator.freeze import Freeze
+from media_preview_generator.media import ffprobe as probe_module
+from media_preview_generator.media.ffprobe import MediaProbe, ProbeError, ProbeStalledError, ProbeTimeoutError
+from media_preview_generator.subprocesses.freeze import Freeze
 from media_preview_generator.voice import analyze, detector, helper
 
 

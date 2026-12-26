@@ -486,9 +486,16 @@ def _c(login, at, *, owner=False, bot=False):
     return issue_bot.Comment(login=login, is_bot=bot, is_owner=owner, at=at)
 
 
-def _reconcile(labels, comments, *, waiting_since="2026-01-01T10:00:00Z", edited=False, author="reporter"):
+def _reconcile(
+    labels, comments, *, waiting_since="2026-01-01T10:00:00Z", edited=False, author="reporter", is_open=True
+):
     return issue_bot.plan_reconcile(
-        labels=set(labels), comments=comments, author=author, waiting_since=waiting_since, author_edited=edited
+        labels=set(labels),
+        comments=comments,
+        author=author,
+        waiting_since=waiting_since,
+        author_edited=edited,
+        is_open=is_open,
     )
 
 
@@ -514,6 +521,32 @@ class TestReconcile:
 
         assert actions.add_labels == ["needs reply"]
         assert actions.remove_labels == []
+
+    def test_the_owners_reply_swaps_the_alert_for_waiting(self):
+        history = [_c("reporter", "2026-01-02T09:00:00Z"), _c("stevezau", "2026-01-02T10:00:00Z", owner=True)]
+
+        actions = _reconcile({"bug", "needs reply"}, history, waiting_since=None)
+
+        assert actions.add_labels == ["waiting response"]
+        assert actions.remove_labels == ["needs reply"]
+
+    def test_the_owners_first_comment_on_a_strangers_issue_waits_on_its_author(self):
+        assert _reconcile(set(), [_c("stevezau", "2026-01-02T10:00:00Z", owner=True)]).add_labels == [
+            "waiting response"
+        ]
+
+    def test_the_owner_commenting_on_their_own_issue_waits_on_nobody(self):
+        history = [_c("stevezau", "2026-01-02T10:00:00Z", owner=True)]
+
+        assert _reconcile({"bug"}, history, author="stevezau") == issue_bot.Actions()
+
+    def test_a_closed_issue_waits_on_nobody(self):
+        history = [_c("reporter", "2026-01-02T09:00:00Z"), _c("stevezau", "2026-01-02T10:00:00Z", owner=True)]
+
+        actions = _reconcile({"needs reply"}, history, is_open=False)
+
+        assert actions.add_labels == []
+        assert actions.remove_labels == ["needs reply"]
 
     def test_the_owners_latest_comment_clears_the_alert_and_leaves_waiting_alone(self):
         actions = _reconcile(
@@ -555,19 +588,23 @@ class TestReconcile:
         assert actions.add_labels == ["needs reply"]
         assert actions.remove_labels == ["waiting response"]
 
-    def test_a_cancelled_run_after_the_owner_replied_still_clears_waiting_and_alert(self):
+    def test_a_cancelled_run_before_the_owner_replied_still_ends_up_waiting_on_the_author(self):
         history = [_c("reporter", "2026-01-02T09:00:00Z"), _c("stevezau", "2026-01-02T10:00:00Z", owner=True)]
 
         actions = _reconcile({"bug", "waiting response", "needs reply"}, history)
 
-        assert actions.remove_labels == ["needs reply", "waiting response"]
+        assert actions.remove_labels == ["needs reply"]
+        assert actions.add_labels == []
+
+    def test_the_owners_reply_restarts_the_wait_of_a_stale_issue(self):
+        actions = _reconcile({"stale", "waiting response"}, [_c("stevezau", "2026-01-02T09:00:00Z", owner=True)])
+
+        assert actions.remove_labels == ["stale"]
         assert actions.add_labels == []
 
     def test_stale_is_dropped_once_nobody_is_waiting(self):
         # Not the author's comment: that would drop `stale` by itself.
-        actions = _reconcile({"stale"}, [_c("stevezau", "2026-01-02T09:00:00Z", owner=True)])
-
-        assert actions.remove_labels == ["stale"]
+        assert _reconcile({"stale"}, [_c("passerby", "2026-01-02T09:00:00Z")]).remove_labels == ["stale"]
 
     def test_without_a_known_request_time_any_author_comment_counts(self):
         actions = _reconcile({"waiting response"}, [_c("reporter", "2020-01-01T00:00:00Z")], waiting_since=None)
@@ -613,7 +650,7 @@ class TestMain:
             if path.endswith("/events"):
                 return "2026-01-01T10:00:00Z\n"
             if path == "repos/o/r/issues/5":
-                return "reporter\n"
+                return {".user.login": "reporter\n", ".state": "open\n"}[args[3]]
             assert "/git/trees/" in path, args
             return ""
 
@@ -662,10 +699,10 @@ class TestMain:
 
 
 class TestClosed:
-    def test_closing_clears_the_alert(self):
+    def test_closing_takes_both_reply_labels_off(self):
         actions = issue_bot.plan_closed(labels={"bug", "needs reply", "waiting response"})
 
-        assert actions.remove_labels == ["needs reply"]
+        assert actions.remove_labels == ["needs reply", "waiting response"]
         assert actions.add_labels == []
         assert actions.comments == []
 
@@ -711,7 +748,7 @@ class TestMainSafetyInputs:
     """main() joins the safety inputs: the tracked paths, the vetted duplicates, the owner and the author's reply."""
 
     @staticmethod
-    def _run(monkeypatch, command, *, env=None, comments="", labels=(), events=""):
+    def _run(monkeypatch, command, *, env=None, comments="", labels=(), events="", state="open"):
         """Run one subcommand with gh faked by its arguments; returns the writing commands as (args, stdin)."""
         issues = {
             12: {"author_association": "OWNER"},
@@ -729,7 +766,7 @@ class TestMainSafetyInputs:
             if url.endswith("/comments"):
                 return "" if re.search(r"issues/(12|13)/", url) else comments
             if "--jq" in args:
-                return "reporter\n"
+                return {".user.login": "reporter\n", ".state": f"{state}\n"}[args[3]]
             return json.dumps(issues[int(url.rsplit("/", 1)[1])])
 
         ran: list[tuple[list[str], str | None]] = []
@@ -805,6 +842,25 @@ class TestMainSafetyInputs:
         )
 
         assert ran == [self._edit("--add-label", "needs reply", "--remove-label", "waiting response")]
+
+    @pytest.mark.parametrize(
+        ("state", "flags"),
+        [
+            ("open", ("--add-label", "waiting response", "--remove-label", "needs reply")),
+            ("closed", ("--remove-label", "needs reply")),
+        ],
+    )
+    def test_the_owners_comment_waits_on_the_author_only_while_the_issue_is_open(self, monkeypatch, state, flags):
+        ran = self._run(
+            monkeypatch,
+            "comment",
+            env={"ISSUE_AUTHOR": "reporter"},
+            labels=["needs reply"],
+            comments="reporter\tUser\tNONE\t2026-01-02T09:00:00Z\nstevezau\tUser\tOWNER\t2026-01-02T10:00:00Z\n",
+            state=state,
+        )
+
+        assert ran == [self._edit(*flags)]
 
     def test_closing_clears_the_alert(self, monkeypatch):
         ran = self._run(monkeypatch, "closed", labels=["bug", "needs reply"])

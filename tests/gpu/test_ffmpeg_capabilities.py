@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 from loguru import logger
 
-from media_preview_generator import bounded_process
 from media_preview_generator.gpu import ffmpeg_capabilities
 from media_preview_generator.gpu.ffmpeg_capabilities import (
     _reset_tonemap_cuda_dovi_cache,
@@ -20,6 +19,7 @@ from media_preview_generator.gpu.ffmpeg_capabilities import (
     ffmpeg_has_tonemap_videotoolbox_dovi,
     log_nvidia_dv5_path,
 )
+from media_preview_generator.subprocesses import bounded_process
 
 # Trimmed ``ffmpeg -hide_banner -h filter=tonemap_cuda`` output of jellyfin-ffmpeg 8.
 JELLYFIN_HELP = """Filter tonemap_cuda

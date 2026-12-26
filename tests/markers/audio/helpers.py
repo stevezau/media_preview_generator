@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 import numpy as np
 
-from media_preview_generator.ffprobe import MediaProbe
 from media_preview_generator.marker_types import FileIdentity
 from media_preview_generator.markers.audio import POINT_S, fingerprint, season, season_matching, season_members
 from media_preview_generator.markers.audio.matcher import (
@@ -27,6 +26,7 @@ from media_preview_generator.markers.audio.matcher import (
 )
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import FileRecord
+from media_preview_generator.media.ffprobe import MediaProbe
 
 DUR = 1_321_472
 # Why an intro only IntroDB answered for is left undecided (``decide_sources._lone_answer_reason``).

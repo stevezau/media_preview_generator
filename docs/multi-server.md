@@ -65,7 +65,7 @@ Each library needs **Enable trickplay image extraction** on, and **Save trickpla
 
 ### Media Preview Bridge plugin
 
-The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, they appear later: see [how Jellyfin finds previews without the plugin](guides/previews-readiness.md#jellyfin-without-plugin). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/jellyfin-plugin/README.md).
+The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, they appear later: see [how Jellyfin finds previews without the plugin](guides/previews-readiness.md#jellyfin-without-plugin). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/plugins/jellyfin/README.md).
 
 To install the plugin by hand, add this URL in Jellyfin under **Dashboard → Plugins → Repositories**, install **Media Preview Bridge** from the Catalogue and restart Jellyfin. Updates then arrive through Jellyfin's normal plugin updates.
 

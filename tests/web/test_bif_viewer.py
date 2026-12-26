@@ -6,11 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.bif_reader import (
-    read_bif_frame,
-    read_bif_metadata,
-    unpack_bif_to_jpegs,
-)
+from media_preview_generator.output.bif_reader import read_bif_frame, read_bif_metadata, unpack_bif_to_jpegs
 from tests.conftest import write_bif
 from tests.helpers.plex_server import save_plex_server
 

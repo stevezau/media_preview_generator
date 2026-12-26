@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ..bif_reader import read_bif_metadata, unpack_bif_to_jpegs
 from ..filesystem import gone_from_disk
 from ..markers.external_ids import AIR_DATE_RE, EPISODE_CODE_RE, ids_from_path, is_extra, is_season_folder
 from ..markers.missing import disk_roots, library_folders
 from ..output import BifBundle, JellyfinTrickplayAdapter
 from ..output.base import OutputAdapter
+from ..output.bif_reader import read_bif_metadata, unpack_bif_to_jpegs
 from ..output.journal import (
     outputs_fresh_for_source,
     outputs_have_content,

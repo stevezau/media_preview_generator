@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from loguru import logger
 
-from ...freeze import Freeze
+from ...subprocesses.freeze import Freeze
 from ..credits import credit_words, frames
 from ..progress import WorkerProgress
 from . import gpu_decode

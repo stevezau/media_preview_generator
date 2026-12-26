@@ -505,7 +505,7 @@ class TestListItemsPaging:
 
     def test_a_later_page_that_fails_is_raised_after_the_items_already_listed(self, mock_config, monkeypatch):
         monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)
-        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
+        monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda *_: None)
         wrapper, section = self._wrapper_with_section(mock_config, "episode", ["a", "b", "c"])
         first_page = section.search.side_effect
 
@@ -532,7 +532,7 @@ class TestListItemsPaging:
 
     def test_a_cancel_ends_the_wait_for_a_page_to_be_tried_again(self, mock_config, monkeypatch):
         sleeps: list[float] = []
-        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", sleeps.append)
+        monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", sleeps.append)
         wrapper, section = self._wrapper_with_section(mock_config, "movie", ["a"])
         section.search.side_effect = requests.exceptions.ConnectionError("Plex went away")
 
@@ -543,7 +543,7 @@ class TestListItemsPaging:
         assert sleeps == []
 
     def test_raises_when_the_libraries_cant_be_read(self, mock_config, monkeypatch):
-        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
+        monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda *_: None)
         wrapper = PlexServer(plex_server_config(mock_config))
         plex = MagicMock()
         plex.library.sections.side_effect = requests.exceptions.ConnectionError("Plex went away")

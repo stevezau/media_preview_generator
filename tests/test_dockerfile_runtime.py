@@ -96,7 +96,7 @@ _MODE_SPELLINGS = ["node", "Node", "NODE", " node\t", "", "app", "nodes", "no de
 
 def _wrapper_starts(tmp_path: Path, mode: str) -> str:
     """Run wrapper.sh with stand-in programs; return "node" or "app" for what it started."""
-    script = (ROOT / "wrapper.sh").read_text()
+    script = (ROOT / "docker" / "wrapper.sh").read_text()
     assert "\ncd /app\n" in script
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -278,7 +278,7 @@ def test_gunicorn_lets_its_worker_go_before_s6_kills_the_container():
     env = " ".join(line for line in _instructions(MAIN) if line.startswith("ENV "))
     found = re.search(r"\bS6_KILL_GRACETIME=(\d+)\b", env)
     grace_s = int(found.group(1)) / 1000 if found else 3.0
-    graceful = re.search(r"--graceful-timeout (\d+)", (ROOT / "wrapper.sh").read_text())
+    graceful = re.search(r"--graceful-timeout (\d+)", (ROOT / "docker" / "wrapper.sh").read_text())
     assert graceful is not None
 
     assert int(graceful.group(1)) + 1 <= grace_s
@@ -287,7 +287,7 @@ def test_gunicorn_lets_its_worker_go_before_s6_kills_the_container():
 def test_gunicorn_opens_no_control_socket():
     """gunicorn 25.1+ opens a management socket under $HOME by default; abc's home is /root, so every start would
     log a failure there or leave a socket behind. The app never uses it."""
-    assert "--no-control-socket" in (ROOT / "wrapper.sh").read_text()
+    assert "--no-control-socket" in (ROOT / "docker" / "wrapper.sh").read_text()
     pin = next(
         dep
         for dep in tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
@@ -299,8 +299,8 @@ def test_gunicorn_opens_no_control_socket():
 
 
 def _run_dri_by_path(tmp_path: Path) -> subprocess.CompletedProcess[str]:
-    """Run docker-init-dri-by-path.sh against folders under tmp_path, never the host's real /dev/dri."""
-    script = (ROOT / "docker-init-dri-by-path.sh").read_text()
+    """Run docker/init-dri-by-path.sh against folders under tmp_path, never the host's real /dev/dri."""
+    script = (ROOT / "docker" / "init-dri-by-path.sh").read_text()
     script = script.replace("/dev/dri", f"{tmp_path}/dri").replace("/sys/class/drm", f"{tmp_path}/sys")
     assert "/dev/dri" not in script
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
@@ -359,7 +359,7 @@ def test_the_image_pins_the_ffmpeg_the_macos_worker_and_ci_use():
 @pytest.mark.parametrize("mode", ["", "node"])
 @pytest.mark.parametrize(("value", "mask"), [("002", "0002"), ("077", "0077"), ("", "0022"), ("not-a-mask", "0022")])
 def test_wrapper_starts_the_app_and_a_node_with_the_umask_asked_for(tmp_path, value, mask, mode):
-    script = (ROOT / "wrapper.sh").read_text().replace("\ncd /app\n", "\n", 1)
+    script = (ROOT / "docker" / "wrapper.sh").read_text().replace("\ncd /app\n", "\n", 1)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in {"gosu": 'shift; exec "$@"', "python3": "umask", "gunicorn": "umask"}.items():

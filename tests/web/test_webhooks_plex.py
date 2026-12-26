@@ -49,8 +49,10 @@ def _plex_answering(item=None, **connect):
     fake_plex = MagicMock()
     fake_plex.fetchItem.return_value = item
     with (
-        patch("media_preview_generator.plex_client.plex_server", **(connect or {"return_value": fake_plex})),
-        patch("media_preview_generator.plex_client.retry_plex_call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        patch("media_preview_generator.servers.plex_client.plex_server", **(connect or {"return_value": fake_plex})),
+        patch(
+            "media_preview_generator.servers.plex_client.retry_plex_call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)
+        ),
     ):
         yield fake_plex
 
@@ -329,7 +331,7 @@ def testresolve_plex_files_from_rating_key_without_a_plex_server(app):
     from media_preview_generator.web.webhook_plex import resolve_plex_files_from_rating_key
 
     get_settings_manager().set("media_servers", [])
-    with patch("media_preview_generator.plex_client.plex_server") as connect:
+    with patch("media_preview_generator.servers.plex_client.plex_server") as connect:
         assert resolve_plex_files_from_rating_key("1") == ([], None)
     connect.assert_not_called()
 

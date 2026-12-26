@@ -16,8 +16,8 @@ from unittest.mock import MagicMock
 import pytest
 from loguru import logger
 
-from media_preview_generator.bif_reader import read_bif_metadata
 from media_preview_generator.output import BifBundle, PlexBundleAdapter
+from media_preview_generator.output.bif_reader import read_bif_metadata
 from media_preview_generator.output.plex_hash import (
     SourceFileChangedError,
     calculate_plex_hash,

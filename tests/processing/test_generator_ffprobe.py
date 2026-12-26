@@ -9,11 +9,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator import bounded_process
-from media_preview_generator import ffprobe as ffprobe_mod
+from media_preview_generator.media import ffprobe as ffprobe_mod
 from media_preview_generator.processing import generator, keyframes, media_details
 from media_preview_generator.processing.keyframes import _probe_video_end_seconds, probe_max_keyframe_gap
 from media_preview_generator.processing.media_details import _video_details_from_ffprobe, display_turn, ffprobe_output
+from media_preview_generator.subprocesses import bounded_process
 from tests.helpers import ffmpeg_runs
 
 TURNED = "\n00000000:            0      -65536           0\n00000001:        65536           0           0\n" + (

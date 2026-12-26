@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator import bounded_process
 from media_preview_generator.gpu import (
     detect,
     detect_all_gpus,
@@ -16,6 +15,7 @@ from media_preview_generator.gpu import (
     pci,
 )
 from media_preview_generator.gpu.enumeration import get_gpu_devices
+from media_preview_generator.subprocesses import bounded_process
 from tests.helpers.gpu_host import _no_host_commands  # noqa: F401 - fixtures
 
 
@@ -74,7 +74,7 @@ class TestGetGPUDevices:
 class TestGetGPUName:
     """Test GPU name retrieval."""
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_gpu_name_nvidia(self, mock_run):
         """Test getting NVIDIA GPU name from nvidia-smi."""
         mock_run.return_value = MagicMock(returncode=0, stdout="NVIDIA GeForce RTX 3080\n")
@@ -83,7 +83,7 @@ class TestGetGPUName:
 
         assert "RTX 3080" in name
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_gpu_name_nvidia_failure(self, mock_run):
         """Test fallback when nvidia-smi fails."""
         mock_run.return_value = MagicMock(returncode=1)
@@ -94,7 +94,7 @@ class TestGetGPUName:
         assert "GPU" in name
 
     @patch("media_preview_generator.gpu.enumeration.drm_pci_bus_id", return_value="0000:00:02.0")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_gpu_name_intel_vaapi(self, mock_run, _mock_address):
         """Test getting Intel GPU name for VAAPI."""
         mock_run.return_value = MagicMock(
@@ -107,7 +107,7 @@ class TestGetGPUName:
         assert name == "Intel Corporation UHD Graphics 770"
 
     @patch("media_preview_generator.gpu.enumeration.drm_pci_bus_id", return_value="0000:01:00.0")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_gpu_name_amd_vaapi(self, mock_run, _mock_address):
         """Test getting AMD GPU name from lspci."""
         mock_run.return_value = MagicMock(
@@ -158,7 +158,7 @@ class TestGetGPUName:
 class TestAppleGPU:
     """Test Apple GPU detection functions."""
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_apple_gpu_name_success(self, mock_run):
         """Test getting Apple GPU name successfully."""
         from media_preview_generator.gpu.enumeration import _get_apple_gpu_name
@@ -171,7 +171,7 @@ class TestAppleGPU:
         result = _get_apple_gpu_name()
         assert result == "Apple M1 Pro"
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_apple_gpu_name_error(self, mock_run):
         """Test getting Apple GPU name with error."""
         from media_preview_generator.gpu.enumeration import _get_apple_gpu_name
@@ -182,7 +182,7 @@ class TestAppleGPU:
         assert "Apple" in result  # Should return fallback
 
     @patch("platform.machine")
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_get_apple_gpu_name_arm64_fallback(self, mock_run, mock_machine):
         """Test getting Apple GPU name with ARM64 fallback."""
         from media_preview_generator.gpu.enumeration import _get_apple_gpu_name
@@ -255,7 +255,7 @@ class TestLspciGPUDetection:
             "unexpected_exception",
         ],
     )
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_detect_gpu_type_from_lspci(self, mock_run, run, expected):
         from media_preview_generator.gpu.enumeration import detect_gpu_type_from_lspci
 
@@ -277,7 +277,7 @@ class TestParseLspciGPUName:
 
     # ---- fallback branch (rc=1) ----
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_parse_lspci_gpu_name_nvidia_falls_back_when_lspci_fails(self, mock_run):
         from media_preview_generator.gpu.enumeration import _parse_lspci_gpu_name
 
@@ -286,7 +286,7 @@ class TestParseLspciGPUName:
         result = _parse_lspci_gpu_name("NVIDIA")
         assert result == "NVIDIA GPU"
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_parse_lspci_gpu_name_amd_falls_back_when_lspci_fails(self, mock_run):
         from media_preview_generator.gpu.enumeration import _parse_lspci_gpu_name
 
@@ -295,7 +295,7 @@ class TestParseLspciGPUName:
         result = _parse_lspci_gpu_name("AMD")
         assert result == "AMD GPU"
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_parse_lspci_gpu_name_intel_falls_back_when_lspci_fails(self, mock_run):
         from media_preview_generator.gpu.enumeration import _parse_lspci_gpu_name
 
@@ -315,7 +315,7 @@ class TestParseLspciGPUName:
     #   parts[2] = " Advanced Micro Devices [AMD/ATI] Radeon RX 6800"
     # so the returned model is the trimmed parts[2].
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_parse_lspci_gpu_name_amd_extracts_model(self, mock_run):
         """rc=0 + realistic AMD VGA line → parser returns the model substring."""
         from media_preview_generator.gpu.enumeration import _parse_lspci_gpu_name
@@ -333,7 +333,7 @@ class TestParseLspciGPUName:
         assert "Radeon RX 6800" in result, f"expected RX 6800 model in {result!r}"
         assert "AMD/ATI" in result, f"expected vendor token in {result!r}"
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_parse_lspci_gpu_name_intel_extracts_model(self, mock_run):
         """rc=0 + realistic Intel VGA line → parser returns the model substring."""
         from media_preview_generator.gpu.enumeration import _parse_lspci_gpu_name
@@ -348,7 +348,7 @@ class TestParseLspciGPUName:
         assert result != "INTEL GPU", f"parser fell through to fallback; got {result!r}"
         assert "UHD Graphics 630" in result, f"expected UHD model in {result!r}"
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_parse_lspci_gpu_name_no_matching_vendor_falls_back(self, mock_run):
         """rc=0 but no VGA line matches the requested vendor → fallback string."""
         from media_preview_generator.gpu.enumeration import _parse_lspci_gpu_name
@@ -650,7 +650,7 @@ class TestRenderNodeFallback:
 class TestEnumerateNvidiaGpusViaSmi:
     """Test per-GPU nvidia-smi enumeration used by the primary NVIDIA path."""
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_multi_gpu_parsed(self, mock_run):
         from media_preview_generator.gpu.enumeration import enumerate_nvidia_gpus_via_smi
 
@@ -671,7 +671,7 @@ class TestEnumerateNvidiaGpusViaSmi:
         assert gpus[1]["index"] == "1"
         assert gpus[1]["uuid"].startswith("GPU-aaaaaaaa")
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_single_gpu_parsed(self, mock_run):
         from media_preview_generator.gpu.enumeration import enumerate_nvidia_gpus_via_smi
 
@@ -685,7 +685,7 @@ class TestEnumerateNvidiaGpusViaSmi:
         assert gpus[0]["index"] == "0"
         assert gpus[0]["name"] == "NVIDIA GeForce RTX 3080"
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_uuid_missing_is_tolerated(self, mock_run):
         from media_preview_generator.gpu.enumeration import enumerate_nvidia_gpus_via_smi
 
@@ -709,14 +709,14 @@ class TestEnumerateNvidiaGpusViaSmi:
         ],
         ids=["empty_output", "nonzero_return_code", "not_installed", "timeout", "unexpected_exception"],
     )
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_no_gpus_when_smi_gives_nothing_usable(self, mock_run, run):
         from media_preview_generator.gpu.enumeration import enumerate_nvidia_gpus_via_smi
 
         mock_run.configure_mock(**run)
         assert enumerate_nvidia_gpus_via_smi() == []
 
-    @patch("media_preview_generator.bounded_process.run_bounded")
+    @patch("media_preview_generator.subprocesses.bounded_process.run_bounded")
     def test_delegation_from_detect_nvidia(self, mock_run):
         """detect_nvidia_via_nvidia_smi still returns NVIDIA/UNKNOWN for legacy callers."""
         from media_preview_generator.gpu.enumeration import detect_nvidia_via_nvidia_smi

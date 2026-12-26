@@ -21,7 +21,8 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from .. import bounded_process, utils
+from .. import utils
+from ..subprocesses import bounded_process
 from ..utils import is_node_mode, scratch_dir
 from .enumeration import NVIDIA_CONTROL_NODE, is_wsl2
 from .ffmpeg_capabilities import (

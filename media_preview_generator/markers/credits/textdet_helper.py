@@ -54,10 +54,10 @@ from typing import Any, BinaryIO
 import numpy as np
 from loguru import logger
 
-from ...bounded_process import reap_in_background
 from ...gpu.enumeration import METAL_WEBGPU_VENDORS, VULKAN_WEBGPU_VENDORS
 from ...gpu.pci import drm_pci_bus_id
 from ...shutdown import is_shutting_down, on_shutdown
+from ...subprocesses.bounded_process import reap_in_background
 from ...utils import redact_secrets, scratch_dir
 from ..locks import KeyedLocks
 from .cards import READ_SCALE, RETRY_SCALE

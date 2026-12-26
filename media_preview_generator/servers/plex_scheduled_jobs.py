@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from .. import plex_client
+from . import plex_client
 from .base import NATIVE_MODES, PHOTO_LIBRARY_KIND, Library, ServerConfig, chapter_thumbnails_on
 
 # This module's clock, so a test can move it without moving every thread's.

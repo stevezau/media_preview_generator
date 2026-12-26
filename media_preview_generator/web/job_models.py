@@ -13,7 +13,7 @@ from ..job_kinds import (
     PRIORITY_NORMAL,
     parse_job_kind,
 )
-from ..job_sources import source_label
+from ..jobs.sources import source_label
 from ..utils import parse_utc
 
 

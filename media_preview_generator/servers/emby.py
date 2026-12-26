@@ -193,7 +193,7 @@ class EmbyServer(EmbyishHealthClient):
         )
 
     # ------------------------------------------------------------------
-    # Media Preview Bridge for Emby plugin (emby-plugin/): Intro & Credits markers
+    # Media Preview Bridge for Emby plugin (plugins/emby/): Intro & Credits markers
     # ------------------------------------------------------------------
 
     PLUGIN_NAME = "Media Preview Bridge for Emby"

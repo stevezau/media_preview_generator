@@ -14,9 +14,10 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 import requests
 
-from media_preview_generator import plex_client, utils
+from media_preview_generator import utils
 from media_preview_generator.path_mapping import expand_path_mapping_candidates, path_to_canonical_local
-from media_preview_generator.plex_client import (
+from media_preview_generator.servers import plex_client
+from media_preview_generator.servers.plex_client import (
     expand_directory_to_media_files,
     mismatch_covered_by_mappings,
     plex_server,
@@ -50,7 +51,7 @@ class TestPlexServerConnection:
     """Test Plex server connection."""
 
     @patch("plexapi.server.PlexServer")
-    @patch("media_preview_generator.plex_client._PlexSession")
+    @patch("media_preview_generator.servers.plex_client._PlexSession")
     def test_plex_server_connection_success(self, mock_session, mock_plex_server, mock_config):
         """Test successful connection to Plex server.
 
@@ -74,7 +75,7 @@ class TestPlexServerConnection:
         )
 
     @patch("plexapi.server.PlexServer")
-    @patch("media_preview_generator.plex_client._PlexSession")
+    @patch("media_preview_generator.servers.plex_client._PlexSession")
     def test_job_log_lines_do_not_carry_the_server_address(
         self, mock_session, mock_plex_server, mock_config, loguru_caplog
     ):
@@ -91,7 +92,7 @@ class TestPlexServerConnection:
         assert f"DEBUG|[Plex] Plex address: {mock_config.plex_url}" in lines
 
     @patch("plexapi.server.PlexServer")
-    @patch("media_preview_generator.plex_client._PlexSession")
+    @patch("media_preview_generator.servers.plex_client._PlexSession")
     def test_plex_server_connection_failure(self, mock_session, mock_plex_server, mock_config):
         """Test connection error handling."""
         mock_plex_server.side_effect = requests.exceptions.ConnectionError("Connection refused")
@@ -100,7 +101,7 @@ class TestPlexServerConnection:
             _connect_to(mock_config)
 
     @patch("plexapi.server.PlexServer")
-    @patch("media_preview_generator.plex_client._PlexSession")
+    @patch("media_preview_generator.servers.plex_client._PlexSession")
     def test_plex_server_timeout(self, mock_session, mock_plex_server, mock_config):
         """Test timeout handling."""
         mock_plex_server.side_effect = requests.exceptions.ReadTimeout("Timeout")
@@ -120,7 +121,7 @@ class TestPlexServerConnection:
         assert "PUT" not in retry.allowed_methods
 
     @patch("plexapi.server.PlexServer")
-    @patch("media_preview_generator.plex_client._PlexSession")
+    @patch("media_preview_generator.servers.plex_client._PlexSession")
     def test_plex_server_respects_ssl_verify_setting(self, mock_session, mock_plex_server, mock_config):
         """Test that session.verify follows config.plex_verify_ssl."""
         mock_config.plex_verify_ssl = False
@@ -844,7 +845,7 @@ class TestExpandDirectoryToMediaFiles:
             yield from walk(top, *args, **kwargs)
             cancelled = True  # the job is cancelled once the first folder has been walked
 
-        with patch("media_preview_generator.plex_client.os.walk", side_effect=walk_then_cancel):
+        with patch("media_preview_generator.servers.plex_client.os.walk", side_effect=walk_then_cancel):
             result = expand_directory_to_media_files([str(first), str(second)], cancel_check=cancel_check)
 
         assert result == [str(first / "S01E01.mkv")]

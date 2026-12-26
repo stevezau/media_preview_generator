@@ -8,7 +8,7 @@ lists the releases itself. Nothing reads the live copy back.
 
 Each non-draft plugin-v10.11.X.Y release gives one entry per uploaded zip: media-preview-bridge_10.11.X.Y.zip
 (targetAbi 10.11.0.0) and, from the dual-ABI releases on, media-preview-bridge_12.0.X.Y.zip (targetAbi 12.0.0.0).
-Plugin metadata (name, guid, description...) comes from jellyfin-plugin/manifest.template.json as it was at the
+Plugin metadata (name, guid, description...) comes from plugins/jellyfin/manifest.template.json as it was at the
 newest listed release's tag, read through the GitHub contents API (docs.yml's checkout is shallow and has no tags).
 So the manifest derives entirely from releases: text edited on dev reaches users only with the next plugin release,
 and never describes a feature no installable build has.
@@ -24,8 +24,9 @@ manifest is the same with or without it.
 
 Usage:
     GH_TOKEN=... python scripts/build_jellyfin_manifest.py --repo OWNER/NAME \\
-        --template jellyfin-plugin/manifest.template.json --out site/jellyfin-plugin/manifest.json
-    --template is the file's path in the repository; it is read at the release tag, never from disk.
+        --template plugins/jellyfin/manifest.template.json --out site/jellyfin-plugin/manifest.json
+    --template is the file's path in the repository; it is read at the release tag, never from disk. A tag from
+    before the plugins/ folder has it at OLD_TEMPLATE.
     Use --out - to print the manifest instead (dry run).
 """
 
@@ -47,6 +48,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 API_ROOT = "https://api.github.com"
+OLD_TEMPLATE = "jellyfin-plugin/manifest.template.json"  # its path up to plugin-v10.11.1.3
 PLUGIN_TAG = re.compile(r"plugin-v(10\.11\.(\d+\.\d+))")
 REPO_NAME = re.compile(r"[\w.-]+/[\w.-]+")
 REPO_PATH = re.compile(r"[\w.-]+(/[\w.-]+)*")
@@ -282,6 +284,30 @@ def template_url(repo: str, path: str, tag: str) -> str:
     return f"{API_ROOT}/repos/{repo}/contents/{path}?ref={urllib.parse.quote(tag, safe='')}"
 
 
+def read_template(repo: str, path: str, tag: str, get: Callable[[str], bytes]) -> object:
+    """manifest.template.json as it was at ``tag``, with its picture read from the tag too.
+
+    The template links the picture on ``dev``. The copy at the tag stays where it is when files move on dev.
+
+    Args:
+        repo: ``owner/name``.
+        path: The template's path in the repository today.
+        tag: The release tag to read it at.
+        get: Fetches a URL's body; errors propagate, except a 404 for ``path``, which tries OLD_TEMPLATE.
+
+    Returns:
+        The parsed template.
+    """
+    try:
+        body = get(template_url(repo, path, tag))
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        body = get(template_url(repo, OLD_TEMPLATE, tag))
+    raw = f"https://raw.githubusercontent.com/{repo}"
+    return json.loads(body.decode("utf-8").replace(f"{raw}/dev/", f"{raw}/{tag}/"))
+
+
 def render(manifest: list[dict]) -> str:
     """Serialise the manifest the way it is published."""
     return json.dumps(manifest, indent=4) + "\n"
@@ -349,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
             # The zips are public. No token here: the download redirects to another host, and urllib would
             # forward the Authorization header there.
             lambda url: http_get(url, {})[0],
-            lambda tag: json.loads(http_get(template_url(args.repo, args.template, tag), raw_headers)[0]),
+            lambda tag: read_template(args.repo, args.template, tag, lambda url: http_get(url, raw_headers)[0]),
             require_tag=args.require_tag,
         )
     except (ManifestError, OSError, ValueError, http.client.HTTPException) as exc:

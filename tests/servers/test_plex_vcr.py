@@ -187,5 +187,5 @@ class TestListLibrariesContract:
 
 
 # The ``/library/sections/{id}/refresh?path=`` request is pinned without a cassette in
-# tests/test_plex_client.py: the cassette scrubber collapses the sections listing on replay,
+# tests/servers/test_plex_client.py: the cassette scrubber collapses the sections listing on replay,
 # so a replayed scan never finds a library to refresh.

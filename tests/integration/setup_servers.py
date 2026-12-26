@@ -262,7 +262,7 @@ _JF_PROGRAMDATA = _JF_BIND / "data"
 _JF_DB = _JF_PROGRAMDATA / "data" / "jellyfin.db"
 _JF_PLUGINS = _JF_PROGRAMDATA / "plugins"
 
-_PLUGIN_DIR = HERE.parent.parent / "jellyfin-plugin"
+_PLUGIN_DIR = HERE.parent.parent / "plugins" / "jellyfin"
 _PLUGIN_DLL = _PLUGIN_DIR / "bin" / "Release" / "net9.0" / "Jellyfin.Plugin.MediaPreviewBridge.dll"
 _PLUGIN_GUID = "c2cb9bf9-7c5d-4f1a-9a07-2d6f5e5b0001"
 

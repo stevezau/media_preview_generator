@@ -703,7 +703,7 @@ def test_the_model_call_loads_no_settings_and_runs_in_an_empty_directory():
 
 @NEEDS_JQ
 def test_no_model_text_is_forwarded_except_as_the_structured_answer(tmp_path):
-    cli = tmp_path / "tools" / "issue-bot" / "node_modules" / ".bin" / "claude"
+    cli = tmp_path / "scripts" / "claude-cli" / "node_modules" / ".bin" / "claude"
     cli.parent.mkdir(parents=True)
     cli.write_text('#!/bin/sh\necho \'{"result": "FREE TEXT", "structured_output": {"kind": "bug"}}\'\n')
     cli.chmod(0o755)
@@ -771,7 +771,7 @@ def test_the_cli_installs_from_the_lockfile_without_install_scripts_and_without_
 
     assert "--ignore-scripts" in install["run"]
     assert "env" not in install
-    assert (ROOT / "tools" / "issue-bot" / "package-lock.json").is_file()
+    assert (ROOT / "scripts" / "claude-cli" / "package-lock.json").is_file()
 
 
 def test_dependabot_only_looks_under_dotgithub_for_actions():
@@ -818,7 +818,8 @@ def test_stale_touches_only_issues_waiting_for_a_response():
     stale = _load("stale.yml")["jobs"]["stale"]
     action = next(step for step in stale["steps"] if "actions/stale@" in str(step.get("uses", "")))["with"]
 
-    assert action["exempt-issue-labels"] == "needs reply"
+    # The owner's reply sets `waiting response` too, and an accepted idea can stay quiet for months.
+    assert action["exempt-issue-labels"].split(",") == ["needs reply", "enhancement"]
     assert action["only-labels"] == "waiting response"
     assert (action["days-before-issue-stale"], action["days-before-issue-close"]) == (14, 7)
     assert action["days-before-pr-stale"] == -1

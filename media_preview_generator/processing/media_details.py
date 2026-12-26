@@ -11,9 +11,9 @@ from typing import Any
 
 from loguru import logger
 
-from .. import bounded_process
-from ..display_rotation import display_matrix, rotation_filter
-from ..ffprobe import FFPROBE_REAPER, ffprobe_path_for
+from ..media.display_rotation import display_matrix, rotation_filter
+from ..media.ffprobe import FFPROBE_REAPER, ffprobe_path_for
+from ..subprocesses import bounded_process
 
 try:
     from pymediainfo import MediaInfo
@@ -60,9 +60,9 @@ def ffprobe_output(
     """What ffprobe prints about a file, or None when it can't say; never held up much past ``timeout_s``.
 
     One stuck in a read on a stalled mount is left to a reaper thread
-    (:func:`~media_preview_generator.bounded_process.run_bounded`). Unlike the calls in ``ffprobe`` this starts
-    one however many are stuck: their caller can put a file off, but a preview made without its answer lies on its side
-    or has the wrong colors.
+    (:func:`~media_preview_generator.subprocesses.bounded_process.run_bounded`). Unlike the calls in ``ffprobe`` this
+    starts one however many are stuck: their caller can put a file off, but a preview made without its answer lies on
+    its side or has the wrong colors.
 
     Args:
         args: ffprobe's arguments, without ``-v`` and the file.

@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.ffprobe import Chapter, MediaProbe, probe_media
 from media_preview_generator.marker_types import Candidate, FileIdentity, FileLimits, Marker, MarkerType, Source
 from media_preview_generator.markers import (
     intro_passes,
@@ -30,6 +29,7 @@ from media_preview_generator.markers.settings import load_global, validate_globa
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import FileRecord
+from media_preview_generator.media.ffprobe import Chapter, MediaProbe, probe_media
 from media_preview_generator.processing.types import ProcessableItem
 from tests.markers.fakes import (
     CREDIT_TEXT_START_S,

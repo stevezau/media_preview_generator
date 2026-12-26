@@ -26,11 +26,11 @@ from typing import TYPE_CHECKING, NamedTuple, cast
 import numpy as np
 from loguru import logger
 
-from ...ffprobe import ProbeStalledError
 from ...filesystem import disk_identity
-from ...freeze import Freeze
 from ...marker_types import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
+from ...media.ffprobe import ProbeStalledError
 from ...shutdown import is_shutting_down
+from ...subprocesses.freeze import Freeze
 from ..credits import frames
 from ..decide_model import is_short_opening, season_support_label
 from ..progress import StepProgress, WorkerProgress, one_of

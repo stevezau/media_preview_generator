@@ -9,10 +9,10 @@ from urllib.parse import quote
 
 from loguru import logger
 
-from .. import plex_client
 from ..plex_versions import is_optimized_copy
 from ..rating_key import bare_rating_key
 from ..utils import redact_secrets
+from . import plex_client
 from .plex_connection import PlexConnection, pref_bool
 from .plex_library import section_by_key
 from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES, PLEX_JOBS_BY_KEY

@@ -12,17 +12,17 @@ from collections.abc import Callable
 
 from loguru import logger
 
-from .. import supervise
 from ..audio_jobs.file_fault import ffmpeg_failed_on_file
-from ..ffmpeg_text import extract_ffmpeg_error_summary
-from ..ffprobe import NO_DECODER_HINTS, StalledMountError
-from ..freeze import Freeze
 from ..markers.progress import read_progress
-from ..supervise import KILL_WAIT_S
-from ..supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
-from ..supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
-from ..supervise import POLL_S as _POLL_S
-from ..supervise import timeout_for as timeout_for
+from ..media.ffmpeg_text import extract_ffmpeg_error_summary
+from ..media.ffprobe import NO_DECODER_HINTS, StalledMountError
+from ..subprocesses import supervise
+from ..subprocesses.freeze import Freeze
+from ..subprocesses.supervise import KILL_WAIT_S
+from ..subprocesses.supervise import MAX_TIMEOUT_S as MAX_TIMEOUT_S
+from ..subprocesses.supervise import MIN_TIMEOUT_S as MIN_TIMEOUT_S
+from ..subprocesses.supervise import POLL_S as _POLL_S
+from ..subprocesses.supervise import timeout_for as timeout_for
 
 # The filter Plex Media Server 1.43 runs for each audio stream (``Plex Transcoder -i FILE -map 0:N -af ... -f null -``).
 LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1:LRA=9:print_format=json"
