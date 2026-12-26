@@ -245,7 +245,7 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
 
     # The node dialog: Overview.
     watch_modal_shown(page, "nodeModal")
-    row.locator(".nd-open").click()
+    row.locator('[data-act="edit"]').click()
     expect_modal_shown(page, "nodeModal")
     overview = page.locator("#nodeOverview")
     expect(overview).to_contain_text("✓ Ready")
@@ -316,7 +316,7 @@ def test_a_node_added_twice_is_named_at_connect(real_page: Page, real_app: str, 
 
 def _open_node_settings(page: Page) -> None:
     watch_modal_shown(page, "nodeModal")
-    page.locator("#nodeList .nd-row .nd-open").first.click()
+    page.locator('#nodeList [data-act="edit"]').first.click()
     expect_modal_shown(page, "nodeModal")
     _node_tab(page, "settings")
 

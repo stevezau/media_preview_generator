@@ -13,14 +13,27 @@
 /* ---------- list ------------------------------------------------------------------------------------------- */
 .nd-list { display: grid; gap: 12px; }
 .nd-state { text-align: center; padding: 32px 0; }
-.nd-row { display: grid; grid-template-columns: 40px minmax(180px, 1fr) minmax(220px, 1.4fr) minmax(220px, 1.3fr) auto; gap: 16px; align-items: center; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius-card); }
+.nd-row { display: grid; grid-template-columns: 40px minmax(170px, 1fr) minmax(220px, 1.5fr) minmax(170px, .9fr) 124px; gap: 12px 16px; align-items: center; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius-card); }
 .nd-row.off { opacity: .7; }
 .nd-ico { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); font-size: 18px; }
 .nd-id { min-width: 0; display: grid; gap: 3px; }
 .nd-name { margin: 0; font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nd-url { font: 12px/1.3 var(--mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nd-chips, .nd-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
-.nd-acts .btn { min-width: 72px; }
+/* The line under the chips and under the state. */
+.nd-use, .nd-version { flex: 1 0 100%; }
+.nd-to-fix { border: 0; cursor: pointer; }
+.nd-to-fix:hover { filter: brightness(1.15); }
+.nd-to-fix:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The bin's column stays free on this app's own row, so every button lines up. */
+.nd-acts { display: grid; grid-template-columns: minmax(0, 1fr) var(--ctl-icon); gap: 6px; align-items: center; }
+.nd-problem { grid-column: 2 / -1; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--radius-ctl); background: var(--bad-soft); font-size: 13px; min-width: 0; }
+.nd-problem > i { color: var(--bad); }
+.nd-problem.warn { background: var(--warn-soft); }
+.nd-problem.warn > i { color: var(--warn); }
+.nd-problem > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.nd-problem .btn { flex: none; min-width: 60px; }
+.nd-problem .btn[aria-disabled="true"] { opacity: .65; cursor: default; }
 .nd-this-app-list:not(:empty) { margin-bottom: 12px; }
 .nd-main { margin-left: 6px; vertical-align: middle; cursor: help; }
 .nd-empty { display: grid; gap: 10px; justify-items: center; padding: 36px 20px; text-align: center; border: 1px dashed var(--line-strong); border-radius: var(--radius-card); color: var(--muted); }
@@ -29,17 +42,20 @@
 .nd-empty .nd-ico { width: 48px; height: 48px; font-size: 22px; }
 
 @media (max-width: 1100px) {
-    .nd-row { grid-template-columns: 40px minmax(0, 1fr) auto; }
+    .nd-row { grid-template-columns: 40px minmax(0, 1fr) 124px; }
     .nd-row > .nd-chips, .nd-row > .nd-status { grid-column: 2 / -1; }
+    .nd-version { flex: 0 1 auto; }
     .nd-row > .nd-acts { grid-column: 3; grid-row: 1; }
 }
 @media (max-width: 700px) {
     .nodes-page .page-header .page-actions { width: 100%; }
     .nodes-page .page-header .page-actions .btn { flex: 1; }
-    .nd-row { grid-template-columns: 40px minmax(0, 1fr); padding: 12px 14px; gap: 10px 12px; }
-    .nd-row > .nd-chips, .nd-row > .nd-status { grid-column: 1 / -1; }
-    .nd-row > .nd-acts { grid-column: 1 / -1; grid-row: auto; }
-    .nd-acts .btn { width: 100%; height: 44px; }
+    .nd-row { grid-template-columns: 40px minmax(0, 1fr) auto; padding: 12px 14px; gap: 10px 12px; }
+    .nd-row > .nd-chips, .nd-row > .nd-status, .nd-problem { grid-column: 1 / -1; }
+    .nd-acts { display: flex; }
+    .nd-problem { flex-wrap: wrap; }
+    .nd-problem > span { flex: 1 0 calc(100% - 40px); }
+    .nd-problem .btn { flex: 1; }
 }
 
 /* ---------- dialogs ---------------------------------------------------------------------------------------- */

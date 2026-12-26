@@ -1,9 +1,9 @@
 """REST API behind the Nodes page.
 
-Keys never come back: a node's key is stored, sent to the node, and nothing else. Posting ``****`` keeps it, but only
-for the address it was saved with: a stored key is never sent to an address someone just typed. Every route needs a
-signed-in session or the API token, even before setup is complete (the setup wizard doesn't use them), because they
-send stored keys out.
+Keys never come back: a node's key is stored, sent to the node, and nothing else. Posting ``****`` keeps it, also for a
+new address: a node whose address changed is still the same node, and its key opens nothing but the node (a media
+server's token opens more, so a new server address asks for it again). Every route needs a signed-in session or the API
+token, even before setup is complete (the setup wizard doesn't use them), because they send stored keys out.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any
 from flask import current_app, jsonify, request
 from loguru import logger
 
+from ...jobs.group_settings import reconcile_group_settings
 from ...nodes import protocol
 from ...nodes.client import (
     NodeAuthError,
@@ -44,7 +45,6 @@ from ...nodes.registry import (
 )
 from ...nodes.settings import (
     CONNECTS_NODE,
-    KEY_MASK,
     find_node,
     is_linked,
     node_mappings,
@@ -74,12 +74,11 @@ NODE_TEXT_MAX = 500
 NODE_LIST_MAX = 64
 NODE_DEPTH_MAX = 4
 NO_ADDRESS_OR_KEY = "This node connects to the app, so it has no address or key to change."
-KEY_FOR_NEW_ADDRESS = "Type the node's key again: a saved key is only sent to the address it was saved with."
 CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then make your change again."
 NODE_REMOVED = "This node was removed in another tab."
 
 
-def _used_by(node_id: str) -> dict[str, list[dict[str, str]]]:
+def _used_by(node_id: str) -> dict[str, list[dict[str, Any]]]:
     """The worker groups and Plex servers that use the node (:func:`nodes.settings.node_users`)."""
     sm = get_settings_manager()
     return node_users(node_id, sm.worker_groups, sm.get("media_servers"))
@@ -393,12 +392,10 @@ def probe_node():
         return jsonify({"error": err}), 400
     sm = get_settings_manager()
     record = find_node(sm.nodes, data.get("id")) if data.get("id") else None
-    stored = ""
-    if record and data.get("key") == KEY_MASK:
-        if not _same_address(url, record):
-            return jsonify({"error": KEY_FOR_NEW_ADDRESS}), 400
-        stored = str(record.get("key") or "")
-    key, err = normalise_key(data.get("key"), stored)
+    if record is not None and is_linked(record):
+        # The key it calls this app with is never sent to an address.
+        return jsonify({"error": NO_ADDRESS_OR_KEY}), 400
+    key, err = normalise_key(data.get("key"), str((record or {}).get("key") or ""))
     if key is None:
         return jsonify({"error": err}), 400
     client = make_client(url, key)
@@ -478,6 +475,18 @@ def create_node():
     return jsonify(_row_for(record["id"])), 201
 
 
+def _refused_edit(existing: dict | None, body: dict) -> tuple[Any, int] | None:
+    """Why this edit of a saved node can't go ahead, or None."""
+    if existing is None:
+        return _not_found()
+    loaded_tag = body.get("edit_tag")
+    if loaded_tag is not None and loaded_tag != _edit_tag(existing):
+        return jsonify({"error": CHANGED_ELSEWHERE}), 409
+    if is_linked(existing) and ("url" in body or "key" in body):
+        return jsonify({"error": NO_ADDRESS_OR_KEY}), 400
+    return None
+
+
 @api.route("/nodes/<node_id>", methods=["PUT"])
 @api_token_required
 def update_node(node_id: str):
@@ -487,27 +496,23 @@ def update_node(node_id: str):
     """
     body = read_json_object()
     data = {k: v for k, v in body.items() if k in ("name", "url", "key", "enabled", "path_mappings")}
-    loaded_tag = body.get("edit_tag")
     sm = get_settings_manager()
     before = find_node(sm.nodes, node_id)
+    refused = _refused_edit(before, body)
+    if before is None or refused:
+        return refused
     new_url = normalise_url(data["url"])[0] if "url" in data else None
-    moving = before is not None and new_url is not None and not _same_address(new_url, before)
-    typed_key = normalise_key(data.get("key"), "")[0] if data.get("key") not in (None, KEY_MASK) else None
+    moving = new_url is not None and not _same_address(new_url, before)
+    key = normalise_key(data.get("key"), str(before.get("key") or ""))[0] if moving else None
     # Asked before the lock (it waits on the network); a node at the new address may already be added.
-    uid = _probed_uid(new_url, typed_key) if moving and new_url and typed_key else None
+    uid = _probed_uid(new_url, key) if new_url and key else None
     with sm.locked():
         nodes = sm.nodes
         existing = find_node(nodes, node_id)
-        if existing is None:
-            return _not_found()
-        if loaded_tag is not None and loaded_tag != _edit_tag(existing):
-            return jsonify({"error": CHANGED_ELSEWHERE}), 409
-        if is_linked(existing) and ("url" in data or "key" in data):
-            return jsonify({"error": NO_ADDRESS_OR_KEY}), 400
-        if "url" in data and data.get("key") in (None, KEY_MASK):
-            new_url = normalise_url(data["url"])[0]
-            if new_url is not None and not _same_address(new_url, existing):
-                return jsonify({"error": KEY_FOR_NEW_ADDRESS}), 400
+        # Again: it may have been saved elsewhere while the address was asked.
+        refused = _refused_edit(existing, body)
+        if existing is None or refused:
+            return refused
         others = [n for n in nodes if n is not existing]
         record, err = validate_node(data, existing=existing, others=others)
         if record is None:
@@ -545,23 +550,31 @@ def _forget_switched_off_choice(sm: Any, node_id: str) -> None:
         sm.set("media_servers", servers)
 
 
+def _groups_note(groups: list[dict[str, Any]]) -> str:
+    """What removing a node did to its worker groups, for the log."""
+    left = ", ".join(group["name"] for group in groups if not group["only_node"])
+    gone = ", ".join(group["name"] for group in groups if group["only_node"])
+    return (f". Taken out of worker groups: {left}" if left else "") + (
+        f". Worker groups removed, as they had no other device: {gone}" if gone else ""
+    )
+
+
 @api.route("/nodes/<node_id>", methods=["DELETE"])
 @api_token_required
 def delete_node(node_id: str):
-    """Remove a node; refused while a worker group member or a Plex server uses it."""
+    """Remove a node and take it out of its worker groups; refused while a Plex server uses it."""
     sm = get_settings_manager()
     with sm.locked():
-        nodes = sm.nodes
-        existing = find_node(nodes, node_id)
+        existing = find_node(sm.nodes, node_id)
         if existing is None:
             return _not_found()
         used = _used_by(node_id)
-        used_by = [{"kind": "group", **g} for g in used["groups"]] + [{"kind": "server", **s} for s in used["servers"]]
-        if used_by:
-            names = ", ".join(u["name"] or u["id"] for u in used_by)
+        if used["servers"]:
+            names = ", ".join(server["name"] or server["id"] for server in used["servers"])
+            used_by = [{"kind": "server", **server} for server in used["servers"]]
             return jsonify({"error": f"{existing.get('name')} is still used by {names}", "used_by": used_by}), 409
         try:
-            sm.update_nodes([n for n in nodes if n is not existing])
+            sm.remove_node(node_id)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         from ...markers.inspect import forget_node_capability
@@ -573,8 +586,9 @@ def delete_node(node_id: str):
     if is_linked(existing):
         # Its key went with the record; this ends the request it may be waiting on.
         get_links().forget(node_id)
-    logger.info("Removed node {}", existing.get("name"))
-    return jsonify({"ok": True})
+    warning = reconcile_group_settings(sm) if used["groups"] else None
+    logger.info("Removed node {}{}", existing.get("name"), _groups_note(used["groups"]))
+    return jsonify({"ok": True, **({"warning": warning} if warning else {})})
 
 
 @api.route("/nodes/<node_id>/check", methods=["POST"])

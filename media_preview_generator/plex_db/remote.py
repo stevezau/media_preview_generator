@@ -1181,8 +1181,8 @@ class AgentClient:
         self._refuse_early()
         uid = self._node_uid() if self._node_uid is not None else ""
         if self._address is not None:
-            # Read after the id: an edit of the address clears the id, so the other order could send a request with
-            # no id to the old address.
+            # Read after the id: typing the key again clears the id, often along with a new address, so the other
+            # order could send a request with no id to the old address.
             self._set_address(*self._address())
         url, token = self._target
         sent = AGENT_PROTOCOL_NODE_UID if uid else AGENT_PROTOCOL

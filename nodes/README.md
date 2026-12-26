@@ -63,8 +63,8 @@ Update the node to the app's tag whenever you update the app. Until then the nod
 
 ### Remove a worker node
 
-Take the node out of every worker group. Then open it under **Settings → Nodes** and click **Remove** on its
-**Settings** tab. Then stop it on its machine: `docker stop media-preview-node && docker rm media-preview-node`.
+Click the bin icon on its card under **Settings → Nodes**. It leaves its worker groups too. Then stop it on its machine:
+`docker stop media-preview-node && docker rm media-preview-node`.
 
 ## Plex database node
 

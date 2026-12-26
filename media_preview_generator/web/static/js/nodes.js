@@ -57,7 +57,7 @@
 
     // ---------- facts about a node ---------------------------------------------------------------------------
 
-    // The row's button says Fix for these, and opens the tab where the fix is.
+    // In these the card says what is wrong, and its Fix opens the tab where the fix is.
     const FIX_TAB = {
         access_problem: 'media',
         key_refused: 'settings',
@@ -157,22 +157,22 @@
         return (item && (item.name || item.id)) || '';
     }
 
-    // used_by is {groups: [{id, name}], servers: [{id, name}]} on a node row and a [{kind, id, name}] list on a
-    // refused DELETE.
-    function usedByParts(usedBy) {
-        const parts = [];
-        if (Array.isArray(usedBy)) {
-            usedBy.forEach((item) => {
-                const label = item.kind === 'server' ? 'Plex server' : 'worker group';
-                if (nameOf(item)) parts.push(`${label} "${nameOf(item)}"`);
-            });
-            return parts;
-        }
-        if (usedBy && typeof usedBy === 'object') {
-            (usedBy.servers || []).forEach((s) => { if (nameOf(s)) parts.push(`Plex server "${nameOf(s)}"`); });
-            (usedBy.groups || []).forEach((g) => { if (nameOf(g)) parts.push(`worker group "${nameOf(g)}"`); });
-        }
-        return parts;
+    // "worker group GPUs", "worker groups GPUs, CPU Workers"; '' without items.
+    function named(kind, items, separator = ' ') {
+        const names = (items || []).map(nameOf).filter(Boolean);
+        return names.length ? `${kind}${names.length > 1 ? 's' : ''}${separator}${names.join(', ')}` : '';
+    }
+
+    // Who uses the machine, from used_by ({groups: [{id, name}], servers: [{id, name}]}): "Worker groups: GPUs, CPU
+    // Workers"; '' for nobody.
+    function usedByText(usedBy) {
+        const { groups, servers } = usedBy || {};
+        return [named('Worker group', groups, ': '), named('Plex server', servers, ': ')].filter(Boolean).join(' · ');
+    }
+
+    function notUsedText(node) {
+        if (isWorker(node)) return 'Not in a worker group yet';
+        return isPlexDb(node) ? 'Not used by a Plex server yet' : '';
     }
 
     function roleChips(node) {
@@ -219,27 +219,48 @@
         return 'bi-pc-display-horizontal';
     }
 
-    // A Ready card whose Setup Health still has rows to fix says how many, counted as the dialog's rail badge counts.
-    function toFixBadge(node) {
+    // A Ready card whose Setup Health still has rows to fix says how many, in the Servers page's words.
+    function toFixButton(node) {
         const counts = node.to_fix || {};
         const mustFix = Number(counts.must_fix) || 0;
         const recommended = Number(counts.recommended) || 0;
-        if (node.state !== 'ready' || (!mustFix && !recommended)) return null;
-        return mustFix ? { tone: 'bad', count: mustFix, fix: true } : { tone: 'warn', count: recommended, fix: false };
+        if (node.state !== 'ready' || (!mustFix && !recommended)) return '';
+        const [tone, text] = mustFix ? ['bad', `${mustFix} must fix`] : ['warn', `${recommended} recommended`];
+        return `<button type="button" class="pill ${tone} nd-to-fix" data-act="health" title="Open Setup Health" aria-label="${esc(node.name || node.id)}: ${text}">${text}</button>`;
+    }
+
+    // One line under the chips: who uses the machine and what it is doing.
+    function useLine(usedBy, unused, busy) {
+        const bits = [usedByText(usedBy) || unused, busy].filter(Boolean);
+        return bits.length ? `<span class="nd-faint nd-use">${esc(bits.join(' · '))}</span>` : '';
+    }
+
+    // What is wrong with the node, on its own line under the card's facts, with what to do about it.
+    function problemStrip(node) {
+        if (!FIX_TAB[node.state]) return '';
+        const [tone, text] = stateOf(node);
+        const name = esc(node.name || node.id);
+        const checkText = node.checking ? 'Checking…' : 'Check again';
+        // An offline node is checked less and less often: someone who just fixed it needn't wait. One that calls the
+        // app is noticed when it calls. aria-disabled keeps the focus on the button while it checks.
+        const check = node.state === 'offline' && !isLinked(node)
+            ? `<button type="button" class="btn btn-sm btn-outline-secondary" data-act="check" aria-label="${checkText}: ${name}"${node.checking ? ' aria-disabled="true"' : ''}>${checkText}</button>`
+            : '';
+        return `
+                <div class="nd-problem ${tone}">
+                    <i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i>
+                    <span>${esc(node.reason || text)}</span>
+                    ${check}
+                    <button type="button" class="btn btn-sm btn-warning" data-act="fix" aria-label="Fix ${name}">Fix</button>
+                </div>`;
     }
 
     function nodeRow(node) {
         const [tone, text] = stateOf(node);
-        const badge = toFixBadge(node);
-        const fixTab = FIX_TAB[node.state] || (badge && badge.fix ? 'health' : '');
-        const openTab = fixTab || (badge ? 'health' : 'overview');
-        const used = usedByParts(node.used_by);
-        const busy = filesRunningText(node);
         const hardware = factsAreCurrent(node) ? hardwareChips(node) : '';
-        // A turned-off node's reason ("Turned off on the Nodes page") only repeats its chip.
-        const reason = node.reason && node.state !== 'disabled' ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
-        // An offline node is checked less and less often: someone who just fixed it needn't wait.
-        const atOnce = node.state === 'offline' ? '<span class="nd-faint">Check again checks it at once.</span>' : '';
+        // A turned-off node's reason ("Turned off on the Nodes page") only repeats its chip; a problem's is in its strip.
+        const reason = node.reason && node.state !== 'disabled' && !FIX_TAB[node.state]
+            ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
         const version = versionLine(node);
         const name = esc(node.name || node.id);
         return `
@@ -249,19 +270,18 @@
                     <h2 class="nd-name" title="${name}">${name}</h2>
                     <div class="nd-url" title="${esc(whereText(node))}">${esc(whereText(node))}</div>
                 </div>
-                <div class="nd-chips">${roleChips(node)}${hardware}${busy ? `<span class="nd-faint nd-busy">${esc(busy)}</span>` : ''}${used.length ? `<span class="nd-faint">used by ${esc(used.join(', '))}</span>` : ''}</div>
-                <div class="nd-status">${pill(tone, text)}${badge ? `<span class="pill ${badge.tone} nd-to-fix" title="Open Setup Health to see what to fix">${badge.count} to fix</span>` : ''}${reason}${atOnce}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
+                <div class="nd-chips">${roleChips(node)}${hardware}${useLine(node.used_by, notUsedText(node), filesRunningText(node))}</div>
+                <div class="nd-status">${pill(tone, text)}${toFixButton(node)}${reason}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
                 <div class="nd-acts">
-                    <button type="button" class="btn btn-sm ${fixTab ? 'btn-warning' : 'btn-outline-secondary'} nd-open" data-id="${esc(node.id)}" data-tab="${openTab}" aria-label="${fixTab ? 'Fix' : 'Open'} ${name}">${fixTab ? 'Fix' : 'Open'}</button>
-                </div>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-act="edit" aria-label="Edit ${name}"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit</button>
+                    <button type="button" class="ibtn danger" data-act="remove" aria-label="Remove ${name}" title="Remove"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                </div>${problemStrip(node)}
             </article>`;
     }
 
     // This app's own machine, shown like a node so every machine with workers is on the page. It isn't one: it has
     // no id, never goes to a /api/nodes/<id> route, and has nothing to open, edit or remove here.
     function thisAppRow(app) {
-        const used = usedByParts(app.used_by);
-        const busy = busyText(app.busy);
         const version = page.appVersion ? `v${page.appVersion}` : '';
         const mainTip = "The machine running this app. It keeps the queue and settings and runs its own workers. It can't be edited or removed here.";
         return `
@@ -270,7 +290,7 @@
                 <div class="nd-id">
                     <h2 class="nd-name">This app <span class="pill role nd-main" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(mainTip)}">Main <i class="bi bi-info-circle" aria-hidden="true"></i></span></h2>
                 </div>
-                <div class="nd-chips">${hardwareChips(app)}${busy ? `<span class="nd-faint nd-busy">${esc(busy)}</span>` : ''}${used.length ? `<span class="nd-faint">used by ${esc(used.join(', '))}</span>` : ''}</div>
+                <div class="nd-chips">${hardwareChips(app)}${useLine(app.used_by, '', busyText(app.busy))}</div>
                 <div class="nd-status">${pill('ok', '✓ Running')}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
                 <div class="nd-acts">
                     <a class="btn btn-sm btn-outline-secondary nd-workers" href="/settings#section-workers" aria-label="Workers settings for this app">Workers</a>
@@ -302,8 +322,8 @@
             </div>`;
     }
 
-    // A poll redraws only the rows that changed, and a redrawn row hands keyboard focus to its own new button:
-    // replacing every row every poll dropped the focus of a keyboard user to the page.
+    // A poll redraws only the rows that changed, and a redrawn row hands keyboard focus to the same button in it, or
+    // to Edit when that one is gone: replacing every row every poll dropped a keyboard user's focus to the page.
     function renderRows(list) {
         const old = new Map($$(':scope > .nd-row', list).map((el) => [el.dataset.id, el]));
         $$(':scope > :not(.nd-row)', list).forEach((el) => el.remove());
@@ -317,14 +337,14 @@
                 tpl.innerHTML = html.trim();
                 const fresh = tpl.content.firstElementChild;
                 fresh._markup = html;
-                const hadFocus = el && el.contains(document.activeElement);
+                const held = el && el.contains(document.activeElement) ? document.activeElement.dataset.act : undefined;
                 if (el) {
                     disposeTooltips(el);
                     if (before === el) before = fresh;
                     el.replaceWith(fresh);
                 }
                 initTooltips(fresh);
-                if (hadFocus) $('.nd-open', fresh).focus();
+                if (held) ($(`[data-act="${held}"]`, fresh) || $('[data-act="edit"]', fresh)).focus();
                 el = fresh;
             }
             if (el !== before) list.insertBefore(el, before);
@@ -403,6 +423,34 @@
         renderList();
     }
 
+    // Reads the list until the nodes just asked for (their rows as the app answered) are checked. Only reads begun
+    // after the request say so (a poll already under way doesn't).
+    async function untilChecked(asked) {
+        const ids = asked.map((n) => String(n.id));
+        const until = Date.now() + CHECK_WAIT_MS;
+        let rows = asked;
+        while (rows.some((n) => n.checking && ids.includes(String(n.id))) && Date.now() < until) {
+            await new Promise((resolve) => setTimeout(resolve, CHECK_POLL_MS));
+            rows = (await loadNodes()) || rows;
+        }
+    }
+
+    async function checkOne(node) {
+        if (node.checking) return;
+        const name = node.name || node.id;
+        const r = await api('POST', `/api/nodes/${encodeURIComponent(node.id)}/check`);
+        if (r.status === 404) {
+            nodeRemoved(node.id, name);
+            return;
+        }
+        if (!r.ok) {
+            showFailure(`check ${name}`, errorText(r, 'The check did not start'));
+            return;
+        }
+        replaceNode(r.data);
+        await untilChecked([r.data]);
+    }
+
     async function checkAll() {
         const btn = $('#nodesCheckNow');
         page.checking = true;
@@ -410,13 +458,7 @@
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Checking…';
         const r = await api('POST', '/api/nodes/check');
         if (!r.ok) showFailure('check the nodes', errorText(r, 'The check did not start'));
-        // Only reads begun after the request say whether its checks are done (a poll already under way doesn't).
-        let rows = r.ok && r.data && Array.isArray(r.data.nodes) ? r.data.nodes : [];
-        const until = Date.now() + CHECK_WAIT_MS;
-        while (rows.some((n) => n.checking) && Date.now() < until) {
-            await new Promise((resolve) => setTimeout(resolve, CHECK_POLL_MS));
-            rows = (await loadNodes()) || rows;
-        }
+        await untilChecked(r.ok && r.data && Array.isArray(r.data.nodes) ? r.data.nodes : []);
         page.checking = false;
         btn.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>Check again';
         if (page.nodes.length) enable(btn);
@@ -1259,11 +1301,11 @@
         }
         const busy = filesRunningText(node);
         if (busy) rows.push(kv('Busy', esc(busy)));
-        const used = usedByParts(node.used_by);
+        const used = usedByText(node.used_by);
         let useIt = '';
         if (isWorker(node)) useIt = ' · <a href="/settings#section-workers">Add it to a worker group</a>';
         else if (isPlexDb(node)) useIt = " · <a href=\"/servers\">Pick it on a Plex server's Connection tab</a>";
-        rows.push(kv('Used by', used.length ? esc(used.join(', ')) : `<span class="text-muted">nothing yet</span>${useIt}`));
+        rows.push(kv('Used by', used ? esc(used) : `<span class="text-muted">nothing yet</span>${useIt}`));
         redrawKeepingFocus($('#nodeOverview'), `<section class="sm-sec"><div class="sm-sec-h">Node</div><div class="markers-kv">${rows.join('')}</div></section>`);
 
         const gpuSection = $('#nodeGpuSection');
@@ -1608,43 +1650,49 @@
         result.textContent = unanswered ? `Saved. ${unanswered}` : 'Saved';
     }
 
-    function inUseText(parts) {
-        return `Still in use by ${parts.join(', ')}. Take it out of those first.`;
+    function removeQuestion(node) {
+        const groups = (node.used_by || {}).groups || [];
+        const kept = named('worker group', groups.filter((g) => !g.only_node));
+        const emptied = groups.filter((g) => g.only_node);
+        const bits = [`This app stops using it${kept ? ` and takes it out of ${kept}` : ''}.`];
+        if (emptied.length) {
+            const [has, is] = emptied.length > 1 ? ['have', 'they are'] : ['has', 'it is'];
+            bits.push(`${named('Worker group', emptied)} ${has} no other device, so ${is} removed too.`);
+        }
+        bits.push('The node itself keeps running.');
+        return bits.join(' ');
     }
 
-    async function removeNode() {
-        const node = openNodeObj();
-        if (!node) return;
+    // From a card's bin or the open dialog's Remove button. Why it can't be removed shows where it was asked: in the
+    // dialog, else as a toast.
+    async function removeNode(node) {
+        const name = node.name || node.id;
+        const current = thisOpening();
         const out = $('#nodeRemoveResult');
         out.classList.add('d-none');
-        // A node still in use can't be removed: say by what before asking, not after.
-        const inUse = usedByParts(node.used_by);
-        if (inUse.length) {
-            out.textContent = inUseText(inUse);
-            out.classList.remove('d-none');
-            return;
-        }
-        const ok = await window.appConfirm(
-            `Remove node "${node.name || node.id}"? The node keeps running. This app stops using it.`,
-            { title: 'Remove node', confirmText: 'Remove' },
-        );
-        if (!ok) return;
-        const current = thisOpening();
-        const r = await api('DELETE', `/api/nodes/${encodeURIComponent(node.id)}`);
-        if (r.status === 404) {
-            nodeRemoved(node.id, node.name || node.id);
-            return;
-        }
-        if (!r.ok) {
-            const parts = r.status === 409 ? usedByParts(r.data && r.data.used_by) : [];
-            const reason = parts.length ? inUseText(parts)
-                : errorText(r, r.status === 409 ? 'Still in use' : "Couldn't remove the node");
+        const refuse = (reason) => {
             if (!current()) {
-                showFailure(`remove the node ${node.name || node.id}`, reason);
+                showFailure(`remove ${name}`, reason);
                 return;
             }
             out.textContent = reason;
             out.classList.remove('d-none');
+        };
+        const inUse = (servers) => `It opens Plex's database for ${named('Plex server', servers)}. First choose something else under Plex database on the server's Connection tab.`;
+        const servers = (node.used_by || {}).servers || [];
+        if (servers.length) {
+            refuse(inUse(servers));
+            return;
+        }
+        if (!await window.appConfirm(removeQuestion(node), { title: `Remove ${name}?`, confirmText: 'Remove' })) return;
+        const r = await api('DELETE', `/api/nodes/${encodeURIComponent(node.id)}`);
+        if (r.status === 404) {
+            nodeRemoved(node.id, name);
+            return;
+        }
+        if (!r.ok) {
+            const usedBy = r.status === 409 && r.data && Array.isArray(r.data.used_by) ? r.data.used_by : [];
+            refuse(usedBy.length ? inUse(usedBy) : errorText(r, "Couldn't remove the node"));
             return;
         }
         if (current()) {
@@ -1653,7 +1701,10 @@
             hideModalSafely($('#nodeModal'));
         }
         dropNode(node.id);
-        showToast('Node removed', `${node.name || node.id} was removed.`, 'success');
+        // The bin that had the focus went with its row.
+        $('#nodesAddBtn').focus();
+        const warning = (r.data && r.data.warning) || '';
+        showToast('Node removed', [`${name} was removed.`, warning].filter(Boolean).join(' '), warning ? 'warning' : 'success');
     }
 
     async function loadLog() {
@@ -1821,13 +1872,18 @@
 
         $('#nodesAddBtn').addEventListener('click', openAdd);
         $('#nodesCheckNow').addEventListener('click', checkAll);
+        const cardActs = {
+            edit: (node) => openNode(node.id, 'settings'),
+            health: (node) => openNode(node.id, 'health'),
+            fix: (node) => openNode(node.id, FIX_TAB[node.state]),
+            check: checkOne,
+            remove: removeNode,
+        };
         $('#nodeList').addEventListener('click', (event) => {
-            const open = event.target.closest('.nd-open');
-            if (open) {
-                openNode(open.dataset.id, open.dataset.tab);
-                return;
-            }
-            if (event.target.closest('.nd-add')) openAdd();
+            const btn = event.target.closest('[data-act]');
+            const node = btn && nodeById(btn.closest('.nd-row').dataset.id);
+            if (node) cardActs[btn.dataset.act](node);
+            else if (event.target.closest('.nd-add')) openAdd();
         });
 
         $('#addNodeConnect').addEventListener('click', connect);
@@ -1889,7 +1945,7 @@
             if (window.location.hash.startsWith('#node-')) history.replaceState(null, '', window.location.pathname);
             // Opened from code, the dialog gives focus back to nothing: back to the node's own button (found by id, as
             // a poll may have redrawn its row), or Add node once the node was removed.
-            const back = closed && document.querySelector(`#node-${CSS.escape(closed)} .nd-open`);
+            const back = closed && document.querySelector(`#node-${CSS.escape(closed)} [data-act="edit"]`);
             (back || $('#nodesAddBtn')).focus();
         });
         $$('#nodeModal .sm-rail [data-bs-toggle="tab"]').forEach((trigger) => {
@@ -1903,7 +1959,10 @@
         $('#nodeRescanGpus').addEventListener('click', rescanGpus);
         $('#nodeSaveMappings').addEventListener('click', saveMappings);
         $('#nodeSettingsSave').addEventListener('click', saveSettings);
-        $('#nodeRemove').addEventListener('click', removeNode);
+        $('#nodeRemove').addEventListener('click', () => {
+            const node = openNodeObj();
+            if (node) removeNode(node);
+        });
         $('#nodeLogRefresh').addEventListener('click', loadLog);
         $('#nodeHealthRefresh').addEventListener('click', loadHealth);
         $('#nodeHealthBody').addEventListener('click', (event) => {

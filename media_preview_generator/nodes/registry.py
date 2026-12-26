@@ -1406,9 +1406,11 @@ class NodeRegistry:
         """Record a node's new id, or hold back a Plex database node's until it is tied to its Plex."""
         confirmed = self._new_uid_confirmed(node_id, record, outcome)
         with self._lock:
-            if self._nodes.get(node_id) is not live or live.record.get("node_uid") != record.get("node_uid"):
+            asked = (record.get("node_uid"), record.get("url"))
+            if self._nodes.get(node_id) is not live or (live.record.get("node_uid"), live.record.get("url")) != asked:
                 live.next_check = 0.0
-                return  # The saved id changed meanwhile (a restore, the key typed again): the next check settles it.
+                # The saved id or address changed meanwhile (a restore, an edit): the next check settles it.
+                return
             if confirmed is None:
                 # ``heard_uid`` stays None, so the node's Plex database work waits for that check.
                 live.next_check = min(live.next_check, self._clock() + WAITING_RECHECK_S)
@@ -1447,7 +1449,7 @@ class NodeRegistry:
     def _new_uid_confirmed(self, node_id: str, record: dict, outcome: _Outcome) -> bool | None:
         """Whether a node's new id may replace the saved one without asking, or None when that can't be told yet.
 
-        A worker node (or one with no saved id yet) is this node by its saved key and address. A node that a Plex
+        A worker node (or one with no saved id yet) is this node by its saved key. A node that a Plex
         server uses as its Plex database node writes into that Plex's database, so its new id is taken only when it
         names the Plex machine identifier of every server that uses it; an empty identifier on either side (a Windows
         node with a custom Plex folder) proves nothing. That holds whether or not this answer names the role: an id

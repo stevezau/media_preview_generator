@@ -471,6 +471,11 @@ Set `APP_URL` to the new address on each node and recreate its container. On a M
 version).
 No new code is needed. A node added by address needs nothing.
 
+### When a node's address changes
+
+A node that calls the app needs nothing. For one added by address, click **Edit** on its card, change **Address** and
+click **Save**.
+
 ### Updating a node
 
 When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
@@ -486,8 +491,9 @@ holds the loudness undo record.
 
 ### Removing a node
 
-Open the node and click **Remove** on its **Settings** tab. First take it out of any worker group or Plex server that uses
-it. The node keeps running: stop and delete its container (`docker compose down`, or `docker rm -f media-preview-node`).
+Click the bin icon on the node's card. The node leaves its worker groups, and a group with no other device is removed too. If a
+Plex server uses it, first choose something else under **Plex database** on that server's **Connection** tab. The node
+keeps running: stop and delete its container (`docker compose down`, or `docker rm -f media-preview-node`).
 
 A Plex database node's `/config` holds the undo record of its loudness writes (`loudness-writes.jsonl`; on Windows in
 `%LOCALAPPDATA%\MediaPreviewGenerator\node`, on macOS in `~/Library/Application Support/MediaPreviewGenerator/node`).

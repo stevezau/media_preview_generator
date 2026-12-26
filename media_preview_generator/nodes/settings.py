@@ -3,7 +3,7 @@
 A node record is ``{"id", "node_uid", "name", "url", "key", "enabled", "path_mappings", "added_at"}``. ``id`` is
 assigned here and never changes (worker group members and Plex servers point at it); ``node_uid`` is the id the node
 itself reports, recorded on contact. A reinstalled worker node reports a new id, which replaces the old one: the
-saved key at the saved address is what makes it this node; the id tells Add node that a node is already added. A
+saved key is what makes it this node; the id tells Add node that a node is already added. A
 Plex database node's new id replaces the old one only when its Plex is the server's; otherwise typing its key again
 (which clears the saved id) confirms it. The key
 is a secret: it leaves the app only in the node's Authorization header. The API never returns it in any form; posting
@@ -194,8 +194,8 @@ def validate_node(raw: object, *, existing: dict | None, others: list[dict]) -> 
     """Validate one posted node against the record it updates and the other nodes.
 
     Fields left out keep their stored value. ``id``, ``node_uid`` and ``added_at`` are never taken from a client
-    for an existing node; a new node gets a fresh id. A new address, or the key typed again, clears ``node_uid``
-    (it is recorded again on the next answer).
+    for an existing node; a new node gets a fresh id. The key typed again clears ``node_uid`` (it is recorded again on
+    the next answer). A new address alone keeps it, so a Plex database node is still held to the machine it was.
 
     Args:
         raw: The posted fields.
@@ -244,11 +244,8 @@ def validate_node(raw: object, *, existing: dict | None, others: list[dict]) -> 
     if type(enabled) is not bool:
         return None, "enabled must be true or false"
     uid = base.get("node_uid") if existing is not None else raw.get("node_uid")
-    key_typed = raw.get("key") not in (None, KEY_MASK)
-    address_changed = not linked and url != normalise_url(base.get("url"))[0]
-    if existing is not None and (address_changed or key_typed):
-        # A new address may be another machine, and typing the key again is how the user confirms a Plex database
-        # node that reports a new id: either way the id is recorded on its next answer.
+    if existing is not None and raw.get("key") not in (None, KEY_MASK):
+        # Typing the key again is how the user confirms a Plex database node that reports a new id.
         uid = None
     return {
         "id": str(base.get("id") or "") or new_node_id(),
@@ -364,7 +361,7 @@ def server_agent(entry: object) -> dict | None:
 
 def node_users(
     node_id: str, worker_groups: object, media_servers: object, *, switched_on_only: bool = False
-) -> dict[str, list[dict[str, str]]]:
+) -> dict[str, list[dict[str, Any]]]:
     """The worker groups with a member on the node, and the Plex servers whose database it opens.
 
     A server whose Plex database node is switched off doesn't use it (its Intro & Credits tab says this app opens the
@@ -379,15 +376,17 @@ def node_users(
             nothing waits on the node (the bell's rule). "Used by" and Remove count them, as they still point at it.
 
     Returns:
-        ``{"groups": [{"id", "name"}], "servers": [{"id", "name"}]}``.
+        ``{"groups": [{"id", "name", "only_node"}], "servers": [{"id", "name"}]}``; ``only_node`` is whether the group
+        has no device anywhere else.
     """
     groups = []
     for group in worker_groups if isinstance(worker_groups, list) else []:
         if not isinstance(group, dict) or (switched_on_only and not group.get("enabled", True)):
             continue
-        members = group.get("members") or []
-        if any(isinstance(m, dict) and m.get("node") == node_id for m in members):
-            groups.append({"id": str(group.get("id") or ""), "name": str(group.get("name") or "")})
+        here = [isinstance(m, dict) and m.get("node") == node_id for m in group.get("members") or []]
+        if any(here):
+            names = {"id": str(group.get("id") or ""), "name": str(group.get("name") or "")}
+            groups.append({**names, "only_node": all(here)})
     servers = []
     for entry in media_servers if isinstance(media_servers, list) else []:
         agent = server_agent(entry)

@@ -94,7 +94,7 @@ def _four_nodes() -> list[dict]:
             cpu={"cores": 24, "load1": 3.1, "ram_total": 64e9, "ram_available": 40e9},
             busy=2,
             path_mappings=[{"app_prefix": "/data/Movies", "node_prefix": "/mnt/nas/Movies"}],
-            used_by={"groups": [{"id": "g1", "name": "GPU box"}], "servers": []},
+            used_by={"groups": [{"id": "g1", "name": "GPU box", "only_node": False}], "servers": []},
         ),
         _node(
             "n-pc",
@@ -217,7 +217,8 @@ class NodesApi:
             return _fulfill_json(route, answer, status)
         action = parts[2]
         if action == "check":
-            return _fulfill_json(route, node)
+            self._checking = self.check_reads + 1
+            return _fulfill_json(route, {**node, "checking": True}, 202)
         if action == "rescan-gpus":
             if self.rescan_answer:
                 status, answer = self.rescan_answer
@@ -286,9 +287,14 @@ def _open_nodes(page: Page, app_url: str, nodes: list[dict], path: str = "/nodes
     return api
 
 
-def _open_node(page: Page, node_id: str) -> Locator:
+def _card_button(page: Page, node_id: str, act: str) -> Locator:
+    """A button on the node's card: ``edit``, ``remove``, ``fix``, ``check`` or ``health`` (the "to fix" count)."""
+    return page.locator(f'#node-{node_id} [data-act="{act}"]')
+
+
+def _open_node(page: Page, node_id: str, act: str = "edit") -> Locator:
     watch_modal_shown(page, "nodeModal")
-    page.locator(f"#node-{node_id} .nd-open").click()
+    _card_button(page, node_id, act).click()
     expect_modal_shown(page, "nodeModal")
     return page.locator("#nodeModal")
 

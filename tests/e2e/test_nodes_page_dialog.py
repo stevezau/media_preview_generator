@@ -14,6 +14,7 @@ from tests.e2e._nodes_page import (
     KEY_REFUSED,
     Held,
     NodesApi,
+    _card_button,
     _four_nodes,
     _health,
     _library,
@@ -39,6 +40,7 @@ class TestNodeDialog:
     def test_overview_shows_hardware_and_rescans_gpus(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         _open_node(authed_page, "n-tower")
+        _node_tab(authed_page, "overview")
         overview = authed_page.locator("#nodeOverview")
         expect(overview).to_contain_text("✓ Ready")
         expect(overview).to_contain_text("same as this app")
@@ -132,6 +134,7 @@ class TestNodeDialog:
         _open_nodes(page, app_url, _four_nodes())
         held = Held(page, "POST", "/n-tower/rescan-gpus")
         _open_node(page, "n-tower")
+        _node_tab(page, "overview")
         page.locator("#nodeRescanGpus").click()
         route = held.wait(page)
         page.locator("#nodeModal .btn-close").first.click()
@@ -149,6 +152,7 @@ class TestNodeDialog:
         page = authed_page
         _open_nodes(page, app_url, _four_nodes())
         _open_node(page, "n-tower")
+        _node_tab(page, "overview")
         page.locator("#nodeRescanGpus").click()
         expect(page.locator("#nodeRescanResult")).to_have_text("Found 1 working GPU")
         page.locator("#nodeModal .btn-close").first.click()
@@ -162,6 +166,7 @@ class TestNodeDialog:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         api.rescan_answer = (502, {"error": "Couldn't ask tower: http://tower.lan:9494 didn't answer"})
         _open_node(authed_page, "n-tower")
+        _node_tab(authed_page, "overview")
         authed_page.locator("#nodeRescanGpus").click()
         result = authed_page.locator("#nodeRescanResult")
         expect(result).to_have_text("Couldn't ask tower: http://tower.lan:9494 didn't answer")
@@ -173,6 +178,7 @@ class TestNodeDialog:
         failed = {"type": "NVIDIA", "device": "cuda:0", "name": "Quadro P5000", "status": "failed"}
         api.rescan_answer = (200, {**nodes[0], "gpus": [failed]})
         _open_node(authed_page, "n-tower")
+        _node_tab(authed_page, "overview")
         authed_page.locator("#nodeRescanGpus").click()
         result = authed_page.locator("#nodeRescanResult")
         expect(result).to_have_text("No working GPU found · 1 not working")
@@ -245,14 +251,14 @@ class TestNodeDialog:
         authed_page.keyboard.press("Escape")
 
         expect(authed_page.locator("#nodeModal")).to_be_hidden(timeout=5000)
-        expect(authed_page.locator("#node-n-tower .nd-open")).to_be_focused()
+        expect(authed_page.locator('#node-n-tower [data-act="edit"]')).to_be_focused()
 
     def test_a_poll_keeps_rows_that_didnt_change_and_the_focus_of_one_that_did(
         self, authed_page: Page, app_url: str
     ) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         authed_page.evaluate("document.querySelector('#node-n-old')._kept = true")
-        authed_page.locator("#node-n-tower .nd-open").focus()
+        authed_page.locator('#node-n-tower [data-act="edit"]').focus()
         api.nodes[0] = {**api.nodes[0], "busy": 1}
         api.nodes[2] = {**api.nodes[2], "reason": "Movies not found at /media/movies"}
         api.nodes.append(_node("n-new", "new-box"))
@@ -260,9 +266,9 @@ class TestNodeDialog:
         authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
 
         expect(authed_page.locator("#node-n-tower .nd-chips")).to_contain_text("1 file running")
-        expect(authed_page.locator("#node-n-nuc .nd-status")).to_contain_text("Movies not found at /media/movies")
+        expect(authed_page.locator("#node-n-nuc .nd-problem")).to_contain_text("Movies not found at /media/movies")
         expect(authed_page.locator("#node-n-new")).to_be_visible()
-        expect(authed_page.locator("#node-n-tower .nd-open")).to_be_focused()
+        expect(authed_page.locator('#node-n-tower [data-act="edit"]')).to_be_focused()
         # Seen 10 minutes ago both times: nothing on its row changed, so it is the same element.
         assert authed_page.evaluate("document.querySelector('#node-n-old')._kept") is True
         ids = authed_page.locator("#nodeList > .nd-row").evaluate_all("rows => rows.map((r) => r.dataset.id)")
@@ -293,6 +299,7 @@ class TestNodeDialog:
     def test_focus_stays_in_the_dialog_after_a_button_finishes(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes())
         _open_node(authed_page, "n-tower")
+        _node_tab(authed_page, "overview")
         authed_page.locator("#nodeRescanGpus").click()
         expect(authed_page.locator("#nodeRescanResult")).to_have_text("Found 1 working GPU")
         assert authed_page.evaluate("() => !!document.activeElement.closest('#nodeModal')")
@@ -940,7 +947,6 @@ class TestNodeDialog:
         """Before this tab's next poll: the save answered "No node with id <hex>"."""
         page = authed_page
         nodes = _four_nodes()
-        nodes[0]["used_by"] = {"groups": [], "servers": []}  # so Remove asks the app
         api = _open_nodes(page, app_url, nodes)
         _open_node(page, "n-tower")
         api.nodes.remove(api._find("n-tower"))
@@ -1056,38 +1062,116 @@ class TestNodeDialog:
         label = authed_page.locator("label[for='nodeSetEnabled']").bounding_box()
         assert label["x"] - (switch["x"] + switch["width"]) >= 6
 
-    def test_remove_of_a_node_in_use_says_by_what_before_asking(self, authed_page: Page, app_url: str) -> None:
-        api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-tower")
-        _node_tab(authed_page, "settings")
-        authed_page.locator("#nodeRemove").click()
-        expect(authed_page.locator("#nodeRemoveResult")).to_have_text(
-            'Still in use by worker group "GPU box". Take it out of those first.'
+    def test_a_plex_servers_database_node_cant_be_removed_and_says_where_to_pick_another(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        reason = (
+            "It opens Plex's database for Plex server Home. "
+            "First choose something else under Plex database on the server's Connection tab."
         )
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+
+        _card_button(authed_page, "n-pc", "remove").click()
+
+        expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't remove gaming-pc")
+        expect(authed_page.locator("#toastBody")).to_have_text(reason)
+        _open_node(authed_page, "n-pc")
+        authed_page.locator("#nodeRemove").click()
+        expect(authed_page.locator("#nodeRemoveResult")).to_have_text(reason)
         expect(authed_page.locator("#appConfirmModal")).to_be_hidden()
         assert not [c for c in api.calls if c[0] == "DELETE"]
 
-    def test_remove_refused_while_in_use_names_the_users(self, authed_page: Page, app_url: str) -> None:
-        # The list said nothing used it; the server, which knows better, refuses.
+    def test_remove_refused_for_a_server_the_list_didnt_know_names_it(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        api.delete_answer = (
-            409,
-            {
-                "error": "in use",
-                "used_by": [
-                    {"kind": "group", "id": "g1", "name": "GPU box"},
-                    {"kind": "server", "id": "plex-1", "name": "Home"},
-                ],
-            },
-        )
+        api.delete_answer = (409, {"error": "in use", "used_by": [{"kind": "server", "id": "plex-1", "name": "Home"}]})
         _open_node(authed_page, "n-nuc")
-        _node_tab(authed_page, "settings")
         authed_page.locator("#nodeRemove").click()
         accept_app_confirm(authed_page)
         expect(authed_page.locator("#nodeRemoveResult")).to_have_text(
-            'Still in use by worker group "GPU box", Plex server "Home". Take it out of those first.'
+            "It opens Plex's database for Plex server Home. "
+            "First choose something else under Plex database on the server's Connection tab."
         )
         expect(authed_page.locator("#nodeModal")).to_be_visible()
+
+    @pytest.mark.parametrize(
+        ("groups", "question"),
+        [
+            ([], "This app stops using it. The node itself keeps running."),
+            (
+                [("GPUs", False), ("CPU Workers", False)],
+                "This app stops using it and takes it out of worker groups GPUs, CPU Workers. "
+                "The node itself keeps running.",
+            ),
+            (
+                [("GPUs", False), ("Laptop", True)],
+                "This app stops using it and takes it out of worker group GPUs. Worker group Laptop has no other "
+                "device, so it is removed too. The node itself keeps running.",
+            ),
+            (
+                [("Laptop", True), ("Night", True)],
+                "This app stops using it. Worker groups Laptop, Night have no other device, so they are removed too. "
+                "The node itself keeps running.",
+            ),
+        ],
+        ids=["no-group", "stays-in-both", "one-emptied", "all-emptied"],
+    )
+    def test_the_bin_says_what_happens_then_removes_the_node(
+        self, authed_page: Page, app_url: str, groups: list[tuple[str, bool]], question: str
+    ) -> None:
+        nodes = _four_nodes()
+        used = [{"id": f"g{i}", "name": name, "only_node": only} for i, (name, only) in enumerate(groups)]
+        nodes[3]["used_by"] = {"groups": used, "servers": []}
+        api = _open_nodes(authed_page, app_url, nodes)
+
+        _card_button(authed_page, "n-old", "remove").click()
+
+        expect(authed_page.locator("#appConfirmModalTitleText")).to_have_text("Remove old-laptop?")
+        expect(authed_page.locator("#appConfirmModalBody")).to_have_text(question)
+        assert not [c for c in api.calls if c[0] == "DELETE"]
+        accept_app_confirm(authed_page)
+        expect(authed_page.locator("#node-n-old")).to_have_count(0)
+        expect(authed_page.locator("#toastBody")).to_have_text("old-laptop was removed.")
+        expect(authed_page.locator("#nodesAddBtn")).to_be_focused()
+        assert [c[1] for c in api.calls if c[0] == "DELETE"] == ["/nodes/n-old"]
+
+    def test_two_presses_of_the_bin_ask_once_and_never_answer_the_next_question(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        """The second press waited unseen: a Remove of another node later removed the one that was kept, too."""
+        page = authed_page
+        api = _open_nodes(page, app_url, _four_nodes())
+        page.evaluate("const b = document.querySelector('#node-n-old [data-act=remove]'); b.click(); b.click();")
+        expect(page.locator("#appConfirmModalTitleText")).to_have_text("Remove old-laptop?")
+        expect(page.locator("#appConfirmModalCancelBtn")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(page.locator("#appConfirmModal")).to_be_hidden()
+
+        _card_button(page, "n-nuc", "remove").click()
+        accept_app_confirm(page)
+
+        expect(page.locator("#node-n-nuc")).to_have_count(0)
+        expect(page.locator("#node-n-old")).to_be_visible()
+        assert [c[1] for c in api.calls if c[0] == "DELETE"] == ["/nodes/n-nuc"]
+
+    def test_a_removal_the_workers_didnt_follow_says_so(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+        api.delete_answer = (200, {"ok": True, "warning": "The live worker refresh failed."})
+        _card_button(authed_page, "n-old", "remove").click()
+        accept_app_confirm(authed_page)
+        expect(authed_page.locator("#toastBody")).to_have_text(
+            "old-laptop was removed. The live worker refresh failed."
+        )
+
+    def test_a_new_address_is_saved_with_the_key_the_app_has(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, _four_nodes())
+        _open_node(authed_page, "n-old")
+        authed_page.locator("#nodeSetUrl").fill("http://192.168.1.41:9494")
+        authed_page.locator("#nodeSettingsSave").click()
+        expect(authed_page.locator("#nodeSettingsResult")).to_have_text("Saved")
+        asked = {"id": "n-old", "url": "http://192.168.1.41:9494", "key": "****"}
+        assert api.bodies("POST", "/nodes/probe") == [asked]
+        saved = api.bodies("PUT", "/nodes/n-old")
+        assert [(body["url"], body["key"]) for body in saved] == [("http://192.168.1.41:9494", "****")]
 
     def test_remove_drops_the_row(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())

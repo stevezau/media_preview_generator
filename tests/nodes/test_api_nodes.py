@@ -419,16 +419,21 @@ class TestListAndProbe:
         assert client.post("/api/nodes/probe", json=body).get_json()["ok"] is True
         assert asked == [("http://nuc:9494", "node-key")]
 
-    def test_probe_with_the_mask_at_another_address_never_sends_the_stored_key(self, client, nodes, monkeypatch):
+    def test_probe_with_the_mask_at_a_new_address_uses_the_stored_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
-        asked, pinged = [], []
+        asked = []
         _use_clients(monkeypatch, lambda url, key: asked.append((url, key)) or nodes(url))
-        monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
-        body = {"url": "http://attacker:9494", "key": "****", "id": node_id}
-        resp = client.post("/api/nodes/probe", json=body)
-        assert resp.status_code == 400
-        assert resp.get_json()["error"] == api_nodes.KEY_FOR_NEW_ADDRESS
-        assert asked == [] and pinged == []
+        body = {"url": "http://moved:9494", "key": "****", "id": node_id}
+        assert client.post("/api/nodes/probe", json=body).get_json()["ok"] is True
+        assert asked == [("http://moved:9494", "node-key")]
+
+    def test_probe_with_the_mask_and_no_saved_node_asks_for_the_key(self, client, nodes, monkeypatch):
+        _add(client)
+        asked = []
+        _use_clients(monkeypatch, lambda url, key: asked.append((url, key)) or nodes(url))
+        resp = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "****"})
+        assert resp.status_code == 400 and resp.get_json()["error"].startswith("Enter the node's key.")
+        assert asked == []
 
     def test_probe_of_another_address_with_a_typed_key_sends_that_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
@@ -780,20 +785,14 @@ class TestUpdate:
         assert row["url"] == "http://moved:9494"
         assert row["state"] in ("connecting", "offline")
 
-    def test_a_new_address_forgets_which_node_answered_at_the_old_one(self, client, nodes):
-        node_id = _add(client).get_json()["id"]
-        assert _sm().nodes[0]["node_uid"] == "uid-1"
-        nodes("http://moved:9494").info_answer = NodeUnreachableError("slow")
-        client.put(f"/api/nodes/{node_id}", json={"url": "http://moved:9494", "key": "node-key"})
-        assert _sm().nodes[0]["node_uid"] is None
-
     @pytest.mark.parametrize("key", [None, "****"], ids=["no-key", "mask"])
-    def test_a_new_address_without_a_typed_key_is_refused(self, client, nodes, key):
+    def test_a_new_address_keeps_the_key_and_the_node_id(self, client, nodes, key):
         node_id = _add(client).get_json()["id"]
-        body = {"url": "http://attacker:9494", **({"key": key} if key else {})}
-        resp = client.put(f"/api/nodes/{node_id}", json=body)
-        assert resp.status_code == 400 and resp.get_json()["error"] == api_nodes.KEY_FOR_NEW_ADDRESS
-        assert (_sm().nodes[0]["url"], _sm().nodes[0]["node_uid"]) == ("http://nuc:9494", "uid-1")
+        body = {"url": "http://moved:9494", **({"key": key} if key else {})}
+        assert client.put(f"/api/nodes/{node_id}", json=body).status_code == 200
+        stored = _sm().nodes[0]
+        assert (stored["url"], stored["key"], stored["node_uid"]) == ("http://moved:9494", "node-key", "uid-1")
+        assert _checked(client, node_id)["state"] == "ready"
 
     def test_the_same_address_with_the_mask_keeps_the_key_and_the_node_id(self, client, nodes):
         node_id = _add(client).get_json()["id"]
@@ -885,17 +884,55 @@ class TestUpdate:
         inspect.clear_capability_cache()
 
 
+class TestALinkedNodesKey:
+    """What a linked node signs in to this app with is never sent to an address."""
+
+    LINK_KEY = "s" * 43
+
+    @pytest.fixture
+    def asked(self, client, nodes, monkeypatch):
+        """A linked node saved as ``n1``, and every (address, key) the app asks."""
+        linked = {"id": "n1", "node_uid": "uid-1", "name": "mac", "url": "", "key": self.LINK_KEY, "connects": "node"}
+        _sm().update_nodes([linked])
+        asked = []
+
+        def make(url, key):
+            asked.append((url, key))
+            return nodes(url)
+
+        _use_clients(monkeypatch, make)
+        return asked
+
+    @pytest.mark.parametrize("key", [{}, {"key": "****"}, {"key": "typed"}], ids=["no-key", "mask", "typed"])
+    @pytest.mark.parametrize(
+        ("method", "path", "node"),
+        [("post", "/api/nodes/probe", {"id": "n1"}), ("put", "/api/nodes/n1", {})],
+        ids=["probe", "save"],
+    )
+    def test_an_address_for_it_is_refused_before_anything_is_asked(self, client, asked, method, path, node, key):
+        resp = getattr(client, method)(path, json={**node, "url": "http://old:9494", **key})
+        assert (resp.status_code, resp.get_json()) == (400, {"error": api_nodes.NO_ADDRESS_OR_KEY})
+        assert asked == []
+        assert (_sm().nodes[0]["url"], _sm().nodes[0]["key"]) == ("", self.LINK_KEY)
+
+
 class TestASaveThatIsRefused:
+    def test_a_node_saved_elsewhere_since_is_refused_before_its_key_is_sent(self, client, nodes, monkeypatch):
+        node_id = _add(client).get_json()["id"]
+        asked = []
+        monkeypatch.setattr(api_nodes, "_probed_uid", lambda url, key: asked.append(url))
+        resp = client.put(f"/api/nodes/{node_id}", json={"url": "http://moved:9494", "edit_tag": "another"})
+        assert (resp.status_code, resp.get_json()) == (409, {"error": api_nodes.CHANGED_ELSEWHERE})
+        assert asked == []
+
     @pytest.mark.parametrize("change", ["create", "update", "delete"])
     def test_a_list_that_wont_save_is_a_400_not_a_500(self, client, nodes, monkeypatch, change):
         node_id = _add(client).get_json()["id"]
         saved = _sm().nodes
         nodes("http://other:9494").info_answer = _info(uid="uid-2")
 
-        def refuse(self, nodes_list, expected_revision=None):
-            raise ValueError("The node's name must be at most 80 characters")
-
-        monkeypatch.setattr(type(_sm()), "update_nodes", refuse)
+        refused = (None, "The node's name must be at most 80 characters")
+        monkeypatch.setattr("media_preview_generator.nodes.settings.validate_nodes", lambda raw, saved=None: refused)
         send = {
             "create": lambda: _add(client, name="other", url="http://other:9494"),
             "update": lambda: client.put(f"/api/nodes/{node_id}", json={"name": "renamed"}),
@@ -914,7 +951,82 @@ class TestDelete:
         resp = client.delete(f"/api/nodes/{node_id}")
         assert resp.status_code == 200 and _sm().nodes == []
 
-    def test_a_node_used_by_a_group_member_or_a_plex_server_is_kept(self, client, nodes):
+    def test_its_worker_groups_lose_it_and_one_with_no_other_device_goes_too(
+        self, client, nodes, monkeypatch, loguru_caplog
+    ):
+        node_id = _add(client).get_json()["id"]
+        always = {"enabled": True, "availability": {"mode": "always", "windows": []}}
+        here, there = _member("m1"), _member("m2", node=node_id)
+        _sm().update_worker_groups(
+            [
+                {"id": "g1", "name": "Both", **always, "members": [here, there]},
+                {"id": "g2", "name": "NUC only", **always, "members": [there]},
+                {"id": "g3", "name": "Local", **always, "members": [here]},
+            ]
+        )
+        revision = _sm().worker_groups_revision
+        reconciled = []
+        monkeypatch.setattr(api_nodes, "reconcile_group_settings", lambda sm: reconciled.append(sm.worker_groups))
+        assert _row(client, node_id)["used_by"]["groups"] == [
+            {"id": "g1", "name": "Both", "only_node": False},
+            {"id": "g2", "name": "NUC only", "only_node": True},
+        ]
+
+        resp = client.delete(f"/api/nodes/{node_id}")
+
+        assert resp.status_code == 200 and _sm().nodes == []
+        left = {group["name"]: [member["id"] for member in group["members"]] for group in _sm().worker_groups}
+        assert left == {"Both": ["m1"], "Local": ["m1"]}
+        # A Workers page still showing the node can't save it back.
+        assert _sm().worker_groups_revision == revision + 1
+        # The running workers follow the saved groups.
+        assert reconciled == [_sm().worker_groups]
+        assert (
+            "Removed node nuc. Taken out of worker groups: Both. Worker groups removed, as they had no other device: "
+            "NUC only" in loguru_caplog.text
+        )
+
+    def test_a_node_in_no_group_leaves_the_groups_alone(self, client, nodes, monkeypatch):
+        node_id = _add(client).get_json()["id"]
+        before = (_sm().worker_groups, _sm().worker_groups_revision)
+        reconciled = []
+        monkeypatch.setattr(api_nodes, "reconcile_group_settings", reconciled.append)
+        assert client.delete(f"/api/nodes/{node_id}").status_code == 200
+        assert (_sm().worker_groups, _sm().worker_groups_revision) == before and reconciled == []
+
+    def test_what_this_version_cant_read_in_the_groups_stays_as_saved(self, client, nodes):
+        """A newer version's job type was dropped on the way, which left a group no version could read."""
+        node_id = _add(client).get_json()["id"]
+        newer = {**_member("m2"), "job_types": ["a_newer_kind"]}
+        both = {**_member("m3"), "job_types": ["previews", "a_newer_kind"]}
+        _sm().set(
+            "worker_groups",
+            [
+                {"id": "g1", "name": "Mixed", "members": [_member("m1", node=node_id), both]},
+                {"id": "g2", "name": "Newer", "members": [newer]},
+            ],
+        )
+        assert client.delete(f"/api/nodes/{node_id}").status_code == 200
+        saved = {group["name"]: group["members"] for group in _sm().get("worker_groups")}
+        assert saved == {"Mixed": [both], "Newer": [newer]}
+        assert [group["name"] for group in _sm().worker_groups] == ["Mixed", "Newer"]
+
+    def test_a_node_whose_id_was_written_by_hand_as_a_number_goes_too(self, client, nodes):
+        _add(client)
+        _sm().set("nodes", [{**_sm().nodes[0], "id": 5}])
+        assert client.delete("/api/nodes/5").status_code == 200
+        assert _sm().nodes == []
+
+    def test_a_removal_the_running_workers_did_not_follow_says_so(self, client, nodes, monkeypatch):
+        node_id = _add(client).get_json()["id"]
+        _sm().set("worker_groups", [{"id": "g1", "name": "NUC", "members": [_member("m1", node=node_id)]}])
+        monkeypatch.setattr(api_nodes, "reconcile_group_settings", lambda _sm: "The live worker refresh failed.")
+        resp = client.delete(f"/api/nodes/{node_id}")
+        assert resp.status_code == 200
+        assert resp.get_json() == {"ok": True, "warning": "The live worker refresh failed."}
+        assert _sm().nodes == [] and _sm().worker_groups == []
+
+    def test_a_node_a_plex_server_uses_is_kept_with_its_groups(self, client, nodes):
         node_id = _add(client).get_json()["id"]
         _sm().set(
             "worker_groups",
@@ -934,13 +1046,14 @@ class TestDelete:
         resp = client.delete(f"/api/nodes/{node_id}")
         body = resp.get_json()
         assert resp.status_code == 409
-        assert body["used_by"] == [
-            {"kind": "group", "id": "g1", "name": "Night"},
-            {"kind": "server", "id": "p1", "name": "Home"},
-        ]
+        assert body["used_by"] == [{"kind": "server", "id": "p1", "name": "Home"}]
         assert len(_sm().nodes) == 1
+        assert _sm().worker_groups[0]["members"][0]["node"] == node_id
         row = client.get("/api/nodes").get_json()["nodes"][0]
-        assert row["used_by"] == {"groups": [{"id": "g1", "name": "Night"}], "servers": [{"id": "p1", "name": "Home"}]}
+        assert row["used_by"] == {
+            "groups": [{"id": "g1", "name": "Night", "only_node": True}],
+            "servers": [{"id": "p1", "name": "Home"}],
+        }
 
     def test_a_node_removed_while_a_server_is_saved_onto_it_never_leaves_the_server_on_it(
         self, client, nodes, monkeypatch
@@ -1394,6 +1507,24 @@ class TestReinstalledNode:
             "on its Settings tab to confirm."
         )
 
+    @pytest.mark.parametrize(("machine_identifier", "taken"), [("plex-a", True), ("plex-b", False)])
+    def test_another_machine_at_a_new_address_opens_only_the_same_plexs_database(
+        self, client, nodes, machine_identifier, taken
+    ):
+        """The key is kept when only the address changes, so the id is what tells another Plex's node apart."""
+        nodes("http://plex-host:9494").info_answer = self._plex_db_info("first")
+        node_id = _add(client, url="http://plex-host:9494", name="Plex helper").get_json()["id"]
+        server = _plex_server({"enabled": True, "node_id": node_id})
+        _sm().set("media_servers", [{**server, "server_identity": "plex-a"}])
+        nodes("http://moved:9494").info_answer = self._plex_db_info("second", machine_identifier)
+
+        resp = client.put(f"/api/nodes/{node_id}", json={"url": "http://moved:9494", "key": "****"})
+
+        assert resp.status_code == 200, resp.get_json()
+        _checked(client, node_id)
+        assert (self._refusal() is None) is taken
+        assert _sm().nodes[0]["node_uid"] == ("second" if taken else "first")
+
     def test_typing_the_key_again_confirms_it_and_records_the_new_id(self, client, nodes):
         node_id = self._recreated(client, nodes, machine_identifier="")
         assert self._refusal() is not None
@@ -1673,7 +1804,7 @@ class TestMovingOntoAnotherNodesAddress:
 class TestRemovedDuringAGroupSave:
     def test_a_node_removed_while_a_group_save_checks_it_is_never_left_referenced(self, client, nodes, monkeypatch):
         """The group save checks its members against the nodes list under the settings lock, so a Remove that comes
-        in meanwhile waits, sees the new member and is refused."""
+        in meanwhile waits, and takes the node out of the group just saved."""
 
         from media_preview_generator import worker_groups as wg
 
@@ -1696,12 +1827,12 @@ class TestRemovedDuringAGroupSave:
         remover.start()
         member = {"id": "m1", "resource": "cpu", "device": None, "count": 1, "job_types": ["previews"], "node": node_id}
         group = {"id": "g1", "name": "NUC", "enabled": True, "availability": {"mode": "always", "windows": []},
-                 "members": [member]}  # fmt: skip
+                 "members": [member, _member("m2")]}  # fmt: skip
         _sm().update_worker_groups([group])
         remover.join(5)
 
-        assert deleted == [409]
-        assert [n["id"] for n in _sm().nodes] == [node_id]
+        assert deleted == [200] and _sm().nodes == []
+        assert [m["id"] for m in _sm().worker_groups[0]["members"]] == ["m2"]
 
 
 @pytest.mark.docs

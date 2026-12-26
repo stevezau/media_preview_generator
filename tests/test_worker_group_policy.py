@@ -17,6 +17,7 @@ from media_preview_generator.worker_groups import (
     next_group_opening,
     supports_job,
     validate_worker_groups,
+    without_node,
 )
 from tests.helpers import worker_groups as shapes
 from tests.helpers.worker_groups import cpu_group, window
@@ -570,3 +571,17 @@ def test_a_tz_given_as_a_zone_file_is_read(monkeypatch, prefix):
     monkeypatch.setenv("TZ", f"{prefix}/usr/share/zoneinfo/America/New_York")
 
     assert datetime(2026, 7, 5, 12, tzinfo=application_timezone()).utcoffset() == timedelta(hours=-4)
+
+
+def test_without_node_takes_out_its_devices_and_drops_a_group_left_with_none():
+    def member(member_id, node=None):
+        kinds = {"resource": "cpu", "device": None, "count": 1, "job_types": ["previews"]}
+        return {"id": member_id, **kinds, "node": node}
+
+    groups = [
+        {"id": "both", "name": "Both", "members": [member("m1"), member("m2", "n1"), member("m3", "n2")]},
+        {"id": "gone", "name": "Gone", "members": [member("m1", "n1"), member("m2", "n1")]},
+    ]
+    left = without_node(groups, "n1")
+    assert [(g["id"], [m["id"] for m in g["members"]]) for g in left] == [("both", ["m1", "m3"])]
+    assert len(groups[0]["members"]) == 3  # the caller's list is left alone

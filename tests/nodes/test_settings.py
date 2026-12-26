@@ -188,17 +188,15 @@ class TestValidateNode:
         assert err == "" and record["enabled"] is False
         assert record["path_mappings"] == stored["path_mappings"] and record["url"] == stored["url"]
 
-    @pytest.mark.parametrize(
-        ("url", "kept"),
-        [("http://nuc.lan:9494/", True), ("http://moved.lan:9494", False)],
-        ids=["same-address", "new-address"],
-    )
-    def test_a_new_address_forgets_the_node_id_recorded_at_the_old_one(self, url, kept):
+    @pytest.mark.parametrize("url", ["http://nuc.lan:9494/", "http://moved.lan:9494"], ids=["same", "new"])
+    def test_the_address_alone_never_forgets_the_node_id(self, url):
+        # Another machine answering at a new address then reports another id, and a Plex database node waits for it to
+        # be confirmed.
         stored, _ = ns.validate_node(_post(), existing=None, others=[])
         stored["node_uid"] = "uid-1"
         record, err = ns.validate_node({"url": url, "key": ns.KEY_MASK}, existing=stored, others=[])
         assert err == ""
-        assert record["node_uid"] == ("uid-1" if kept else None)
+        assert (record["url"], record["key"], record["node_uid"]) == (url.rstrip("/"), stored["key"], "uid-1")
 
     @pytest.mark.parametrize("key", [None, ns.KEY_MASK], ids=["left-out", "masked"])
     def test_saving_without_typing_the_key_keeps_the_node_id(self, key):
