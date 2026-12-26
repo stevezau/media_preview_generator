@@ -20,6 +20,7 @@ from loguru import logger
 from ...nodes import protocol
 from ...nodes.client import (
     NodeAuthError,
+    NodeClient,
     NodeError,
     NodeProtocolError,
     NodeRequestError,
@@ -28,7 +29,7 @@ from ...nodes.client import (
     unreachable_advice,
 )
 from ...nodes.link.hub import get_links
-from ...nodes.mappings import default_mappings_for, library_roots, run_test_access
+from ...nodes.mappings import library_roots, run_test_access, suggested_mappings_for
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
 from ...nodes.registry import (
     STATE_UPDATE_NEEDED,
@@ -254,12 +255,12 @@ def _probe_info(info: dict) -> dict[str, Any]:
     )
 
 
-def _probe(url: str, key: str) -> dict[str, Any]:
+def _probe(client: NodeClient, url: str, key: str) -> dict[str, Any]:
     """Ask an address what it is, without saving anything: ``{"ok", "info"}`` or ``{"ok": False, "error"}``."""
     from ...plex_db.remote import AGENT_CONNECTED, AGENT_INCOMPATIBLE, AGENT_REJECTED, too_old_reason
 
     try:
-        info = make_client(url, key).info()
+        info = client.info()
     except NodeAuthError:
         return _probe_error(protocol.KIND_AUTH, "The node refused this key.")
     except NodeRequestError as exc:
@@ -400,7 +401,8 @@ def probe_node():
     key, err = normalise_key(data.get("key"), stored)
     if key is None:
         return jsonify({"error": err}), 400
-    result = _probe(url, key)
+    client = make_client(url, key)
+    result = _probe(client, url, key)
     if not result["ok"]:
         return jsonify(result)
     info = result["info"]
@@ -410,7 +412,7 @@ def probe_node():
     info["already_added"] = {"id": twin["id"], "name": twin.get("name", "")} if twin else None
     servers = sm.get("media_servers") or []
     info["suggested_path_mappings"] = (
-        default_mappings_for(servers) if protocol.ROLE_WORKER in info["node"]["roles"] else []
+        suggested_mappings_for(client, servers) if protocol.ROLE_WORKER in info["node"]["roles"] else []
     )
     info["media_setup"] = _media_setup(servers)
     return jsonify(result)
@@ -433,7 +435,7 @@ def _media_setup(servers: list[dict]) -> dict[str, int]:
 
 def _probed_uid(url: str, key: str) -> str | None:
     """The id of the node answering at an address with this key, or None when none answers as a node."""
-    probe = _probe(url, key)
+    probe = _probe(make_client(url, key), url, key)
     return probe["info"]["node"]["id"] if probe["ok"] else None
 
 
@@ -626,15 +628,17 @@ def test_node_access(node_id: str):
 @api.route("/nodes/<node_id>/suggested-mappings", methods=["GET"])
 @api_token_required
 def suggested_node_mappings(node_id: str):
-    """Rows to pre-fill for a node with none saved: one per library folder, the same path on the node.
+    """Rows to pre-fill for a node with none saved: one per library folder, where the node has it.
 
     A node added before any library was loaded got no rows in Add node; its Media tab fills them in later from this.
     """
     sm = get_settings_manager()
-    if find_node(sm.nodes, node_id) is None:
+    record = find_node(sm.nodes, node_id)
+    if record is None:
         return _not_found()
     servers = sm.get("media_servers") or []
-    return jsonify({"path_mappings": default_mappings_for(servers), "media_setup": _media_setup(servers)})
+    rows = suggested_mappings_for(client_for(record), servers)
+    return jsonify({"path_mappings": rows, "media_setup": _media_setup(servers)})
 
 
 @api.route("/nodes/<node_id>/health", methods=["GET"])

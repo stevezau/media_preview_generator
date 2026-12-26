@@ -32,9 +32,9 @@ One container on the Plex machine can be [both](guides.md#one-node-with-both-rol
    **Media folder**. Check that **This app is at** shows an address the other machine can reach.
 2. Copy the command and run it on the other machine. The dialog shows when the node connects. The node calls the app,
    so you open no port on it. The code in the command works once, for 30 minutes.
-3. Click **Next: where it sees your media**. Map each library's folder to the folder the node sees, click **Test
-   access** (it checks real files from each library), then click **Save**. You can change the mappings later on the
-   node's **Media** tab.
+3. Click **Next: where it sees your media**. The app fills in where the node has each library's folder. Correct any that
+   is wrong, click **Test access** (it checks real files from each library), then click **Save**. You can change the
+   mappings later on the node's **Media** tab.
 4. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
    name.
 

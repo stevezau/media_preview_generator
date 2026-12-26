@@ -97,12 +97,12 @@
     }
 
     function connectionText(node) {
+        if (factsAreCurrent(node)) return 'Connected';
         const called = ago(node.last_called);
-        if (factsAreCurrent(node)) return called ? `Connected · last called ${called}` : 'Connected';
         return called ? `Last called ${called}` : 'Not called yet';
     }
 
-    // Where the node is: its address, or when it last called.
+    // Where the node is: its address, or whether it is connected.
     function whereText(node) {
         return isLinked(node) ? connectionText(node) : (node.url || '');
     }
@@ -203,7 +203,7 @@
     function versionLine(node) {
         const bits = [];
         if (node.version) bits.push(`v${node.version}`);
-        // A linked node's card already says when it last called.
+        // A linked node's card says when it last called.
         const seen = isLinked(node) ? '' : ago(node.last_seen);
         if (seen) bits.push(`seen ${seen}`);
         return bits.join(' · ');

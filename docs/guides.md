@@ -426,8 +426,8 @@ quick setup.
 
 [Set up a worker node](remote-nodes.md#set-up-a-worker-node) has the steps. About the command **Add node** gives you:
 
-- It mounts your **Media folder** at `/media`, read-only. If the app's container has your media at `/media` too, the
-  mappings **Add node** fills in work unchanged.
+- It mounts your **Media folder** at `/media`, read-only. **Add node** then looks for each library's folder there and
+  fills in the mappings. Correct any it couldn't find.
 - **Docker, NVIDIA** passes the GPU with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby Vision tone mapping needs
   the second). **Docker, Intel or AMD** passes `--device /dev/dri:/dev/dri`. Without `/dev/dri` on the machine the
   container doesn't start ("error gathering device information").

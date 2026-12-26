@@ -26,7 +26,6 @@ from ._mocks import save_evidence
 
 APP = "http://192.168.1.10:8080"
 # The page rounds to the second, so a slow machine may read a few more than the 30 the node was made with.
-CALLED_NOW = re.compile(r"^Connected · last called \d+s ago$")
 CALLED_BEFORE = re.compile(r"^Last called \d+s ago$")
 IMAGE = "stevezzau/media_preview_generator"
 MAC_RAW = "https://raw.githubusercontent.com/stevezau/media_preview_generator"
@@ -524,7 +523,7 @@ class TestLinkedNode:
             [_linked(), _linked("n-off", "old", "offline", reason=offline_reason)],
         )
         card = authed_page.locator("#node-n-pc")
-        expect(card.locator(".nd-url")).to_have_text(CALLED_NOW)
+        expect(card.locator(".nd-url")).to_have_text("Connected")
         expect(card).not_to_contain_text("seen")
         off = authed_page.locator("#node-n-off")
         expect(off.locator(".nd-url")).to_have_text(CALLED_BEFORE)
@@ -535,11 +534,11 @@ class TestLinkedNode:
         gpu = [{"type": "INTEL", "device": "/dev/dri/renderD128", "name": "UHD 770", "status": "ok"}]
         api = _open_nodes(page, app_url, [_linked(gpus=gpu)])
         modal = _open_node(page, "n-pc")
-        expect(page.locator("#nodeModalUrl")).to_have_text(CALLED_NOW)
+        expect(page.locator("#nodeModalUrl")).to_have_text("Connected")
         pane = _node_tab(page, "settings")
         expect(pane.locator("#nodeSetUrl")).to_be_hidden()
         expect(pane.locator("#nodeSetKey")).to_be_hidden()
-        expect(pane.locator("#nodeConnState")).to_have_text(CALLED_NOW)
+        expect(pane.locator("#nodeConnState")).to_have_text("Connected")
         assert not api.bodies("POST", "/nodes/pairing"), "no code until it is asked for"
 
         pane.get_by_role("button", name="New command").click()

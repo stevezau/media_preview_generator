@@ -1253,9 +1253,9 @@ One container on the Plex machine can be [both](https://mediapreviewgenerator.de
    **Media folder**. Check that **This app is at** shows an address the other machine can reach.
 2. Copy the command and run it on the other machine. The dialog shows when the node connects. The node calls the app,
    so you open no port on it. The code in the command works once, for 30 minutes.
-3. Click **Next: where it sees your media**. Map each library's folder to the folder the node sees, click **Test
-   access** (it checks real files from each library), then click **Save**. You can change the mappings later on the
-   node's **Media** tab.
+3. Click **Next: where it sees your media**. The app fills in where the node has each library's folder. Correct any that
+   is wrong, click **Test access** (it checks real files from each library), then click **Save**. You can change the
+   mappings later on the node's **Media** tab.
 4. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
    name.
 
@@ -1728,8 +1728,8 @@ quick setup.
 
 [Set up a worker node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-worker-node) has the steps. About the command **Add node** gives you:
 
-- It mounts your **Media folder** at `/media`, read-only. If the app's container has your media at `/media` too, the
-  mappings **Add node** fills in work unchanged.
+- It mounts your **Media folder** at `/media`, read-only. **Add node** then looks for each library's folder there and
+  fills in the mappings. Correct any it couldn't find.
 - **Docker, NVIDIA** passes the GPU with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby Vision tone mapping needs
   the second). **Docker, Intel or AMD** passes `--device /dev/dri:/dev/dri`. Without `/dev/dri` on the machine the
   container doesn't start ("error gathering device information").
