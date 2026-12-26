@@ -1092,86 +1092,66 @@ The saved `path_mappings` on a server entry take precedence over the seed values
 
 ## REST API
 
-Every endpoint needs the access token, except these, which answer without one:
+Every endpoint needs the access token, except these:
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/health` | Health check. |
+| `GET /api/health` | Health check: `{"status": "healthy"}`. |
 | `GET /api/setup/status` | Whether setup is complete. |
 | `GET /api/auth/status` | Whether this session is signed in, and the sign-in method. |
-| `POST /api/auth/login` | Sign in with `{"token": "..."}`. Limited to 10 per minute. |
+| `POST /api/auth/login` | Sign in with `{"token": "..."}`. |
 | `POST /api/auth/logout` | End this browser's session. |
 
-Webhook receivers (`/api/webhooks/...`) need the webhook secret or the access token instead (see
-[Webhook endpoints](#webhook-endpoints)). Until the setup wizard is finished, the setup, settings, Plex sign-in, server,
-worker-group, system and log-history routes also answer without a token.
+Webhook receivers (`/api/webhooks/...`) take the webhook secret or the access token (see
+[Webhook endpoints](#webhook-endpoints)). Until the setup wizard is finished, most setup, settings, Plex sign-in,
+server, worker-group, system and log-history routes also answer without a token.
 
 ### Authentication
 
 Send the access token in one of these headers:
 
 ```bash
-# X-Auth-Token header
 curl -H "X-Auth-Token: YOUR_TOKEN" http://localhost:8080/api/jobs
-
-# Authorization Bearer header
 curl -H "Authorization: Bearer YOUR_TOKEN" http://localhost:8080/api/jobs
 ```
 
-Find your token in [Access token](getting-started.md#authentication-token), or set a fixed one with `WEB_AUTH_TOKEN`. A
-request with a valid token needs nothing else. A wrong or missing token gets `401 {"error": "Authentication required"}`.
+Find your token in [Access token](getting-started.md#authentication-token), or set a fixed one with `WEB_AUTH_TOKEN`.
+A wrong or missing token gets `401 {"error": "Authentication required"}`.
 
-A request that relies on the signed-in browser session instead of the token must send the page's CSRF token on every
-`POST`, `PUT`, `PATCH` and `DELETE`. The app's pages do this: they carry the token in `<meta name="csrf-token">` and send
-it as the `X-CSRFToken` header, and the sign-in form sends it as a hidden `csrf_token` field. A request without it, or with
-a stale one, is refused with `400`:
+A request that uses a signed-in browser session instead of a token header must send the CSRF token on every `POST`,
+`PUT`, `PATCH` and `DELETE`: the value of `<meta name="csrf-token">`, sent as the `X-CSRFToken` header. This also
+applies with `AUTH_METHOD=external` or `proxy`, and during setup. Webhook receivers never need it. A missing or stale
+token gets `400`:
 
 ```json
 {"error": "This page's security token is missing or out of date. Reload the page and try again. Scripts: send the access token in an Authorization: Bearer or X-Auth-Token header instead."}
 ```
 
-- `GET` requests never need the CSRF token.
-- The webhook receivers (`POST /api/webhooks/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex`, `/incoming` and
-  `/server/{server_id}`) never need it. They check their own webhook secret.
-- The setup wizard sends it too, including before setup is finished.
-- With `AUTH_METHOD=external` or `proxy`, browser requests still need it. Scripts send the access token.
-- A browser request marked as coming from another origin (`Sec-Fetch-Site` is anything but `same-origin` or `none`) is
-  refused even with a valid token. Requests without the header (scripts) rely on the token alone.
-- A browser session lasts up to 7 days after its last visit. Signing in starts a new session.
-- **Sign out** (`POST /logout`) ends this browser's session. Other browsers stay signed in.
-- Changing the access token signs out every browser, however you change it. The browser that sets the token in the setup
-  wizard, or restores a full backup, stays signed in.
+- A session request marked as coming from another origin (`Sec-Fetch-Site` other than `same-origin` or `none`) is
+  refused even with a valid CSRF token.
+- A browser session lasts up to 7 days after its last visit.
+- **Sign out** (`POST /logout`) ends this browser's session only.
+- Changing the access token signs out every browser. The browser that sets the token in the setup wizard, or restores a
+  full backup, stays signed in.
 
 ### Setup & settings endpoints
 
 #### GET /api/setup/status
 
-Whether setup is complete. No token needed.
-
-```json
-{
-  "configured": true,
-  "setup_complete": true,
-  "current_step": 0,
-  "plex_authenticated": true
-}
-```
+No token needed. Returns `configured`, `setup_complete`, `current_step` and `plex_authenticated`.
 
 #### Wizard state and completion
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/setup/state` | Wizard state: `{"step": 2, "data": {"server_name": "My Plex Server"}}`. |
-| POST | `/api/setup/state` | Save wizard progress. Body `{"step": 2, "data": {...}}`. |
+| GET | `/api/setup/state` | `{"step": 2, "data": {...}}`. |
+| POST | `/api/setup/state` | Save wizard progress. Body `{"step": 2, "data": {...}}`. `400` for a bad value. |
 | POST | `/api/setup/complete` | Mark setup complete. Returns `{"success": true, "redirect": "/"}`. |
-| POST | `/api/setup/skip` | Skip the wizard. Saves `setup_complete=true` with minimal state. |
+| POST | `/api/setup/skip` | Finish setup without adding a server. |
 
 #### POST /api/setup/preview-file-path
 
-Checks one real file against draft path mappings. It doesn't save the mappings, open file contents, contact a media server
-or start work. Available during initial setup. After setup it needs the access token.
-
-**Request:**
+Checks one file against draft path mappings without saving or starting anything.
 
 ```json
 {
@@ -1182,198 +1162,101 @@ or start work. Available during initial setup. After setup it needs the access t
 }
 ```
 
-`path_mappings` is optional and defaults to an empty list. `plex_prefix` is accepted as another name for `remote_prefix`. Windows drive and UNC source paths can be mapped to container
-paths. The resolved path must stay within `MEDIA_ROOT`, symlinks included.
+`path_mappings` is optional. `plex_prefix` is another name for `remote_prefix`. Windows drive and UNC source paths can
+be mapped. The result must stay within `MEDIA_ROOT`, symlinks included.
 
-**Response:** `200` with `input_path`, `local_path`, `mapping_applied`, `exists`, `is_file` and `readable`. A missing file
-or folder is a valid result, not an error. `readable` is the container's read-access check. It doesn't validate video
-contents, exclusions or library ownership. `400` with `error` for an invalid path or mapping, or a path outside the
-permitted root. Limits: 4,096 characters per path, 100 mapping rows, 100 webhook aliases per row, no `..` segments or NUL
-characters, 1 MiB request body.
+`200` returns `input_path`, `local_path`, `mapping_applied`, `exists`, `is_file` and `readable` (read access only, not
+video validity). A missing file is a valid result. `400` with `error` for an invalid path or mapping, or a path outside
+`MEDIA_ROOT`. Limits: 4,096 characters per path, 100 mapping rows, 100 webhook aliases per row, no `..` segments or
+NUL characters.
 
 #### GET /api/setup/token-info
-
-Information about the current access token (setup wizard step 5).
-
-```json
-{
-  "env_controlled": false,
-  "token": "****Wx9z",
-  "token_length": 43,
-  "source": "config",
-  "generated": false,
-  "auth_method": "internal"
-}
-```
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `env_controlled` | boolean | `true` when `WEB_AUTH_TOKEN` sets the token. |
-| `token` | string | `****` and the last four characters of the token. `****` alone for a token of four characters or fewer. |
+| `token` | string | `****` and the last four characters. `****` alone for a token under 12 characters. |
 | `token_length` | number | Length of the token. |
 | `source` | string | `"environment"` or `"config"`. |
-| `generated` | boolean | `true` while the token is the one the app made on first start. Setup then asks for a new one. |
+| `generated` | boolean | `true` while the token is the one the app made on first start. |
 | `auth_method` | string | `"internal"`, `"proxy"` or `"external"` (`AUTH_METHOD`). |
 
 #### POST /api/setup/set-token
 
-Set a custom access token during setup. Body `{"token": "my-custom-password", "confirm_token": "my-custom-password"}`.
-Returns `{"success": true}`, or `{"success": false, "error": "..."}` with one of:
+Body `{"token": "...", "confirm_token": "..."}`. Returns `{"success": true}`, or `400`
+`{"success": false, "error": "..."}`:
 
-- `"Access tokens do not match."`
-- `"Token must be at least 8 characters long."`
-- `"New token must be different from the current one."`
-- `"Token is controlled by WEB_AUTH_TOKEN environment variable and cannot be changed."`
+- `Access tokens do not match.`
+- `The access token must be text.`
+- `Token must be at least 8 characters long.`
+- `New token must be different from the current one.`
+- `Token is controlled by WEB_AUTH_TOKEN environment variable and cannot be changed.`
+- `Couldn't save the access token to ...`
 
 #### GET /api/settings
 
-Current settings. Secrets are masked as `"****"`.
+Current settings. Secrets are masked as `"****"`. Fields:
 
-```json
-{
-  "plex_url": "http://192.168.1.100:32400",
-  "plex_token": "****",
-  "plex_name": "My Server",
-  "plex_verify_ssl": true,
-  "plex_config_folder": "/plex",
-  "selected_libraries": ["1", "2"],
-  "path_mappings": [
-    {"remote_prefix": "/data", "local_prefix": "/mnt/data", "webhook_prefixes": []}
-  ],
-  "exclude_paths": [],
-  "gpu_config": [
-    {"device": "/dev/dri/renderD128", "name": "Intel UHD 630", "type": "intel", "enabled": true, "workers": 4, "ffmpeg_threads": 2}
-  ],
-  "cpu_threads": 2,
-  "worker_groups": [],
-  "worker_groups_revision": 0,
-  "scan_workers": 0,
-  "thumbnail_interval": 10,
-  "thumbnail_quality": 4,
-  "tonemap_algorithm": "hable",
-  "routing_rules": {"dolby_vision": true, "hdr": false},
-  "log_level": "INFO",
-  "log_rotation_size": "10 MB",
-  "log_retention_count": 5,
-  "job_history_days": 30,
-  "webhook_enabled": true,
-  "webhook_delay": 60,
-  "webhook_retry_count": 5,
-  "webhook_retry_delay": 30,
-  "webhook_secret": "****",
-  "auto_requeue_on_restart": true,
-  "requeue_max_age_minutes": 720,
-  "incoming_job_priority": 1,
-  "loudness_nice_level": 10,
-  "config_backup_keep": 10,
-  "config_backup_max_age_days": 0,
-  "frame_reuse": {"enabled": true, "ttl_minutes": 60, "max_cache_disk_mb": 2048},
-  "markers": {"detect": {"intro": true, "credits": true, "recap": false}}
-}
-```
+- Plex, from the first Plex server: `plex_url`, `plex_token`, `plex_name`, `plex_verify_ssl`, `plex_config_folder`,
+  `selected_libraries`, `path_mappings` (`remote_prefix`, `local_prefix`, `webhook_prefixes`), `exclude_paths`.
+- Workers: `gpu_config` (`device`, `name`, `type`, `enabled`, `workers`, `ffmpeg_threads`), `gpu_threads`,
+  `cpu_threads`, `scan_workers`, `worker_groups`, `worker_groups_revision`.
+- Processing: `thumbnail_interval`, `thumbnail_quality`, `tonemap_algorithm`, `routing_rules`, `frame_reuse`
+  (`enabled`, `ttl_minutes`, `max_cache_disk_mb`), `markers`.
+- Logs, jobs and backups: `log_level`, `log_rotation_size`, `log_retention_count`, `job_history_days`,
+  `auto_requeue_on_restart`, `requeue_max_age_minutes`, `loudness_nice_level`, `config_backup_keep`,
+  `config_backup_max_age_days`.
+- Webhooks: `webhook_enabled`, `webhook_delay`, `webhook_retry_count`, `webhook_retry_delay`, `webhook_secret`,
+  `incoming_job_priority` (`1` high, `2` normal, `3` low).
 
-`plex_url`, `plex_token`, `plex_verify_ssl`, `plex_config_folder`, `selected_libraries`, `path_mappings` and
-`exclude_paths` come from the first Plex server. The response also includes `gpu_threads`. `incoming_job_priority`
-is `1` (high), `2` (normal) or `3` (low). `path_mappings[].remote_prefix` is the key for Plex, Emby and Jellyfin.
-
-On a worker group with exactly one member, `worker_groups` also shows that member's `resource`, `device`, `count` and
-`job_types` at the group level (read-only).
+A worker group with one member also shows its `resource`, `device`, `count` and `job_types` at the group level
+(read-only).
 
 #### POST /api/settings
 
-Update settings. Send only the fields to change. Returns `{"success": true}` (plus a `warning` when no workers are
-configured). A bad value returns `400` with `error` and saves nothing. The accepted keys are in
+Send only the fields to change. Returns `{"success": true}`, with `warning` (for example no workers configured),
+`cpu_workers_retiring` (after `cpu_threads`) or `plex_webhooks_reregistered` (after a new webhook secret) when they
+apply. A bad value returns `400` with `error` and saves nothing. The accepted keys are in
 [Other processing settings](#other-processing-settings).
 
 ```json
-{
-  "gpu_config": [{"device": "/dev/dri/renderD128", "ffmpeg_threads": 2}],
-  "thumbnail_interval": 10,
-  "plex_url": "http://192.168.1.100:32400"
-}
+{"thumbnail_interval": 10, "gpu_config": [{"device": "/dev/dri/renderD128", "ffmpeg_threads": 2}]}
 ```
 
-- Use the [worker-groups API](#worker-group-endpoints) for worker allocation. `cpu_threads`, `gpu_threads` and the
-  `enabled` and `workers` fields of `gpu_config` change the one matching worker group member. They are refused with `400`
-  when several groups use that resource, or when the device's group has several members (change it under Workers).
-- `gpu_config` entries with only tuning fields (`ffmpeg_threads`) merge into the stored device settings.
-- Zero workers make jobs wait until a worker is enabled. Saving worker counts never clears Pause all or the pause
-  schedule.
-- `selected_libraries` turns previews on for the libraries it lists on the first Plex server and off for its others. List
-  each by its id, or as an object with the `id`, `name` and `type` that `POST /api/plex/libraries` returns. A Photo
-  library that isn't saved yet needs its `type`: listed by id alone, it stays off.
-- `markers` (the Intro & Credits block) may be partial. Posted keys merge over the stored block: `detect` key by key,
-  `sources` by `id` (a list naming every source sets their order, a shorter one updates those sources where they are, and
-  naming a source twice is a `400`). `api_key: "****"` keeps the stored TheIntroDB key and `""` clears it.
+- Allocate workers with the [worker-groups API](#worker-group-endpoints). `cpu_threads`, `gpu_threads` and the `enabled`
+  and `workers` fields of `gpu_config` change the one matching group member, and are refused with `400` when several
+  groups use that resource or the device's group has several members.
+- With zero workers, jobs wait. Saving worker counts never clears Pause all or the Pause schedule.
+- `selected_libraries` turns previews on for the listed libraries on the first Plex server and off for the rest. List
+  each by id, or as an object with the `id`, `name` and `type` from `POST /api/plex/libraries`. A Photo library that
+  isn't saved yet needs its `type`: by id alone it stays off.
+- `markers` may be partial: `detect` merges key by key and `sources` by `id` (a list naming every source sets their
+  order; a source named twice is a `400`). `api_key: "****"` keeps the stored TheIntroDB key and `""` clears it.
 
 ### Plex sign-in endpoints
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/plex/auth/pin` | Create a Plex sign-in PIN. Returns `{"id": 12345, "code": "ABCD1234", "auth_url": "https://app.plex.tv/auth#?clientID=...&code=ABCD1234"}`. |
-| POST | `/api/plex/auth/pin/{id}` | Whether the PIN was approved: `{"authenticated": true, "auth_token": "..."}` or `{"authenticated": false, "auth_token": null}`. Nothing is saved: the token goes onto a server when you add it. |
-| GET | `/api/plex/servers` | The user's Plex servers (below). |
-| POST | `/api/plex/libraries` | Libraries from a Plex server (below). |
-| POST | `/api/plex/test` | Test a Plex connection. Body `{"url": "...", "token": "..."}`. Returns `{"success": true, "server_name": "...", "error": null}` or `{"success": false, "error": "..."}`. |
+| POST | `/api/plex/auth/pin` | Create a sign-in PIN. Returns `id`, `code` and `auth_url`. |
+| POST | `/api/plex/auth/pin/{id}` | Returns `{"authenticated": bool, "auth_token": "..." \| null}`. Nothing is saved. |
+| GET | `/api/plex/servers` | The account's Plex servers, using the saved token or the `X-Plex-Token` header. `400` without a token. |
+| POST | `/api/plex/libraries` | Body `{"url", "token", "verify_ssl"}`, all optional. Returns `{"libraries": [{"id", "name", "type"}]}`. |
+| POST | `/api/plex/test` | Body `{"url", "token", "verify_ssl"}`. Returns `{"success", "server_name", "error"}`. |
 
-`GET /api/plex/servers`:
-
-```json
-{
-  "servers": [
-    {
-      "name": "My Server",
-      "machine_id": "abc123",
-      "host": "192.168.1.100",
-      "port": 32400,
-      "ssl": false,
-      "uri": "http://192.168.1.100:32400",
-      "owned": true,
-      "local": true,
-      "connections": [{"uri": "http://192.168.1.100:32400", "address": "192.168.1.100", "port": 32400, "protocol": "http", "ssl": false, "local": true, "relay": false}]
-    }
-  ]
-}
-```
-
-`/api/plex/libraries` takes a JSON body with optional `url`, `token` and `verify_ssl`, which default to the saved Plex
-values. The saved token is used only for the saved URL, so another URL needs its own `token`. `400` when no URL or
+Both `POST` routes default to the saved values, but send the saved token only to the saved URL. `400` when no URL or
 token is available.
 
-```json
-{
-  "url": "http://plex:32400",
-  "token": "your-plex-token",
-  "verify_ssl": true
-}
-```
-
-Response:
-
-```json
-{
-  "libraries": [
-    { "id": "1", "name": "Movies", "type": "movie" },
-    { "id": "2", "name": "TV Shows", "type": "show" }
-  ]
-}
-```
+Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, `owned`, `local` and `connections`
+(`uri`, `address`, `port`, `protocol`, `ssl`, `local`, `relay`).
 
 ### Worker group endpoints
 
-All use the normal session or access token authentication and are also available during initial setup.
-
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/worker-groups` | Saved groups, `revision`, app `timezone`, `limits`, detected `hardware`, `nodes` (each added node's id, name, state and reason, with its GPUs and CPU cores, for the device picker; never its address or key), current `capacity`, `warnings` and Pause all state. |
-| PUT | `/api/worker-groups` | Replace the complete group list with `{"groups":[...],"revision":N}`. `400` for an invalid configuration. `409` when another change advanced the revision: reload and reconcile before resubmitting. |
-| POST | `/api/worker-groups/{id}/scale` | Change a saved count: exactly `{"delta":1}`, `{"delta":-1}` or `{"enabled":true/false}`. `delta` works on single-member groups. On a group with several members it returns `409` (use the member route). `404` for an unknown group, `400` for an invalid action or capacity limit. |
-| POST | `/api/worker-groups/{id}/members/{member_id}/scale` | Add or remove one worker on one device: exactly `{"delta":1}` or `{"delta":-1}`. `404` for an unknown group or member, `409` when the group is disabled, `400` outside 1-64 workers or past a capacity limit. |
-
-A group sent without `members` but with `resource`, `device`, `count` and `job_types` is read as one member. When `members` is also sent, a group-level field that disagrees with the only member is refused with `400`.
-
-For example, after loading revision 3, replace the configuration with one group that runs previews on a GPU and loudness
-on the CPU overnight:
+| GET | `/api/worker-groups` | `groups`, `revision`, `timezone`, `timezone_label`, `limits`, `hardware`, `nodes`, `capacity`, `warnings`, `processing_paused` and `pause_reasons`. |
+| PUT | `/api/worker-groups` | Replace all groups with `{"groups": [...], "revision": N}`. `400` for an invalid configuration. `409` when the revision has moved on: reload and resubmit. |
+| POST | `/api/worker-groups/{id}/scale` | Exactly `{"delta": 1}`, `{"delta": -1}` or `{"enabled": bool}`. `404` for an unknown group, `409` for `delta` on a group with several members (use the member route), `400` for a bad action or limit. |
+| POST | `/api/worker-groups/{id}/members/{member_id}/scale` | Exactly `{"delta": 1}` or `{"delta": -1}`. `404` for an unknown group or member, `409` for a disabled group, `400` outside 1-64 workers or past a limit. |
 
 ```json
 {
@@ -1394,48 +1277,41 @@ on the CPU overnight:
 }
 ```
 
-A `PUT` replaces all groups, so include every group you want to keep. Use scale for a single immediate count or Enabled
-change. A decrease to zero disables the group and keeps its saved positive count. An Enabled action restores that count.
-A successful change returns the updated `GET` snapshot plus `success: true`. An optional `warning` means the settings were
-saved but live reconciliation failed. Check the logs.
-
-`capacity.groups` rows have `id`, `name`, `desired`, `target`, `available`, `busy`, `finishing`, `state`,
-`next_available_at` (ISO timestamp or `null`) and `members` (one row per device with `id`, `resource`, `device`, the same
-counts and `state`).
-
-- `desired` is the enabled saved count. `target` reflects current hours and hardware.
-- `busy` excludes retiring work, which counts as `finishing`. `available` is zero during Pause all.
-- `state` is `active`, `disabled`, `off_hours`, `hardware_unavailable` or `draining`. Removed groups can stay in the
-  snapshot while their files finish.
-- `capacity.current` sums current targets by CPU and GPU. `capacity.peak` gives the configured weekly peaks. Neither is a
-  CPU utilization percentage.
-- `warnings` report unavailable hardware (`code: "hardware_unavailable"`) and job types with no compatible hours outside
-  the pause schedule (`code: "no_eligible_workers"`).
-- `processing_paused` and `pause_reasons` describe Pause all and the pause schedule (see
-  [Processing state](#processing-state-pause-all)).
+- A group sent with `resource`, `device`, `count` and `job_types` and no `members` is one member. With both, a
+  group-level field that disagrees with the only member is a `400`.
+- Scaling to zero disables the group and keeps its count; `enabled: true` restores it.
+- A successful change returns the `GET` body plus `success: true`. A `warning` means the settings were saved but not
+  applied to the running workers: check the logs.
+- Each entry in `nodes` has `id`, `name`, `state`, `reason`, `cause`, `roles`, `devices` and `cpu_cores`.
+- `capacity.groups` rows have `id`, `name`, `desired` (saved count), `target` (with current hours and hardware),
+  `available` (zero during Pause all), `busy`, `finishing`, `state`, `next_available_at` and `members` (per device:
+  `id`, `resource`, `device`, `node`, `node_name`, `reason`, the same counts and `state`).
+- `state` is `active`, `disabled`, `off_hours`, `hardware_unavailable`, `node_unavailable` or `draining`.
+- `capacity.current` and `peak` total this app's workers by CPU and GPU, now and at the weekly maximum.
+  `nodes_current` and `nodes_peak` do the same for nodes.
+- `warnings` have a `code`: `hardware_unavailable`, `node_unavailable` or `no_eligible_workers` (a job type that no
+  group can run outside the Pause schedule).
 
 ### Nodes endpoints
 
-Access token or session, like every other route. A `NODE_ROW` is a node's `id`, `name`, `url`, `enabled`, `state` and
-plain `reason`, `version`, `roles`, `legacy` (a Plex database node that only answers `/v1/ping`), `platform`, `gpus`,
-`cpu`, `busy`, `last_seen`, `checking` (a check is running or queued), `path_mappings`, `used_by`
-(`{"groups": [...], "servers": [...]}`), `to_fix` (`{"must_fix": n, "recommended": n}`, its Setup Health counts) and
-`edit_tag`. It never holds the key.
+A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
+`cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
+(`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/nodes` | Every node as a `NODE_ROW`, this app's `app_version`, and `this_app`: this app's own machine (not a node), as `gpus`, `cpu` (`cores`), `busy` and `used_by` (`{"groups": [...]}`, the groups with a member on this app). |
-| POST | `/api/nodes/probe` | `{"url", "key"}` (and `id` to reuse a saved node's key with `****`): what answers there. Nothing is saved. |
-| POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. `400` for an invalid field. `409` when the machine answering there is already added. |
-| PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. A new `url` needs the key typed again. With the row's `edit_tag`, `409` when the node was saved from somewhere else since that row was read. |
-| DELETE | `/api/nodes/{id}` | Remove it. `409` with `used_by` while a worker group member or a Plex server uses it. |
-| POST | `/api/nodes/check` | Check every node that is on, in the background. `202` at once. Each row's `checking` is `true` until its check ends. |
-| POST | `/api/nodes/{id}/check` | Check it in the background. `202` at once. Its row's `checking` is `true` until the check ends. |
-| POST | `/api/nodes/{id}/rescan-gpus` | Ask it to detect its GPUs again. Answers with the fresh row. |
-| POST | `/api/nodes/{id}/test-access` | Sample every enabled library and ask the node to find each file, with its saved `path_mappings` or posted ones. Each library has an `outcome`: `ok`, `failed`, `unreadable`, `unmapped`, `empty` or `skipped`. |
-| GET | `/api/nodes/{id}/suggested-mappings` | Rows to pre-fill for a node with none saved: one per library folder, the same path on the node. |
+| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `busy`, `used_by`). |
+| POST | `/api/nodes/probe` | `{"url", "key"}`, plus `id` to reuse a saved key with `****`. Reports what answers there; saves nothing. |
+| POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. `400` for a bad field, `409` if already added. |
+| PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. A new `url` needs the key again. With `edit_tag`, `409` if the node changed since you read it. |
+| DELETE | `/api/nodes/{id}` | Remove it. `409` with `used_by` while a worker group or Plex server uses it. |
+| POST | `/api/nodes/check` | Check every enabled node in the background. `202`; rows show `checking` until done. |
+| POST | `/api/nodes/{id}/check` | Check one node the same way. |
+| POST | `/api/nodes/{id}/rescan-gpus` | Detect its GPUs again. Returns the row. `502` if it can't be asked. |
+| POST | `/api/nodes/{id}/test-access` | Ask the node to find files from each enabled library, with its saved or posted `path_mappings`. Each library's `outcome` is `ok`, `failed`, `unreadable`, `unmapped`, `empty` or `skipped`. `502` if it can't be asked. |
+| GET | `/api/nodes/{id}/suggested-mappings` | Suggested `path_mappings`, one per library folder. |
 | GET | `/api/nodes/{id}/health` | Its Setup Health. |
-| GET | `/api/nodes/{id}/log` | Its last `lines` (1-2000, default 200) log lines, oldest first, as `{time, level, message}`. |
+| GET | `/api/nodes/{id}/log` | `{"lines": [{time, level, message}]}`, oldest first. `?lines=` 1-2000, default 200. `502` if it can't be read. |
 
 An unknown `id` is `404`.
 
@@ -1443,11 +1319,9 @@ An unknown `id` is `404`.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/processing/state` | Pause state: `paused` and `reasons`, for example `{"paused":true,"reasons":["manual","quiet_hours"]}`. Pause all survives restarts. |
-| POST | `/api/processing/pause` | Turn Pause all on: pauses active processing and new starts. Returns `{"paused":true}`. |
-| POST | `/api/processing/resume` | Turn Pause all off. The pause schedule can still hold processing. Returns the effective `paused` state and its `reasons`. |
-
-Worker availability never clears these holds.
+| GET | `/api/processing/state` | `{"paused": bool, "reasons": ["manual", "quiet_hours"]}`. Pause all survives restarts. |
+| POST | `/api/processing/pause` | Turn Pause all on. Returns `{"paused": true}`. |
+| POST | `/api/processing/resume` | Turn Pause all off. Returns `paused` and `reasons`: the Pause schedule can still hold processing. |
 
 ### Jobs endpoints
 
@@ -1455,47 +1329,37 @@ Worker availability never clears these holds.
 |--------|----------|-------------|
 | GET | `/api/jobs` | List jobs (filtered, paged). |
 | POST | `/api/jobs` | Create a library job. |
-| GET | `/api/jobs/{id}` | Job details. `404` for an unknown id. |
+| GET | `/api/jobs/{id}` | Job details. |
 | GET | `/api/jobs/{id}/attempts` | Attempts of a retrying job. |
-| GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Dashboard (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
-| POST | `/api/jobs/{id}/cancel` | Cancel the job. |
-| POST | `/api/jobs/{id}/pause` | Pause this pending or running job, for all job kinds. Returns the job. `409` for a finished job, `404` for an unknown id. Doesn't change Pause all. |
-| POST | `/api/jobs/{id}/resume` | Remove this job's own pause. Returns the job plus `processing_paused`. A pause schedule can keep `paused` true. `409` for a finished job, and for a job paused only by the stop time of a schedule that will still resume it. `404` for an unknown id. |
-| POST | `/api/jobs/{id}/priority` | Change the priority. Body `{"priority": "high"\|"normal"\|"low"}` or `1`\|`2`\|`3`. Returns the job. An unrecognised value becomes Normal. |
-| POST | `/api/jobs/{id}/retry-now` | Skip the countdown to the next retry attempt of a job that is retrying. Returns `{"fired": true, "job_id", "retry_job_id"}`. `404` for an unknown job, `400` when the job isn't retrying, `409` when no retry is waiting. |
-| DELETE | `/api/jobs/{id}` | Delete a finished job. `404` for an unknown or running job. |
+| GET | `/api/jobs/{id}/file-list` | `{"files": [{"title", "name", "path"}], "total": N}`, the job's first files. `?limit=` default 10, max 50. |
+| POST | `/api/jobs/{id}/cancel` | Cancel the job. A finished job is returned unchanged. |
+| POST | `/api/jobs/{id}/pause` | Pause one pending or running job. `409` for a finished job. Doesn't change Pause all. |
+| POST | `/api/jobs/{id}/resume` | Remove this job's pause. Returns the job plus `processing_paused`. `409` for a finished job, or one paused only by a schedule's stop time that will still resume it. |
+| POST | `/api/jobs/{id}/priority` | Body `{"priority": "high"\|"normal"\|"low"}` or `1`\|`2`\|`3`. `400` for anything else. |
+| POST | `/api/jobs/{id}/retry-now` | Skip the retry countdown. Returns `{"fired", "job_id", "retry_job_id"}`. `400` if the job isn't retrying, `409` if no retry is waiting. |
+| DELETE | `/api/jobs/{id}` | Delete a job. `404` if unknown or running. |
 
-Priority `1` is high, `2` normal, `3` low. Jobs wait by priority, then by creation time. A job's `priority` field holds the
-number.
+An unknown id is `404`. Priority `1` is high, `2` normal, `3` low. Jobs wait by priority, then creation time.
 
 #### GET /api/jobs
-
-Optional query parameters:
 
 | Parameter | Meaning |
 |---|---|
 | `page` | Default `1`. `0` returns all jobs. |
 | `per_page` | Default `50`, maximum `200`. |
-| `status` | `active`, `running`, `pending`, `completed`, `failed`, `cancelled`, `paused` or `chapter_warnings`. Omit or use `all` for every status. Anything else returns `400`. See the notes below. |
-| `q` | Case-insensitive search of job, library, source and server labels. |
-| `kind` | `previews`, `intro_credits`, `loudness` or `voice`. Anything else returns `400`. |
-| `server_id` | Jobs that started on, publish to, or touch libraries of that server. |
-| `library_server_id` and `library_id` | An exact server and library pair. Send both or neither. |
-| `include_retry_attempts` | `1` includes the hidden per-attempt retry jobs. |
+| `status` | `active` (pending or running, including paused and retrying), `running`, `pending`, `completed`, `failed`, `cancelled`, `paused` (paused on its own), `chapter_warnings` (finished preview jobs with chapter problems) or `all`. Anything else is a `400`. |
+| `q` | Case-insensitive search of job, library, source and server names. |
+| `kind` | `previews`, `intro_credits`, `loudness` or `voice`. Anything else is a `400`. |
+| `server_id` | Jobs started on, publishing to, or touching that server's libraries. |
+| `library_server_id` and `library_id` | One server and library. Send both or neither. |
+| `include_retry_attempts` | `1` lists each retry attempt separately. |
 
-- `active` is unfinished pending or running jobs, including paused jobs and jobs that are retrying. The Dashboard starts here.
-- `paused` is pending or running jobs with their own pause, whatever Pause all says.
-- `chapter_warnings` is visible finished preview jobs whose saved publisher summaries report failed, waiting or incomplete
-  chapters.
+Running jobs come first, then pending by priority and age, then finished, newest first.
 
-Filters apply before paging. Running jobs come first, then pending jobs by priority and creation time, then finished jobs,
-newest first. A retry chain shows as one row unless `include_retry_attempts` is `1`.
+The response has `jobs`, `total`, `page`, `per_page`, `pages`, `filter_options` (`servers`, `libraries`) and
+`chapter_warning_count`. Each job in the list also has `library_names` and `library_scope`.
 
-The response has `jobs`, `total`, `page`, `per_page`, `pages`, `filter_options` (the `servers` and `libraries` you can
-filter by) and `chapter_warning_count`: the number of visible finished preview jobs with saved chapter issues, across all
-filters. Each job in the list also carries `library_names` (empty when it names none) and `library_scope`.
-
-Every job object has these fields:
+A job object:
 
 ```json
 {
@@ -1513,263 +1377,210 @@ Every job object has these fields:
   "server_name": "Household Plex",
   "server_type": "plex",
   "parent_schedule_id": "",
+  "source_label": "",
+  "waiting_server_types": [],
   "publishers": [],
   "progress": {
     "percent": 45.0,
     "current_item": "Movie Title",
     "total_items": 100,
     "processed_items": 45,
+    "speed": "...",
     "current_file": "/media/movies/Movie Title.mkv",
-    "current_files": ["/media/movies/Movie Title.mkv"],
+    "current_files": [],
     "outcome": {"generated": 40, "skipped_bif_exists": 5},
     "retry_eta": null,
     "retry_wait_total": null,
     "marker_sources": null,
-    "cpu_fallback_files": 0
+    "cpu_fallback_files": 0,
+    "slow_path_files": 0,
+    "slow_path_interval": 0
   },
   "error": null,
   "config": {}
 }
 ```
 
-`status` is `pending`, `running`, `completed`, `failed` or `cancelled`. `publishers` has one row per server the job
-published to (`server_id`, `server_name`, `server_type`, `adapter_name`, `status`, `message`, `canonical_path`).
-`GET /api/jobs/workers` lists what each worker is on.
+`status` is `pending`, `running`, `completed`, `failed` or `cancelled`. Each `publishers` row has `server_id`,
+`server_name`, `server_type`, `adapter_name`, `status`, `message` and `canonical_path`.
 
 #### POST /api/jobs
 
-**Request:** `{"library_id": "1", "library_name": "Movies"}`
+```json
+{"library_id": "1", "library_name": "Movies"}
+```
 
-Other accepted fields:
+Also accepted:
 
-- `library_ids` and `library_names` (lists, for several libraries).
-- `libraries`: a list of `{"server_id", "library_id"}` pairs, which keeps the same library id on two servers distinct.
-  Pairs on several servers make one job: each file is processed once and published to every server that owns it.
-- `server_id`. Without it, the app infers the server when every chosen library belongs to one server, and the job
-  publishes only there.
+- `library_ids` and `library_names` (lists).
+- `libraries`: `{"server_id", "library_id"}` pairs. Picks on several servers make one job, and a shared file is
+  processed once.
+- `server_id`: publish only there.
 - `priority`: `high`, `normal`, `low` or `1`-`3`. Default normal.
-- `config`: may set `force_generate`, `regenerate_thumbnails`, `sort_by`, `selected_libraries`, `selected_library_ids`,
-  `redo_older` (a list of `previews` and `chapter_thumbnails`: redo only what an earlier version of this app made) and
-  the [media filters](#per-job-media-filters). Other keys are dropped with a warning and aren't saved with the job.
+- `config`: `force_generate`, `regenerate_thumbnails`, `sort_by`, `selected_libraries`, `selected_library_ids`,
+  `redo_older` (`previews`, `chapter_thumbnails`: redo only what an earlier version of this app made) and the
+  [media filters](#per-job-media-filters). Other keys are dropped.
 
-**Response:** `201` with the created job object (the shape of `GET /api/jobs/{id}`). `400` for an invalid filter or a
-library name that no server the job runs on has, before a job is created. `503` when the config folder isn't writable.
-
-For example, process movies added in the last 30 days and released in 2020 or later:
+`201` with the job. `400` for an invalid filter, priority or library name. `503` when the config folder isn't writable.
 
 ```json
 {
   "library_id": "1",
-  "library_name": "Movies",
-  "config": {
-    "sort_by": "newest",
-    "added_filter": "last_days",
-    "added_last_days": 30,
-    "movie_year_from": 2020
-  }
+  "config": {"sort_by": "newest", "added_filter": "last_days", "added_last_days": 30, "movie_year_from": 2020}
 }
 ```
 
-For TV libraries, `"latest_seasons": 2` selects the most recent two available seasons per show. In mixed selections,
-movie-year filters affect only movies and season filters only episodes. Added-date filters apply to both.
+For TV libraries, `"latest_seasons": 2` takes the two newest seasons of each show. In mixed selections, year filters
+apply to movies, season filters to episodes and added-date filters to both.
 
 #### GET /api/jobs/{id}/attempts
 
-For a job that is retrying. Returns `{"chain_id", "attempts": [...], "max_attempts"}`. The first attempt is the
-original job (`retry_attempt: 0`, `is_originating: true`), followed by each retry job in order. `404` when the job has no
-retries.
+Returns `{"chain_id", "attempts": [...], "max_attempts"}`. The first attempt is the original job
+(`retry_attempt: 0`, `is_originating: true`), then each retry in order. `404` when the job has no retries.
 
 ### Schedules endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/schedules` | List schedules: `{"schedules": [...], "load_status": {...}}`. |
-| GET | `/api/schedules/{id}` | One schedule. `404` for an unknown id. |
+| GET | `/api/schedules` | `{"schedules": [...], "load_status": {...}}`. |
+| GET | `/api/schedules/{id}` | One schedule. |
 | POST | `/api/schedules` | Create a schedule (`201`). |
 | PUT | `/api/schedules/{id}` | Update a schedule. |
 | DELETE | `/api/schedules/{id}` | Delete a schedule. |
-| POST | `/api/schedules/{id}/run` | Run now. Returns `{"success": true, "paused": false}`. `paused` is `true` when processing is paused and the job waits for it to resume. |
-| POST | `/api/schedules/{id}/enable` and `/api/schedules/{id}/disable` | Turn a schedule on or off without deleting it. Returns the schedule. |
-| GET | `/api/schedules/builtin` | The built-in daily jobs: `{"jobs": [...]}` with `library_health` (`enabled`, `time`, `catch_up`, `catch_up_max_files` (500), `next_run`) and `check_servers` (`enabled`, `time`, `intro_credits_on`, `next_run`). |
-| PUT | `/api/schedules/builtin/{id}` | Change a built-in job. Send only the fields to change: `time` (`HH:MM`) and `enabled`, and for `library_health` also `catch_up`. Returns the job. `400` for a bad value or a field the job doesn't have, `404` for an unknown id. |
-| POST | `/api/schedules/builtin/{id}/run` | Run a built-in job now. Returns `{"ok": true}`. For `check_servers` it also returns `job_id` and `reused` (`true` when a job was already there). `409` when a Library Health check is already running, or when Intro & Credits is off on every server. |
-| POST | `/api/schedules/recover_from_backup` | Restore `schedules.json` from its newest backup after it failed to load. `200` with `{"status": "ok"}`, otherwise `409` with `status` (`no_backup` or `write_failed`) and `error`, which says what went wrong and how to fix it. |
+| POST | `/api/schedules/{id}/run` | Run now. Returns `{"success": true, "paused": bool}`; `paused` means the job waits for processing to resume. |
+| POST | `/api/schedules/{id}/enable` and `/api/schedules/{id}/disable` | Returns the schedule. |
+| GET | `/api/schedules/builtin` | `{"jobs": [...]}`: `library_health` (`enabled`, `time`, `catch_up`, `catch_up_max_files` 500, `next_run`) and `check_servers` (`enabled`, `time`, `intro_credits_on`, `next_run`). |
+| PUT | `/api/schedules/builtin/{id}` | Change `time` (`HH:MM`), `enabled` or, for `library_health`, `catch_up`. `400` for a bad value or field. |
+| POST | `/api/schedules/builtin/{id}/run` | Run now. `{"ok": true}`; `check_servers` adds `job_id` and `reused`. `409` when a check is already running, or Intro & Credits is off on every server. |
+| POST | `/api/schedules/recover_from_backup` | Restore `schedules.json` from its newest backup. `{"status": "ok"}`, or `409` with `status` (`no_backup`, `write_failed`) and `error`. |
+
+An unknown id is `404`. A change gets `503` when the config folder isn't writable.
 
 #### POST /api/schedules
-
-Fields:
 
 | Field | Meaning |
 |---|---|
 | `name` | Required. |
 | `cron_expression` or `interval_minutes` | One is required. |
-| `library_id` or `library_ids`, `library_name` | The libraries. `library_id: null` on a Recently added schedule uses the libraries selected in Settings. |
-| `server_id` | Pins the schedule to one server. `""` on a `PUT` clears the pin. |
+| `library_id` or `library_ids`, `library_name` | The libraries. |
+| `server_id` | Pin to one server. `""` on a `PUT` clears it. |
 | `enabled` | Default `true`. |
-| `priority` | See below. |
-| `stop_time` | `HH:MM`, container-local time. Pauses the schedule's job, and any retry of it, at that time. The next start resumes them. |
-| `config` | See below. |
+| `priority` | `1`, `2` or `3`. Omitted on `POST`: a Recently added scan follows `incoming_job_priority`, a full library runs at Normal. Omitted on `PUT`: unchanged. `null` on `PUT`: cleared. |
+| `stop_time` | `HH:MM`, container time. Cron schedules only. |
+| `config` | Below. Other keys are dropped. |
 
-`400` for an invalid value. `503` with `config_health` when the config folder isn't writable.
-
-Cron, full library:
+`400` for an invalid value.
 
 ```json
-{
-  "name": "Nightly Movies",
-  "library_id": "1",
-  "cron_expression": "0 2 * * *"
-}
+{"name": "Nightly Movies", "library_id": "1", "cron_expression": "0 2 * * *"}
 ```
-
-Interval, full library:
-
-```json
-{
-  "name": "Every 4 Hours",
-  "library_id": "1",
-  "interval_minutes": 240
-}
-```
-
-Recently added scan:
 
 ```json
 {
   "name": "Recently Added Scanner",
   "library_id": null,
   "interval_minutes": 15,
-  "enabled": true,
-  "config": {
-    "job_type": "recently_added",
-    "lookback_hours": 1
-  }
+  "config": {"job_type": "recently_added", "lookback_hours": 1}
 }
 ```
 
-`priority` is `1`, `2` or `3`:
+`config.job_kinds` is a non-empty list of `previews`, `intro_credits`, `loudness` and `voice`. Omitted, a Recently added
+schedule runs all four and any other runs `["previews"]`.
 
-| Request | Result |
-|---|---|
-| `priority` omitted on `POST` | Unpinned. A `recently_added` schedule follows `incoming_job_priority` (High by default). A `full_library` schedule runs at Normal. |
-| `priority` omitted on `PUT` | An existing pin is kept. |
-| `priority: null` on `PUT` | The pin is cleared. |
+`config.job_type`:
 
-`config.job_kinds` is a non-empty list of `"previews"`, `"intro_credits"`, `"loudness"` and `"voice"` (returned in that order). Every
-kind listed runs each time the schedule starts. An unknown kind or an empty list returns `400`. When it is omitted, a
-`recently_added` schedule runs all four kinds and any other schedule runs `["previews"]`.
+- `full_library` (default): one job per kind over the schedule's libraries. Previews does the items missing previews.
+  Accepts the [media filters](#per-job-media-filters). With no `priority`, Previews runs at its usual priority and the
+  other kinds at Low. `config.libraries` (`[{"server_id", "library_id"}]`) picks exact libraries, over several servers
+  if needed. A kind is skipped while its earlier job from this schedule is pending or running.
+- `recently_added`: one Recently added scan of items added in the last `config.lookback_hours` (1-720).
+  `library_id: null` scans the libraries selected in Settings, or all supported ones. Previews run only if listed; the
+  other kinds run as follow-up jobs for the files found.
 
-`config.job_type` says which files the kinds run on:
+`config` also takes `sort_by`, `force_generate`, `redo_older`, `server_id`, `selected_libraries` and
+`selected_library_ids`.
 
-- `"full_library"` (default): the whole library.
-  - Each kind starts as its own job in the schedule's libraries (`library_ids`). A kind that fails to start doesn't stop
-    the others.
-  - Previews processes the items missing previews.
-  - The config accepts the [media filters](#per-job-media-filters), which apply to every kind.
-  - `priority` applies to every kind. Unpinned, Previews follows its usual default and Intro & Credits, loudness and voice activity run
-    at Low.
-  - `config.libraries` (optional) is a list of `{"server_id", "library_id"}` objects, the exact libraries picked (**Start
-    new job** sends the same pairs). An invalid list returns `400`. Without it, `library_ids` plus `server_id` apply.
-  - Picks on several servers create one job per kind over all the pairs, and a file the servers share is processed once.
-  - A kind is skipped while an earlier job of the same kind from the schedule is still pending or running.
-- `"recently_added"`: one Recently added scan instead. Needs `config.lookback_hours` (float, clamped to 0.25-720).
-  - It scans items added within the lookback window (Plex `addedAt`, Emby and Jellyfin `DateCreated`), counted back from
-    when the job was created. A job that waited for a slot, or restarted, still covers that window.
-  - Previews are generated only when `"previews"` is in `job_kinds`. The other kinds run as follow-up jobs for the files
-    found. With Previews off, the scan only lists the files and creates the follow-up jobs. Nothing found, nothing created.
-  - The scan is one preview job with a Files-panel row per file, with the usual retry for files a server hasn't indexed
-    yet.
-  - When `library_id` is `null`, it scans the libraries selected in Settings (or every supported library when none are
-    selected). When set, only that library is scanned.
-  - Works for Plex, Emby and Jellyfin.
+At `stop_time` the schedule's jobs and their retries pause. The next start, or **Run now**, resumes them and creates no
+new jobs that time. You can't resume them by hand before then. If you delete, turn off or change the schedule so it
+won't resume them, they stay paused until you resume them.
 
-When a schedule starts (or `POST /api/schedules/{id}/run` is called), it first resumes every job its stop time paused
-and that its kinds still cover (a Recently added schedule always covers its scan job), and creates no jobs that time.
-When it resumes only retries, it also starts what is due.
-
-A stop time pauses the schedule's jobs even when a job is already paused by hand. A resume by hand removes only the
-pause by hand while the schedule will still resume the job. Once the schedule is deleted, turned off, or changed so that
-a start no longer resumes the job, a resume by hand removes the stop time's pause too. Each of those three changes
-leaves the job paused and logs a warning naming it. A paused retry has no row of its own, so it resumes at once.
-
-Schedule starts during Pause all or the pause schedule are skipped, not saved for a catch-up run. Repeated starts for an
-unchanged scope can reuse a pending request that hasn't started, and a Recently added scan can widen its pending lookback.
-Jobs that already started aren't expanded by later starts. Worker availability doesn't create jobs and doesn't change
-start and stop times.
+Timed starts during Pause all or the Pause schedule are skipped, with no catch-up.
 
 ### System endpoints
 
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
 | GET | `/api/health` | No | Health check. |
-| GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_check_error` (why the last check failed, empty otherwise), `running_job` and `pending_jobs`. |
+| GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished`, `gpu_check_error`, `running_job`, `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
-| GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `type` is `movie`, `show`, `photo` or empty; `display_type` names the library's kind (for example `sports` or `home_videos`). `scan_note` says why a scan finds nothing in an Emby or Jellyfin home video, music video or photo library (empty for every other library). `?server_id=` limits it to one server; `url` or `token` in the query is a `400`. A server that can't be listed is named in `errors` (`server_id`, `server_name`, `error`) beside the other servers' libraries; with `?server_id=` the answer is `502` with `error`. |
+| GET | `/api/libraries` | Yes | Enabled libraries of every enabled server, or of `?server_id=`. Each has `id`, `name`, `type` (`movie`, `show`, `photo` or empty), `agent`, `display_type`, `scan_note` (why a scan finds nothing), `server_id`, `server_name`, `server_type`. A server that can't be listed is in `errors`; with `?server_id=` it is a `502`. `url` or `token` in the query is a `400`. |
 
 ### Multi-media-server endpoints
 
-Per-server details are in [Multi-server](multi-server.md).
+Per-server details are in [Multi-server](multi-server.md). An unknown server is `404`. Routes that contact a saved
+server answer `409` when it is disabled.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/servers` | List configured servers (auth redacted). |
-| POST | `/api/servers` | Add a server. This app generates its id. |
-| GET | `/api/servers/{id}` | One server (auth redacted). `library_notes` maps the id of each library a scan can't list to the reason (`GET /api/servers` has it too). |
-| PUT, PATCH | `/api/servers/{id}` | Update. Redacted auth values are kept. A body without `markers` keeps the stored Intro & Credits block. A partial `markers` merges over it, `plex` and `emby` sub-blocks included (a key sent as `null` wins). `"markers": null` resets the block to the defaults, with Intro & Credits off. |
-| DELETE | `/api/servers/{id}` | Remove a server. |
-| POST | `/api/servers/test-connection` | Test a candidate config without saving. |
-| POST | `/api/servers/{id}/refresh-libraries` | Fetch the server's library list again. |
-| POST | `/api/servers/auth/emby/password` | Exchange a user name and password for an Emby token. |
-| POST | `/api/servers/auth/jellyfin/password` | Exchange a user name and password for a Jellyfin token. |
-| POST | `/api/servers/auth/jellyfin/quick-connect/initiate` | Begin Quick Connect. |
-| POST | `/api/servers/auth/jellyfin/quick-connect/poll` | Poll for approval. |
-| POST | `/api/servers/auth/jellyfin/quick-connect/exchange` | Exchange the approved secret for a token. |
-| GET | `/api/servers/{id}/health-check` | Per-server settings audit. Returns `{vendor, issues, issue_count, fixable_count}`. Each `issues[]` entry has `{flag, label, severity, current, recommended, rationale, library_id, library_name, fixable}`. Plex reads server-wide preferences (`/:/prefs`). Emby and Jellyfin read per-library `LibraryOptions`. Answers 502 `{error}` when the server's settings can't be read. |
-| POST | `/api/servers/{id}/health-check/apply` | Apply settings. `{}` fixes every issue at the recommended value. `{"flags": ["FlagName", ...]}` fixes only the named flags. `{"set": [{"flag": "X", "value": true\|false, "library_ids": ["id"]\|null}]}` sets each flag to the explicit value. `value` must be a JSON `true` or `false`, and `flag` a setting this app offers for that server type, else `400`. Returns `{ok, results}` keyed `<library_id>:<flag>` (`:<flag>` for server-wide preferences). |
-| GET | `/api/servers/{id}/previews-readiness` | Readiness payload for every server type (below). Drives the Setup Health card. See the [Setup Health guide](guides/previews-readiness.md). |
-| POST | `/api/servers/{id}/install-plugin` | Jellyfin and Emby (`400` for Plex). Jellyfin: adds the Media Preview Bridge manifest URL to Jellyfin's plugin repositories, queues the package install and restarts Jellyfin. Returns `{ok, steps: [{step, ok, detail}], error}`. Emby: installs Media Preview Bridge for Emby from Emby's plugin catalog and restarts Emby. When the catalog doesn't list it, answers `ok: false, manual: true` (install the DLL by hand). Returns `{ok, steps, error, manual}`. |
-| POST | `/api/servers/{id}/uninstall-plugin` | Jellyfin only (`400` otherwise). Removes the Media Preview Bridge plugin (`404` from Jellyfin counts as already gone) and restarts Jellyfin. The repository URL stays. Same response shape as `/install-plugin`. |
-| POST | `/api/servers/{id}/plex-library-markers` | Plex only. Setup Health's **Turn on** for a library whose own *Intro markers* or *Credits markers* setting is off (Plex then hides every marker of that type there, this app's included). Body `{"library_id": "2", "prefs": ["enableIntroMarkerGeneration", "enableCreditsMarkerGeneration"]}` (one or both). Sets them on for that library only. `400` for any other pref, a library outside the server's Intro & Credits selection, or a non-Plex server. Returns `{ok, library_id, prefs}` or `{ok: false, error}`. |
-| POST | `/api/servers/{id}/plex-marker-detection` | Plex only. Setup Health's **Set server-wide to Never**. Body `{"types": ["intro", "credits"]}` (one or both). Stops Plex's own detection for those types without hiding any marker. `400` for any other type, a non-Plex server, or a server with Intro & Credits off. Returns `{ok, types}` or `{ok: false, error}`. |
-| POST | `/api/servers/{id}/plex-scheduled-jobs` | Plex only. Setup Health's fix that sets Plex's scheduled jobs so new previews show without waiting for its maintenance window. The values come from Plex's current settings, not the request. Body `{}`. Returns `{ok, error}`. `409` when no Plex job is waiting on a maintenance window. `404` for an unknown server, `400` for a non-Plex server. |
-| POST | `/api/servers/{id}/plex-loudness-analysis` | Plex only. The recommended **Set to Never** fix, with a confirmation dialog in Setup Health. Body `{}`. Affects Plex's native analysis in every library, including music. Existing measurements are kept. Needs the loudness switch on, eligible selected video libraries, CPU loudness hours outside the pause schedule and a fresh successful writer-readiness check. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or the writer is unavailable. `400` for a non-Plex server or loudness off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
-| POST | `/api/servers/{id}/plex-voice-activity` | Plex only. The **Set to Never** fix on the Plex voice activity row. Body `{}`. Sets Plex's server-wide **Generate voice activity data** to Never. Needs voice activity on, selected video libraries, CPU voice activity hours outside the pause schedule and a fresh successful check that this app can store voice activity. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or this app can't store voice activity. `400` for a non-Plex server or voice activity off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
-| POST | `/api/servers/{id}/plex-voice-library-activity` | Plex only. The **Turn off in this app's libraries** fix on the same row. Body `{"library_ids": ["1"]}`, each one of this app's voice activity libraries. Same checks and statuses as `plex-voice-activity`; `400` also for ids outside this app's libraries. |
-| POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Setup Health's **Turn off in this app's libraries** fix, offered when Plex has libraries this app doesn't measure. Body `{library_ids: [...]}`, each one of this app's selected loudness libraries. Same requirements and status codes as the row above, plus `400` when `library_ids` is empty or names a library outside the selection. Music and other libraries keep Plex's own analysis. |
-| POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show again one recommended Setup Health check. Body `{"check_id": "..."}`. Stored in the server's `health_dismissals`. |
-| GET | `/api/bif/trickplay/frame?server_id=...&sheets_dir=...&index=N&tile_width=10&tile_height=10` | One thumbnail JPEG sliced from a trickplay tile sheet. |
+| GET | `/api/servers` | `{"servers": [...]}`, secrets redacted. |
+| POST | `/api/servers` | Add a server (`type`, `name`, `url`; optional `id`, `auth`, `libraries`, `path_mappings`, `output`). `201`; `409` if the `id` exists. |
+| GET | `/api/servers/{id}` | One server. `library_notes` says why a library can't be scanned. |
+| PUT, PATCH | `/api/servers/{id}` | Partial update. Redacted secrets are kept; a new scheme, host or port needs them again. A partial `markers` merges (a key sent as `null` wins), and `"markers": null` resets it with Intro & Credits off. |
+| DELETE | `/api/servers/{id}` | Remove it. Returns `{"deleted": id}`. |
+| POST | `/api/servers/test-connection` | Test an unsaved server. `200` with `ok`, `server_id`, `server_name`, `version`, `message`, and `error` on failure. `400` for a bad body. |
+| POST | `/api/servers/{id}/refresh-libraries` | Fetch the libraries again. Returns `libraries`, `count`, `new_libraries_off`. `502` when the server can't list them. |
+| POST | `/api/servers/auth/emby/password` | `{"url", "username", "password"}` for an Emby token. |
+| POST | `/api/servers/auth/jellyfin/password` | The same for Jellyfin. |
+| POST | `/api/servers/auth/jellyfin/quick-connect/initiate` | `{"url"}`. Returns `code` and `secret`. |
+| POST | `/api/servers/auth/jellyfin/quick-connect/poll` | `{"url", "secret"}`. Returns `authenticated`. |
+| POST | `/api/servers/auth/jellyfin/quick-connect/exchange` | `{"url", "secret"}` for a token. |
+| GET | `/api/servers/{id}/health-check` | Settings audit: `vendor`, `issues` (`flag`, `label`, `severity`, `current`, `recommended`, `rationale`, `library_id`, `library_name`, `fixable`), `issue_count`, `fixable_count`. `502` if settings can't be read. |
+| POST | `/api/servers/{id}/health-check/apply` | `{}` fixes everything; `{"flags": [...]}` fixes some; `{"set": [{"flag", "value": bool, "library_ids"}]}` sets values. A change that deletes previews also needs `confirm: {flag: phrase}`. Returns `ok`, `results` (keyed `<library_id>:<flag>`), `error`. `400` for a bad body, `502` if it fails. |
+| GET | `/api/servers/{id}/previews-readiness` | The [Setup Health](guides/previews-readiness.md) checks (below). |
+| POST | `/api/servers/{id}/install-plugin` | Install Media Preview Bridge on Jellyfin or Emby and restart it. Returns `ok`, `steps` (`step`, `ok`, `detail`), `error`, and for Emby `manual` (`true`: install the DLL by hand). |
+| POST | `/api/servers/{id}/uninstall-plugin` | Jellyfin only. Remove the plugin and restart. |
+| POST | `/api/servers/{id}/plex-library-markers` | Plex only. Turn on a library's intro/credits marker settings. Body `{"library_id", "prefs": [...]}` (`enableIntroMarkerGeneration`, `enableCreditsMarkerGeneration`). |
+| POST | `/api/servers/{id}/plex-marker-detection` | Plex only. Set server-wide detection to Never. Body `{"types": ["intro", "credits"]}`. |
+| POST | `/api/servers/{id}/plex-scheduled-jobs` | Plex only. Let new previews show without waiting for Plex's maintenance window. `409` when no job waits on one. |
+| POST | `/api/servers/{id}/plex-loudness-analysis` | Plex only. Set Plex's loudness analysis to Never in every library, including music. Existing measurements are kept. |
+| POST | `/api/servers/{id}/plex-voice-activity` | Plex only. Set **Generate voice activity data** to Never. |
+| POST | `/api/servers/{id}/plex-voice-library-activity` | Plex only. Turn voice activity off in this app's libraries. Body `{"library_ids": [...]}`. |
+| POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Turn Plex's loudness analysis off in this app's libraries. Body `{"library_ids": [...]}`. |
+| POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show a recommended check. Body `{"check_id"}`. |
+| GET | `/api/bif/trickplay/frame?server_id=...&sheets_dir=...&index=N&tile_width=10&tile_height=10` | One thumbnail JPEG from a trickplay tile sheet. |
 
-Sign-in flows for scripts. Emby: `POST /api/servers/auth/emby/password` with `{"url","username","password"}` returns `{"access_token","user_id","server_id"}`. Put those into the `auth` block of `POST /api/servers` with `method` `password`, or skip the call and use `{"method": "api_key", "api_key": "..."}`. Jellyfin password works the same way at `/api/servers/auth/jellyfin/password`. Jellyfin Quick Connect (an admin must turn it on): `initiate` with `{"url"}` returns `{"code","secret"}`. Show the code to the user. `poll` with `{"url","secret"}` returns `{"authenticated": false}` until approved, then `true`. `exchange` with `{"url","secret"}` returns `{"access_token","user_id",...}`. Save with `auth.method` `quick_connect`.
+The loudness and voice activity routes need the feature on (`400` if not), selected libraries, CPU worker hours outside
+the Pause schedule, and a passing check that this app can write to Plex (`409` for each). A `library_ids` entry outside
+this app's libraries is a `400`. Check `ok` even on `200`: Plex can refuse the change. The marker and fix routes return
+`ok` and `error`, and `400` for bad input or a non-Plex server.
 
-`GET /api/servers/{id}/previews-readiness` returns
+Signing in from a script: the password routes and `exchange` return `ok`, `access_token`, `user_id`, `server_id`,
+`server_name` and `message`; a refused sign-in is `200` with `ok: false`. They also take `verify_ssl`. Put the token in
+the `auth` block of `POST /api/servers` with `method` `password` or `quick_connect`, or skip signing in with
+`{"method": "api_key", "api_key": "..."}`. Quick Connect must be turned on in Jellyfin.
+
+`previews-readiness` returns
 `{vendor, overall_ok, sections: [{id, title, ok, severity, checks: [{id, label, tooltip, ok, severity, current, recommended, actions: {enable?, disable?}, reason, meta}]}]}`.
-A check can be marked `informational: true`. It stays visible when its severity is `info` without becoming a
-recommendation or making its section unhealthy. A check can carry an `optional_action` (the name of an entry in `actions`)
-and an `optional_label` for its button.
-A check that fails to run answers `502`.
+A check may also have `informational`, `dismissed`, `optional_action` (a name in `actions`) and `optional_label`. A
+check that fails to run answers `502`.
 
 ### Inspector endpoints
 
-The Inspector page (`/inspector`, [guide](guides.md#inspector)) searches with `GET /api/media/search`, reads a file's
-Intro & Credits with `GET /api/markers/item`, and draws preview thumbnails with `GET /api/bif/frame` and
-`GET /api/bif/trickplay/frame`. These routes add what it needs. All take the access token or a signed-in session (`POST`
-routes also the CSRF token from a browser).
+The [Inspector](guides.md#inspector) page (`/inspector`) also uses `GET /api/media/search`, `GET /api/markers/item`,
+`GET /api/bif/frame` and `GET /api/bif/trickplay/frame`.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/api/inspector/status` | Preview and Intro & Credits state for search rows. |
-| POST | `/api/inspector/show` | A show's seasons and episodes, each with its Intro & Credits state. |
-| GET | `/api/inspector/file?path=...` | Where each server keeps one file's preview, its Plex loudness measurements and voice activity, a job working on the file, other versions. |
-| GET | `/api/inspector/frames?path=...&start_ms=...&count=...&width=...` | Exact frames one second apart, read from the video. |
-| POST | `/api/inspector/delete-preview` | Delete the previews this app made for one file, on every server that has it. Body `{"path"}`. Returns `{"results": [{server_id, server_name, server_type, status, message}]}`, `status` being `deleted`, `none`, `left` (not provably this app's) or `failed`. `400` for a path that isn't a file inside a server library, `409` while a job has the file. |
+| POST | `/api/inspector/show` | A show's seasons and episodes. |
+| GET | `/api/inspector/file?path=...` | One file's previews, loudness, voice activity, job and versions. |
+| GET | `/api/inspector/frames?path=...&start_ms=...&count=...&width=...` | Frames one second apart, read from the video. |
+| POST | `/api/inspector/delete-preview` | Delete the previews this app made for a file, on every server. Body `{"path"}`. Returns `results` (`server_id`, `server_name`, `server_type`, `status`, `message`); `status` is `deleted`, `none`, `left` (not provably this app's) or `failed`. `400` outside a library, `409` while a job has the file. |
 
 #### POST /api/inspector/status
 
-**Request:** `{"paths": ["/media/…/file.mkv", …]}`, at most 30 local file paths (a search row's `paths[0]`). Limited to 120
-requests a minute.
-
-**Response:** `{"items": {"<path>": {…}}}`. A path that isn't a file inside a server library is `{"in_library": false}`.
-Every other one:
+Body `{"paths": [...]}`: at most 30 local file paths. Returns `{"items": {"<path>": {...}}}`. A path outside every
+library is `{"in_library": false}`; others look like this:
 
 ```json
 {
@@ -1783,9 +1594,8 @@ Every other one:
 }
 ```
 
-`quality` comes from the file's name. `preview.state` is `ready`, `missing` or `unknown` (a server couldn't be asked).
-`frames` is the BIF's frame count (`null` for trickplay). `markers.state` and its `label` come from the stored markers
-only:
+`quality` comes from the file name. `preview.state` is `ready`, `missing` or `unknown` (a server couldn't be asked).
+`frames` is `null` for trickplay.
 
 | `markers.state` | `label` |
 |---|---|
@@ -1795,346 +1605,208 @@ only:
 | `intro` | Intro only |
 | `none` | Nothing found |
 
-A file that took longer than 12 seconds to check has `error` instead. `400` for a body that isn't `{"paths": [...]}` or has
-more than 30 paths.
+A file that couldn't be checked (12-second limit) has `error`. `400` for a bad body or more than 30 paths.
 
 #### POST /api/inspector/show
 
-**Request:** `{"paths": ["/media/tv/Show (2024)", …]}`: a show's folders (a search row's `paths`), at most 10.
-
-**Response:** `{"seasons": [{"season": 1, "label": "Season 1", "episodes": [{"path", "code": "E01", "episode": 1, "markers": {"state", "label"}}]}]}`,
-seasons in order with Specials last, read from the folders on disk. `400` when no path is a folder inside a server library.
+Body `{"paths": [...]}`: a show's folders, at most 10. Returns
+`{"seasons": [{"season": 1, "label": "Season 1", "episodes": [{"path", "code": "E01", "episode": 1, "markers": {"state", "label"}}]}]}`,
+Specials last. `400` when no path is a folder in a library.
 
 #### GET /api/inspector/file
 
-**Query:** `path`, the file's local path.
-
-**Response:** `canonical_path`, `exists` (`false`: gone from disk; `null` for a path that is neither in a library nor in
-the marker store), `in_library`, `known` (the marker store has it), `title` (from its folders, for example "Blood Legacy
-(2024) · S01E01"), `kind` and `quality`. For a file that is there and in a library it also has:
+Returns `canonical_path`, `exists` (`false`: gone from disk; `null`: not in a library and unknown to this app),
+`in_library`, `known`, `title`, `kind` and `quality`. A file that exists in a library also has:
 
 | Field | Meaning |
 |---|---|
-| `duration_ms` | The stored duration, else the preview's frames × interval. |
-| `previews` | One row per server holding the file. See below. |
-| `preview` | The row the thumbnails are drawn from (the first BIF that is there, else trickplay). Its `interval_ms` is checked against the file's length: a BIF header that leaves the interval out, or differs from length ÷ frames by more than a quarter, gets length ÷ frames. |
-| `versions` | `[{path, label, current}]` when the server keeps several versions of the item on this disk. |
-| `job` | The pending or running job for this file (`id`, `kind`, `status`, `name`, `percent`), or `null`. |
-| `loudness` | Per-server Plex audio measurements, read without starting analysis or changing metadata. See below. |
-| `voice` | One row per Plex server that has the file: whether Plex has voice activity for it. See below. |
+| `duration_ms` | Stored duration, else thumbnails × interval. |
+| `previews` | One row per server holding the file (below). |
+| `preview` | The row the thumbnails are drawn from, with a corrected `interval_ms`. |
+| `versions` | `[{path, label, current}]` when a server keeps several versions. |
+| `job` | The pending or running job (`id`, `kind`, `status`, `name`, `percent`), or `null`. |
+| `loudness` | Plex loudness measurements per server (below), even with loudness off here. |
+| `voice` | One row per Plex server with the file (below). |
 
-Each `previews` row has `server_id`, `server_name`, `server_type`, `kind` (`bif` or `trickplay`), `path` (Plex's bundle BIF,
-Emby's BIF next to the video, Jellyfin's sheet folder), `exists`, `note` (why there is no path, for example "Plex hasn't
-analysed this file yet"), `error` (for example "Couldn't reach Jellyfin"), `versions` and, when it exists, `frame_count`,
-`interval_ms`, `file_size`, `created_at` (plus `tile_width`, `tile_height`, `sheets_dir` for trickplay). Each server is
-waited for at most 8 seconds.
+A `previews` row has `server_id`, `server_name`, `server_type`, `kind` (`bif` or `trickplay`), `path`, `exists`,
+`note`, `error`, `versions` and, if it exists, `frame_count`, `interval_ms`, `file_size`, `created_at` (trickplay adds
+`tile_width`, `tile_height`, `sheets_dir`). Each server is given 8 seconds.
 
-Each `loudness` row has `server_id`, `server_name`, `server_type`, `enabled` (this file's library switch, not database write
-readiness), `source`, `source_note`, `state`, `note` and `streams`. `state` is `available`, `not_analysed`, `partial`,
-`unavailable` or `unsupported`. Each stream has `item_id`, `part_id`, `part_file` (basename), `stream_id`, `index`,
-`codec`, `language`, `channels`, `title`, `default`, and a result with `state`, `note`, `analysis_version`,
-`normalization_available`, `integrated_lufs`, `true_peak_dbtp`, `lra_lu`, `threshold_lufs` and `gain_offset_db`.
-Measurements are finite JSON numbers or `null`. Silence and very short tracks use the strings `"-inf"` and `"inf"`.
+A `loudness` row has `server_id`, `server_name`, `server_type`, `enabled` (the library switch), `source`,
+`source_note`, `state` (`available`, `not_analysed`, `partial`, `unavailable`, `unsupported`), `note` and `streams`.
+A stream has `item_id`, `part_id`, `part_file`, `stream_id`, `index`, `codec`, `language`, `channels`, `title`,
+`default`, `state`, `note`, `analysis_version`, `normalization_available`, `integrated_lufs`, `true_peak_dbtp`,
+`lra_lu`, `threshold_lufs` and `gain_offset_db`. Measurements are numbers, `null`, or `"-inf"`/`"inf"` for silence and
+very short tracks. `available` doesn't prove Plex has measured a replacement file of the same size and path.
 
-`available` means Plex reports measurements. It doesn't prove Plex measured a replacement file of the same size at the same path. Plex's own values show even when loudness is off in this app.
+A `voice` row has `server_id`, `server_name`, `server_type`, `enabled`, `state` (`ok`, `unavailable`), `note`,
+`database_note` and `parts`. A part has `item_id`, `part_id`, `part_file`, `has_voice_activity`, `subtitles`
+(external: `stream_id`, `language`, `can_auto_sync`) and `database` (`null` if unreadable): `mark`, `mark_done`,
+`blob_present`, `track` (`index`, `language`, `why`) and `written_by_app` (`{version}` or `null`).
 
-Each `voice` row has `server_id`, `server_name`, `server_type`, `enabled` (this file's library switch), `state` (`ok` or
-`unavailable`), `note` (why it is unavailable), `database_note` (why Plex's database couldn't be read) and `parts`. Each part
-has `item_id`, `part_id`, `part_file` (basename), `has_voice_activity`, `subtitles`
-(`[{stream_id, language, can_auto_sync}]`, external ones only) and `database`, or `null` when it couldn't be read. `database`
-holds `mark` and `mark_done` (Plex's record that detection ran), `blob_present` (the data is there), `track`
-(`{index, language, why}`, the audio track a job would read) and `written_by_app` (`{version}` when this app wrote the data,
-else `null`).
-
-`400` when `path` isn't an absolute path inside the media folder.
+`400` when `path` isn't an absolute path in the media folder.
 
 #### GET /api/inspector/frames
 
-**Query:** `path` (required), `start_ms` (default 0), `count` (1-14, default 7), `width` (160, 240, 320 or 480; default
-320). Limited to 120 requests a minute.
+Query: `path` (required), `start_ms` (default 0), `count` (1-14, default 7), `width` (160, 240, 320 or 480; default
+320). Returns `{"path", "start_ms", "step_ms": 1000, "frames": [{"t_ms", "src"}]}`, `src` being a JPEG data URI.
 
-**Response:** `{"path", "start_ms", "step_ms": 1000, "frames": [{"t_ms": 5557000, "src": "data:image/jpeg;base64,…"}]}`.
-Fewer frames when the video ends first. Works for a file with no preview. Nothing is written next to the media.
-
-The file must be a video inside a server library and the media folder (no `..`), and the app must already know it. At most
-two reads run at a time, and one still running after 30 seconds is stopped. HDR10 and HLG frames use the previews'
-tone-mapping setting. `400` for a bad query or a path that isn't a video in a library. `404` for a file the app doesn't
-know. `502` when ffmpeg can't read the frames. `503` when both reads were busy for 2 seconds (the page asks again).
+The file must be a video in a server library that this app or a server knows. Nothing is written next to the media. At
+most two reads run at once, each up to 30 seconds. HDR10 and HLG use your tone-mapping setting. `400` for a bad query
+or path, `404` for an unknown file, `502` when a server can't be asked or ffmpeg can't read it, `503` when busy (retry).
 
 ### Webhook endpoints
 
-Inbound webhook endpoints for Radarr, Sonarr, Plex, Emby, Jellyfin and custom integrations. Each call must carry the access
-token or the `webhook_secret`, sent as an `X-Auth-Token` header, an `Authorization: Bearer` header, the password of HTTP
-Basic auth, or a `?token=` query parameter (for senders that can't set headers). They never need a CSRF token.
+Each call needs the `webhook_secret` or the access token, as `X-Auth-Token`, `Authorization: Bearer`, the HTTP Basic
+password or `?token=`. No CSRF token.
 
-Use `POST /api/webhooks/incoming` as the single URL for every server. It detects the sender (Plex, Emby, Jellyfin, Sonarr,
-Radarr, templated path). Use `POST /api/webhooks/server/{server_id}` when two servers share a path. The URLs for each server type
-below also work. See [Webhook configuration](multi-server.md#webhook-configuration-per-vendor) for each server type.
+`POST /api/webhooks/incoming` works for every sender. Use `POST /api/webhooks/server/{server_id}` when two servers
+share a path. See [Webhook configuration](multi-server.md#webhook-configuration-per-vendor) for each server type.
+
+`/radarr`, `/sonarr`, `/sportarr` and `/custom` accept `?server_id=` to publish to one server. `/incoming` and
+`/server/{server_id}` accept `regenerate` (body field or query, `true`) to remake an existing preview.
 
 #### Webhook delay parameter
 
-Every ingestion route (`POST /api/webhooks/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex`, `/incoming` and
-`/server/{server_id}`) accepts an optional `delay=<seconds>` in the query string. The value is a whole number from 1 to
-3600. Anything else returns `400`. Without it, the `webhook_delay` setting applies. Use `delay=1` for the shortest wait.
-
-Examples: `/api/webhooks/radarr?delay=30`, `/api/webhooks/incoming?token=YOUR_TOKEN&delay=30`,
-`/api/webhooks/server/plex-main?delay=30`. Use `&delay=30` when another query parameter is already present.
+`POST /api/webhooks/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex`, `/incoming` and `/server/{server_id}` accept
+`?delay=<seconds>`, a whole number from 1 to 3600 (otherwise `400`). The default is the `webhook_delay` setting.
 
 | Routes | How the wait works |
 |---|---|
-| `/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex` | Each new file resets the batch's deadline, using that request's delay. The latest request sets the timer. A batch can wait at most the greater of 600 seconds and the longest delay accepted into it, counted from its first file. Late arrivals can get less than the full delay. Arrivals after the limit open a new batch. Ignored duplicates don't reset the deadline. |
-| `/incoming`, `/server/{server_id}` | Each resolved file version keeps its own job and deadline. The wait starts when the job is created, after any server lookup needed to resolve the payload. Later arrivals don't reset other jobs' deadlines. Duplicate suppression still applies. |
+| `/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex` | Files are batched. Each new file restarts the wait with its delay, up to the larger of 600 seconds and the longest delay, from the first file. Later files start a new batch. |
+| `/incoming`, `/server/{server_id}` | Each file gets its own job and wait. |
 
-Pending webhook deadlines survive a restart while **Restart recovery** is on. Processing still honors Pause all and worker availability. **Start now** skips
-the remaining wait. Automatic retries use their own retry backoff, and **Reprocess** starts without the batching delay.
-The initial media server scan request on source-specific import routes is immediate. The delay controls job processing.
+Waits survive a restart while **Restart recovery** is on. **Start now** skips one.
 
 #### POST /api/webhooks/incoming
 
-Universal webhook router. It classifies the request body (Plex, Emby, Jellyfin, Sonarr, Radarr or generic `{path: ...}`) and
-dispatches to every server that owns the resolved path. An Emby or Jellyfin event covers only the server that sent it.
+Reads Plex, Emby, Jellyfin, Sonarr, Radarr or `{"path": "..."}` bodies and sends each file to every server that owns
+it (an Emby or Jellyfin event: only the sender).
 
-Returns `202` with `status: "queued"`, `kind`, `canonical_path` and `job_id` for one resolved version. Several versions
-return a `jobs` array and `version_count`. Jobs wait for the [webhook delay](#webhook-delay-parameter). A duplicate
-notification returns `202` with `status: "ignored_duplicate"`, and a noise event `202` with `status: "ignored"`. `400` for
-an unrecognised payload or an invalid delay, `401` for bad authentication, `413` for a payload above 1 MiB.
+`202` with `status: "queued"`, `kind`, `canonical_path`, `job_id` and `message`. Several files return `jobs` plus
+`version_count` or `file_count`. `status` is `ignored_duplicate` for a repeat and `ignored` for anything not acted on
+(with webhooks turned off too). `400` for an unrecognised payload, `413` above 1 MiB.
 
 #### POST /api/webhooks/server/{server_id}
 
-Same as `/api/webhooks/incoming`, pinned to one configured server. Use it when two servers (for example Plex and Jellyfin)
-own the same path and the sender can't tell them apart. `404` when the server id isn't configured.
+Like `/incoming`, for one server only. `404` for an unknown server; a disabled one answers `202` `ignored`.
 
 #### POST /api/webhooks/radarr
 
-Receive a Radarr webhook.
-
-**Download event request:**
-
 ```json
-{
-  "eventType": "Download",
-  "movie": {
-    "title": "Inception",
-    "folderPath": "/movies/Inception (2010)"
-  }
-}
+{"eventType": "Download", "movie": {"title": "Inception", "folderPath": "/movies/Inception (2010)"}}
 ```
 
-**Response (202):** `{"success": true, "message": "Job created for 'Inception'"}`
-
-**Test event:** `{"eventType": "Test"}` returns `200` `{"success": true, "message": "Radarr webhook configured successfully"}`.
+`202` `{"success": true, "message": "Job created for 'Inception'"}`. `200` when nothing is queued. `400` for a body
+that isn't JSON. `{"eventType": "Test"}` returns `200`.
 
 #### POST /api/webhooks/sonarr
 
-Same authentication and responses as Radarr.
+Same responses as Radarr.
 
 ```json
-{
-  "eventType": "Download",
-  "series": { "title": "Breaking Bad" },
-  "episodeFile": { "relativePath": "Season 01/S01E01.mkv" }
-}
+{"eventType": "Download", "series": {"title": "Breaking Bad"}, "episodeFile": {"relativePath": "Season 01/S01E01.mkv"}}
 ```
 
 #### POST /api/webhooks/custom
 
-A custom payload from any tool (Tdarr, scripts). Takes one or more file paths.
-
-Single file:
-
 ```json
-{
-  "file_path": "/media/movies/Movie (2024)/Movie.mkv"
-}
-```
-
-Multiple files:
-
-```json
-{
-  "file_paths": [
-    "/media/tv/Show/Season 01/S01E01.mkv",
-    "/media/tv/Show/Season 01/S01E02.mkv"
-  ],
-  "title": "Optional display label"
-}
+{"file_paths": ["/media/tv/Show/Season 01/S01E01.mkv"], "title": "Optional label"}
 ```
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `file_path` | string | One of `file_path` or `file_paths` | A single absolute file path. |
-| `file_paths` | array of strings | One of `file_path` or `file_paths` | Several absolute file paths. |
-| `title` | string | No | Display label for history and jobs. |
-| `eventType` | string | No | `"Test"` verifies connectivity. |
+| `file_path` | string | One of the two | One absolute file path. |
+| `file_paths` | array | One of the two | Several absolute file paths. |
+| `title` | string | No | Label for history and jobs. |
+| `eventType` | string | No | `"Test"` checks the connection (`200`). |
 
-**Response (202):** `{"success": true, "message": "Job created for 1 file"}`
-
-**Test event:** `{"eventType": "Test"}` returns `200` `{"success": true, "message": "Custom webhook configured successfully"}`.
-
-**Error (400):** `{"success": false, "error": "Payload must include 'file_path' (string) or 'file_paths' (array of strings)"}`
+`202` `{"success": true, "message": "Job created for 1 file"}`. `400`
+`{"success": false, "error": "Payload must include 'file_path' (string) or 'file_paths' (array of strings)"}`.
 
 #### POST /api/webhooks/plex
 
-Receive a native Plex webhook (needs Plex Pass). Plex posts `multipart/form-data` with a `payload` part holding the JSON
-event. Only `library.new` events trigger work. Other events (`media.play`, `media.rate`, `library.on.deck`, and so on)
-return `200` and are ignored. A synthetic `test.ping` event is recorded in the history and otherwise ignored.
-
-`library.new` payload (excerpt):
-
-```json
-{
-  "event": "library.new",
-  "owner": true,
-  "Metadata": {
-    "ratingKey": "153037",
-    "type": "movie",
-    "title": "Some Movie",
-    "Media": [{ "Part": [{ "file": "/data/movies/Some Movie/Some Movie.mkv" }] }]
-  }
-}
-```
-
-When `Media[].Part[].file` is missing, the app fetches the item by `ratingKey` from Plex to get the file paths.
-
-When the app can tell which of your Plex servers sent the event, the job covers that server only. To cover every server
-that has the file, use [`/api/webhooks/incoming`](#post-apiwebhooksincoming).
-
-Authentication is the same as the other webhook endpoints. Plex can only send a `?token=` query parameter, so the
-registered URL carries the webhook secret, which registering creates if there is none. It never carries the access token.
+Plex's own webhook (needs Plex Pass): `multipart/form-data` with a JSON `payload` part. Only `library.new` queues work,
+for the server that sent it when that can be told (use `/incoming` for every server). Other events return `200`.
+`400` for an unreadable payload or a missing `Metadata.ratingKey`. File paths come from `Metadata.Media[].Part[].file`,
+else from Plex by `ratingKey`. Registering creates a webhook secret if there is none, and puts it in the URL.
 
 > [!IMPORTANT]
-> If push notifications are disabled on your Plex server, Plex drops library events. Enable **Enable mobile push
-> notifications** under Plex Web → Settings → General. See the
-> [Auto-trigger from Plex guide](guides.md#auto-trigger-from-plex-no-sonarrradarr).
+> Plex sends no library events while push notifications are off. Turn on **Enable mobile push notifications** in Plex
+> Web → Settings → General. See [Auto-trigger from Plex](guides.md#auto-trigger-from-plex-no-sonarrradarr).
 
 #### POST /api/settings/plex_webhook/register
 
-The three `plex_webhook` routes below need a signed-in session or the access token, also before setup is finished.
-
-Registers the direct Plex webhook with the plex.tv account of a Plex server, using that server's token. The registered URL
-points at `/api/webhooks/server/{server_id}` and carries the webhook secret. The server's earlier webhook entries are
-removed: its saved address and `/api/webhooks/plex` on the old and new host. A `/api/webhooks/incoming` entry on those
-hosts keeps its address and takes the webhook secret, also when you unregister or delete the server, unless it is the
-saved address itself. A URL another Plex server has saved stays.
-
-**Request:**
+The three `plex_webhook` routes need the token or a session, even before setup is finished.
 
 ```json
-{ "server_id": "plex-household", "public_url": "http://your-host:8080" }
+{"server_id": "plex-household", "public_url": "http://your-host:8080"}
 ```
 
-Both fields are optional. `server_id` defaults to the first Plex server. `public_url` defaults to the URL saved on the
-server (`output.webhook_public_url`), or else the address of this request. Only its scheme and host are kept, and the result
-is saved on the server entry.
+Both are optional: the first Plex server, and the saved public URL or this request's address. Only the scheme and host
+of `public_url` are used. It registers `/api/webhooks/server/{server_id}` with that server's plex.tv account and
+replaces this server's earlier entries. An `/api/webhooks/incoming` entry on the same host keeps its address and gets
+the webhook secret.
 
-**Response (200):** `{"success": true, "server_id": "...", "registered_in_plex": true, "public_url": "..."}`
-
-**Errors:**
-
-- `400` with `reason` `missing_token` or `missing_url`
-- `403` with `reason: "plex_pass_required"`
-- `404` with `reason: "server_not_found"`
-- `502` when the call to plex.tv failed
+`200` with `success`, `server_id`, `registered_in_plex` and `public_url`. Errors: `400` (`reason` `missing_token`,
+`missing_url`), `403` (`plex_pass_required`), `404` (`server_not_found`), `502` (plex.tv failed).
 
 #### POST /api/settings/plex_webhook/unregister
 
-Removes the direct Plex webhook, and the server's legacy entries on the same host, from the server's plex.tv account.
-An every-server `/api/webhooks/incoming` entry at another address than this server's was added by hand: it stays,
-and gets the webhook secret if it lacks it.
-Optional `server_id` as above. Returns
-`{"success": true, "server_id": "...", "registered_in_plex": false}`.
+Optional `server_id`. Removes this server's webhook from plex.tv and returns `registered_in_plex: false`. An
+`/api/webhooks/incoming` entry you added by hand at another address stays. `502` if plex.tv fails.
 
 #### GET /api/settings/plex_webhook/status
 
-Checks the live state. Optional `?server_id=`. Returns the saved public URL, whether it is registered with Plex, and Plex
-Pass detection.
-
-```json
-{
-  "server_id": "plex-household",
-  "server_name": "Household Plex",
-  "registered_in_plex": true,
-  "public_url": "http://your-host:8080/api/webhooks/server/plex-household",
-  "default_url": "http://your-host:8080/api/webhooks/server/plex-household",
-  "has_plex_pass": true,
-  "error": null,
-  "error_reason": null,
-  "warning": null
-}
-```
+Optional `?server_id=`. Returns `server_id`, `server_name`, `registered_in_plex`, `public_url`, `default_url`,
+`has_plex_pass`, `error`, `error_reason` and `warning`.
 
 #### GET /api/settings/emby_webhook/info and GET /api/settings/jellyfin_webhook/info
 
-The URL and authentication details to enter in Emby's webhook setup or Jellyfin's Webhook plugin. Needs `?server_id=`
-(`400` without it or for a server of the other type, `404` for an unknown server).
+What to enter in Emby's or Jellyfin's webhook setup. Needs `?server_id=`: `400` without it or for another server type,
+`404` for an unknown server. Returns `webhook_url`, `auth_header_name`, `webhook_secret_set`, `plugin` (instructions)
+and `contact` (the last request received), never the secret.
 
-To run a Recently added scan now, call `POST /api/schedules/{id}/run` on the scanner schedule.
+To run a Recently added scan now, call `POST /api/schedules/{id}/run` on its schedule.
 
 #### GET /api/webhooks/history
 
-Recent webhook events, newest first, at most 100. For an event with `status: "triggered"` (a batch that was processed), the
-response can include `job_id`, `path_count` and `files_preview` (up to 20 file names), so the UI can show which files were
-in the batch. The same lists are on the Dashboard job queue (expand a row such as "Sonarr: N files") and on
-**Tools → Webhook activity**.
-
-`server_id`, `server_name` and `server_type` name the server the webhook is pinned to or came from. `server_id` is `"all"`
-for a webhook meant for every server.
-
-```json
-{
-  "events": [
-    {
-      "timestamp": "2026-02-12T10:30:00+00:00",
-      "source": "sonarr",
-      "event_type": "Download",
-      "title": "sonarr",
-      "status": "triggered",
-      "job_id": "abc-123",
-      "path_count": 3,
-      "files_preview": ["S01E01.mkv", "S01E02.mkv", "S01E03.mkv"],
-      "server_id": "all"
-    }
-  ]
-}
-```
+`{"events": [...]}`, newest first, at most 100. An event has `timestamp`, `source`, `event_type`, `title`, `status`
+and, where known, `server_id` (`"all"` for every server), `server_name`, `server_type`, `job_id`, `path_count` and
+`files_preview` (up to 20 file names).
 
 #### DELETE /api/webhooks/history
 
-Clears all webhook history. Returns `{"success": true}`.
+Clears the history. Returns `{"success": true}`.
 
 ### Error responses
 
-Errors return a JSON object with an `error` message. Some add fields such as `message`, `reason`, `hint`, `ok: false` or
-`success: false`. A connection test or a sign-in to a server that fails answers `200` with `ok: false` and `error`.
-
-```json
-{"error": "Error message"}
-```
+Errors are `{"error": "..."}`, sometimes with `message`, `reason`, `hint`, `ok: false` or `success: false`. A failed
+connection test or server sign-in answers `200` with `ok: false`.
 
 | HTTP status | Meaning |
 |-------------|---------|
-| `400` | Invalid request data, or a missing or stale CSRF token on a browser request. |
-| `401` | Missing or invalid token: `{"error": "Authentication required"}`. |
+| `400` | Invalid request, or a missing or stale CSRF token. |
+| `401` | Missing or invalid token. |
+| `403` | Not allowed, for example a folder that can't be browsed. |
 | `404` | Unknown job, schedule, server or other resource. |
-| `409` | The request conflicts with the current state, for example a stale worker-group `revision`. |
-| `429` | Rate limit hit (see [Rate limiting](#rate-limiting)). |
-| `500` | Internal error. This app's log has the details. |
-| `503` | The config folder isn't writable. |
+| `409` | Conflicts with the current state, for example a stale `revision`. |
+| `413` | Request body above 1 MiB (the full-backup upload allows 2 GiB). |
+| `429` | [Rate limit](#rate-limiting). |
+| `500` | Internal error: see this app's log. |
+| `502`, `504` | A media server, node or plex.tv failed or timed out. |
+| `503` | The config folder isn't writable, or a resource is busy. |
 
 ---
 
 ## WebSocket events
 
-The Dashboard uses Flask-SocketIO for live updates. The client connects to the `/jobs` namespace and must be signed in.
+The Dashboard gets live updates over Socket.IO on the `/jobs` namespace. It uses HTTP long-polling only, and needs a
+signed-in browser session (or proxy sign-in).
 
 ```javascript
-const socket = io('/jobs', {
-    transports: ['websocket', 'polling'],
-    reconnection: true
-});
+const socket = io('/jobs', {transports: ['polling']});
 ```
-
-Events on `/jobs` (the payload is the object itself):
 
 | Event | Payload |
 |-------|---------|
@@ -2143,172 +1815,157 @@ Events on `/jobs` (the payload is the object itself):
 | `job_paused`, `job_resumed` | `{job_id, paused}` |
 | `job_deleted` | `{job_id}` |
 | `jobs_cleared` | `{count}` |
-| `worker_update` | `{workers: [...]}`, the worker status rows. |
-| `processing_paused_changed` | `{paused}`: Pause all or the pause schedule started or ended. |
-
-Example `job_progress` payload:
+| `worker_update` | `{workers: [...]}` |
+| `processing_paused_changed` | `{paused}` |
 
 ```json
 {
   "job_id": "job-123",
   "kind": "loudness",
-  "progress": {
-    "percent": 50.0,
-    "processed_items": 50,
-    "total_items": 100,
-    "current_item": "Checking Plex loudness…",
-    "current_files": ["/media/movies/Film.mkv"]
-  },
+  "progress": {"percent": 50.0, "processed_items": 50, "total_items": 100, "current_files": ["/media/movies/Film.mkv"]},
   "publishers": []
 }
 ```
 
-Loudness and voice activity jobs include `progress.current_files` in events and job snapshots: the canonical local paths currently being
-checked or processed, at most one per active slot (a path can appear twice while two slots use it). The Inspector uses them
-to follow library jobs and webhook jobs whose sender paths differ from local paths, and refreshes results when the job
-ends.
+In loudness and voice activity jobs, `progress.current_files` lists the local paths being worked on now, one per busy
+worker (a path can appear twice).
 
-The `/logs` namespace streams log lines as `log_message` events, filtered by level. Send `set_level` with
-`{"level": "INFO"}` (`DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`) to change the minimum level. New connections start
-at the configured `log_level`.
+The `/logs` namespace sends `log_message` events. Send `set_level` with `{"level": "INFO"}` (`DEBUG` to `CRITICAL`) to
+change the minimum level; it starts at `log_level`.
 
 ---
 
 ## Other endpoints
 
-Mostly routes the web UI calls, listed so you can drive them from scripts. They need the access token, except the ones
-marked "No token needed".
+These need the access token unless marked "No token needed".
 
 ### Auth & token management
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/auth/status` | Session state and sign-in method, used by the UI on page load. No token needed. |
-| POST | `/api/auth/login` | Sign in with `{"token": "..."}` (cookie session, for browsers; needs the page's CSRF token). Returns `{"success": true}`, or `401` `{"success": false, "error": "Invalid access token"}`. No token needed. |
-| POST | `/api/auth/logout` | End this browser's session. No token needed. |
-| POST | `/logout` | Sign this browser out (the nav's **Sign out**, with the page's CSRF token). `GET /logout` only shows a "Sign out?" page. |
-| POST | `/api/token/regenerate` | Replace the access token. Returns `{success: true, token: ...}` with the new token, the only time it is shown, and signs every browser out. `409` when `WEB_AUTH_TOKEN` is set. |
-| POST | `/api/token/set` | Set a custom token, at least 8 characters. Returns `{success: false, error: ...}` on a validation failure. |
+| GET | `/api/auth/status` | `authenticated` and `auth_method`. No token needed. |
+| POST | `/api/auth/login` | Sign a browser in with `{"token": "..."}` and the CSRF token. `{"success": true}`, or `401` `Invalid access token`. No token needed. |
+| POST | `/api/auth/logout` | End this session. No token needed. |
+| POST | `/logout` | The nav's **Sign out** (needs the CSRF token). `GET /logout` only asks "Sign out?". |
+| POST | `/api/token/regenerate` | New random token, returned once in `token`. Signs every browser out. `409` when `WEB_AUTH_TOKEN` is set, `500` if it can't be saved. |
+| POST | `/api/token/set` | Body `{"token", "confirm_token"}`, at least 8 characters. Returns the masked token and signs every browser out. `400` for a bad value, `409` when `WEB_AUTH_TOKEN` is set. |
 
 ### Jobs (beyond [Jobs endpoints](#jobs-endpoints))
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/jobs/manual` | **Process a file or folder.** `{"file_paths": ["/a.mkv", "/tv/Show"], "force_regenerate": false, "priority": 2, "server_id": "..."}`. Optional `redo_older`: a list of `previews` and `chapter_thumbnails`, to redo only what an earlier version of this app made. Folders are expanded to the video files inside. Bypasses library scanning. Paths must be inside `MEDIA_ROOT`. `201` with the job. |
-| GET | `/api/media/search` | Backs the Process a file or folder search. `?q=` (at least 2 characters), optional `?server_id=` to scope to one server. Searches every enabled server and returns `{results: [{kind: "show"\|"movie"\|"episode", title, year, paths: [local container paths], child_count, servers: [{id, name, type}]}]}`. Shows resolve to their folders. The same item from several servers is merged into one row (union of paths and servers). |
-| POST | `/api/jobs/{id}/reprocess` | Run a finished job again with the same config: `201` with the new job (an Intro & Credits job keeps its schedule). `409` while it is pending or running. A Check servers job is queued like `POST /api/markers/reconcile` and answers the same way (`202` `{"job_id", "already_queued"}`). **Re-run job** turns Pause all off. The pause schedule still applies. |
-| POST | `/api/jobs/{id}/fire-webhook-now` | Skip the initial wait on a pending webhook job (source-specific batches and `/incoming` and `/server/{server_id}` jobs). `202` when dispatched, `404` when no pending webhook timer exists for the job. |
-| POST | `/api/jobs/chapter-warnings/dismiss` | Hide the Dashboard's chapter-issue banner for every job that raises it now. Jobs with chapter issues that finish later raise it again. Returns `{"dismissed": n}`, the number of jobs marked. |
-| GET | `/api/jobs/{id}/logs` | Paginated log stream: `?offset=&limit=` (limit at most 5000), or `?last=N` for the tail. |
-| GET | `/api/jobs/{id}/files` | Per-file outcomes, paginated with `?page=&per_page=` (`per_page` at most 500), with optional `?outcome=` and `?search=` filters. `?view=requested` lists the complete selected paths instead of recorded outcomes (search and pagination work). Requested paths don't mean processing completed. The list holds at most 5000 rows for each outcome. Past that, `list_truncated` is true, `truncated_outcomes` names the outcomes that are full, and `processed_total` still counts every file. |
-| POST | `/api/jobs/cancel-bulk` | Cancel several pending, paused or running jobs. Body `{"job_ids": ["..."]}` (1 to 500 ids, otherwise `400`). Finished and unknown jobs are skipped. Returns `{"cancelled": [ids], "skipped": [{"id": "...", "reason": "not_found" \| "not_active (<status>)"}]}`. |
-| POST | `/api/jobs/clear` | Delete finished jobs. Optional body `{"statuses": ["completed", "failed", "cancelled"]}` (default: all three), or `{"job_ids": ["..."]}` to delete only those jobs (not both). With `job_ids`, only finished jobs are removed. Others come back in `skipped`. Returns `{"success": true, "cleared": N}`. The `job_ids` form also returns `removed` (ids deleted, including finished retry rows of a cleared job) and `skipped` (`[{"id": "...", "reason": "not_found" \| "not_finished (<status>)" \| "retry_in_progress"}]`). |
-| GET | `/api/jobs/stats` | Counts of visible jobs: `total`, `pending`, `running`, `completed`, `failed`, `cancelled`. Retry attempts aren't counted separately. |
-| GET | `/api/jobs/workers` | Current worker snapshot: type, state, current item, `group_id`, `group_name`, `group_resource`, `retiring`, and for a node's worker `node` (`{"id", "name"}`), `node_state` and `node_cause` (why an offline node is offline, for example `restarting` or `rate_limited`). `node` is `null` for this app's own workers. Busy workers include their `job_id` and `current_file`. `job_kind` and `paused` reflect that job's current state. Idle workers have no job or file. Pause all is separate. |
-| POST | `/api/workers/add` and `/api/workers/remove` | Scale by type: `{"worker_type":"CPU"\|"GPU","count":N,"group_id":"..."}`. Changes a saved group. Leave out `group_id` only when exactly one group matches the resource. An ambiguous selection returns `409`. Busy workers that are removed finish their current file. |
-| POST | `/api/jobs/{id}/workers/add` and `/api/jobs/{id}/workers/remove` | The same, for a running job. Select the group as above. Changes the shared saved group. |
+| POST | `/api/jobs/manual` | **Process a file or folder.** Body `{"file_paths": [...], "force_regenerate", "priority", "server_id", "redo_older"}`; only `file_paths` is required. Paths must be inside `MEDIA_ROOT`; folders expand to their videos. `201` with the job, `400` for a bad path. |
+| GET | `/api/media/search` | `?q=` (2 characters or more), optional `?server_id=`. Returns `results`: `kind` (`show`, `movie`, `episode`, `clip`), `title`, `year`, `paths`, `child_count`, `servers`. At most 25. |
+| POST | `/api/jobs/{id}/reprocess` | Run a finished job again (`201`). Turns Pause all off; the Pause schedule still applies. A Check servers job answers `202` `{"job_id", "already_queued"}`. `409` while pending or running. |
+| POST | `/api/jobs/{id}/fire-webhook-now` | Skip a webhook job's wait. `202`, or `404` when none is waiting. |
+| POST | `/api/jobs/chapter-warnings/dismiss` | Hide the chapter-problem banner for current jobs. Returns `{"dismissed": n}`. |
+| GET | `/api/jobs/{id}/logs` | `?offset=&limit=` (max 5000) or `?last=N`. |
+| GET | `/api/jobs/{id}/files` | Per-file outcomes. `?page=&per_page=` (max 500), `?outcome=`, `?search=`. `?view=requested` lists the selected paths instead. Holds 5000 rows per outcome: past that, `list_truncated` and `truncated_outcomes` are set, and `processed_total` still counts all. |
+| POST | `/api/jobs/cancel-bulk` | `{"job_ids": [...]}`, 1 to 500. Returns `cancelled` and `skipped` (`id`, `reason`: `not_found`, `not_active (<status>)`). |
+| POST | `/api/jobs/clear` | Delete finished jobs: `{"statuses": [...]}` (default all finished) or `{"job_ids": [...]}`, not both. Returns `cleared`; with `job_ids` also `removed` and `skipped` (`not_found`, `not_finished (<status>)`, `retry_in_progress`). |
+| GET | `/api/jobs/stats` | `total`, `pending`, `running`, `completed`, `failed`, `cancelled`. |
+| GET | `/api/jobs/workers` | `workers`: type, state, current item, `group_id`, `group_name`, `group_resource`, `retiring`, `job_id`, `current_file`, `job_kind`, `paused`, `node` (`{"id", "name"}` or `null`), `node_state`, `node_cause`. |
+| POST | `/api/workers/add` and `/api/workers/remove` | `{"worker_type": "CPU"\|"GPU", "count": N, "group_id", "member_id"}`. Changes a saved group. `409` when more than one group member matches. Busy workers finish their file first. |
+| POST | `/api/jobs/{id}/workers/add` and `/api/jobs/{id}/workers/remove` | The same, only while that job runs (`400` otherwise). |
 
 ### Library Health
 
-The Library Health page (`/library-health`) uses these routes.
-
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/library-health` | Cached check results for every server, plus the running check, `last_error`, `next_nightly_at`, `nightly_enabled`, `servers_configured` and `path_job_limit`. |
-| POST | `/api/library-health/check` | Start a check of every server. `202` with `{"started", "progress"}`. `started` is `false` when a check is already running. |
-| POST | `/api/library-health/cancel` | Ask the running check to stop. Returns `{"cancelled": bool}`. |
-| GET | `/api/library-health/files` | One page of a library's to-do files for a feature. Query: `server_id` and `library_id` (required), `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro` or `credits`), `q` (up to 200 characters), `offset` (0 or more), `limit` (default 100, 1-500), `not_showing` (`1` or `0`). Returns `{"total", "files": [{"path", "title"}]}`. `400` for an invalid parameter. |
-| POST | `/api/library-health/plex-reread` | Ask Plex to re-read the items whose previews exist but aren't showing. Body `{"server_id": "..."}`. `202` with `{"started": true, "progress"}`. `400` without `server_id`. |
-| POST | `/api/library-health/chapters-job` | Start preview jobs for the chapter thumbnails a library still needs. Body `{"server_id", "library_id"}`. Existing previews are skipped. `202` with `{"started": true, "files": n}`. `400` when nothing is left to do or chapter thumbnails are off for the server. `404` for an unknown server. |
+| GET | `/api/library-health` | `servers` (cached results), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
+| POST | `/api/library-health/check` | Check every server. `202` `{"started", "progress"}`; `started` is `false` if one is running. |
+| POST | `/api/library-health/cancel` | Stop the check. `{"cancelled": bool}`. |
+| GET | `/api/library-health/files` | A library's to-do files. `server_id`, `library_id` and `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro`, `credits`) are required; optional `q` (200 characters), `offset`, `limit` (default 100, max 500), `not_showing` (`1`, `0`). Returns `total`, `files` (`path`, `title`). `400` for a bad value. |
+| POST | `/api/library-health/plex-reread` | Have Plex re-read items whose previews aren't showing. `{"server_id"}`. `202`. |
+| POST | `/api/library-health/chapters-job` | Make a library's missing chapter thumbnails. `{"server_id", "library_id"}`. `202` `{"started", "files"}`. `400` when nothing is left or the feature is off, `404` for an unknown server. |
 
 ### Older results
 
-What an upgrade can redo ([After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)).
-`{feature}` is `previews`, `chapter_thumbnails`, `intro_credits`, `loudness` or `voice`.
+See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone). `{feature}` is `previews`,
+`chapter_thumbnails`, `intro_credits`, `loudness` or `voice`.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/results-versions` | `{"features": [{key, label, count, since, line, offer, show, enabled}]}`. |
-| POST | `/api/results-versions/{feature}/redo` | Redo only the older results, or return the job already doing it. `202` with `{"job_ids"}`. `400` when the feature is off on every server, `404` for an unknown feature. |
-| POST | `/api/results-versions/{feature}/keep` | Keep the older results. `{"ok": true}`. `404` for an unknown feature. |
+| GET | `/api/results-versions` | `features`: `key`, `label`, `count`, `since`, `line`, `offer`, `show`, `enabled`. |
+| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. `202` `{"job_ids"}`. `400` when the feature is off everywhere, `404` for an unknown one. |
+| POST | `/api/results-versions/{feature}/keep` | Keep them. `{"ok": true}`, `404` for an unknown feature. |
 
 ### Pause schedule
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET, POST | `/api/quiet-hours` | Read or write the pause schedule (**Settings → Pause schedule**). Body: `{"enabled": bool, "windows": [{"start": "HH:MM", "end": "HH:MM", "days": ["mon","tue",...]}]}`. `days` are the day a window starts (`mon` to `sun`; leave out for every day), so Monday 23:00-07:00 ends Tuesday morning. The response adds `day_basis: "start"` and `currently_in_quiet_window`. |
+| GET, POST | `/api/quiet-hours` | **Settings → Pause schedule**. Body `{"enabled": bool, "windows": [{"start": "HH:MM", "end": "HH:MM", "days": ["mon", ...]}]}`. `days` (`mon`-`sun`, default all) are the days a window starts. The response adds `day_basis: "start"` and `currently_in_quiet_window`. `400` for a bad window. |
 
 ### Settings & setup
 
 | Method | Endpoint | Description |
 |---|---|---|
-| PUT | `/api/settings/log-level` | Change the log level while running: `{"log_level": "DEBUG"\|"INFO"\|...}`. |
-| POST | `/api/settings/validate-local-path` | Check a mount or volume path before saving (exists and readable). |
-| POST | `/api/settings/validate-plex-config-folder` | Check a Plex config folder (looks for `Media` and `Media/localhost`). Body `{"path": "..."}`. |
-| POST | `/api/settings/validate-jellyfin-config-folder` | Check a Jellyfin config folder. Body `{"path": "..."}`. |
-| GET | `/api/settings/backups` | List the backups of each config file (`settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`), and whether a restored Intro & Credits database waits for a restart (`markers_restore_pending`). |
-| POST | `/api/settings/backups/restore` | Restore a backup of one config file. Body `{"file": "settings.json", "backup": "<filename from the list>"}`. Without `backup` the newest is restored. The current file is backed up first. A backup that can't be read, or one a newer version saved, is refused with `409` and nothing changes. |
-| POST | `/api/settings/full-backup/download` | Download a zip of `settings.json`, `schedules.json`, `webhook_history.json`, `auth.json` and the Intro & Credits database (the files that exist). Browser session only: an access token header is refused. |
-| POST | `/api/settings/full-backup/restore` | Restore from a zip made by the download. Multipart field `backup`, up to 2 GiB. Browser session only. Everything is checked first, and a zip that fails a check is refused with nothing changed. Each current file is backed up first. The Intro & Credits database goes in at the next start. Answers `{success, restored, markers_restore_pending}`. |
+| PUT | `/api/settings/log-level` | `{"log_level": "DEBUG"\|"INFO"\|"WARNING"\|"ERROR"\|"CRITICAL"}`. |
+| POST | `/api/settings/validate-local-path` | `{"path"}`. Returns `exists`, `readable`, `error`. |
+| POST | `/api/settings/validate-plex-config-folder` | `{"path"}`. Looks for `Media/localhost`. Returns `exists`, `valid_plex_structure`, `shard_count`, `writable`, `detail`, `error`. |
+| POST | `/api/settings/validate-jellyfin-config-folder` | `{"path"}`. Returns `exists`, `valid_jellyfin_structure`, `writable`, `detail`, `error`. |
+| GET | `/api/settings/backups` | `files`: the backups of `settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`. `markers_restore_pending`: a database restore waits for a restart. |
+| POST | `/api/settings/backups/restore` | `{"file", "backup"}`; without `backup`, the newest. The current file is backed up first. `404` for no such backup, `409` for one that is unreadable or from a newer version (nothing changes). |
+| POST | `/api/settings/full-backup/download` | Zip of `settings.json`, `schedules.json`, `webhook_history.json`, `auth.json` and the Intro & Credits database. Browser session only. |
+| POST | `/api/settings/full-backup/restore` | Multipart field `backup`, up to 2 GiB. Browser session only. A zip that fails a check changes nothing. Current files are backed up first; the database is restored at the next start. Returns `success`, `restored`, `markers_restore_pending`, `token_from_env`, `warning`. |
 
 ### Servers (beyond [Multi-media-server endpoints](#multi-media-server-endpoints))
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/servers/{id}/test-connection` | Test a saved server's connection again. An optional body `{url, verify_ssl, auth}` is tested over the saved values and not stored. A new scheme, host or port needs its token or sign-in in `auth`. |
-| PATCH | `/api/servers/{id}/enabled` | Turn a server on or off without deleting it. Body `{"enabled": true\|false}`. Returns `{"server_id", "enabled"}`. |
-| POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during its scans off or on. Body `{"scan_extraction": true\|false}`. |
-| POST | `/api/servers/{id}/scheduled-trickplay` | Jellyfin only. Turn the scheduled trickplay task off or on. Body `{"enabled": true\|false}`. |
-| POST | `/api/servers/{id}/trickplay-options` | Jellyfin only. Set the server-wide tile width, tile height and interval to the ones this app writes, and add its width to the resolution widths. No library setting changes. Returns `{ok, error, before, after}`. |
+| POST | `/api/servers/{id}/test-connection` | Test a saved server. Optional `{url, verify_ssl, auth}` is tested, not saved. A new scheme, host or port needs `auth`. |
+| PATCH | `/api/servers/{id}/enabled` | `{"enabled": bool}`. |
+| POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during scans on or off. `{"scan_extraction": bool}`, optional `library_ids`. Returns `ok`, `results`, `ok_count`, `error_count`, `total`, `error`. |
+| POST | `/api/servers/{id}/scheduled-trickplay` | Jellyfin only. `{"enabled": bool}` for its scheduled trickplay task. |
+| POST | `/api/servers/{id}/trickplay-options` | Jellyfin only. Match the server-wide tile size and interval to what this app writes, and add its width. Returns `ok`, `error`, `before`, `after`. |
 
 ### Preview files (BIF viewer)
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/bif/info?path=` | Header data of a `.bif` file (frame count, interval). |
-| GET | `/api/bif/frame?path=&index=` | One JPEG frame (zero-based `index`) from a `.bif` file. |
+| GET | `/api/bif/info?path=` | `path`, `version`, `frame_count`, `frame_interval_ms`, `file_size`, `created_at`, `avg_frame_size`, `min_frame_size`, `max_frame_size`, `suspect_frame_count`, `suspect_frame_indices`. |
+| GET | `/api/bif/frame?path=&index=` | One JPEG (`index` from 0). |
 
-`path` must end in `.bif` and sit in the Plex config folder or a server's library folders. Anything else returns `400`.
+`path` must be a `.bif` in the Plex config folder or a server's library folders (otherwise `400`).
 
 ### Webhooks (beyond [Webhook endpoints](#webhook-endpoints))
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/webhooks/sportarr` | Sonarr-compatible feed for [Sportarr](https://github.com/Sportarr/Sportarr). Falls back to a flat `filePath`. |
-| GET | `/api/webhooks/pending` | Pending webhook waits: batch or job key, countdown and queued paths. |
+| POST | `/api/webhooks/sportarr` | For [Sportarr](https://github.com/Sportarr/Sportarr): Sonarr's format, or a flat `filePath`. |
+| GET | `/api/webhooks/pending` | `pending`: `key`, `source`, `file_count`, `first_title`, `fire_at`, `remaining_seconds`. |
 
 ### System & diagnostics
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/system/timezone` | Container timezone and its source (the `TZ` variable or `/etc/localtime`). |
-| GET | `/api/system/media-servers` | Connection state of every server: `{servers, cached, ttl}`. Each server has `id`, `name`, `type`, `enabled`, `url`, `status` and, when known, `error` or `server_id`. |
-| GET | `/api/system/vulkan` | Vulkan check: `device`, plus `warning` (HTML) when Dolby Vision Profile 5 previews will come out with wrong colors. |
-| GET | `/api/system/vulkan/debug` | Plain-text diagnostic bundle to attach to GitHub issues (Dolby Vision Profile 5 troubleshooting). |
-| GET | `/api/system/config-health` | Whether the config folder is writable, plus advisories and unhealthy media mounts (used by the Dashboard banner). |
-| POST | `/api/system/config-health/dismiss` | Dismiss one non-fatal config-health advisory for good. |
-| POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). Returns `gpus`, `gpu_check_unfinished` and `gpu_check_error`. |
-| GET | `/api/system/version` | `current_version`, `latest_version` (`null` when GitHub can't be reached), `update_available`, `install_type`, `label` (the version as the navbar shows it) and `state` (`update`, `current`, `unreleased` or `unknown`). |
-| GET | `/api/system/browse` | Folder picker: lists sub-folders of `?path=` (default `/`). `?include_files=1` also returns video files (each entry has `is_dir`). `?show_hidden=1` includes dot entries. System folders (`/proc`, `/sys`, and so on) are denied. |
-| GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). |
-| POST | `/api/system/notifications/{id}/dismiss` | Dismiss until the next restart. `400` for an id the app doesn't show. |
-| POST | `/api/system/notifications/{id}/dismiss-permanent` | Dismiss for good (stored in settings). `400` for an unknown id, and for the cards that can only be dismissed until the next restart: `media_mount_unhealthy` (a media folder that looks empty or unmounted), `library_health_check_failed`, `results_versions`, `gpu_keeps_failing_<device>` (a GPU whose last 5 files ran on the CPU), `credits_on_cpu_<device>` and the node cards (`node:<id>:<kind>`). A dismissed **Settings migrated** notice comes back after the next upgrade that changes the settings format. |
-| POST | `/api/system/notifications/reset-dismissed` | Clear all permanent dismissals. |
-| GET | `/api/system/whats-new` | Release notes since the version you last saw: `{has_new, entries}`. |
-| POST | `/api/system/whats-new/dismiss` | Mark the current version's notes as seen. |
-| GET | `/api/logs/history` | Saved log history: `?limit=` (default 500, max 2000), `?level=` (minimum level) and `?before=` (an ISO-8601 timestamp, to page back). Reads `app.log` and its rotated files; `has_more` says whether an older matching line exists. |
+| GET | `/api/system/timezone` | `timezone`, `tz_env_set`, and `warning` when it looks unset. |
+| GET | `/api/system/media-servers` | `servers` (`id`, `name`, `type`, `enabled`, `url`, `status`, `error`, `server_id`), `cached`, `ttl`. `status`: `connected`, `unreachable`, `unauthorised`, `disabled`, `misconfigured`. |
+| GET | `/api/system/vulkan` | `device`, plus `warning` (HTML) when Dolby Vision Profile 5 previews will have wrong colors. |
+| GET | `/api/system/vulkan/debug` | Plain-text report to attach to GitHub issues. |
+| GET | `/api/system/config-health` | `config` (whether the folder is writable, and advisories) and `media_mount_issues`. |
+| POST | `/api/system/config-health/dismiss` | Hide one advisory for good. `{"kind"}`. |
+| POST | `/api/system/rescan-gpus` | Detect GPUs again. `gpus`, `gpu_check_unfinished`, `gpu_check_error`. |
+| GET | `/api/system/version` | `current_version`, `latest_version` (may be `null`), `update_available`, `install_type`, `label`, `state` (`update`, `current`, `unreleased`, `unknown`). |
+| GET | `/api/system/browse` | Sub-folders of `?path=` (default `/`). `?include_files=1` adds videos, `?show_hidden=1` dot entries. System folders are refused (`403`). |
+| GET | `/api/system/notifications` | `notifications`. |
+| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `400` for an unknown id. |
+| POST | `/api/system/notifications/{id}/dismiss-permanent` | For good. `400` for an unknown id or a card that only dismisses until restart: `media_mount_unhealthy`, `library_health_check_failed`, `results_versions`, `gpu_keeps_failing_<device>`, `credits_on_cpu_<device>`, `node:<id>:<kind>`. |
+| POST | `/api/system/notifications/reset-dismissed` | Bring dismissed ones back. |
+| GET | `/api/system/whats-new` | `{has_new, entries}`: release notes since you last looked. |
+| POST | `/api/system/whats-new/dismiss` | Mark them seen. |
+| GET | `/api/logs/history` | `?limit=` (default 500, max 2000), `?level=` (minimum), `?before=` (ISO 8601). Returns `lines`, `has_more`, `oldest_ts`. |
 
 ---
 
 ## Rate limiting
 
-Wrong access tokens and webhook secrets are limited: 10 a minute per client address in the `Authorization` and
-`X-Auth-Token` headers, 10 a minute on webhooks, 5 a minute on the sign-in page, 10 a minute on `POST /api/auth/login`,
-and 60 a minute from one network connection, such as a reverse proxy. Over a limit, the answer is `429` until the
-minute is up, also for the right one. The exception is a webhook with the right webhook secret, which is always
-accepted. A right token or secret never counts.
+Wrong access tokens and webhook secrets are limited per client address: 10 a minute in token headers, 10 on webhooks,
+5 on the sign-in page and 10 on `POST /api/auth/login`; and 60 a minute per network connection (such as a reverse
+proxy). Over a limit, even the right one gets `429` until the minute is up, except a webhook with the right webhook
+secret. Right ones never count.
 
-These endpoints are also limited on every call, per client address:
+These endpoints are limited on every call, per client address:
 
 | Endpoint | Limit |
 |----------|-------|
@@ -2316,8 +1973,6 @@ These endpoints are also limited on every call, per client address:
 | `POST /api/inspector/show` | 60 per minute |
 | `POST /api/inspector/delete-preview` | 30 per minute |
 | `GET /api/media/search` | 20 per minute |
-
-Dashboard polling endpoints have no limit. A request over the limit gets `429`.
 
 ---
 
