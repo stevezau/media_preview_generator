@@ -39,7 +39,7 @@ No, when:
    ```
 
    It copies the program to `%LOCALAPPDATA%\Programs\MediaPreviewGenerator\PlexDbNode`, makes it start at every logon
-   of this user, starts it, and prints an **address** and a **key**.
+   of this user, starts it, adds [its icon](#the-icon), and prints an **address** and a **key**.
 3. If the app runs on another machine, Windows may ask whether to allow `PlexDbNode.exe` through the firewall. Allow it
    on private networks. Or run the installer with `-AddFirewallRule` (below). With Docker Desktop on the same PC no
    rule is needed.
@@ -51,6 +51,19 @@ No, when:
    Desktop on the same PC, use `http://host.docker.internal:9494`.
 3. Open **Servers**, choose your Plex, then **Edit → Connection → Plex database** and select the node.
 
+## The icon
+
+**Media Preview Node** sits in the notification area of the user who installed the node (Windows may put it behind the
+**^** arrow). Its menu shows whether the node is ready and when the app last asked it something, and its name and
+version.
+
+- **Show log** opens `node.log`.
+- **Restart** stops the node and starts it again. It also starts a stopped node.
+- **Quit** stops the node and removes the icon. The node starts again the next time you sign in, or when you open
+  **Media Preview Node** from the Start menu.
+
+With `-AtStartup` the node runs before anyone signs in, and the icon appears when that user signs in.
+
 ## Install options
 
 Add these to the install command.
@@ -58,6 +71,7 @@ Add these to the install command.
 | Option | What it does |
 |---|---|
 | `-AtStartup` | Starts the node when Windows starts, before anyone signs in, instead of at logon. |
+| `-NoIcon` | Leaves out the notification area icon and its Start menu shortcut, and removes them if they are there. |
 | `-AddFirewallRule` | Lets other machines on private and domain networks reach the node (port 9494). |
 | `-Port 9500` | Listens on another port. |
 | `-PlexConfigDir "D:\PlexData\Plex Media Server"` | Names Plex's config folder. |
@@ -69,14 +83,14 @@ Add these to the install command.
 `-PlexConfigDir`: you rarely need it. The node finds the folder from Plex's own `LocalAppDataPath` registry value, else `%LOCALAPPDATA%\Plex Media Server`. Name only that folder. Plex on Windows keeps its server id in the registry, so for any other folder the node can't tell which Plex it belongs to and refuses loudness and chapter thumbnails.
 
 The node keeps its id, key, log and loudness undo record in `%LOCALAPPDATA%\MediaPreviewGenerator\node`
-(`node.json`, `logs\node.log`, `loudness-writes.jsonl`). To use a key of your own, set it before installing
-(`$env:NODE_KEY = "..."`). The installer saves it in `node.json`, so it survives a reboot.
+(`node.json`, `logs\node.log`, `loudness-writes.jsonl`). The icon's own log is `logs\tray.log`. To use a key of your
+own, set it before installing (`$env:NODE_KEY = "..."`). The installer saves it in `node.json`, so it survives a reboot.
 
 ## Update
 
 1. Download the newest release and unzip it.
 2. Run `install.ps1` again as the same user, with the options you installed with (`-Port`, `-PlexConfigDir`,
-   `-AtStartup`).
+   `-AtStartup`, `-NoIcon`).
 
 It replaces the program and keeps the key and the undo record. The node's version doesn't have to match the app's.
 The app shows **Update needed** when the node is too old.
@@ -89,7 +103,8 @@ Run this in PowerShell as the same user:
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\MediaPreviewGenerator\PlexDbNode\uninstall.ps1"
 ```
 
-This removes the program and its startup entry, plus the boot task and firewall rule if you added them. It keeps the node's data folder.
+This removes the program, its icon, the Start menu shortcut and the startup entries, plus the boot task and firewall
+rule if you added them. It keeps the node's data folder.
 `-RemoveData` also deletes the key and log, but keeps the loudness undo record, the only way to put Plex's audio
 tracks back. Add `-RemoveUndoRecord` to delete the loudness undo record too. To undo loudness writes after removing
 the node, install it again first.

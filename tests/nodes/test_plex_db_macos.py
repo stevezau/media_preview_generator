@@ -376,16 +376,19 @@ class TestTheMacEntryPoint:
 @pytest.mark.parametrize(("system", "module"), [("windows", "winplatform"), ("macos", "macplatform")])
 def test_a_package_spec_bundles_the_shared_lists_and_its_own_platform_module(system, module, monkeypatch):
     """Both packages hold the same program: what one leaves out or pulls in, the other does too."""
-    analysed: dict = {}
+    analyses: list[dict] = []
 
     def analysis(scripts, **kwargs):
-        analysed.update(kwargs, scripts=scripts)
+        analyses.append({**kwargs, "scripts": scripts})
         return types.SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[])
 
     def built(*_args, **_kwargs):
         return None
 
     monkeypatch.setattr(sys, "path", list(sys.path))  # the spec adds nodes/standalone
+    # The Windows spec asks PyInstaller for the tray's licence files; only a build machine has it.
+    hooks = types.SimpleNamespace(copy_metadata=lambda _name: [])
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils.hooks", hooks)
     spec = REPO_ROOT / "nodes" / system / "plex-db-node.spec"
     runpy.run_path(
         str(spec),
@@ -393,6 +396,8 @@ def test_a_package_spec_bundles_the_shared_lists_and_its_own_platform_module(sys
     )
     bundle = runpy.run_path(str(REPO_ROOT / "nodes" / "standalone" / "bundle.py"))
 
+    # The node's own program is the first; Windows has a second for its tray.
+    analysed = analyses[0]
     assert analysed["excludes"] == bundle["EXCLUDES"]
     assert analysed["hiddenimports"] == [*bundle["HIDDEN"], f"media_preview_generator.plex_db.{module}"]
     assert [os.path.realpath(path) for path in analysed["scripts"]] == [

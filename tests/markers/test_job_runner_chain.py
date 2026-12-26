@@ -341,7 +341,9 @@ class TestHowAChainEnds:
         world.files = {"/m/b.mkv": NOT_INDEXED}
         head = world.run(world.job(world.files))
         (retry,) = world.retries(head)
-        monkeypatch.setattr(job_runner, "_skip_finished_before_restart", lambda *_: ([], {PUBLISHED: 1}, set(), {}))
+        monkeypatch.setattr(
+            job_runner, "_skip_finished_before_restart", lambda *_, **__: ([], {PUBLISHED: 1}, set(), {})
+        )
         monkeypatch.setattr(job_runner.share, "send_ready", lambda **_: ["Couldn't share"] if warned else [])
         monkeypatch.setattr(shutdown, "_shutting_down", True)
         status = JobStatus.RUNNING if warned else JobStatus.COMPLETED

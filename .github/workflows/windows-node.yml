@@ -105,7 +105,16 @@ jobs:
         uses: ./.github/actions/install-app
         with:
           extra: dev
-      - name: Run the Plex database and winplatform tests
+      - name: Install the tray's libraries, at the build's pins
+        shell: pwsh
+        run: |
+          $pins = (Select-String -Path nodes/windows/requirements-windows.txt -Pattern '^(pystray|six)==[0-9.]+').Matches.Value
+          python -m pip install $pins
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The menu tests skip without it, so a failed import mustn't pass quietly.
+          python -c "import pystray"
+          exit $LASTEXITCODE
+      - name: Run the Plex database, winplatform and tray tests
         shell: pwsh
         run: |
           # Two workers: the runner's disk is slow to commit, and the lock-timing tests share it.
@@ -127,6 +136,10 @@ jobs:
             tests/nodes/test_plex_db_voice.py `
             tests/nodes/test_plex_db_library_health.py `
             tests/nodes/test_plex_db_windows.py `
+            tests/nodes/test_tray_node.py `
+            tests/nodes/test_tray_main.py `
+            tests/nodes/test_tray_menu.py `
+            tests/nodes/test_tray_windows_installer.py `
             tests/markers/test_plex_remote.py
           exit $LASTEXITCODE
 
@@ -155,6 +168,14 @@ jobs:
           $said = ./dist/PlexDbNode/PlexDbNode-debug.exe --undo-loudness --config-dir $empty --plex-config-dir $empty 2>&1
           if ($LASTEXITCODE -ne 1 -or "$said" -notmatch "No loudness undo record") { throw "--undo-loudness: $said" }
           "ok   --undo-loudness runs in the build"
+          # Windowed, so PowerShell waits for it only when told to.
+          $icon = Start-Process ./dist/PlexDbNode/MediaPreviewNode.exe -ArgumentList "--self-test" -Wait -PassThru
+          if ($icon.ExitCode) { throw "MediaPreviewNode.exe --self-test exited $($icon.ExitCode)" }
+          if (-not (Test-Path ./dist/PlexDbNode/_internal/pystray/_win32.py)) { throw "pystray isn't replaceable .py" }
+          if (-not (Get-ChildItem -Recurse ./dist/PlexDbNode/_internal -Filter COPYING.LGPL)) {
+            throw "pystray's licence isn't in the build"
+          }
+          "ok   the icon's build has what it needs, and pystray's licence"
           # The undo's expected exit code 1 is still $LASTEXITCODE; pwsh would end the step with it.
           exit 0
       - name: Smoke-test the windowed build
@@ -348,6 +369,17 @@ jobs:
           if (Get-Process -Name PlexDbNode -ErrorAction SilentlyContinue) { throw "uninstall.ps1 left the node running" }
           "ok   uninstall.ps1 removed the boot task and stopped its node"
           Remove-Item -Path $plexKey -Recurse
+      - name: The notification area icon (install, Restart, Quit, start again, update, -NoIcon, uninstall)
+        shell: pwsh
+        run: ./nodes/windows/tray_proof.ps1 -Package dist/PlexDbNode-windows -Python build/windows-node/venv/Scripts/python.exe
+      - name: Keep the picture of the icon's open menu
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tray-screens
+          path: tray-screens
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload the build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

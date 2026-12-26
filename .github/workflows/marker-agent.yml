@@ -217,6 +217,9 @@ jobs:
         run: |
           ./dist/PlexDbNode/PlexDbNode-debug.exe --self-test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Windowed, so PowerShell waits for it only when told to.
+          $icon = Start-Process ./dist/PlexDbNode/MediaPreviewNode.exe -ArgumentList "--self-test" -Wait -PassThru
+          if ($icon.ExitCode) { throw "MediaPreviewNode.exe --self-test exited $($icon.ExitCode)" }
 
       - name: Smoke-test the windowed build
         shell: pwsh

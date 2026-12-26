@@ -23,4 +23,8 @@ markupsafe==3.0.3
 # Pulled in on Windows only (loguru, click).
 colorama==0.4.6; sys_platform == "win32"
 win32-setctime==1.2.1; sys_platform == "win32"
+# The notification area icon (MediaPreviewNode.exe), Windows only; the macOS node's requirements include this file.
+# pystray is LGPL-3.0, six is MIT.
+pystray==0.19.5; sys_platform == "win32"
+six==1.17.0; sys_platform == "win32"
 pyinstaller==6.22.3
