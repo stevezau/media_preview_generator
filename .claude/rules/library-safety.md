@@ -14,6 +14,7 @@ paths:
   - "media_preview_generator/web/plex_webhook_registration.py"
   - "media_preview_generator/web/plex_libraries.py"
   - "media_preview_generator/web/server_entry.py"
+  - "media_preview_generator/web/settings_backups.py"
   - "media_preview_generator/web/system_info.py"
   - "media_preview_generator/web/routes/**"
   - "media_preview_generator/allowed_paths.py"

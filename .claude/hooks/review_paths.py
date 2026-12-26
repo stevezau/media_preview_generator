@@ -43,6 +43,7 @@ SAFETY_PATHS = (
     f"{PACKAGE}/web/plex_webhook_registration.py",
     f"{PACKAGE}/web/plex_libraries.py",
     f"{PACKAGE}/web/server_entry.py",
+    f"{PACKAGE}/web/settings_backups.py",
     f"{PACKAGE}/web/system_info.py",
     f"{PACKAGE}/web/routes/",
     f"{PACKAGE}/allowed_paths.py",
