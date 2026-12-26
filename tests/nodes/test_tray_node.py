@@ -127,6 +127,7 @@ class TestLooking:
         with stand_in_node() as server:
             view = _node(system, server.port, tmp_path).look()
         assert view == View("trouble", "Not answering")
+        assert [port for port, _client in system.asked_about] == [server.port]
         assert server.seen == []
 
     def test_a_logon_node_that_cant_be_read_gets_nothing(self, tmp_path):

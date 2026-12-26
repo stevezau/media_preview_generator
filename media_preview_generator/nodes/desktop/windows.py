@@ -212,6 +212,8 @@ class WindowsSystem:
         return found
 
     def kill(self, pid: int) -> None:
+        # As sudden as a power cut, which the node's writes are made for: SQLite keeps or drops a write whole, and
+        # an undo leaves alone a loudness write whose record wasn't finished (``loudness/undo.py``).
         handle = _kernel32.OpenProcess(_PROCESS_TERMINATE | _SYNCHRONIZE, False, pid)
         if not handle:
             error = ctypes.get_last_error()

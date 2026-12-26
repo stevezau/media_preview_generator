@@ -231,7 +231,7 @@ if ($answered -ne $nodeId) {
 try {
     Remove-TrayEntries
     if (-not $NoIcon) {
-        if (-not (Test-Path -LiteralPath $TrayExe)) { throw "this download has no MediaPreviewNode.exe." }
+        if (-not (Test-Path -LiteralPath $TrayExe)) { throw "MediaPreviewNode.exe is missing. Download the node again." }
         Set-ItemProperty -Path $RunKey -Name $TrayRunValue -Value ('{0} --port {1}' -f (ConvertTo-Argument $TrayExe), $Port)
         $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($TrayShortcut)
         $shortcut.TargetPath = $TrayExe
