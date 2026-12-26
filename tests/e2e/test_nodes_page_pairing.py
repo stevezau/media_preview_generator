@@ -68,6 +68,15 @@ def _asking(page: Page):
     return page.expect_request(re.compile(r"/api/nodes/pairing/"))
 
 
+def _shows(element: Locator, words: str) -> bool:
+    """Whether the element shows these words within a second."""
+    try:
+        expect(element).to_contain_text(words, timeout=1000)
+    except AssertionError:
+        return False
+    return True
+
+
 def _let_polls_pass(page: Page) -> None:
     """Move the page's fake clock past several polls; a request one of them made has arrived when this returns."""
     for _ in range(3):
@@ -469,9 +478,13 @@ class TestWaiting:
             )
 
         def answered(words: str) -> None:
-            # Once the page shows an answer it has also set the timer for its next ask.
+            # Once the page shows an answer it has also set the timer for its next ask. An answer still on its way when
+            # the clock moves sets its timer after that, so the clock moves until the page has asked again.
             api.pair_state = _pair_state("refused", kind="version", message=words)
-            page.clock.run_for(2000)
+            for _ in range(5):
+                page.clock.run_for(2000)
+                if _shows(state, words):
+                    return
             expect(state).to_contain_text(words)
 
         # From here time only passes when the test says so.
