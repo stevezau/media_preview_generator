@@ -13,7 +13,7 @@ import time
 
 from media_preview_generator.nodes.desktop import tray as tray_module
 from media_preview_generator.nodes.desktop import windows
-from media_preview_generator.nodes.desktop.node import Node, get, node_dir, read_key
+from media_preview_generator.nodes.desktop.node import PEER_NONE, PEER_OWN, Node, connect, node_dir, read_key, request
 from media_preview_generator.nodes.desktop.status import NOT_ASKED
 from media_preview_generator.nodes.protocol import ROUTE_HEALTH
 
@@ -47,8 +47,18 @@ def main() -> int:
         item(None)
         settle()
 
+    def ask(path: str, key: str = "") -> int | None:
+        try:
+            connection = connect(args.port)
+        except OSError:
+            return None
+        try:
+            return request(connection, path, key).code
+        finally:
+            connection.close()
+
     def answers() -> bool:
-        return get(args.port, ROUTE_HEALTH).code == 200
+        return ask(ROUTE_HEALTH) == 200
 
     def wait(what: str) -> None:
         deadline = time.monotonic() + 40
@@ -62,8 +72,8 @@ def main() -> int:
 
     check(node.starter() == args.starter, f"the node's starter is read as {args.starter} ({node.starter()})")
     wait("the node answers")
-    listener = system.listener(args.port)
-    check(listener == "own", f"the port is held by this install's node program ({listener})")
+    peer = node.reach()[0]
+    check(peer == PEER_OWN, f"a connection's other end is this install's node program ({peer})")
     said_running = line()
     check(said_running.startswith("Ready."), f"the status line from the real node: {said_running!r}")
 
@@ -74,7 +84,7 @@ def main() -> int:
     wait("after Restart the node answers")
     # A node just restarted has not been asked anything; the app's Plex database requests count.
     check(line() == NOT_ASKED, f"and reads Ready again, not yet asked: {tray.view.line!r} ({tray.view.node!r})")
-    check(get(args.port, "/v1/ping", read_key(node.folder, {})).code == 200, "/v1/ping with the node's key answers")
+    check(ask("/v1/ping", read_key(node.folder, {})) == 200, "/v1/ping with the node's key answers")
     check(
         line().startswith("Ready. The app asked "), f"after /v1/ping the status says it was asked: {tray.view.line!r}"
     )
@@ -87,7 +97,7 @@ def main() -> int:
 
     press("Quit")
     check(not answers() and not system.own_processes(), "Quit stopped the node")
-    check(system.listener(args.port) == "none", f"and nothing listens ({system.listener(args.port)})")
+    check(node.reach()[0] == PEER_NONE, f"and nothing takes a connection ({node.reach()[0]})")
     said_stopped = line()
     check(said_stopped == "Stopped", f"a stopped node reads Stopped ({said_stopped!r})")
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import types
 
 import pytest
 
@@ -114,13 +115,15 @@ class TestLooking:
             view = _node(system, server.port, tmp_path).look()
         assert view == View("ready", "Ready. The app asked 1 min ago", "PlexPC, version 1.4.0")
         assert server.seen == [("/v1/status", f"Bearer {KEY}")]
-        assert set(system.ports) == {server.port}
+        # Asked about the very connection the key then went on: one connection, this end's port not the node's.
+        assert [port for port, _client in system.asked_about] == [server.port]
+        assert server.clients == [client for _port, client in system.asked_about]
 
     @pytest.mark.parametrize("task", [False, True], ids=["logon", "task"])
-    @pytest.mark.parametrize("listener", ["other", "none"])
-    def test_another_program_on_the_port_gets_nothing_and_counts_as_no_answer(self, tmp_path, listener, task):
+    @pytest.mark.parametrize("peer", ["other", "none"])
+    def test_another_program_on_the_port_gets_nothing_and_counts_as_no_answer(self, tmp_path, peer, task):
         system = FakeSystem(command=None if task else COMMAND, task=task, processes=[5])
-        system.listening = listener
+        system.peer_is = peer
         with stand_in_node() as server:
             view = _node(system, server.port, tmp_path).look()
         assert view == View("trouble", "Not answering")
@@ -128,7 +131,7 @@ class TestLooking:
 
     def test_a_logon_node_that_cant_be_read_gets_nothing(self, tmp_path):
         system = FakeSystem(command=COMMAND, processes=[5])
-        system.listening = "unreadable"
+        system.peer_is = "unreadable"
         with stand_in_node() as server:
             view = _node(system, server.port, tmp_path).look()
         assert view.line == "Not answering"
@@ -139,17 +142,16 @@ class TestLooking:
         self, tmp_path, stopping, look, line
     ):
         system = FakeSystem(task=True)
-        system.listening = "unreadable"
+        system.peer_is = "unreadable"
         with stand_in_node() as server:
             server.health = {"ok": True, "stopping": stopping}
             view = _node(system, server.port, tmp_path).look()
         assert view == View(look, line)
-        assert server.seen
-        assert all(sent == ("/v1/health", None) for sent in server.seen)
+        assert server.seen == [("/v1/health", None)]
 
     def test_the_key_is_not_sent_to_whatever_holds_a_stopped_nodes_port(self, tmp_path):
         system = FakeSystem(command=COMMAND)
-        system.listening = "other"
+        system.peer_is = "other"
         with stand_in_node() as server:
             view = _node(system, server.port, tmp_path).look()
         assert view.line == "Stopped"
@@ -190,24 +192,44 @@ def test_the_key_is_read_from_the_file_the_node_itself_writes(tmp_path, environ,
     assert tray_node.read_key(str(tmp_path), environ) == key
 
 
+INSTALL = r"C:\Users\a b\PlexDbNode"
+# The other end of a connection from port 50000 to the node's 9494, as the TCP table shows it.
+THEIRS = ("127.0.0.1", 9494, "127.0.0.1", 50000, 7)
+
+
 @pytest.mark.parametrize(
-    ("rows", "pids"),
+    ("rows", "program", "peer"),
     [
-        ([], set()),
-        ([("0.0.0.0", 9494, 7)], {7}),
-        ([("0.0.0.0", 9494, 7), ("127.0.0.1", 9494, 8)], {8}),
-        ([("192.168.1.5", 9494, 7), ("0.0.0.0", 9495, 8)], set()),
+        ([THEIRS], INSTALL + r"\PlexDbNode.exe", "own"),
+        ([THEIRS], INSTALL.upper() + r"\plexdbnode.EXE", "own"),
+        ([THEIRS], INSTALL + r"\PlexDbNode-debug.exe", "own"),
+        ([THEIRS], INSTALL + r"\MediaPreviewNode.exe", "other"),
+        ([THEIRS], r"C:\Temp\PlexDbNode.exe", "other"),
+        ([THEIRS], "", "unreadable"),
+        ([], INSTALL + r"\PlexDbNode.exe", "none"),
+        ([(*THEIRS[:4], 0)], INSTALL + r"\PlexDbNode.exe", "none"),
+        # This end's own row, another connection's, and a listener are not the other end.
+        (
+            [
+                ("127.0.0.1", 50000, "127.0.0.1", 9494, 7),
+                ("127.0.0.1", 9494, "127.0.0.1", 50001, 7),
+                ("0.0.0.0", 9494, "0.0.0.0", 0, 7),
+            ],
+            INSTALL + r"\PlexDbNode.exe",
+            "none",
+        ),
     ],
-    ids=["nothing", "every-address", "loopback-wins", "elsewhere"],
+    ids=["own", "any-case", "debug", "the-icon", "elsewhere", "unreadable", "no-row", "pid-0", "other-rows"],
 )
-def test_who_a_local_connection_reaches(rows, pids):
-    assert tray_node.listening_pids(rows, 9494) == pids
+def test_who_would_get_the_key(rows, program, peer):
+    asked: list[int] = []
 
+    def program_of(pid):
+        asked.append(pid)
+        return program
 
-@pytest.mark.parametrize(("files", "line"), [(1, "Working on 1 file"), (3, "Working on 3 files")])
-def test_a_node_with_work_says_how_many_files(files, line):
-    view = describe(Reply(200, {**STATUS, "running": [{}] * files}), running=True, starting=False)
-    assert view.line == line
+    assert tray_node.peer_of(rows, 9494, 50000, program_of, INSTALL) == peer
+    assert asked == ([] if peer == "none" else [7])
 
 
 @pytest.mark.parametrize(
@@ -234,8 +256,16 @@ class _Clock:
         self.now += seconds
 
 
+class _Connection:
+    def __init__(self):
+        self.sock = types.SimpleNamespace(getsockname=lambda: ("127.0.0.1", 50000))
+
+    def close(self):
+        pass
+
+
 def _quiet(system, *, answers=lambda: False):
-    """A Node whose port answers only while ``answers`` says so."""
+    """A Node whose port takes connections, and answers ``/v1/health`` only while ``answers`` says so."""
     clock = _Clock()
     node = Node(
         system,
@@ -243,6 +273,7 @@ def _quiet(system, *, answers=lambda: False):
         port=1,
         environ={},
         ask=lambda *a: Reply(200, {}) if answers() else Reply(),
+        open_connection=lambda _port: _Connection(),
         clock=clock,
         sleep=clock.sleep,
     )
@@ -297,7 +328,7 @@ class TestTheBootTasksNode:
 
     def test_stop_ends_the_task_and_waits_for_the_port_to_go_quiet(self):
         system = FakeSystem(task=True)
-        system.listening = "unreadable"
+        system.peer_is = "unreadable"
         asked = iter([True, True, False])
         node, clock = _quiet(system, answers=lambda: next(asked))
         node.stop()
@@ -310,7 +341,7 @@ class TestTheBootTasksNode:
     )
     def test_a_task_node_that_keeps_answering_is_a_failure(self, refusal, said):
         system = FakeSystem(task=True)
-        system.listening = "unreadable"
+        system.peer_is = "unreadable"
         system.task_refusal = refusal
         node, _ = _quiet(system, answers=lambda: True)
         with pytest.raises(ActionFailed, match=said):
@@ -318,7 +349,7 @@ class TestTheBootTasksNode:
 
     def test_a_node_program_still_listening_after_stop_is_a_failure(self):
         system = FakeSystem(task=True)
-        system.listening = "own"
+        system.peer_is = "own"
         with pytest.raises(ActionFailed, match="it is still running"):
             _quiet(system)[0].stop()
 

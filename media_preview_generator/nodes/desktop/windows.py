@@ -16,10 +16,11 @@ if sys.platform != "win32":
 import ctypes
 import socket
 import struct
+import time
 import winreg
 from ctypes import wintypes
 
-from .node import LISTENER_NONE, LISTENER_OTHER, LISTENER_OWN, LISTENER_UNREADABLE, listening_pids
+from .node import PEER_NONE, peer_of
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "MediaPreviewGeneratorPlexDbNode"
@@ -27,8 +28,6 @@ TASK_NAME = "Media Preview Generator Plex database node ({user})"
 TASK_MARKER = "starts-at-boot"
 # The windowed node only: PlexDbNode-debug.exe may be a loudness undo under way, which Quit mustn't cut off.
 NODE_PROGRAM = "plexdbnode.exe"
-# Either may hold the port: the debug one is for watching the node start by hand.
-LISTENING_PROGRAMS = (NODE_PROGRAM, "plexdbnode-debug.exe")
 MUTEX_NAME = r"Local\MediaPreviewGeneratorNodeTray"
 
 _PROCESS_TERMINATE = 0x0001
@@ -38,7 +37,7 @@ _SNAPSHOT_PROCESSES = 0x2
 _ERROR_ALREADY_EXISTS = 183
 _MB_ICONWARNING = 0x30
 _AF_INET = 2
-_TCP_TABLE_OWNER_PID_LISTENER = 3
+_TCP_TABLE_OWNER_PID_CONNECTIONS = 4
 _ERROR_INSUFFICIENT_BUFFER = 122
 
 
@@ -112,8 +111,8 @@ def _image_path(pid: int) -> str:
         _kernel32.CloseHandle(handle)
 
 
-def _listening_rows() -> list[tuple[str, int, int]]:
-    """Every listening IPv4 socket as ``(address, port, pid)`` (GetExtendedTcpTable, which needs no rights)."""
+def _connection_rows() -> list[tuple[str, int, str, int, int]]:
+    """Every IPv4 connection as ``(local, port, remote, port, pid)`` (GetExtendedTcpTable, which needs no rights)."""
     table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
     table.restype = wintypes.DWORD
     table.argtypes = (
@@ -127,7 +126,7 @@ def _listening_rows() -> list[tuple[str, int, int]]:
     size = wintypes.DWORD(0)
     buffer = None
     for _attempt in range(4):  # it can grow between the two calls
-        result = table(buffer, ctypes.byref(size), False, _AF_INET, _TCP_TABLE_OWNER_PID_LISTENER, 0)
+        result = table(buffer, ctypes.byref(size), False, _AF_INET, _TCP_TABLE_OWNER_PID_CONNECTIONS, 0)
         if result != _ERROR_INSUFFICIENT_BUFFER:
             break
         buffer = ctypes.create_string_buffer(size.value)
@@ -138,9 +137,13 @@ def _listening_rows() -> list[tuple[str, int, int]]:
     rows = []
     for index in range(count):
         # MIB_TCPROW_OWNER_PID: state, local address, local port (network order), remote address, port, pid.
-        _state, address, port, _remote, _remote_port, pid = struct.unpack_from("<6I", raw, 4 + 24 * index)
-        rows.append((socket.inet_ntoa(struct.pack("<I", address)), socket.ntohs(port & 0xFFFF), pid))
+        _state, local, local_port, remote, remote_port, pid = struct.unpack_from("<6I", raw, 4 + 24 * index)
+        rows.append((*_end(local, local_port), *_end(remote, remote_port), pid))
     return rows
+
+
+def _end(address: int, port: int) -> tuple[str, int]:
+    return socket.inet_ntoa(struct.pack("<I", address)), socket.ntohs(port & 0xFFFF)
 
 
 def _schtasks(*arguments: str) -> str:
@@ -182,16 +185,15 @@ class WindowsSystem:
             return True
         return not _schtasks("/Query", "/TN", self.task)
 
-    def listener(self, port: int) -> str:
-        pids = listening_pids(_listening_rows(), port)
-        if not pids:
-            return LISTENER_NONE
+    def peer(self, port: int, client_port: int) -> str:
         folder = os.path.abspath(self.install_dir)
-        own = {os.path.normcase(os.path.join(folder, name)) for name in LISTENING_PROGRAMS}
-        programs = [os.path.normcase(_image_path(pid)) for pid in pids]
-        if all(program in own for program in programs):
-            return LISTENER_OWN
-        return LISTENER_UNREADABLE if not all(programs) else LISTENER_OTHER
+        for attempt in range(5):  # the other end's row can trail the connect by a moment
+            if attempt:
+                time.sleep(0.02)
+            found = peer_of(_connection_rows(), port, client_port, _image_path, folder)
+            if found != PEER_NONE:
+                break
+        return found
 
     def own_processes(self) -> list[int]:
         folder = os.path.normcase(os.path.abspath(self.install_dir)) + os.sep

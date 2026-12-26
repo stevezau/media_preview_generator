@@ -27,6 +27,7 @@ class StandInNode:
         self.seen: list[tuple[str, str | None]] = []
         self.health: object = {"ok": True, "node": {"id": "n"}, "stopping": False}
         self.port = 0
+        self.clients: list[int] = []
 
 
 @contextmanager
@@ -37,6 +38,7 @@ def stand_in_node() -> Iterator[StandInNode]:
         def do_GET(self) -> None:
             authorization = self.headers.get("Authorization")
             node.seen.append((self.path, authorization))
+            node.clients.append(self.client_address[1])
             if self.path == "/v1/health":
                 code, body = 200, node.health
             elif self.path != "/v1/status":
@@ -77,8 +79,8 @@ class FakeSystem:
         self.spawn_error: OSError | None = None
         self.task_refusal = ""
         # None: the node listens whenever it has a process.
-        self.listening: str | None = None
-        self.ports: list[int] = []
+        self.peer_is: str | None = None
+        self.asked_about: list[tuple[int, int]] = []
 
     def logon_command(self) -> str | None:
         return self.command
@@ -86,10 +88,10 @@ class FakeSystem:
     def has_boot_task(self) -> bool:
         return self.task
 
-    def listener(self, port: int) -> str:
-        self.ports.append(port)
-        if self.listening is not None:
-            return self.listening
+    def peer(self, port: int, client_port: int) -> str:
+        self.asked_about.append((port, client_port))
+        if self.peer_is is not None:
+            return self.peer_is
         return "own" if self.processes else "none"
 
     def own_processes(self) -> list[int]:

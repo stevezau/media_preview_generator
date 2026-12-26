@@ -67,10 +67,6 @@ def _node_line(body: dict) -> str:
     return f"{name}, version {version}" if version else name
 
 
-def working(files: int) -> str:
-    return "Working on 1 file" if files == 1 else f"Working on {files} files"
-
-
 def describe_health(reply: Reply, *, starting: bool) -> View:
     """The view from ``/v1/health`` alone, which needs no key: the node runs, with no details."""
     body = reply.body
@@ -93,14 +89,8 @@ def describe(reply: Reply, *, running: bool, starting: bool) -> View:
     if reply.code == 200 and isinstance(body, dict) and _text(body.get("name")):
         if body.get("stopping") is True:
             return View(LOOK_STARTING, STOPPING, _node_line(body))
-        files = body.get("running")
         asked = finite_number(body.get("asked_s"))
-        if isinstance(files, list) and files:
-            line = working(len(files))
-        elif asked is None or asked < 0:
-            line = NOT_ASKED
-        else:
-            line = f"Ready. The app asked {ago(asked)}"
+        line = NOT_ASKED if asked is None or asked < 0 else f"Ready. The app asked {ago(asked)}"
         return View(LOOK_READY, line, _node_line(body))
     # Something that answers but not as the node does won't be put right by waiting.
     if starting and reply.code is None:

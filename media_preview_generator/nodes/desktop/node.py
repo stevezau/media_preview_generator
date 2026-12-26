@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import ntpath
 import os
 import re
 import time
@@ -29,11 +30,13 @@ STARTER_LOGON = "logon"
 STARTER_TASK = "task"
 STARTER_NONE = "none"
 
-# Whose process listens where this machine's connections to the node's port go.
-LISTENER_OWN = "own"  # this install's own node program
-LISTENER_OTHER = "other"
-LISTENER_UNREADABLE = "unreadable"  # a process whose program this user may not read
-LISTENER_NONE = "none"
+# Whose process holds the other end of a connection to the node's port.
+PEER_OWN = "own"  # this install's own node program
+PEER_OTHER = "other"
+PEER_UNREADABLE = "unreadable"  # a process whose program this user may not read
+PEER_NONE = "none"  # nothing answered, or the connection's other end isn't in the table
+# Either may hold the port: the debug one is for watching the node start by hand.
+NODE_PROGRAMS = ("PlexDbNode.exe", "PlexDbNode-debug.exe")
 
 # How long after a start no answer still reads as starting, and how long a stop may take.
 STARTING_S = 60.0
@@ -51,8 +54,8 @@ class System(Protocol):
 
     def has_boot_task(self) -> bool: ...
 
-    def listener(self, port: int) -> str:
-        """Who listens on ``port``: one of the ``LISTENER_`` values."""
+    def peer(self, port: int, client_port: int) -> str:
+        """Who holds the other end of this machine's connection from ``client_port`` to ``port``: a ``PEER_`` value."""
 
     def own_processes(self) -> list[int]:
         """The ids of this user's installed node processes."""
@@ -92,17 +95,35 @@ def read_key(folder: str, environ: Mapping[str, str]) -> str:
     return key if sendable_key(key) else ""
 
 
-def listening_pids(rows: list[tuple[str, int, int]], port: int) -> set[int]:
-    """The processes a connection to ``127.0.0.1:port`` can reach, from the listening ``(address, port, pid)`` rows.
+def peer_of(
+    rows: list[tuple[str, int, str, int, int]],
+    port: int,
+    client_port: int,
+    program_of: Callable[[int], str],
+    install_dir: str,
+) -> str:
+    """Who gets what is sent on the connection from ``127.0.0.1:client_port`` to ``127.0.0.1:port``.
 
-    Windows gives it to a socket bound to that address before one bound to every address.
+    The key goes only where this says :data:`PEER_OWN`.
+
+    Args:
+        rows: The IPv4 connections as ``(local address, local port, remote address, remote port, pid)``. The other
+            end's row is the one seen from its side. A socket that took the connection some other way (IPv6 with
+            ``V6ONLY`` off) has none here.
+        port: The node's port.
+        client_port: This end's port.
+        program_of: A process's program path, "" when it can't be read.
+        install_dir: The folder of this install's node.
     """
-    on_port = [(address, pid) for address, row_port, pid in rows if row_port == port]
-    for wanted in ("127.0.0.1", "0.0.0.0"):  # nosec B104
-        pids = {pid for address, pid in on_port if address == wanted}
-        if pids:
-            return pids
-    return set()
+    wanted = ("127.0.0.1", port, "127.0.0.1", client_port)
+    pid = next((row[4] for row in rows if row[:4] == wanted), 0)
+    if not pid:
+        return PEER_NONE
+    program = program_of(pid)
+    if not program:
+        return PEER_UNREADABLE
+    own = {ntpath.normcase(ntpath.join(install_dir, name)) for name in NODE_PROGRAMS}
+    return PEER_OWN if ntpath.normcase(program) in own else PEER_OTHER
 
 
 def port_of(command: str | None) -> int:
@@ -113,25 +134,48 @@ def port_of(command: str | None) -> int:
     return port if 0 < port < 65536 else DEFAULT_PORT
 
 
-def get(port: int, path: str, key: str = "", timeout: float = 3.0) -> Reply:
-    """One GET to this machine's node. ``http.client`` uses no proxy and follows no redirect, so the key stays here."""
+def connect(port: int, timeout: float = 3.0) -> http.client.HTTPConnection:
+    """A connection to this machine's ``port`` that is never reopened: what is checked is what gets the request.
+
+    ``http.client`` uses no proxy and follows no redirect, so nothing sent on it leaves this machine.
+
+    Raises:
+        OSError: Nothing answered.
+    """
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    connection.connect()
+    connection.auto_open = 0
+    return connection
+
+
+def request(connection: http.client.HTTPConnection, path: str, key: str = "") -> Reply:
+    """One GET on an open connection."""
     headers = {PROTOCOL_HEADER: str(NODE_PROTOCOL)}
     if key:
         headers["Authorization"] = f"Bearer {key}"
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request("GET", path, headers=headers)
         response = connection.getresponse()
         raw = response.read(_ANSWER_MAX_BYTES)
     except (OSError, http.client.HTTPException):
         return Reply()
-    finally:
-        connection.close()
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
         body = None
     return Reply(response.status, body)
+
+
+def get(port: int, path: str) -> Reply:
+    """One GET without the key, from whatever answers on ``port``."""
+    try:
+        connection = connect(port)
+    except OSError:
+        return Reply()
+    try:
+        return request(connection, path)
+    finally:
+        connection.close()
 
 
 class Node:
@@ -142,7 +186,8 @@ class Node:
         folder: str,
         port: int,
         environ: Mapping[str, str],
-        ask: Callable[..., Reply] = get,
+        ask: Callable[[int, str], Reply] = get,
+        open_connection: Callable[[int], http.client.HTTPConnection] = connect,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -151,6 +196,7 @@ class Node:
         self.port = port
         self._environ = environ
         self._ask = ask
+        self._connect = open_connection
         self._clock = clock
         self._sleep = sleep
         self._starting_until = 0.0
@@ -166,43 +212,49 @@ class Node:
             return STARTER_LOGON
         return STARTER_TASK if self.system.has_boot_task() else STARTER_NONE
 
-    def _health(self) -> Reply:
-        return self._ask(self.port, ROUTE_HEALTH)
+    def reach(self, path: str = "") -> tuple[str, Reply]:
+        """Connect to the port and see whose end it is, then ask ``path`` with the key on that same connection.
 
-    def _unread_task_node(self, listener: str) -> bool:
-        """Whether the boot task's node seems to answer where this user can't read its process."""
-        return listener == LISTENER_UNREADABLE and self.starter() == STARTER_TASK and self._health().code == 200
+        Nothing is sent unless the other end is this install's node, and without ``path`` nothing is sent at all.
+        """
+        try:
+            connection = self._connect(self.port)
+        except OSError:
+            return PEER_NONE, Reply()
+        try:
+            peer = self.system.peer(self.port, connection.sock.getsockname()[1])
+            if peer != PEER_OWN or not path:
+                return peer, Reply()
+            return peer, request(connection, path, read_key(self.folder, self._environ))
+        finally:
+            connection.close()
+
+    def _unread_health(self, peer: str) -> Reply | None:
+        """``/v1/health``, which needs no key, from a boot task's node whose process can't be read; else None."""
+        if peer != PEER_UNREADABLE or self.starter() != STARTER_TASK:
+            return None
+        health = self._ask(self.port, ROUTE_HEALTH)
+        return health if health.code == 200 else None
 
     def running(self) -> bool:
         if self.system.own_processes():
             return True
-        listener = self.system.listener(self.port)
-        return listener == LISTENER_OWN or self._unread_task_node(listener)
+        peer, _reply = self.reach()
+        return peer == PEER_OWN or self._unread_health(peer) is not None
 
     def look(self) -> View:
-        """Ask once.
-
-        The key is sent only when the process listening on the port runs this install's own node program. Anything
-        else gets nothing and counts as no answer. When the boot task's process can't be read, ``/v1/health``, which
-        needs no key, says whether it runs.
-        """
-        running = self.running()
+        """Ask once. The key goes only to this install's node program (:meth:`reach`)."""
+        processes = bool(self.system.own_processes())
+        peer, reply = self.reach(ROUTE_STATUS)
+        health = self._unread_health(peer)
         starting = self._clock() < self._starting_until
-        listener = self.system.listener(self.port) if running else LISTENER_NONE
-        if listener == LISTENER_UNREADABLE and self.starter() == STARTER_TASK:
-            self.refused = False
-            health = self._health()
-            if health.code == 200:
-                self._starting_until = 0.0
-            return describe_health(health, starting=starting)
-        reply = Reply()
-        if listener == LISTENER_OWN:
-            reply = self._ask(self.port, ROUTE_STATUS, read_key(self.folder, self._environ))
         self.refused = reply.code in (401, 429)
-        if reply.code == 200:
+        if reply.code == 200 or health is not None:
             self._starting_until = 0.0
             starting = False
-        return describe(reply, running=running, starting=starting)
+        if health is not None:
+            return describe_health(health, starting=starting)
+        return describe(reply, running=processes or peer == PEER_OWN, starting=starting)
 
     def expect_start(self) -> None:
         self._starting_until = self._clock() + STARTING_S
