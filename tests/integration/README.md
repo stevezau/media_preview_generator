@@ -52,8 +52,8 @@ The persisted volumes keep Plex's library, Emby's auto-seeded admin and Jellyfin
 
 Reads `servers.env`, exports the env vars the cassette tests expect, and runs `pytest --record-mode=once` against the
 three `test_servers_*_vcr` modules. The other cassettes are recorded on servers of your own (see
-`tests/cassettes/README.md`); `--clean` leaves them alone. Cassettes are scrubbed at record time (see
-`tests/helpers/vcr_scrub.py`) and land under `tests/cassettes/`.
+`tests/servers/cassettes/README.md`); `--clean` leaves them alone. Cassettes are scrubbed at record time (see
+`tests/helpers/vcr_scrub.py`) and land under `tests/servers/cassettes/`.
 
 The script ends by checking that no credential or server address reached a cassette. To run that check on its own:
 

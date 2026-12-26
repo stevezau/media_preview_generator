@@ -33,8 +33,8 @@ from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.run_result import RunResult
 from tests.helpers.waiting import wait_for
 
-# tests/test_preview_retry_deadline.py imports ``app`` from this file. It sits outside this folder, so ``app`` may not
-# depend on a fixture of the journeys conftest.
+# tests/jobs/test_preview_retry_deadline.py imports ``app`` from this file. It sits outside this folder, so ``app`` may
+# not depend on a fixture of the journeys conftest.
 
 pytestmark = pytest.mark.journey
 

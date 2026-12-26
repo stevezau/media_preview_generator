@@ -7,7 +7,8 @@ paths:
 
 ## Structure
 
-- Files: `test_{module}.py`
+- Files: `tests/<area>/test_{module}.py`, the area being the module's folder in the package. Top-level modules and the
+  repo's own tooling: `tests/test_{module}.py`
 - Classes: `Test{ClassName}` or `Test{FunctionGroup}`
 - Methods: `test_{behavior}_when_{condition}`
 - Pattern: Arrange / Act / Assert

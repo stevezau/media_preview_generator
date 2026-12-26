@@ -1,6 +1,6 @@
 """POST /api/loudness/jobs, a loudness job's retries, and what only loudness needs on the servers PUT route.
 
-What that route does with the loudness and voice blocks alike is in ``tests/test_api_server_job_blocks.py``.
+What that route does with the loudness and voice blocks alike is in ``tests/web/test_api_server_job_blocks.py``.
 """
 
 from __future__ import annotations

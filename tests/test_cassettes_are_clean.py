@@ -1,6 +1,6 @@
 """The committed cassettes are public: no credential, server address or anything else the scrubber replaces is in one.
 
-Run this after every recording, before committing it (tests/cassettes/README.md).
+Run this after every recording, before committing it (tests/servers/cassettes/README.md).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
 
 pytestmark = pytest.mark.tooling
 
-CASSETTES = sorted((Path(__file__).parent / "cassettes").rglob("*.yaml"))
+CASSETTES = sorted((Path(__file__).parent / "servers" / "cassettes").rglob("*.yaml"))
 CREDENTIAL_NAME = re.compile(r"token|auth|cookie|api_?key|secret|password", re.IGNORECASE)
 # ``X-Plex-Token=abc``, ``"AccessToken": "abc"`` or ``authToken="abc"`` inside a body.
 CREDENTIAL_IN_BODY = re.compile(r"""(?:token|api_?key)"?\s*[=:]\s*"?([^"&\s,}>]+)""", re.IGNORECASE)

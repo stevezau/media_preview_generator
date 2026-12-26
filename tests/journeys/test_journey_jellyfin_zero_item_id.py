@@ -229,7 +229,7 @@ class TestDispatcherLookupPolicy:
         received_path = call.args[0] if call.args else call.kwargs.get("remote_path", "")
         assert received_path == str(tmp_path / "data" / "movies" / "Test (2024).mkv")
 
-    # Plex's cell is ``TestPlexLocalPublishing`` in tests/test_processing_multi_server.py.
+    # Plex's cell is ``TestPlexLocalPublishing`` in tests/processing/test_multi_server.py.
 
     def test_emby_honours_hint(self, tmp_path, mock_config):
         """Matrix completion: hint-first semantics apply to Emby too

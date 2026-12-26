@@ -2,7 +2,7 @@
 
 Live Plex + Jellyfin, both owning the same path. ``/api/webhooks/server/<id>`` passes the id down to
 ``process_canonical_path``, which these tests call directly: with the filter only the named server publishes, without
-it both do. The URL itself is covered by ``tests/test_webhook_router.py`` and ``test_e2e_full_pipeline.py``.
+it both do. The URL itself is covered by ``tests/web/test_webhook_router.py`` and ``test_e2e_full_pipeline.py``.
 """
 
 from __future__ import annotations

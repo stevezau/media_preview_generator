@@ -41,7 +41,7 @@ PATHS = frozenset(
         "docs/getting-started.md",
         "README.md",
         ".env",
-        "tests/test_config.py",
+        "tests/config/test_config.py",
     }
 )
 VETTED = frozenset({3, 7, 12})
@@ -222,7 +222,7 @@ class TestValidators:
             "media_preview_generator/config/paths.py",
             ".env",
             "README.md",
-            "tests/test_config.py",
+            "tests/config/test_config.py",
             "media_preview_generator/untracked.py",
             "media_preview_generator/jobs/orchestrator.py",
             "media_preview_generator/config/paths.py",
@@ -846,7 +846,7 @@ class TestContext:
             "media_preview_generator/.env",
             "CLAUDE.local.md",
             ".claude/docs/local/notes.md",
-            "tests/cassettes/x.yaml",
+            "tests/servers/cassettes/x.yaml",
             "media_preview_generator/gpu/assets/test_video.mp4",
             "media_preview_generator/web/static/images/vendors/plex.svg",
             "secrets/server.pem",

@@ -36,7 +36,7 @@ def _imported_test_modules(tree: ast.AST) -> list[tuple[int, str]]:
         "from tests.markers import test_store",
         "from . import test_store",
         "import tests.markers.test_store",
-        "def f():\n    from tests.test_config import x",
+        "def f():\n    from tests.config.test_config import x",
     ],
 )
 def test_every_import_form_is_seen(source):

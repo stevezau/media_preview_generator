@@ -19,7 +19,7 @@ Keep hostnames, IPs and personal paths out of everything committed.
 pip install -e ".[dev]"
 gunicorn media_preview_generator.web.wsgi:app --bind 0.0.0.0:8080 --worker-class gthread --workers 1 --threads 8  # web UI
 
-pytest --no-cov tests/test_config.py      # one file while editing (see Testing)
+pytest --no-cov tests/config/test_config.py      # one file while editing (see Testing)
 pytest                                    # full suite: parallel (xdist, worksteal), skips gpu + e2e + integration + tooling
 pytest -m tooling --no-cov                # repo tooling: CI workflows, .claude hooks, docs site, dev scripts (CI `typecheck + tooling` job)
 pytest -m tooling --no-cov tests/test_claude_hooks.py   # one tooling file: it is deselected without -m tooling

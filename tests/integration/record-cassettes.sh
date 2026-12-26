@@ -21,10 +21,10 @@ set -euo pipefail
 readonly HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO="$(cd "${HERE}/../.." && pwd)"
 readonly SERVERS_ENV="${HERE}/servers.env"
-readonly CASSETTE_DIR="${REPO}/tests/cassettes"
+readonly CASSETTE_DIR="${REPO}/tests/servers/cassettes"
 # The other *_vcr modules, and these classes of the Jellyfin one, are recorded against servers of your own
-# (tests/cassettes/README.md): this stack can't answer them, so their cassettes are neither dropped nor recorded.
-readonly MODULES=(test_servers_plex_vcr test_servers_emby_vcr test_servers_jellyfin_vcr)
+# (tests/servers/cassettes/README.md): this stack can't answer them, so their cassettes are neither dropped nor recorded.
+readonly MODULES=(test_plex_vcr test_emby_vcr test_jellyfin_vcr)
 readonly OWN_SERVER_CLASSES=(TestJellyfinItemMissingContract TestJellyfinTrickplayRegistrationContract)
 
 if [[ ! -f "${SERVERS_ENV}" ]]; then
@@ -67,10 +67,10 @@ cd "${REPO}"
 
 selection=()
 for module in "${MODULES[@]}"; do
-    selection+=("tests/${module}.py")
+    selection+=("tests/servers/${module}.py")
 done
 for class in "${OWN_SERVER_CLASSES[@]}"; do
-    selection+=(--deselect "tests/test_servers_jellyfin_vcr.py::${class}")
+    selection+=(--deselect "tests/servers/test_jellyfin_vcr.py::${class}")
 done
 
 echo

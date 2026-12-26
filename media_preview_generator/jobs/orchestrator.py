@@ -1567,7 +1567,7 @@ def _classify_processing_mode(config: "Config") -> str:
       or manual full-library scan.
 
     Pure function; only reads attributes on ``config``. Tested in
-    ``tests/test_orchestrator_webhook_fallthrough.py``.
+    ``tests/jobs/test_orchestrator_webhook_fallthrough.py``.
     """
     if getattr(config, "webhook_paths", None):
         return "webhook_paths"
@@ -2021,7 +2021,7 @@ def run_processing(
         if mode == "refuse_malformed_webhook":
             # Defense in depth: a job marked as webhook-origin but missing webhook_paths is malformed (likely an
             # auto-requeue after restart that lost the path list). Never let it degrade into a full-library scan.
-            # Tested in tests/test_orchestrator_webhook_fallthrough.py.
+            # Tested in tests/jobs/test_orchestrator_webhook_fallthrough.py.
             logger.error(
                 "Refusing to run job as full library scan: it came from a webhook "
                 "({!r}) but lost its file list, which a restart can cause. "

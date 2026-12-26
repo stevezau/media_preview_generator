@@ -115,7 +115,7 @@ test: Add tests for SettingsManager
 ```bash
 pytest                                          # Unit tests (skips gpu, e2e, integration and tooling)
 pytest --cov=media_preview_generator             # With coverage
-pytest tests/test_config.py -v                  # Specific file
+pytest tests/config/test_config.py -v                  # Specific file
 pytest -m tooling --no-cov                      # Repo tooling and docs tests (skipped by default)
 pytest tests/ --ignore=tests/e2e -x             # Quick tests only
 ```

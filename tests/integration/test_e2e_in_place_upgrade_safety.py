@@ -24,7 +24,7 @@ Mitigation: the cleanup pass and the deleted-path nudge BOTH skip a
       visible from this process but still resolves to the live file).
 
 The deleted path here is the live file, so this test reaches guard (a) only. Guard (b) is covered in
-``tests/test_multi_server_cleanup.py``.
+``tests/processing/test_multi_server_cleanup.py``.
 
 This test drives that guard end-to-end against the test stack: publish, then dispatch a synthetic
 in-place-upgrade webhook, then assert the live artifacts are STILL on disk.

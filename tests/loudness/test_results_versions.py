@@ -12,6 +12,7 @@ from media_preview_generator.loudness import job, measured, plex_db
 from media_preview_generator.loudness.plex_db import PublishError, decode_extra_data
 from media_preview_generator.loudness.undo import main as undo
 from media_preview_generator.results_versions import registry
+from tests.helpers.retry_slot_fakes import NoLiveRetryJobManager
 from tests.loudness.conftest import record_at
 from tests.loudness.job_helpers import (
     MEASURED,
@@ -24,7 +25,6 @@ from tests.loudness.job_helpers import (
     _streams,
 )
 from tests.loudness.plex_fixture import BEFORE, FIELDS
-from tests.retry_slot_fakes import NoLiveRetryJobManager
 
 pytestmark = pytest.mark.usefixtures("fixed_identity")
 

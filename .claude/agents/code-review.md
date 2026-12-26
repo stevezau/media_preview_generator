@@ -39,7 +39,7 @@ Tests (`.claude/rules/testing.md`):
   (`server_id_filter`, `canonical_path`, a path or pin it forwards).
 - A test that mocks at the HTTP boundary (`_request`, `requests.*`, `fetchItems`) and asserts a URL or header
   substring while the mock returns success whatever the URL. Suggest a recorded cassette
-  (`tests/test_servers_*_vcr.py`).
+  (`tests/servers/test_*_vcr.py`).
 - A test that mocks one of this repo's own helpers when it should mock the vendor or system boundary (FFmpeg,
   HTTP, the filesystem), so it passes even if the helper regresses.
 - New branching on server type (Plex, Emby, Jellyfin), pin source, retry stage or originator with fewer test

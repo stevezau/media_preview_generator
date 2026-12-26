@@ -56,7 +56,7 @@ def _scrub_request_uri(request):
 
 
 # The library folders of the test stack (``tests/integration``) and of the synthetic media
-# (``tests/cassettes/generate_synth_media.sh``).
+# (``tests/servers/cassettes/generate_synth_media.sh``).
 _STACK_FOLDERS = (
     *(f"{mount}/{library}" for mount in ("/em-media", "/jf-media", "/media") for library in ("Movies", "TV Shows")),
     "/media/synth-chapters",

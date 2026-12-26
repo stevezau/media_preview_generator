@@ -13,15 +13,15 @@ which takes seconds.
 1. Test files you changed: run them.
 2. For each changed module `media_preview_generator/<area>/<name>.py` (or `<name>.py` at the top level), run what
    exists of:
-   - `tests/test_<name>.py` and `tests/test_<name>_*.py`
    - `tests/<area>/test_<name>.py` and `tests/<area>/test_<name>_*.py`
+   - `tests/test_<name>.py` and `tests/test_<name>_*.py`
 
-   Some names differ: `web/routes/api_<x>.py` and `pages.py` -> `tests/test_routes_<x>.py` / `test_routes_pages.py`,
+   Some names differ: `web/routes/api_<x>.py` and `pages.py` -> `tests/web/test_routes_<x>.py` / `test_routes_pages.py`,
    `markers/credits/detector*.py` -> `tests/markers/credits/test_detector*.py`, `jobs/preview_*.py` ->
    `tests/journeys/test_journey_preview_retry*.py` and `test_journey_start_job_async_branches.py`.
 
-   Tests are mostly flat `tests/test_<topic>.py`, plus folders for `markers`, `loudness`, `nodes`,
-   `library_health`, `e2e` and others. `.claude/hooks/stop_gate.py` uses this same mapping.
+   Tests sit in a folder per area of the package. Loose `tests/test_<topic>.py` files are for its top-level modules
+   and the repo's own tooling. `.claude/hooks/stop_gate.py` uses this same mapping.
 3. If nothing matches by name, find the tests that import the module:
    `rg -l "media_preview_generator\.<area>\.<name>|from \.<name> import" tests/`.
 4. User-facing text (README, `docs/`, templates, UI strings): `python scripts/check_prose.py`. After editing

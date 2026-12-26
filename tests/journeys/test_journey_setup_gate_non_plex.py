@@ -2,7 +2,7 @@
 
 A user who runs only Jellyfin (or only Emby) must not be trapped on the setup page: ``SettingsManager.is_configured()``
 accepts any well-formed enabled entry in ``media_servers[]``. The single-vendor cases live in
-``tests/test_settings_manager.py``; this file keeps the mixed and Emby password-flow shapes.
+``tests/web/test_settings_manager.py``; this file keeps the mixed and Emby password-flow shapes.
 """
 
 from __future__ import annotations

@@ -34,7 +34,7 @@ def _safe_keyframe_probe(monkeypatch):
     assertion about the first attempt's command shape.
 
     The dedicated probe behaviour itself is covered in
-    ``test_processing_keyframe_probe.py``.
+    ``test_keyframe_probe.py``.
     """
     from media_preview_generator.processing import generator as _gen
 

@@ -61,10 +61,10 @@ on:
       - "tests/module_app.py"
       - "tests/docs_toolchain.py"
       - "tests/journeys/conftest.py"
-      - "tests/retry_slot_fakes.py"
+      - "tests/helpers/retry_slot_fakes.py"
       # Every test file the tests job runs (tests/test_workflow_triggers.py checks this list).
       - "media_preview_generator/processing/chapters.py"
-      - "tests/test_plex_chapters.py"
+      - "tests/markers/test_plex_chapters.py"
       - "tests/markers/test_plex_db_publisher.py"
       - "tests/markers/test_plex_db_extra_data.py"
       - "tests/markers/test_plex_db_capability.py"
@@ -144,7 +144,7 @@ jobs:
             tests/markers/test_plex_db_lock.py \
             tests/test_filesystem.py \
             tests/nodes/test_plex_db_role.py \
-            tests/test_plex_chapters.py \
+            tests/markers/test_plex_chapters.py \
             tests/nodes/test_plex_db_loudness.py \
             tests/nodes/test_plex_db_voice.py \
             tests/nodes/test_plex_db_library_health.py \

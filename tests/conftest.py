@@ -215,8 +215,8 @@ def _grouped_by_folder(args: list[str], invocation_dir: Path) -> list[str]:
     """The command line's test paths with each folder's paths together, folders and paths in first-seen order.
 
     pytest 9 binds a conftest's fixtures to the first collector of its folder. A folder named twice with another
-    folder's path between (``tests/markers/a.py tests/test_jobs.py tests/markers/b.py``) gets a second collector, and
-    the second group's tests lose that conftest's fixtures (``client``) and autouse fixtures.
+    folder's path between (``tests/markers/a.py tests/web/test_jobs.py tests/markers/b.py``) gets a second collector,
+    and the second group's tests lose that conftest's fixtures (``client``) and autouse fixtures.
 
     Args:
         args: Paths or node ids (``path::Class::test``), relative to ``invocation_dir`` or absolute.
@@ -1086,7 +1086,7 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # VCR / pytest-recording fixtures for vendor-API contract tests.
 #
-# CI replays the cassettes in ``tests/cassettes/``. Its README.md says why
+# CI replays the cassettes in ``tests/servers/cassettes/``. Its README.md says why
 # they exist, how to record one and which variables each class needs.
 # ---------------------------------------------------------------------------
 
@@ -1172,8 +1172,8 @@ def make_gate(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_seek_index_subprocess(monkeypatch):
     """``publish_chapters`` checks the video's seek index in a new Python process (5 s limit); on a test's stand-in
-    file the answer is "nothing wrong" anyway. ``tests/test_chapter_recovery.py`` covers the real function, under its
-    own name in ``chapter_recovery``."""
+    file the answer is "nothing wrong" anyway. ``tests/processing/test_chapter_recovery.py`` covers the real function,
+    under its own name in ``chapter_recovery``."""
     from media_preview_generator.processing import chapters
 
     monkeypatch.setattr(chapters, "inspect_seek_index", lambda *args, **kwargs: None)

@@ -12,7 +12,7 @@ UI wiring for off-media trickplay:
 
 Mirrors test_journey_edit_existing_server.py (the only other edit-modal E2E).
 The adapter's off-media path math is unit-tested separately in
-tests/test_output_jellyfin_trickplay.py — this file covers only the
+tests/output/test_jellyfin_trickplay.py — this file covers only the
 UI -> PUT -> disk wiring.
 """
 

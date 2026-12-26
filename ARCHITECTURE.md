@@ -41,7 +41,8 @@ One FFmpeg pass serves every server that owns the file. A job pinned to one serv
 media_preview_generator/   the Python package
 nodes/                     remote worker nodes and Plex database nodes (own CI)
 emby-plugin/ jellyfin-plugin/   C# plugins for the two servers (own CI)
-tests/                     flat tests/test_<topic>.py plus one folder per area; tests/e2e is Playwright
+tests/                     one folder per area of the package; tests/test_<topic>.py is for its top-level modules and
+                           the repo's own tooling; tests/e2e is Playwright
 tools/issue-bot/           the locked Claude Code CLI the CI bots run
 scripts/                   repo checks (check_prose.py), docs generation, model downloads, release and CI helpers
 docs/                      the user docs site (mediapreviewgenerator.dev)
@@ -174,7 +175,7 @@ Inside `media_preview_generator/`:
 
 - **Unit tests:** pytest with xdist (`--dist worksteal`) and a 70 percent coverage floor. Plex, Emby, Jellyfin,
   FFmpeg and the filesystem are mocked. Shared fixtures are in `tests/conftest.py`. HTTP behaviour is recorded
-  in cassettes (`tests/cassettes/`, `tests/test_servers_*_vcr.py`).
+  in cassettes (`tests/servers/cassettes/`, `tests/servers/test_*_vcr.py`).
 - **End to end:** Playwright drives the web UI (`tests/e2e/`, `-m e2e`).
 - **CI** (`.github/workflows/ci.yml`): `lint` (ruff, prose check, actionlint), `typecheck` (mypy and the tooling
   tests), `unit` tests feeding the required `test` check and `e2e`, both split into shards (e2e by the durations stored

@@ -1,7 +1,7 @@
 """End-to-end failure-mode tests against live filesystem semantics.
 
 A sidecar folder that can't be written and a source file that can't be read become a clean FAILED result,
-not a crash. The unit tests in ``tests/test_processing_multi_server.py::TestPublisherFailureModes`` mock the
+not a crash. The unit tests in ``tests/processing/test_multi_server.py::TestPublisherFailureModes`` mock the
 underlying I/O; these do the real chmod.
 """
 

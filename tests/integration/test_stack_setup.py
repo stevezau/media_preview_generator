@@ -320,7 +320,7 @@ class TestGenerateTestMedia:
 class TestRecordCassettes:
     """``record-cassettes.sh`` may drop only what the run it starts can record again."""
 
-    CASSETTES = HERE.parent / "cassettes"
+    CASSETTES = HERE.parent / "servers" / "cassettes"
     OWN_SERVER_CLASSES = ("TestJellyfinItemMissingContract", "TestJellyfinTrickplayRegistrationContract")
     ENV = {
         "PLEX_URL": "http://127.0.0.1:32402",
@@ -340,7 +340,7 @@ class TestRecordCassettes:
         integration.mkdir(parents=True)
         shutil.copy(HERE / "record-cassettes.sh", integration)
         for cassette in self.CASSETTES.glob("*/*.yaml"):
-            copy = tmp_path / "tests" / "cassettes" / cassette.relative_to(self.CASSETTES)
+            copy = tmp_path / "tests" / "servers" / "cassettes" / cassette.relative_to(self.CASSETTES)
             copy.parent.mkdir(parents=True, exist_ok=True)
             copy.touch()
         return tmp_path
@@ -359,7 +359,7 @@ class TestRecordCassettes:
 
     @staticmethod
     def _cassettes(repo: Path) -> set[Path]:
-        root = repo / "tests" / "cassettes"
+        root = repo / "tests" / "servers" / "cassettes"
         return {path.relative_to(root) for path in root.glob("*/*.yaml")}
 
     def test_clean_drops_only_what_it_records_again(self, repo):
@@ -370,13 +370,13 @@ class TestRecordCassettes:
         assert result.returncode == 0, result.stderr
         kept = self._cassettes(repo)
         assert {str(cassette.parent) for cassette in before - kept} == {
-            "test_servers_plex_vcr",
-            "test_servers_emby_vcr",
-            "test_servers_jellyfin_vcr",
+            "test_plex_vcr",
+            "test_emby_vcr",
+            "test_jellyfin_vcr",
         }
         recording = (repo / "runs.log").read_text(encoding="utf-8").splitlines()[0].split()
         for cassette in before:
-            module, test_class = f"tests/{cassette.parent}.py", cassette.name.split(".")[0]
+            module, test_class = f"tests/servers/{cassette.parent}.py", cassette.name.split(".")[0]
             recorded = module in recording and f"{module}::{test_class}" not in recording
             assert (cassette not in kept) is recorded, cassette
 

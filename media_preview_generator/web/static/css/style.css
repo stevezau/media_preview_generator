@@ -23,7 +23,7 @@
     --line-strong: rgba(255, 255, 255, 0.14);
     /* One navy family for every raised surface (dropdown, offcanvas, modal, tooltip): lighter than the card, never grey. */
     --panel-2: #242439;
-    /* Dark text tokens, contrast on page #1a1a2e / card #252538 / inset #2e2e40 (tests/test_design_tokens.py checks them):
+    /* Dark text tokens, contrast on page #1a1a2e / card #252538 / inset #2e2e40 (tests/web/test_design_tokens.py checks them):
        body #d8dce6 12.4/10.9/9.7, muted 7.2/6.4/5.6, faint 6.1/5.3/4.7. Body stays below pure white on purpose: large
        tables of #fff text halate on a dark page. */
     --muted: #a3a8bd;
@@ -1332,7 +1332,7 @@ nav.navbar > .page-shell {
 }
 .navbar .nav-link { font-size: 14px; }
 
-/* Text sizes are whole pixels at a 16px root (tests/test_design_tokens.py checks every stylesheet). */
+/* Text sizes are whole pixels at a 16px root (tests/web/test_design_tokens.py checks every stylesheet). */
 small, .small, .form-text { font-size: 12px; }
 .badge { font-size: 11px; font-weight: 600; }
 .table { font-size: 13px; --bs-table-color: var(--bs-body-color); }
