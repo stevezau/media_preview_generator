@@ -1049,9 +1049,13 @@ def decode_rows(
 
     Rows come back as seconds from the start of the file, whatever timestamps the container carries.
 
-    A refine decode (``fps`` set) reports the fps filter's own grid, not the source frame's time: on a 5 fps clip
-    starting at 20.3 s the rows read 20.0, 21.0 … for source frames at 20.4, 21.4 …, so a refine row can be up to one
-    source-frame interval early (the safe direction for a credits start).
+    A refine decode (``fps`` set) reports the fps filter's own grid, not the time of the frame it kept. The filter
+    rounds to the nearest slot, so a row holds the frame shown half a step less one source frame after its time
+    (12 real files at 23.976 to 29.97 fps: 0.46-0.50 s at 1 fps, 0.96-1.00 s at 0.5 fps). Times of what a
+    row shows are left as they are: text first seen in a row began within half a step either side of it, so a start
+    read from rows has no lean early or late (26 real credits starts against every frame read for text: 22 within
+    0.52 s, median difference 0.00 s; of the other 4, 3 were late and 1 was 1.06 s early). Reporting the frame's own
+    time would make every start late by half a step on average instead.
 
     Args:
         start_time_s: The container's first timestamp (:func:`container_start_s`), from a probe made **in this run**:
