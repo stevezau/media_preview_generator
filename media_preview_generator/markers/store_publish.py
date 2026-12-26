@@ -148,12 +148,17 @@ class PublishMixin(StoreBase):
         The version doesn't stop two versions that show different times from rewriting the item in turn; the Plex
         publisher keeps the previous times when every version agrees with them.
 
+        An item whose last write didn't land leaves ``published_items``, whatever it showed before: what the server
+        still shows isn't what was decided since. ``failed_items_due`` has Check servers send it again.
+
         Args:
             server_id: The server.
             item_id: The server's item id.
             markers: Ours on the item now (sorted by start when stored); None keeps the markers recorded before (a
                 failed write), or none for a new row.
-            status: ``written``, ``failed``, or ``gone`` (the server no longer has the item; ``mark_item_gone``).
+            status: ``written``, ``not_written`` (a write that changed nothing), ``failed`` (one that may have left
+                part of it, which a later ``not_written`` doesn't undo), or ``gone`` (the server no longer has the
+                item; ``mark_item_gone``).
             kept_types: Types whose rows on the item are the server's own and kept there; None keeps the recorded
                 ones. A change bumps the version like a change of markers.
             item_files: The item's version files the write computed the set for; None keeps the recorded ones.
@@ -177,6 +182,8 @@ class PublishMixin(StoreBase):
                 markers_json = row["markers_json"] if row else "[]"
             else:
                 markers_json = self._markers_to_json(sorted(markers, key=lambda m: (m.start_ms, m.type.value)))
+            if status == "not_written" and row is not None and row["status"] == "failed":
+                status = "failed"
             kept_before = self._kept_types(conn, server_id, item_id)
             kept = kept_before if kept_types is None else frozenset(kept_types)
             if (
@@ -294,7 +301,7 @@ class PublishMixin(StoreBase):
                 "SELECT i.server_id, i.item_id, i.updated_at, r.retries, r.retried_at FROM item_publish_state i "
                 "LEFT JOIN failed_item_retries r ON r.server_id = i.server_id AND r.item_id = i.item_id "
                 "AND r.item_version = i.version "
-                f"WHERE i.status = 'failed' AND i.server_id IN ({marks})",
+                f"WHERE i.status IN ('failed', 'not_written') AND i.server_id IN ({marks})",
                 ids,
             ).fetchall()
         due = []
@@ -348,9 +355,9 @@ class PublishMixin(StoreBase):
     def files_with_undelivered_locks(self, server_ids: Iterable[str]) -> list[tuple[str, str]]:
         """Files with a marker the user locked whose last publish to one of these servers didn't land.
 
-        ``failed`` (the write or the publish deadline failed) and ``skipped`` (the server couldn't take markers then:
-        down, plugin missing) both mean the user's edit never reached the server. ``waiting`` is left out: it is a Plex
-        item whose other versions haven't agreed yet, and publishing this file again can't make them agree.
+        ``failed`` (the write or the publish deadline failed), ``skipped`` (the server couldn't take markers then:
+        down, plugin missing) and ``waiting`` (not indexed yet, no answer, its Plex database node away) all mean the
+        user's edit never reached the server.
 
         Args:
             server_ids: The servers to look at.
@@ -367,7 +374,7 @@ class PublishMixin(StoreBase):
             rows = conn.execute(
                 "SELECT DISTINCT f.canonical_path, p.server_id FROM markers m "
                 "JOIN files f ON f.id = m.file_id JOIN publish_state p ON p.file_id = m.file_id "
-                f"WHERE m.locked=1 AND p.status IN ('failed','skipped') AND p.server_id IN ({marks}) "
+                f"WHERE m.locked=1 AND p.status IN ('failed','skipped','waiting') AND p.server_id IN ({marks}) "
                 "AND f.missing_since IS NULL ORDER BY p.updated_at, f.canonical_path, p.server_id",
                 ids,
             ).fetchall()

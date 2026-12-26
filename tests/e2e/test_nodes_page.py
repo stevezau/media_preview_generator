@@ -79,7 +79,7 @@ class TestNodeList:
             "temp_problem": ("Temp folder problem", "bad", "health"),
             "duplicate": ("Added twice", "bad", "settings"),
             "connecting": ("Connecting…", "off", None),
-            "disabled": ("Turned off", "off", None),
+            "disabled": ("Paused", "off", None),
         }
         nodes = [_node(f"n-{i}", f"node{i}", state, reason=f"why {i}") for i, state in enumerate(states)]
         _open_nodes(authed_page, app_url, nodes)
@@ -103,7 +103,7 @@ class TestNodeList:
                 expect(modal).to_be_hidden()
             else:
                 expect(strip).to_have_count(0)
-                shown = 0 if chip == "Turned off" else 1
+                shown = 0 if chip == "Paused" else 1
                 expect(row.locator(".nd-status").get_by_text(f"why {i}")).to_have_count(shown)
 
     @pytest.mark.parametrize("state", ["ready", "offline"])
@@ -115,11 +115,11 @@ class TestNodeList:
         expect(authed_page.locator("#nodeSetUrl")).to_be_visible()
         expect(authed_page.locator("#nodeSetUrl")).to_have_value("http://box.lan:9494")
 
-    def test_a_turned_off_node_says_so_once(self, authed_page: Page, app_url: str) -> None:
+    def test_a_paused_node_says_so_once(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(
             authed_page,
             app_url,
-            [_node("n-off", "spare", "disabled", enabled=False, reason="Turned off on the Nodes page")],
+            [_node("n-off", "spare", "disabled", enabled=False, reason="Paused. Resume it on the Nodes page.")],
         )
         api.health_answer = {
             "overall_ok": True,
@@ -130,7 +130,7 @@ class TestNodeList:
                     "checks": [
                         {
                             "id": "node_disabled",
-                            "label": "Turned off — no work is sent",
+                            "label": "Paused: no new work is sent",
                             "ok": False,
                             "severity": "info",
                             "informational": True,
@@ -140,21 +140,16 @@ class TestNodeList:
             ],
         }
         status = authed_page.locator("#node-n-off .nd-status")
-        expect(status.locator(".pill")).to_have_text("Turned off")
-        expect(status).not_to_contain_text("Turned off on the Nodes page")
+        expect(status.locator(".pill")).to_have_text("Paused")
+        expect(status).not_to_contain_text("Paused. Resume it on the Nodes page.")
 
         _open_node(authed_page, "n-off")
         _node_tab(authed_page, "overview")
         # One plain line that says how to undo it, not the chip's words twice.
         state = authed_page.locator("#nodeOverview .markers-kv > div").nth(1)
-        expect(state).to_have_text(
-            'Turned offNo work goes to it and it isn\'t checked. To use it again, turn on "Send work to this node" '
-            "on its Settings tab."
-        )
-        state.get_by_role("link", name="Settings tab").click()
-        expect(authed_page.locator("#nodeSetEnabled")).to_be_focused()
+        expect(state).to_have_text("PausedNo new files go to it. To use it again, click Resume on its card.")
         pane = _node_tab(authed_page, "health")
-        expect(pane.locator(".nd-note")).to_have_text("Turned off — no work is sent.")
+        expect(pane.locator(".nd-note")).to_have_text("Paused: no new work is sent.")
         expect(pane.locator(".readiness-bucket")).to_have_count(0)
 
     def test_an_unused_plex_database_node_says_where_to_pick_it(self, authed_page: Page, app_url: str) -> None:
@@ -524,7 +519,7 @@ class TestThisAppRow:
         assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         lefts = set()
         for row in authed_page.locator(".nd-row").all():
-            name, button = row.locator(".nd-name").bounding_box(), row.locator(".nd-acts .btn").bounding_box()
+            name, button = row.locator(".nd-name").bounding_box(), row.locator(".nd-acts .btn").first.bounding_box()
             assert name["y"] < button["y"] + button["height"] and button["y"] < name["y"] + name["height"]
             assert button["x"] >= name["x"] + name["width"]
             lefts.add(round(button["x"]))
@@ -623,7 +618,7 @@ class TestPlexDatabaseSelector:
         self._open(authed_page, app_url, {"enabled": False, "node_id": "n-off"}, nodes=[*_four_nodes(), off])
         select = authed_page.locator("#markersPlexDatabase")
         expect(select.locator("option[value='n-off']")).to_have_text(
-            "Through a Plex database node: plex-helper · turned off"
+            "Through a Plex database node: plex-helper · paused"
         )
         expect(select).to_have_value("")
         body = _save_and_read_put(authed_page, "plex-1")
@@ -695,3 +690,120 @@ class TestPlexDatabaseSelector:
 
         expect(authed_page.locator("#edit-tab-general")).to_be_visible()
         expect(authed_page.locator("#markersPlexDatabase")).to_be_in_viewport()
+
+
+def _files(*percents: float) -> list[dict]:
+    return [{"title": f"Film {i}", "kind": "previews", "percent": p} for i, p in enumerate(percents, 1)]
+
+
+@pytest.mark.e2e
+class TestPauseAndRunningFiles:
+    def test_a_card_has_a_line_per_running_file_and_counts_the_rest(self, authed_page: Page, app_url: str) -> None:
+        files = _files(3.4, 80.6, 0, 100, 5, 6, 7)
+        files[1] = {"title": "Show S01E02", "kind": "intro_credits", "percent": 80.6}
+        busy = _node("n-1", "box", busy=7, running=files, used_by={"groups": [{"id": "g", "name": "GPUs"}]})
+        _open_nodes(authed_page, app_url, [busy])
+
+        card = authed_page.locator("#node-n-1")
+        lines = card.locator(".nd-run")
+        expect(lines).to_have_count(4)
+        expect(lines.nth(0).locator(".nd-run-title")).to_have_text("Film 1")
+        expect(lines.nth(0).locator(".nd-run-kind")).to_have_text("Previews")
+        expect(lines.nth(0).locator(".nd-run-pct")).to_have_text("3%")
+        expect(lines.nth(1).locator(".nd-run-kind")).to_have_text("Intro & Credits")
+        expect(lines.nth(1).locator(".nd-run-pct")).to_have_text("81%")
+        expect(lines.nth(1).locator(".nd-run-bar > span")).to_have_attribute("style", "width: 81%")
+        expect(card.locator(".nd-running")).to_contain_text("and 3 more")
+        # The lines say what runs, so the line under the chips keeps only who uses the machine.
+        expect(card.locator(".nd-use")).to_have_text("Worker group: GPUs")
+
+    def test_a_paused_node_still_finishing_shows_its_files(self, authed_page: Page, app_url: str) -> None:
+        node = _node("n-1", "box", "disabled", enabled=False, running=_files(50))
+        _open_nodes(authed_page, app_url, [node])
+
+        card = authed_page.locator("#node-n-1")
+        expect(card.locator(".nd-run")).to_have_count(1)
+        expect(card.locator('[data-act="pause"]')).to_have_text("Resume")
+
+    @pytest.mark.parametrize("state", ["ready", "offline", "update_needed", "disabled"])
+    def test_every_card_can_be_paused_or_resumed_whatever_its_state(
+        self, authed_page: Page, app_url: str, state: str
+    ) -> None:
+        paused = state == "disabled"
+        api = _open_nodes(authed_page, app_url, [_node("n-1", "box", state, enabled=not paused)])
+        word = "Resume" if paused else "Pause"
+        button = authed_page.locator("#node-n-1").get_by_role("button", name=f"{word} box")
+        expect(button).to_have_text(word)
+
+        button.focus()
+        authed_page.keyboard.press("Enter")
+
+        other = authed_page.locator("#node-n-1").get_by_role("button", name=f"{'Pause' if paused else 'Resume'} box")
+        expect(other).to_be_focused()
+        assert api.bodies("PUT", "/nodes/n-1") == [{"enabled": paused}]
+
+    def test_a_second_press_while_one_is_under_way_does_nothing(self, authed_page: Page, app_url: str) -> None:
+        api = _open_nodes(authed_page, app_url, [_node("n-1", "box")])
+        held = Held(authed_page, "PUT", "/nodes/n-1")
+        button = _card_button(authed_page, "n-1", "pause")
+
+        button.click()
+        route = held.wait(authed_page)
+        expect(button).to_have_attribute("aria-disabled", "true")
+        button.click(force=True)
+        _fulfill_json(route, {**api.nodes[0], "enabled": False})
+
+        expect(button).to_have_text("Resume")
+        assert not button.get_attribute("aria-disabled")
+        # The held request is the only one: a second would have reached the canned API.
+        assert api.bodies("PUT", "/nodes/n-1") == []
+
+    @pytest.mark.parametrize(("enabled", "action"), [(True, "pause"), (False, "resume")])
+    def test_a_failure_says_why(self, authed_page: Page, app_url: str, enabled: bool, action: str) -> None:
+        api = _open_nodes(authed_page, app_url, [_node("n-1", "box", enabled=enabled)])
+        api.failures["n-1"] = (500, {"error": "The disk is full"})
+
+        _card_button(authed_page, "n-1", "pause").click()
+
+        expect(authed_page.locator(".toast")).to_contain_text(f"Couldn't {action} box")
+        expect(authed_page.locator(".toast")).to_contain_text("The disk is full")
+        expect(_card_button(authed_page, "n-1", "pause")).to_have_text(action.title())
+
+    @pytest.mark.parametrize(("running", "wait_ms"), [(True, 3_500), (False, 10_500)], ids=["running", "idle"])
+    def test_the_list_is_read_sooner_while_files_run(
+        self, authed_page: Page, app_url: str, running: bool, wait_ms: int
+    ) -> None:
+        authed_page.clock.install()
+        api = _open_nodes(authed_page, app_url, [_node("n-1", "box", running=_files(10) if running else [])])
+        expect(authed_page.locator("#node-n-1")).to_be_visible()
+        reads = len(api.bodies("GET", "/nodes"))
+
+        if not running:
+            authed_page.clock.run_for(3_500)
+            authed_page.evaluate("fetch('/api/nodes').then((r) => r.status)")
+            # That one alone: a read the page had sent before it would have been counted by now.
+            assert len(api.bodies("GET", "/nodes")) == reads + 1
+        with authed_page.expect_request(lambda r: r.method == "GET" and r.url.endswith("/api/nodes"), timeout=5000):
+            authed_page.clock.run_for(wait_ms if running else wait_ms - 3_500)
+
+    def test_moving_percentages_leave_the_cards_buttons_in_place(self, authed_page: Page, app_url: str) -> None:
+        authed_page.clock.install()
+        node = _node("n-1", "box", url="", connects="node", last_called=None, running=_files(10))
+        api = _open_nodes(authed_page, app_url, [node])
+        button = _card_button(authed_page, "n-1", "pause")
+        button.evaluate("(el) => { el.dataset.same = 'yes'; }")
+
+        api.nodes[0]["running"] = _files(55)
+        authed_page.clock.run_for(3_500)
+
+        expect(authed_page.locator("#node-n-1 .nd-run-pct")).to_have_text("55%")
+        expect(button).to_have_attribute("data-same", "yes")
+
+    def test_on_a_phone_the_button_is_its_icon_with_the_word_as_its_name(self, authed_page: Page, app_url: str) -> None:
+        authed_page.set_viewport_size(PHONE)
+        _open_nodes(authed_page, app_url, [_node("n-1", "box", running=_files(10))])
+
+        button = authed_page.locator("#node-n-1").get_by_role("button", name="Pause box")
+        expect(button.locator(".nd-act-word")).to_be_hidden()
+        expect(button.locator("i")).to_be_visible()
+        assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

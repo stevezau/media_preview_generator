@@ -147,9 +147,9 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
 | `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
-| `connects` | `node` for a worker node that calls the app. Set by the app. Left out for a node added by address. |
+| `connects` | `node` for a worker node that calls the app, `address` for any other node. Set by the app, not posted. |
 | `key` | The node's `NODE_KEY`, or the key it made on first start. The app makes it for a node that calls the app. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
-| `enabled` | Boolean. A node that is off is never checked and gets no work. |
+| `enabled` | Boolean. A paused node (`false`) is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
 | `added_at` | When the node was added. |
 
@@ -522,7 +522,7 @@ Per-file outcomes, in the job's Files panel and progress breakdown:
 |---|---|---|
 | `markers_published` | Markers written | The job changed what at least one server shows. |
 | `markers_up_to_date` | Up to date | Every enabled server already showed these markers. |
-| `markers_waiting` | Waiting | A server hasn't indexed the file yet, or Plex didn't answer its Plex Pass check. |
+| `markers_waiting` | Waiting | A server hasn't indexed the file yet, Plex didn't answer its Plex Pass check, or the Plex database node is down or paused. |
 | `markers_none` | No markers found | Nothing found or confirmed. The server row says why. |
 | `markers_no_owners` | No server with Intro & Credits on | No such server holds this file. |
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
@@ -1102,7 +1102,8 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
 `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
-(`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key. `connects` is `node` for one that calls the app,
+(`{"must_fix", "recommended"}`), `edit_tag` and `running`. It never holds the key. `enabled` is `false` for a paused
+node. `running` lists the files its workers hold, each `{"title", "kind", "percent"}`. `connects` is `node` for one that calls the app,
 `address` for one the app calls. `last_called` is when a node last called, in seconds since the epoch, or `null`. In
 `used_by`, a group's `only_node` is `true` when all its devices are on this node.
 
@@ -1125,9 +1126,9 @@ A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `sta
 
 An unknown `id` is `404`.
 
-A worker node that calls the app uses these. `pair` takes the code from **Add node** and no sign-in. The others take the
-key `pair` returned, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open
-them.
+A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** with no sign-in, and
+returns the node's key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`.
+The access token doesn't open them.
 
 | Method | Endpoint | What the node does |
 |---|---|---|
@@ -1135,6 +1136,7 @@ them.
 | POST | `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
 | POST | `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
 | POST | `/api/node-link/bye` | Says it is stopping. |
+| POST | `/api/node-link/enabled` | `{"link", "enabled"}` pauses (`false`) or resumes its own node. Answers `{"enabled"}`. |
 
 ### Processing state (Pause all)
 

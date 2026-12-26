@@ -19,7 +19,7 @@ from tests.markers.fakes import (
     server_row,
     while_files_run,
 )
-from tests.markers.job_runner_helpers import PLEX_DB_BUSY_ROW, PLEX_PASS_UNKNOWN_ROW
+from tests.markers.job_runner_helpers import PLEX_DB_BUSY_ROW, PLEX_DB_NODE_AWAY_ROW, PLEX_PASS_UNKNOWN_ROW
 
 FILE_BUSY_ROW = server_row(
     "markers_waiting",
@@ -278,8 +278,9 @@ class TestLibraryRetry:
             ([PLEX_PASS_UNKNOWN_ROW, NOT_IN_LIBRARY_ROW], "not in a server's library or not checked on Plex yet"),
             # Another job kept running the file past the worker's wait (``pipeline.WORKER_FILE_WAIT_S``).
             ([FILE_BUSY_ROW], "not released by another job yet"),
+            ([PLEX_DB_NODE_AWAY_ROW], "not written through the Plex database node yet"),
         ],
-        ids=["not-indexed", "plex-pass-unknown", "both", "file-busy"],
+        ids=["not-indexed", "plex-pass-unknown", "both", "file-busy", "node-away"],
     )
     def test_each_retry_reason_gets_the_retry_and_its_log_line(self, env, retry_env, rows, reason):
         retry_env.results.append(("/m/a.mkv", "markers_waiting", rows))
@@ -377,19 +378,27 @@ class TestLibraryRetry:
         # Only the busy write: a server that hasn't indexed the file is left to the next Check servers run.
         assert "INFO - 1 file(s) not written to Plex's busy database yet; retry 1 of 3 in 60s (job retry-1)" in logs
 
-    def test_check_servers_retries_a_file_another_job_was_running(self, env, retry_env):
-        # Like a busy write: the file wasn't run at all, and Check servers' next run is a day away.
+    @pytest.mark.parametrize(
+        ("row", "reason"),
+        [
+            (FILE_BUSY_ROW, "not released by another job"),
+            (PLEX_DB_NODE_AWAY_ROW, "not written through the Plex database node"),
+        ],
+        ids=["another-job-ran-it", "node-away"],
+    )
+    def test_check_servers_retries_a_file_that_wasn_t_written_this_time(self, env, retry_env, row, reason):
+        # Like a busy write: nothing is wrong with the file, and Check servers' next run is a day away.
         from media_preview_generator.markers import reconcile
 
         env.job.config = {"reconcile": True, "source": "reconcile"}
         env.job.library_name = reconcile.RECONCILE_JOB_NAME
-        retry_env.results.append(("/m/a.mkv", "markers_waiting", [FILE_BUSY_ROW]))
+        retry_env.results.append(("/m/a.mkv", "markers_waiting", [row]))
         listing = MagicMock(spec=reconcile.CheckServersListing, items=[job_item("/m/a.mkv")], warnings=[])
         listing.confirmed_gone_items.return_value = set()
         self._run(listing=listing)
         assert retry_env.create.call_args.kwargs["file_paths"] == ["/m/a.mkv"]
         logs = [c.args[1] for c in env.jm.add_log.call_args_list]
-        assert "INFO - 1 file(s) not released by another job yet; retry 1 of 3 in 60s (job retry-1)" in logs
+        assert f"INFO - 1 file(s) {reason} yet; retry 1 of 3 in 60s (job retry-1)" in logs
 
     @pytest.mark.parametrize("row", [NOT_IN_LIBRARY_ROW, PLEX_PASS_UNKNOWN_ROW], ids=["not-in-library", "plex-pass"])
     def test_check_servers_queues_no_retry_and_hands_the_rows_to_the_listing(self, env, retry_env, row):

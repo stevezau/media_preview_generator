@@ -408,10 +408,10 @@ def cached_capability(ctx: PipelineContext, cfg: ServerConfig, publisher: Marker
 
     An off or unconfirmed answer isn't cached: Plex reads it from the saved settings, and switching Intro & Credits
     back on must reach the job's next file, not one 5 minutes later. Nor is one that gave up on a busy database
-    (``details["db_busy"]``), nor one that waits for a Plex database node that didn't answer or is still to be checked
-    (``details["node_waits"]``), nor one this app refused to send to the node (``details["node_refused"]``: turned off,
-    or its new id held until its key is typed again), which the Nodes page or the registry's next check lifts. A ready
-    Plex whose Plex Pass didn't answer is reused for ``PLEX_PASS_UNKNOWN_TTL_S`` only.
+    (``details["db_busy"]``), nor one that waits for a Plex database node that didn't answer, is paused or is still to
+    be checked (``details["node_waits"]``), nor one this app refused to send to the node (``details["node_refused"]``:
+    its record gone, or its new id held until its key is typed again). The Nodes page or the registry's next check
+    lifts those. A ready Plex whose Plex Pass didn't answer is reused for ``PLEX_PASS_UNKNOWN_TTL_S`` only.
     """
     report = capability_within(ctx, cfg, publisher, wait_s=None)
     assert report is not None  # waiting without a bound always gets the check

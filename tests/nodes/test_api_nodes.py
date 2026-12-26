@@ -48,6 +48,7 @@ NODE_ROW_KEYS = {
     "used_by",
     "to_fix",
     "edit_tag",
+    "running",
 }
 GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "error": None}
 GPU_ON_CPU_TEXT = {**GPU, "credit_text": {"on_gpu": False, "reason": "Vulkan reports no hardware GPU"}}
@@ -800,10 +801,22 @@ class TestUpdate:
         assert resp.status_code == 200
         assert (_sm().nodes[0]["key"], _sm().nodes[0]["node_uid"]) == ("node-key", "uid-1")
 
-    def test_turning_it_off(self, client, nodes):
+    def test_turning_it_off_and_on_again(self, client, nodes, loguru_caplog):
         node_id = _add(client).get_json()["id"]
         row = client.put(f"/api/nodes/{node_id}", json={"enabled": False}).get_json()
         assert (row["enabled"], row["state"]) == (False, "disabled")
+        assert "Paused nuc on the Nodes page" in loguru_caplog.text
+
+        assert client.put(f"/api/nodes/{node_id}", json={"enabled": True}).get_json()["enabled"] is True
+        assert "Resumed nuc on the Nodes page" in loguru_caplog.text
+
+    def test_a_pause_from_a_card_leaves_an_open_dialogs_save_good(self, client, nodes):
+        row = _add(client).get_json()
+        paused = client.put(f"/api/nodes/{row['id']}", json={"enabled": False}).get_json()
+
+        saved = client.put(f"/api/nodes/{row['id']}", json={"name": "nuc-gpu", "edit_tag": row["edit_tag"]})
+
+        assert paused["edit_tag"] == row["edit_tag"] and saved.status_code == 200
 
     def test_an_invalid_change_is_refused_and_nothing_is_saved(self, client, nodes):
         node_id = _add(client).get_json()["id"]
@@ -1868,3 +1881,43 @@ class TestTheReference:
                 methods = sorted(rule.methods - {"HEAD", "OPTIONS"})
                 missing += [f"{m} {path}" for m in methods if f"| {m} | `{path}` |" not in text]
         assert missing == []
+
+
+class TestRunningFiles:
+    """``NODE_ROW.running``: the files the node's workers hold, from the Dashboard's worker rows."""
+
+    def test_only_this_nodes_busy_workers_in_slot_order(self, client, nodes):
+        from media_preview_generator.web.job_models import WorkerStatus
+        from media_preview_generator.web.jobs import get_job_manager
+
+        node_id = _add(client).get_json()["id"]
+        manager = get_job_manager()
+        job = manager.create_job(library_name="Movies", kind="intro_credits")
+        here = {"id": node_id, "name": "nuc"}
+        busy = {"status": "processing", "job_id": job.id, "node": here}
+        rows = [
+            WorkerStatus(worker_id=4, current_file="/data/b.mkv", current_title="", progress_percent=80.5, **busy),
+            WorkerStatus(worker_id=2, current_file="/data/a.mkv", current_title="A (2020)", progress_percent=3, **busy),
+            # A title that is only the path again.
+            WorkerStatus(worker_id=5, current_file="/data/c.mkv", current_title="/data/c.mkv", **busy),
+            # Not this node's, nor with a file.
+            WorkerStatus(worker_id=1, current_file="/data/x.mkv", status="processing", node={"id": "other"}),
+            WorkerStatus(worker_id=3, current_file="/data/y.mkv", status="processing"),
+            WorkerStatus(worker_id=6, status="processing", node=here),
+            WorkerStatus(worker_id=7, current_file="/data/z.mkv", status="idle", node=here),
+        ]
+        for row in rows:
+            manager.update_worker_status(f"w{row.worker_id}", row)
+        try:
+            running = _row(client, node_id)["running"]
+        finally:
+            manager.clear_worker_statuses()
+
+        assert running == [
+            {"title": "A (2020)", "kind": "intro_credits", "percent": 3.0},
+            {"title": "b.mkv", "kind": "intro_credits", "percent": 80.5},
+            {"title": "c.mkv", "kind": "intro_credits", "percent": 0.0},
+        ]
+
+    def test_none(self, client, nodes):
+        assert _add(client).get_json()["running"] == []

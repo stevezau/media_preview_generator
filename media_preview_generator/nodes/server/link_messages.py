@@ -74,6 +74,7 @@ class MessageRunner:
             "Authorization": f"Bearer {self._key}",
             protocol.PROTOCOL_HEADER: str(message.get("protocol", "")),
             "Accept-Encoding": "identity",
+            protocol.LINK_HEADER: "1",
         }
         if body is not None:
             headers["Content-Type"] = "application/json"

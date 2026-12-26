@@ -717,7 +717,7 @@ class TestAWriteWaitsForPlexInSlices:
             plex.rollback()
             plex.close()
         assert session.paths.count("/v1/loudness/mark") >= 2
-        assert session.bodies["/v1/loudness/mark"]["deadline_s"] <= locks.WAIT_SLICE_S
+        assert session.bodies["/v1/loudness/mark"]["deadline_s"] <= locks.WAIT_SLICE_S + 0.01  # float rounding
         # The message counts the whole wait: the last slice alone would read 1 s. A busy machine waits a little longer.
         waited = re.search(r"for (\d+) s", str(caught.value))
         assert waited is not None and int(waited.group(1)) >= 2

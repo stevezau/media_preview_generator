@@ -306,6 +306,7 @@ def test_an_address_that_cannot_be_parsed_is_a_json_answer_on_every_sign_in_rout
 
     assert response.is_json
     answer = response.get_json()
-    assert any(reason in answer["message"] for reason in ("Failed to parse", "InvalidURL"))
+    # Which of them says no first depends on the Python version.
+    assert any(reason in answer["message"] for reason in ("Failed to parse", "InvalidURL", "Invalid IPv6 URL"))
     assert not answer.get("access_token")
     assert not answer.get("authenticated")

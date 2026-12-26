@@ -556,6 +556,37 @@ class TestClientTaskId:
             table.start(_spec(media, client_task_id=ids[-1]))
 
 
+class TestRunning:
+    def test_unfinished_tasks_oldest_first_with_their_file_op_and_percent(self, make_table, media, clock):
+        (media / "b.mkv").write_bytes(b"x" * 10)
+        release = threading.Event()
+        reported = threading.Semaphore(0)
+
+        def op(ctx, node_path, params):
+            ctx.progress(params["percent"])
+            reported.release()
+            release.wait(WAIT_S)
+            return {}
+
+        table = make_table({"test.op": op, "test.done": lambda *a: {}})
+        _finished(table, table.start(_spec(media, "test.done")))
+        table.start(_spec(media, params={"percent": 140}))
+        clock.now += 1
+        table.start({**_spec(media, params={"percent": 12.5}), "path": "/data/b.mkv"})
+        assert reported.acquire(timeout=WAIT_S) and reported.acquire(timeout=WAIT_S)
+
+        running = table.running()
+        release.set()
+
+        assert running == [
+            {"file": "a.mkv", "op": "test.op", "percent": 100.0},
+            {"file": "b.mkv", "op": "test.op", "percent": 12.5},
+        ]
+
+    def test_nothing_running(self, make_table):
+        assert make_table({}).running() == []
+
+
 class TestCancelAndPause:
     def test_cancel_stops_the_op_and_is_cancelled(self, make_table, media):
         started = threading.Event()

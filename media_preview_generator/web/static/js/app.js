@@ -1590,7 +1590,7 @@ const STATUS_META = {
     markers_none:           { label: 'No markers found', cls: 'bg-secondary', tip: 'No source found an intro or credits for this file' },
     markers_no_owners:      { footnote: true, label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
     markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers now (for example a missing plugin), or the file is a trailer or extra.' },
-    markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet. The job tries again later.' },
+    markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet, or can\'t take its markers now. The job tries again later.' },
 
 
     // Plex loudness: file outcomes and per-server row statuses (loudness/job.py).
@@ -1686,6 +1686,7 @@ function _jobKindBadgeHtml(job) {
     return `<span class="badge text-bg-dark me-1 job-kind-badge"><i class="bi ${icon} me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 window._jobKindBadgeHtml = _jobKindBadgeHtml;
+window._jobKindLabel = (kind) => _jobKindSpec({ kind }).label;
 
 function _queueMetadataHtml(job, title) {
     const primaryId = String(job.server_id || '');
@@ -2831,7 +2832,7 @@ window.NODE_STATES = Object.freeze({
     offline: { tone: 'bad', label: 'Offline', short: 'node offline', causes: { restarting: 'node restarting', rate_limited: 'node asks to wait' } },
     key_refused: { tone: 'bad', label: 'Key refused', short: 'key refused' },
     connecting: { tone: 'off', label: 'Connecting…', short: 'connecting to node' },
-    disabled: { tone: 'off', label: 'Turned off', short: 'node turned off' },
+    disabled: { tone: 'off', label: 'Paused', short: 'node paused' },
 });
 
 function _patchWorkerCard(col, worker, anyOnNode = false) {

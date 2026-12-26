@@ -72,7 +72,7 @@ CELLS = [
 ]
 
 MESSAGES = {
-    AGENT_DISABLED: "Plex box is turned off on the Nodes page",
+    AGENT_DISABLED: "Plex box is paused on the Nodes page",
     AGENT_UNCONFIRMED_NODE: "Plex box reports a new id and this app can't confirm it is the same Plex.",
     AGENT_UNREACHABLE: "Checking Plex box before sending it Plex database work.",
 }
