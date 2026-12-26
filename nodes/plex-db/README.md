@@ -83,7 +83,7 @@ tab and need neither the marker confirmation nor Plex Pass.
 - The key is all that stands between a caller and Plex's database. Keep the port on your LAN and never publish it to
   the internet.
 
-## Update<a id="versions"></a>
+## Update
 
 1. Set the new version's tag in `docker-compose.yml`.
 2. Run `docker compose pull && docker compose up -d`.
@@ -153,7 +153,10 @@ The image installs `requirements.lock.txt`. After editing `requirements.txt`, re
 the top of the `Dockerfile`. A `marker-agent-v<version>` tag releases the image; the version is `AGENT_VERSION` in
 `media_preview_generator/nodes/server/plex_db.py`.
 
-## The contract<a id="optional-capabilities"></a><a id="chapter-capability"></a>
+Don't rename the `ghcr.io/stevezau/plex-marker-agent` image or the `marker-agent-v*` tags: installed nodes would stop
+getting updates.
+
+## The contract
 
 For proxy rules and debugging. Everything is `POST` with a JSON body, except `/v1/health`, `/v1/ping`, `/v1/info` and
 `/v1/log`. Every request except `/v1/health` carries `Authorization: Bearer <key>`. All but `/v1/health`, `/v1/ping`,

@@ -5,7 +5,7 @@ Production runs in Docker with the web UI. This page is for working on the code.
 Be respectful. Report a security problem privately: see the [security policy](SECURITY.md). Using an AI tool? Read
 [AI_POLICY.md](AI_POLICY.md) first.
 
-## How to contribute<a id="code-of-conduct"></a>
+## How to contribute
 
 ### Reporting bugs
 
@@ -17,7 +17,7 @@ Check [existing issues](https://github.com/stevezau/media_preview_generator/issu
 Use the [feature request form](https://github.com/stevezau/media_preview_generator/issues/new?template=feature_request.yml).
 Anything beyond a small fix needs an issue a maintainer has agreed to before you write it.
 
-## Development setup<a id="prerequisites"></a><a id="quick-start"></a><a id="running-the-app"></a><a id="pre-commit-hook"></a><a id="debugging"></a>
+## Development setup<a id="prerequisites"></a><a id="quick-start"></a>
 
 You need Python 3.11+, FFmpeg, Git, and Docker for image builds.
 
@@ -41,7 +41,7 @@ Keep `--workers 1`: job state, schedules and the frame cache live in the one pro
 
 In the container, `DEV_RELOAD=true` turns on live reload.
 
-## Checks<a id="testing"></a><a id="writing-tests"></a>
+## Checks
 
 ```bash
 pytest                          # unit tests (skips gpu, e2e, integration and tooling)
@@ -57,13 +57,16 @@ python scripts/check_prose.py   # wording of anything users read
   [`.claude/rules/testing.md`](.claude/rules/testing.md).
 - Real Plex, Emby and Jellyfin in Docker: [tests/integration/README.md](tests/integration/README.md).
 
-## Code and commits<a id="code-style"></a><a id="python"></a><a id="commit-messages"></a><a id="python-package-versions"></a><a id="architecture"></a><a id="key-development-tasks"></a><a id="adding-an-api-endpoint"></a><a id="adding-a-configuration-option"></a>
+## Code and commits
 
 - Type hints on function signatures, Google-style docstrings, and [`loguru`](https://loguru.readthedocs.io/) for logs.
 - [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`, `chore:`.
 - Branch from `dev`. `main` is the release branch.
 - After changing a dependency in `pyproject.toml`, run `uv lock` with the uv version the `dev` extras install. To move
   one package without that, `uv lock --upgrade-package <name>`.
+- A new endpoint goes in `web/routes/api_*.py` with `@api_token_required`, a test and a row in `docs/reference.md`.
+- A new setting goes in `config/__init__.py`, in `_SAVE_SETTINGS_ALLOWED_FIELDS` (`web/routes/api_settings.py`, or saving
+  it is ignored), in `config/limits.py` if it is a number, and in `docs/reference.md`.
 - Code map and design: [ARCHITECTURE.md](ARCHITECTURE.md). Repo conventions: [AGENTS.md](AGENTS.md).
 
 ## Pull requests
@@ -75,7 +78,7 @@ Open pull requests against `dev`.
 - CI and an AI review check it, and the maintainer merges. A pull request from a fork gets its AI review when the
   maintainer asks for it.
 
-## Docs<a id="editing-a-docs-page"></a><a id="updating-the-screenshots"></a>
+## Docs
 
 The docs site is Jekyll, from `docs/`. Don't use Liquid in pages (add `render_with_liquid: false` to a page that quotes
 `{{ }}`). Preview it with Docker:

@@ -4629,7 +4629,7 @@ These need the access token unless marked "No token needed".
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/jobs/manual` | **Process a file or folder.** Body `{"file_paths": [...], "force_regenerate", "priority", "server_id", "redo_older"}`; only `file_paths` is required. Paths must be inside `MEDIA_ROOT`; folders expand to their videos. `201` with the job, `400` for a bad path. |
+| POST | `/api/jobs/manual` | **Process a file or folder.** Body `{"file_paths": [...], "force_regenerate", "priority", "server_id", "redo_older"}`; only `file_paths` is required. `redo_older` is a list of `previews` and `chapter_thumbnails`: it redoes only what an earlier version of this app made. Paths must be inside `MEDIA_ROOT`; folders expand to their videos. `201` with the job, `400` for a bad path. |
 | GET | `/api/media/search` | `?q=` (2 characters or more), optional `?server_id=`. Returns `results`: `kind` (`show`, `movie`, `episode`, `clip`), `title`, `year`, `paths`, `child_count`, `servers`. At most 25. |
 | POST | `/api/jobs/{id}/reprocess` | Run a finished job again (`201`). Turns Pause all off; the Pause schedule still applies. A Check servers job answers `202` `{"job_id", "already_queued"}`. `409` while pending or running. |
 | POST | `/api/jobs/{id}/fire-webhook-now` | Skip a webhook job's wait. `202`, or `404` when none is waiting. |

@@ -6,7 +6,7 @@ locally, so it never touches a server you already run.
 
 ## Scripts
 
-<a id="tldr--the-four-scripts"></a><a id="first-time-setup"></a><a id="subsequent-runs"></a><a id="tear-down"></a>
+
 
 ```bash
 ./tests/integration/up.sh                # bring the stack up (safe to re-run)
