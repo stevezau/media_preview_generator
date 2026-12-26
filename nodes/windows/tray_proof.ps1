@@ -170,10 +170,30 @@ Check (@(Get-OwnTray).Count -eq 1 -and @(Get-OwnTray)[0].Id -eq $first) "and lea
 & $Python $Proof --install-dir $InstallDir --port $Port --starter logon
 Check ($LASTEXITCODE -eq 0) "the menu works on a node started at logon"
 
-# Opening Media Preview Node from the Start menu after the node stopped.
+# Another program on a stopped node's port gets no request from the icon, so never the key.
 Stop-OwnTray
 Get-OwnNode | Stop-Process -Force
 Check (Wait-Until { -not (Test-Node) }) "the node is stopped"
+$record = Join-Path $env:RUNNER_TEMP "listener.txt"
+Remove-Item -LiteralPath $record -ErrorAction SilentlyContinue
+$listener = Start-Process -FilePath $Python -PassThru -WindowStyle Hidden -ArgumentList `
+    "`"$(Join-Path $PSScriptRoot 'tray_listener.py')`" $Port `"$record`""
+Check (Wait-Until { Test-Node }) "another program listens on the node's port"
+Start-Process -FilePath $TrayExe -ArgumentList "--port $Port"
+Check (Wait-Until { Test-TrayWindow }) "the icon runs beside it"
+Start-Sleep -Seconds 20
+$heard = @(Get-Content $record)
+$heard
+Check ($heard.Count -ge 1 -and -not ($heard -notmatch "^/v1/health authorization=None$")) `
+    "it heard only the proof's own health check: nothing from the icon, and no Authorization"
+Stop-OwnTray
+# The venv's python.exe starts the real one as a child, so the port's owner is stopped too.
+Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+Stop-Process -InputObject $listener -Force -ErrorAction SilentlyContinue
+Check (Wait-Until { -not (Test-Node) }) "the other program is gone"
+
+# Opening Media Preview Node from the Start menu after the node stopped.
 Start-Process -FilePath $TrayShortcut
 Check (Wait-Until { Test-Node }) "the Start menu shortcut starts the stopped node"
 Check (Wait-Until { Test-TrayWindow }) "and shows the icon"

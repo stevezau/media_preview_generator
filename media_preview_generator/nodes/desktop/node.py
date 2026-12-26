@@ -23,11 +23,17 @@ from ..protocol import (
     ROUTE_STATUS,
     sendable_key,
 )
-from .status import Reply, View, describe
+from .status import Reply, View, describe, describe_health
 
 STARTER_LOGON = "logon"
 STARTER_TASK = "task"
 STARTER_NONE = "none"
+
+# Whose process listens where this machine's connections to the node's port go.
+LISTENER_OWN = "own"  # this install's own node program
+LISTENER_OTHER = "other"
+LISTENER_UNREADABLE = "unreadable"  # a process whose program this user may not read
+LISTENER_NONE = "none"
 
 # How long after a start no answer still reads as starting, and how long a stop may take.
 STARTING_S = 60.0
@@ -45,8 +51,8 @@ class System(Protocol):
 
     def has_boot_task(self) -> bool: ...
 
-    def task_running(self) -> bool | None:
-        """Whether the boot task is running, or None when this user can't read it."""
+    def listener(self, port: int) -> str:
+        """Who listens on ``port``: one of the ``LISTENER_`` values."""
 
     def own_processes(self) -> list[int]:
         """The ids of this user's installed node processes."""
@@ -74,19 +80,29 @@ def log_file(folder: str) -> str:
     return os.path.join(folder, "logs", "node.log")
 
 
-def _stored(folder: str, field: str) -> str:
-    """One text field of the node's own file, or "" when the file or the field is missing or malformed."""
-    try:
-        with open(os.path.join(folder, IDENTITY_FILE), encoding="utf-8") as handle:
-            return json.load(handle)[field].strip()
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return ""
-
-
 def read_key(folder: str, environ: Mapping[str, str]) -> str:
     """The key the node expects, in the node's own order, or "" when there is none to send."""
-    key = environ.get("NODE_KEY", "").strip() or environ.get("AGENT_TOKEN", "").strip() or _stored(folder, "key")
+    key = environ.get("NODE_KEY", "").strip() or environ.get("AGENT_TOKEN", "").strip()
+    if not key:
+        try:
+            with open(os.path.join(folder, IDENTITY_FILE), encoding="utf-8") as handle:
+                key = json.load(handle)["key"].strip()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return ""
     return key if sendable_key(key) else ""
+
+
+def listening_pids(rows: list[tuple[str, int, int]], port: int) -> set[int]:
+    """The processes a connection to ``127.0.0.1:port`` can reach, from the listening ``(address, port, pid)`` rows.
+
+    Windows gives it to a socket bound to that address before one bound to every address.
+    """
+    on_port = [(address, pid) for address, row_port, pid in rows if row_port == port]
+    for wanted in ("127.0.0.1", "0.0.0.0"):  # nosec B104
+        pids = {pid for address, pid in on_port if address == wanted}
+        if pids:
+            return pids
+    return set()
 
 
 def port_of(command: str | None) -> int:
@@ -153,42 +169,40 @@ class Node:
     def _health(self) -> Reply:
         return self._ask(self.port, ROUTE_HEALTH)
 
-    def _is_own(self, health: Reply) -> bool:
-        """Whether ``health`` carries the id in this node's own file."""
-        body = health.body
-        block = body.get("node") if isinstance(body, dict) else None
-        own = _stored(self.folder, "id")
-        return health.code == 200 and bool(own) and isinstance(block, dict) and block.get("id") == own
+    def _unread_task_node(self, listener: str) -> bool:
+        """Whether the boot task's node seems to answer where this user can't read its process."""
+        return listener == LISTENER_UNREADABLE and self.starter() == STARTER_TASK and self._health().code == 200
 
     def running(self) -> bool:
         if self.system.own_processes():
             return True
-        if self.starter() != STARTER_TASK:
-            return False
-        # The boot task's process is in another sign-in session, where this one may not read what it is.
-        state = self.system.task_running()
-        return self._is_own(self._health()) if state is None else state
+        listener = self.system.listener(self.port)
+        return listener == LISTENER_OWN or self._unread_task_node(listener)
 
     def look(self) -> View:
         """Ask once.
 
-        The key is sent only when both hold: the node runs (one of this user's installed node processes, or the boot
-        task read as running, or, where its state can't be read, the port answering as below), and ``/v1/health``,
-        asked without the key, names the id in this node's own file. A stopped node's port is anyone's to take.
+        The key is sent only when the process listening on the port runs this install's own node program. Anything
+        else gets nothing and counts as no answer. When the boot task's process can't be read, ``/v1/health``, which
+        needs no key, says whether it runs.
         """
         running = self.running()
-        reply = Reply()
-        if running:
+        starting = self._clock() < self._starting_until
+        listener = self.system.listener(self.port) if running else LISTENER_NONE
+        if listener == LISTENER_UNREADABLE and self.starter() == STARTER_TASK:
+            self.refused = False
             health = self._health()
-            if self._is_own(health):
-                reply = self._ask(self.port, ROUTE_STATUS, read_key(self.folder, self._environ))
-            else:
-                # The code alone: whatever answered isn't taken at its word about this node.
-                reply = Reply(health.code)
+            if health.code == 200:
+                self._starting_until = 0.0
+            return describe_health(health, starting=starting)
+        reply = Reply()
+        if listener == LISTENER_OWN:
+            reply = self._ask(self.port, ROUTE_STATUS, read_key(self.folder, self._environ))
         self.refused = reply.code in (401, 429)
         if reply.code == 200:
             self._starting_until = 0.0
-        return describe(reply, running=running, starting=self._clock() < self._starting_until)
+            starting = False
+        return describe(reply, running=running, starting=starting)
 
     def expect_start(self) -> None:
         self._starting_until = self._clock() + STARTING_S
@@ -235,7 +249,7 @@ class Node:
                 refused = refused or f"{exc.strerror or exc}."
         deadline = self._clock() + STOP_WAIT_S
         # A task's process may not show among this user's own, so its port has to go quiet too.
-        while self.system.own_processes() or (task and (self.system.task_running() or self._is_own(self._health()))):
+        while self.running():
             if self._clock() >= deadline:
                 why = f"Windows didn't allow it: {refused}" if refused else "it is still running."
                 raise ActionFailed(f"{why} Restart the PC, then try again.")

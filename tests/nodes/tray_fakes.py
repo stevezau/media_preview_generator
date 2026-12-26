@@ -9,7 +9,6 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = "k" * 32
-NODE_ID = "node-id-1"
 STATUS = {
     "name": "PlexPC",
     "version": "1.4.0",
@@ -26,7 +25,7 @@ class StandInNode:
         self.status: object = dict(STATUS)
         self.code: int | None = None
         self.seen: list[tuple[str, str | None]] = []
-        self.health: object = {"ok": True, "node": {"id": NODE_ID}}
+        self.health: object = {"ok": True, "node": {"id": "n"}, "stopping": False}
         self.port = 0
 
 
@@ -77,7 +76,9 @@ class FakeSystem:
         self.kill_error: OSError | None = None
         self.spawn_error: OSError | None = None
         self.task_refusal = ""
-        self.task_state: bool | None = None
+        # None: the node listens whenever it has a process.
+        self.listening: str | None = None
+        self.ports: list[int] = []
 
     def logon_command(self) -> str | None:
         return self.command
@@ -85,8 +86,11 @@ class FakeSystem:
     def has_boot_task(self) -> bool:
         return self.task
 
-    def task_running(self) -> bool | None:
-        return self.task_state
+    def listener(self, port: int) -> str:
+        self.ports.append(port)
+        if self.listening is not None:
+            return self.listening
+        return "own" if self.processes else "none"
 
     def own_processes(self) -> list[int]:
         return list(self.processes)

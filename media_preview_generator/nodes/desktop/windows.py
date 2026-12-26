@@ -14,11 +14,12 @@ if sys.platform != "win32":
     raise ImportError("The tray runs on Windows only.")
 
 import ctypes
-import uuid
+import socket
+import struct
 import winreg
-from collections.abc import Callable
 from ctypes import wintypes
-from typing import Any
+
+from .node import LISTENER_NONE, LISTENER_OTHER, LISTENER_OWN, LISTENER_UNREADABLE, listening_pids
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "MediaPreviewGeneratorPlexDbNode"
@@ -26,6 +27,8 @@ TASK_NAME = "Media Preview Generator Plex database node ({user})"
 TASK_MARKER = "starts-at-boot"
 # The windowed node only: PlexDbNode-debug.exe may be a loudness undo under way, which Quit mustn't cut off.
 NODE_PROGRAM = "plexdbnode.exe"
+# Either may hold the port: the debug one is for watching the node start by hand.
+LISTENING_PROGRAMS = (NODE_PROGRAM, "plexdbnode-debug.exe")
 MUTEX_NAME = r"Local\MediaPreviewGeneratorNodeTray"
 
 _PROCESS_TERMINATE = 0x0001
@@ -34,6 +37,9 @@ _SYNCHRONIZE = 0x00100000
 _SNAPSHOT_PROCESSES = 0x2
 _ERROR_ALREADY_EXISTS = 183
 _MB_ICONWARNING = 0x30
+_AF_INET = 2
+_TCP_TABLE_OWNER_PID_LISTENER = 3
+_ERROR_INSUFFICIENT_BUFFER = 122
 
 
 class _ProcessEntry(ctypes.Structure):
@@ -106,81 +112,35 @@ def _image_path(pid: int) -> str:
         _kernel32.CloseHandle(handle)
 
 
-class _Variant(ctypes.Structure):
-    # An empty VARIANT (VT_EMPTY) is all this passes.
-    _fields_ = [("vt", wintypes.WORD), ("reserved", wintypes.WORD * 3), ("data", ctypes.c_void_p * 2)]
-
-
-_CLSID_TASK_SCHEDULER = "0f87369f-a4e5-4cfc-bd3e-73e6154572dd"
-_IID_TASK_SERVICE = "2faba4c7-4da9-4013-9697-20cc3fd40f85"
-_TASK_STATE_RUNNING = 4
-_CLSCTX_INPROC_SERVER = 0x1
-
-
-def _guid(text: str) -> ctypes.Array:
-    return (ctypes.c_char * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
-
-
-def _table(interface: ctypes.c_void_p) -> Any:
-    """A COM interface's table of methods."""
-    return ctypes.cast(interface, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-
-
-def _call(interface: ctypes.c_void_p, index: int, types: tuple, *arguments: Any) -> None:
-    """Call the method at ``index`` of a COM interface's table; OSError when it fails."""
-    method = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *types)(_table(interface)[index])
-    result = method(interface, *arguments)
-    if result < 0:
-        raise OSError(f"COM call {index} failed: {result & 0xFFFFFFFF:#010x}")
-
-
-def _task_state(name: str) -> int:
-    """Task Scheduler's own state number for a task, asked over COM: ``schtasks`` only prints it translated."""
-    ole32, oleaut32 = ctypes.WinDLL("ole32"), ctypes.WinDLL("oleaut32")
-    oleaut32.SysAllocString.restype = ctypes.c_void_p
-    oleaut32.SysAllocString.argtypes = (wintypes.LPCWSTR,)
-    oleaut32.SysFreeString.argtypes = (ctypes.c_void_p,)
-    initialised = ole32.CoInitializeEx(None, 0) >= 0
-    interfaces: list[ctypes.c_void_p] = []
-    strings: list[int] = []
-
-    def new() -> ctypes.c_void_p:
-        interfaces.append(ctypes.c_void_p())
-        return interfaces[-1]
-
-    def bstr(text: str) -> int:
-        strings.append(oleaut32.SysAllocString(text))
-        return strings[-1]
-
-    pointer = ctypes.POINTER(ctypes.c_void_p)
-    try:
-        service, folder, task = new(), new(), new()
-        result = ole32.CoCreateInstance(
-            _guid(_CLSID_TASK_SCHEDULER),
-            None,
-            _CLSCTX_INPROC_SERVER,
-            _guid(_IID_TASK_SERVICE),
-            ctypes.byref(service),
-        )
-        if result < 0:
-            raise OSError(f"No Task Scheduler: {result & 0xFFFFFFFF:#010x}")
-        # ITaskService::Connect (this PC, this user), ::GetFolder, ITaskFolder::GetTask, IRegisteredTask::get_State.
-        empty = _Variant()
-        _call(service, 10, (_Variant,) * 4, empty, empty, empty, empty)
-        _call(service, 7, (ctypes.c_void_p, pointer), bstr("\\"), ctypes.byref(folder))
-        _call(folder, 13, (ctypes.c_void_p, pointer), bstr(name), ctypes.byref(task))
-        state = ctypes.c_int()
-        _call(task, 9, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(state))
-        return state.value
-    finally:
-        release: Callable[..., Any] = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
-        for interface in reversed(interfaces):
-            if interface:
-                release(_table(interface)[2])(interface)
-        for string in strings:
-            oleaut32.SysFreeString(string)
-        if initialised:
-            ole32.CoUninitialize()
+def _listening_rows() -> list[tuple[str, int, int]]:
+    """Every listening IPv4 socket as ``(address, port, pid)`` (GetExtendedTcpTable, which needs no rights)."""
+    table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    table.restype = wintypes.DWORD
+    table.argtypes = (
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.BOOL,
+        wintypes.ULONG,
+        ctypes.c_int,
+        wintypes.ULONG,
+    )
+    size = wintypes.DWORD(0)
+    buffer = None
+    for _attempt in range(4):  # it can grow between the two calls
+        result = table(buffer, ctypes.byref(size), False, _AF_INET, _TCP_TABLE_OWNER_PID_LISTENER, 0)
+        if result != _ERROR_INSUFFICIENT_BUFFER:
+            break
+        buffer = ctypes.create_string_buffer(size.value)
+    if result or buffer is None:
+        return []
+    raw = buffer.raw
+    (count,) = struct.unpack_from("<I", raw, 0)
+    rows = []
+    for index in range(count):
+        # MIB_TCPROW_OWNER_PID: state, local address, local port (network order), remote address, port, pid.
+        _state, address, port, _remote, _remote_port, pid = struct.unpack_from("<6I", raw, 4 + 24 * index)
+        rows.append((socket.inet_ntoa(struct.pack("<I", address)), socket.ntohs(port & 0xFFFF), pid))
+    return rows
 
 
 def _schtasks(*arguments: str) -> str:
@@ -222,12 +182,16 @@ class WindowsSystem:
             return True
         return not _schtasks("/Query", "/TN", self.task)
 
-    def task_running(self) -> bool | None:
-        try:
-            state = _task_state(self.task)
-        except OSError:
-            return None  # hidden from this user (registered from an elevated prompt), or no such task
-        return None if state == 0 else state == _TASK_STATE_RUNNING
+    def listener(self, port: int) -> str:
+        pids = listening_pids(_listening_rows(), port)
+        if not pids:
+            return LISTENER_NONE
+        folder = os.path.abspath(self.install_dir)
+        own = {os.path.normcase(os.path.join(folder, name)) for name in LISTENING_PROGRAMS}
+        programs = [os.path.normcase(_image_path(pid)) for pid in pids]
+        if all(program in own for program in programs):
+            return LISTENER_OWN
+        return LISTENER_UNREADABLE if not all(programs) else LISTENER_OTHER
 
     def own_processes(self) -> list[int]:
         folder = os.path.normcase(os.path.abspath(self.install_dir)) + os.sep

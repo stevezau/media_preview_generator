@@ -10,8 +10,8 @@ import pytest
 
 from media_preview_generator.nodes.desktop import node as tray_node
 from media_preview_generator.nodes.desktop.node import ActionFailed, Node
-from media_preview_generator.nodes.desktop.status import Reply, View, describe
-from tests.nodes.tray_fakes import KEY, NODE_ID, STATUS, FakeSystem, stand_in_node
+from media_preview_generator.nodes.desktop.status import Reply, View, describe, describe_health
+from tests.nodes.tray_fakes import KEY, STATUS, FakeSystem, stand_in_node
 
 COMMAND = r'"C:\Users\a b\PlexDbNode\PlexDbNode.exe" "--port" "9495"'
 
@@ -102,72 +102,58 @@ def test_the_nodes_folder_and_log_are_the_entry_points(monkeypatch):
     assert tray_node.log_file("d") == os.path.join("d", "logs", "node.log")
 
 
-def _write_identity(folder) -> None:
-    (folder / "node.json").write_text(json.dumps({"id": NODE_ID, "key": KEY}), encoding="utf-8")
-
-
 def _node(system, port, tmp_path, **kwargs) -> Node:
-    _write_identity(tmp_path)
+    (tmp_path / "node.json").write_text(json.dumps({"id": "n", "key": KEY}), encoding="utf-8")
     return Node(system, folder=str(tmp_path), port=port, environ={}, **kwargs)
 
 
 class TestLooking:
-    def test_a_node_that_names_its_own_id_is_asked_with_its_key(self, tmp_path):
+    def test_the_nodes_own_program_on_the_port_is_asked_with_the_key(self, tmp_path):
+        system = FakeSystem(command=COMMAND, processes=[5])
         with stand_in_node() as server:
-            node = _node(FakeSystem(command=COMMAND, processes=[5]), server.port, tmp_path)
-            view = node.look()
+            view = _node(system, server.port, tmp_path).look()
         assert view == View("ready", "Ready. The app asked 1 min ago", "PlexPC, version 1.4.0")
-        assert server.seen == [("/v1/health", None), ("/v1/status", f"Bearer {KEY}")]
+        assert server.seen == [("/v1/status", f"Bearer {KEY}")]
+        assert set(system.ports) == {server.port}
 
-    @pytest.mark.parametrize(
-        "health",
-        [{"ok": True, "node": {"id": "another"}}, {"ok": True}, {"node": "x"}, {"node": {"id": None}}, b"<html>"],
-        ids=["another-id", "no-node", "not-a-block", "no-id", "not-json"],
-    )
-    def test_whatever_else_answers_on_the_port_is_never_sent_the_key(self, tmp_path, health):
+    @pytest.mark.parametrize("task", [False, True], ids=["logon", "task"])
+    @pytest.mark.parametrize("listener", ["other", "none"])
+    def test_another_program_on_the_port_gets_nothing_and_counts_as_no_answer(self, tmp_path, listener, task):
+        system = FakeSystem(command=None if task else COMMAND, task=task, processes=[5])
+        system.listening = listener
         with stand_in_node() as server:
-            server.health = health
-            view = _node(FakeSystem(command=COMMAND, processes=[5]), server.port, tmp_path).look()
+            view = _node(system, server.port, tmp_path).look()
         assert view == View("trouble", "Not answering")
-        assert server.seen == [("/v1/health", None)]
+        assert server.seen == []
 
-    def test_without_its_own_id_on_file_no_key_is_sent(self, tmp_path):
+    def test_a_logon_node_that_cant_be_read_gets_nothing(self, tmp_path):
+        system = FakeSystem(command=COMMAND, processes=[5])
+        system.listening = "unreadable"
         with stand_in_node() as server:
-            server.health = {"node": {"id": ""}}
-            node = Node(FakeSystem(processes=[5]), folder=str(tmp_path), port=server.port, environ={"NODE_KEY": KEY})
-            assert node.look().line == "Not answering"
-        assert server.seen == [("/v1/health", None)]
+            view = _node(system, server.port, tmp_path).look()
+        assert view.line == "Not answering"
+        assert server.seen == []
+
+    @pytest.mark.parametrize(("stopping", "look", "line"), [(False, "ready", "Ready"), (True, "starting", "Stopping…")])
+    def test_a_boot_tasks_node_that_cant_be_read_is_shown_from_health_without_the_key(
+        self, tmp_path, stopping, look, line
+    ):
+        system = FakeSystem(task=True)
+        system.listening = "unreadable"
+        with stand_in_node() as server:
+            server.health = {"ok": True, "stopping": stopping}
+            view = _node(system, server.port, tmp_path).look()
+        assert view == View(look, line)
+        assert server.seen
+        assert all(sent == ("/v1/health", None) for sent in server.seen)
 
     def test_the_key_is_not_sent_to_whatever_holds_a_stopped_nodes_port(self, tmp_path):
-        with stand_in_node() as server:
-            view = _node(FakeSystem(command=COMMAND), server.port, tmp_path).look()
-        assert view.line == "Stopped"
-        assert server.seen == []
-
-    @pytest.mark.parametrize("state", [True, None], ids=["running", "state-unreadable"])
-    def test_a_boot_tasks_node_is_found_and_asked(self, tmp_path, state):
-        system = FakeSystem(task=True)
-        system.task_state = state
-        with stand_in_node() as server:
-            view = _node(system, server.port, tmp_path).look()
-        assert view.look == "ready"
-        assert server.seen[-1] == ("/v1/status", f"Bearer {KEY}")
-        assert all(sent is None for _path, sent in server.seen[:-1])
-
-    def test_a_task_that_is_not_running_gets_no_key_even_for_the_same_id(self, tmp_path):
-        system = FakeSystem(task=True)
-        system.task_state = False
+        system = FakeSystem(command=COMMAND)
+        system.listening = "other"
         with stand_in_node() as server:
             view = _node(system, server.port, tmp_path).look()
         assert view.line == "Stopped"
         assert server.seen == []
-
-    def test_a_running_task_whose_port_is_quiet_is_not_answering(self, tmp_path):
-        system = FakeSystem(task=True)
-        system.task_state = True
-        with stand_in_node() as server:
-            port = server.port
-        assert _node(system, port, tmp_path).look().line == "Not answering"
 
     def test_a_refused_key_is_remembered(self, tmp_path):
         with stand_in_node() as server:
@@ -197,14 +183,44 @@ class TestLooking:
     [({}, KEY), ({"AGENT_TOKEN": "a" * 32}, "a" * 32), ({"NODE_KEY": "n" * 32, "AGENT_TOKEN": "a" * 32}, "n" * 32)],
     ids=["file", "agent-token", "node-key"],
 )
-def test_the_key_and_id_are_read_from_the_file_the_node_itself_writes(tmp_path, environ, key):
+def test_the_key_is_read_from_the_file_the_node_itself_writes(tmp_path, environ, key):
     from media_preview_generator.nodes.server import identity
 
     identity.store_key(str(tmp_path), KEY)
-    written = identity.load_identity(str(tmp_path), announce_key=False)
     assert tray_node.read_key(str(tmp_path), environ) == key
-    node = Node(FakeSystem(), folder=str(tmp_path), port=1, environ=environ)
-    assert node._is_own(Reply(200, {"node": {"id": written.id}}))
+
+
+@pytest.mark.parametrize(
+    ("rows", "pids"),
+    [
+        ([], set()),
+        ([("0.0.0.0", 9494, 7)], {7}),
+        ([("0.0.0.0", 9494, 7), ("127.0.0.1", 9494, 8)], {8}),
+        ([("192.168.1.5", 9494, 7), ("0.0.0.0", 9495, 8)], set()),
+    ],
+    ids=["nothing", "every-address", "loopback-wins", "elsewhere"],
+)
+def test_who_a_local_connection_reaches(rows, pids):
+    assert tray_node.listening_pids(rows, 9494) == pids
+
+
+@pytest.mark.parametrize(("files", "line"), [(1, "Working on 1 file"), (3, "Working on 3 files")])
+def test_a_node_with_work_says_how_many_files(files, line):
+    view = describe(Reply(200, {**STATUS, "running": [{}] * files}), running=True, starting=False)
+    assert view.line == line
+
+
+@pytest.mark.parametrize(
+    ("reply", "starting", "line"),
+    [
+        (Reply(), True, "Starting…"),
+        (Reply(), False, "Not answering"),
+        (Reply(500, {}), True, "Not answering"),
+        (Reply(200, ["x"]), False, "Not answering"),
+    ],
+)
+def test_health_that_says_nothing_good_is_not_ready(reply, starting, line):
+    assert describe_health(reply, starting=starting).line == line
 
 
 class _Clock:
@@ -218,15 +234,15 @@ class _Clock:
         self.now += seconds
 
 
-def _quiet(system, *, folder="nowhere", answers=lambda: False):
-    """A Node whose port answers as that node only while ``answers`` says so."""
+def _quiet(system, *, answers=lambda: False):
+    """A Node whose port answers only while ``answers`` says so."""
     clock = _Clock()
     node = Node(
         system,
-        folder=str(folder),
+        folder="nowhere",
         port=1,
         environ={},
-        ask=lambda *a: Reply(200, {"node": {"id": NODE_ID}}) if answers() else Reply(),
+        ask=lambda *a: Reply(200, {}) if answers() else Reply(),
         clock=clock,
         sleep=clock.sleep,
     )
@@ -279,11 +295,11 @@ class TestTheBootTasksNode:
         _quiet(system)[0].start()
         assert system.calls == [("run_task",)]
 
-    def test_stop_ends_the_task_and_waits_for_the_port_to_go_quiet(self, tmp_path):
-        _write_identity(tmp_path)
+    def test_stop_ends_the_task_and_waits_for_the_port_to_go_quiet(self):
         system = FakeSystem(task=True)
+        system.listening = "unreadable"
         asked = iter([True, True, False])
-        node, clock = _quiet(system, folder=tmp_path, answers=lambda: next(asked))
+        node, clock = _quiet(system, answers=lambda: next(asked))
         node.stop()
         assert system.calls == [("end_task",)]
         assert clock.now == 101.0
@@ -292,17 +308,17 @@ class TestTheBootTasksNode:
         ("refusal", "said"),
         [("Access is denied.", "Windows didn't allow it: Access is denied."), ("", "it is still running.")],
     )
-    def test_a_task_node_that_keeps_answering_is_a_failure(self, tmp_path, refusal, said):
-        _write_identity(tmp_path)
+    def test_a_task_node_that_keeps_answering_is_a_failure(self, refusal, said):
         system = FakeSystem(task=True)
+        system.listening = "unreadable"
         system.task_refusal = refusal
-        node, _ = _quiet(system, folder=tmp_path, answers=lambda: True)
+        node, _ = _quiet(system, answers=lambda: True)
         with pytest.raises(ActionFailed, match=said):
             node.stop()
 
-    def test_a_task_still_read_as_running_after_stop_is_a_failure(self):
+    def test_a_node_program_still_listening_after_stop_is_a_failure(self):
         system = FakeSystem(task=True)
-        system.task_state = True
+        system.listening = "own"
         with pytest.raises(ActionFailed, match="it is still running"):
             _quiet(system)[0].stop()
 
