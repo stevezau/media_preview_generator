@@ -14,7 +14,16 @@ import pytest
 
 from media_preview_generator.ffprobe import MediaProbe, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.freeze import Freeze
-from media_preview_generator.markers.credits import detector, frames, rule_j
+from media_preview_generator.markers.credits import (
+    detector,
+    detector_due,
+    detector_ends,
+    detector_reads,
+    detector_rows,
+    detector_start,
+    frames,
+    rule_j,
+)
 from media_preview_generator.markers.credits.textdet_helper import (
     TextDetCancelledError,
     TextDetShuttingDownError,
@@ -236,7 +245,7 @@ class TestFindCredits:
     def test_a_chapter_is_never_read_against_an_answer_that_found_nothing(self):
         # detect_credits_text reads the chapter only after a found start; a caller that didn't check gets told so.
         with pytest.raises(ValueError, match="found start"):
-            detector.chapter_origin(detector.CreditsTextResult(None, None, (), (), ()), 5_000_000)
+            detector_due.chapter_origin(detector_reads.CreditsTextResult(None, None, (), (), ()), 5_000_000)
 
     @pytest.mark.parametrize("scale", [1, 2], ids=["320x180", "640x360"])
     def test_only_the_320x180_reading_keeps_a_card_on_black(self, monkeypatch, probes, scale):
@@ -310,7 +319,7 @@ class TestFindCredits:
         decodes = Decodes(STORY, error)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find(gpu="NVIDIA", gpu_device_path="cuda:0")
-        assert result == detector.CreditsTextResult(None, None, tuple(STORY), (), (), (), 1)
+        assert result == detector_reads.CreditsTextResult(None, None, tuple(STORY), (), (), (), 1)
         assert [call["scale"] for call in decodes.calls] == [1, 2]
         assert 'Stored "nothing found" for the credits of Movie (2020).mkv: reading its tail at 640x360 failed' in (
             loguru_caplog.text
@@ -870,9 +879,9 @@ class TestFindCredits:
 
     def test_the_picture_ends_at_the_last_frame_only_when_the_file_runs_on_past_it(self):
         rows = [(t, 0, 0.0, ()) for t in (100.0, 102.0, 104.0)]
-        assert detector.picture_end_s(rows, 120.0) == 120.0  # 16 s on: a keyframe's reach of the end
-        assert detector.picture_end_s(rows, 140.0) == 104.0
-        assert detector.picture_end_s([], 140.0) == 140.0
+        assert detector_ends.picture_end_s(rows, 120.0) == 120.0  # 16 s on: a keyframe's reach of the end
+        assert detector_ends.picture_end_s(rows, 140.0) == 104.0
+        assert detector_ends.picture_end_s([], 140.0) == 140.0
 
     def test_a_scene_after_the_roll_is_read_for_where_the_credits_end(self, monkeypatch, probes):
         decodes = Decodes(STORY + ROLL + SCENE, FINE, END)
@@ -1017,7 +1026,7 @@ class TestFindCredits:
         decodes = Decodes([])
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         result = find()
-        assert result == detector.CreditsTextResult(None, None, (), (), ())
+        assert result == detector_reads.CreditsTextResult(None, None, (), (), ())
         assert len(decodes.calls) == 1 and decodes.calls[0]["drop_non_key"] is True
 
     def test_a_cancelled_job_is_not_probed_or_decoded(self, monkeypatch):
@@ -1100,8 +1109,8 @@ class TestFindCredits:
         assert rule_j.coarse_start(rows).pts_s == 5670.0  # read with the bug's boxes still in
         assert result.start_s == 5700.0
         # The rows the result carries are the ones that were decoded, bug boxes and all; the overlays it read them
-        # without ride along, because anything reading the rows back has to be handed them (`detector.chapter_origin`
-        # drops the overlays from the rows again).
+        # without ride along, because anything reading the rows back has to be handed them
+        # (`detector_due.chapter_origin` drops the overlays from the rows again).
         assert (result.key_rows, result.fine_rows, result.end_rows) == (tuple(rows), tuple(fine), ())
         assert result.overlays == (bug,)
         assert [(c["start_s"], c["length_s"]) for c in decodes.calls] == [(5010.0, None), (5680.0, 21.0)]
@@ -1468,7 +1477,7 @@ class TestStepsBeforeTheTail:
         # The first step keeps the decode's own limit, exactly as before; a later one gets what is left of the shared
         # one.
         assert "timeout_s" not in decodes.calls[0] and "timeout_s" not in decodes.calls[1]
-        assert 0 < decodes.calls[2]["timeout_s"] <= detector.LOOK_BACK_TIMEOUT_S
+        assert 0 < decodes.calls[2]["timeout_s"] <= detector_ends.LOOK_BACK_TIMEOUT_S
         step = {k: v for k, v in decodes.calls[2].items() if k not in ("start_s", "length_s", "timeout_s")}
         assert step == {k: v for k, v in decodes.calls[1].items() if k not in ("start_s", "length_s")}
 
@@ -1506,7 +1515,7 @@ class TestStepsBeforeTheTail:
         assert decodes.windows(keyframes_only=True) == windows
         assert result.start_s == start_s
         one_step = FileDecodes(roll_from)
-        monkeypatch.setattr(detector, "_next_step_start", lambda read_from_s, earliest_start_s: None)
+        monkeypatch.setattr(detector_start, "next_step_start", lambda read_from_s, earliest_start_s: None)
         assert self._find(monkeypatch, one_step) == result
         assert one_step.calls == decodes.calls
 
@@ -1579,7 +1588,7 @@ class TestStepsBeforeTheTail:
     def test_a_step_that_would_start_past_the_time_limit_is_a_timeout(self, monkeypatch, probes):
         # The first step used up the look-back's time (a stalled mount): the second is never started, and the file is
         # a timeout -- asked again the next day -- not a "nothing found" stored for good.
-        monkeypatch.setattr(detector, "LOOK_BACK_TIMEOUT_S", 0.0)
+        monkeypatch.setattr(detector_start, "LOOK_BACK_TIMEOUT_S", 0.0)
         decodes = FileDecodes(1990.0)
         with pytest.raises(frames.DecodeTimeoutError, match="ran past"):
             self._find(monkeypatch, decodes)
@@ -1593,7 +1602,7 @@ class TestStepsBeforeTheTail:
 
         def pause_during_the_first_step(start_s, pause_check):
             if start_s == 2070.0:
-                pause_check.pass_paused_time(2 * detector.LOOK_BACK_TIMEOUT_S)
+                pause_check.pass_paused_time(2 * detector_ends.LOOK_BACK_TIMEOUT_S)
 
         decodes.on_decode = pause_during_the_first_step
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
@@ -1605,7 +1614,7 @@ class TestStepsBeforeTheTail:
         )
         assert (result.start_s, result.end_s) == (1990.0, None)
         assert decodes.windows() == [(2190.0, None), (2070.0, 120.0), (1950.0, 120.0), (1970.0, 21.0)]
-        assert decodes.calls[2]["timeout_s"] == detector.LOOK_BACK_TIMEOUT_S
+        assert decodes.calls[2]["timeout_s"] == detector_ends.LOOK_BACK_TIMEOUT_S
 
     def test_a_later_step_that_runs_out_of_time_is_a_timeout(self, monkeypatch, probes):
         decodes = FileDecodes(1990.0, timeouts=(1950.0,))
@@ -1713,7 +1722,7 @@ class TestDetect:
             if isinstance(answer, BaseException):
                 raise answer
             start, end = answer if isinstance(answer, tuple) else (answer, None)
-            return detector.CreditsTextResult(start, end, (), (), ())
+            return detector_reads.CreditsTextResult(start, end, (), (), ())
 
         monkeypatch.setattr(detector, "find_credits", find)
         return seen
@@ -1755,7 +1764,7 @@ class TestDetect:
 
         def find_on_node(path, **kwargs):
             sent.append(kwargs)
-            return detector.CreditsTextResult(None, None, (), (), ())
+            return detector_reads.CreditsTextResult(None, None, (), (), ())
 
         monkeypatch.setattr(executor, "current_placement", lambda: object())
         monkeypatch.setattr(remote_ops, "find_credits", find_on_node)
@@ -1885,8 +1894,8 @@ class TestDetect:
     # GPU decode read no frames of the tail (exit 0): the CPU reads the same file to tell a GPU that missed them from a
     # file that has none there. Seen in production: 14 of 19 GPU->CPU fallbacks were files cut short (
     # Tomorrow S03E01: 104,856,928 bytes of a 42-minute remux), blamed on the GPU, and the CPU found nothing either.
-    READ = detector.CreditsTextResult(5690.5, None, ((5100.0, 0, 120.0, ()), (5690.0, 2, 12.0, CARDS)), (), ())
-    READ_NOTHING = detector.CreditsTextResult(None, None, (), (), ())
+    READ = detector_reads.CreditsTextResult(5690.5, None, ((5100.0, 0, 120.0, ()), (5690.0, 2, 12.0, CARDS)), (), ())
+    READ_NOTHING = detector_reads.CreditsTextResult(None, None, (), (), ())
 
     @staticmethod
     def _gpu_reads_nothing(monkeypatch, cpu_answer, gpu_answer=None):
@@ -1948,7 +1957,7 @@ class TestDetect:
         # Not the GPU's fault: the worker's row shows no CPU fallback, and nothing reruns the file on the CPU.
         assert flagged == []
         assert ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT) == cut_short
-        assert detector.credits_text_failed_here(rec, ctx) is True  # rule 3 stops waiting for its credit text
+        assert detector_due.credits_text_failed_here(rec, ctx) is True  # rule 3 stops waiting for its credit text
         assert (
             "Movie (2020).mkv: the GPU read no frames in that part of the file; checking on CPU" in loguru_caplog.text
         )
@@ -1965,7 +1974,7 @@ class TestDetect:
         assert len(seen) == 2
 
         # Every later scan: no worker, no decode, the same reason.
-        assert detector.credits_text_needs_worker(rec, ctx) is False
+        assert detector_due.credits_text_needs_worker(rec, ctx) is False
         with pytest.raises(
             DetectorUnavailableError, match=r"^the file ends before its stated length \(27:10 of"
         ) as cut:
@@ -1978,10 +1987,10 @@ class TestDetect:
             FileIdentity(rec.canonical_path, rec.size + 1, rec.mtime_ns), duration_ms=rec.duration_ms,
             season_key=None, is_movie=True,
         )  # fmt: skip
-        assert detector.credits_text_needs_worker(replaced, ctx) is True
+        assert detector_due.credits_text_needs_worker(replaced, ctx) is True
         # So is the same file on a forced re-detect.
         ctx.force = True
-        assert detector.credits_text_needs_worker(rec, ctx) is True
+        assert detector_due.credits_text_needs_worker(rec, ctx) is True
 
     def test_a_file_cut_short_against_another_length_is_read_again(self, monkeypatch, pool, ctx):
         # #434: older builds took a subtitle track's length as the file's and recorded intact files as cut short.
@@ -1989,7 +1998,7 @@ class TestDetect:
         ctx.store.set_detector_failure(
             rec.id, Source.CREDITS_TEXT, "the file ends before its stated length (52:30 of 59:39 readable)"
         )
-        assert detector.credits_text_needs_worker(rec, ctx) is True
+        assert detector_due.credits_text_needs_worker(rec, ctx) is True
 
     def test_a_gpu_that_missed_frames_the_cpu_reads_is_a_gpu_fallback_on_the_workers_row(
         self, monkeypatch, pool, ctx, loguru_caplog
@@ -2002,7 +2011,7 @@ class TestDetect:
                                               fallback_callback=flagged.append)  # fmt: skip
         assert answer == DetectorAnswer(
             (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),),
-            detector.LOOK_BACK_BASIS,
+            detector_due.LOOK_BACK_BASIS,
         )
         assert [c["gpu"] for c in seen] == ["NVIDIA", None]
         assert readable == []  # the file has frames there: nothing to measure
@@ -2091,7 +2100,7 @@ class TestDetect:
         flagged: list[str] = []
         answer = detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0",
                                               fallback_callback=flagged.append)  # fmt: skip
-        assert answer == DetectorAnswer((), detector.LOOK_BACK_BASIS)
+        assert answer == DetectorAnswer((), detector_due.LOOK_BACK_BASIS)
         assert flagged == []
         assert ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT) is None
 
@@ -2229,14 +2238,14 @@ class TestDetect:
         with pytest.raises(DetectorUnavailableError, match=message):
             detector.detect_credits_text(rec, ctx=ctx)
         assert ctx.store.credits_text_timed_out_at(identity) is None
-        assert detector.credits_text_failed_here(rec, ctx) is failed_here
-        assert detector.credits_text_needs_worker(rec, ctx) is True  # asked again on the next run either way
+        assert detector_due.credits_text_failed_here(rec, ctx) is failed_here
+        assert detector_due.credits_text_needs_worker(rec, ctx) is True  # asked again on the next run either way
 
         replaced = ctx.store.upsert_file(
             FileIdentity(MOVIE.canonical_path, MOVIE.size + 1, MOVIE.mtime_ns), duration_ms=MOVIE.duration_ms,
             season_key=None, is_movie=True,
         )  # fmt: skip
-        assert detector.credits_text_failed_here(replaced, ctx) is False
+        assert detector_due.credits_text_failed_here(replaced, ctx) is False
 
     def test_a_timed_out_640x360_reading_of_a_tail_with_no_answer_waits_a_day(self, monkeypatch, pool, ctx, probes):
         decodes = Decodes(STORY, frames.DecodeTimeoutError("decoding Movie (2020).mkv timed out after 600 s"))
@@ -2247,7 +2256,7 @@ class TestDetect:
         assert [call["scale"] for call in decodes.calls] == [1, 2]
         identity = FileIdentity(MOVIE.canonical_path, MOVIE.size, MOVIE.mtime_ns)
         assert ctx.store.credits_text_timed_out_at(identity) == NOW
-        assert detector.credits_text_needs_worker(MOVIE, ctx) is False  # not decoded again for a day
+        assert detector_due.credits_text_needs_worker(MOVIE, ctx) is False  # not decoded again for a day
 
     def test_a_timed_out_decode_waits_a_day_unless_forced_or_the_file_changes(self, monkeypatch, pool, ctx):
         seen = self._find(monkeypatch, frames.DecodeTimeoutError("decoding Movie (2020).mkv timed out after 600 s"))
@@ -2260,7 +2269,7 @@ class TestDetect:
         # (``forget_before`` is what the SUT controls here — passing ``now`` instead of ``now - TIMEOUT_RETRY`` would
         # delete every other path's still-live entry on every new timeout).
         other = FileIdentity("/media/movies/Other (2019)/Other (2019).mkv", 200, 2)
-        ctx.store.record_credits_text_timeout(other, NOW, forget_before=NOW - detector.TIMEOUT_RETRY)
+        ctx.store.record_credits_text_timeout(other, NOW, forget_before=NOW - detector_due.TIMEOUT_RETRY)
         ctx.clock.now = NOW + timedelta(hours=23)
         with pytest.raises(DetectorUnavailableError, match="less than a day ago"):
             detector.detect_credits_text(MOVIE, ctx=ctx)
@@ -2294,7 +2303,7 @@ class TestDetect:
     def test_a_cancel_between_steps_before_the_tail_is_a_cancel_not_a_timeout(self, monkeypatch, pool, ctx, probes):
         # The job is cancelled while the first step decodes, and by the time the second would start the look-back's
         # time is up too. The cancel is what happened: nothing is recorded, and the file isn't kept back for a day.
-        monkeypatch.setattr(detector, "LOOK_BACK_TIMEOUT_S", 0.0)
+        monkeypatch.setattr(detector_start, "LOOK_BACK_TIMEOUT_S", 0.0)
         rec = FileRecord(8, EPISODE.canonical_path, 100, 1, LONG_EPISODE_S * 1000, EPISODE.season_key, False)
         decodes = FileDecodes(1990.0)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
@@ -2315,7 +2324,7 @@ class TestDetect:
             detector.detect_credits_text(MOVIE, ctx=ctx)
         identity = FileIdentity(MOVIE.canonical_path, MOVIE.size, MOVIE.mtime_ns)
         assert ctx.store.credits_text_timed_out_at(identity) == NOW
-        assert detector.credits_text_needs_worker(MOVIE, ctx) is False  # settled on the checking thread for a day
+        assert detector_due.credits_text_needs_worker(MOVIE, ctx) is False  # settled on the checking thread for a day
 
     def test_a_packet_probe_that_times_out_waits_a_day_like_a_decode(self, monkeypatch, pool, ctx):
         # The real find_credits and intra-only check: the start time is read, then ffprobe stalls on the packets.
@@ -2331,7 +2340,7 @@ class TestDetect:
             detector.detect_credits_text(MOVIE, ctx=ctx)
         identity = FileIdentity(MOVIE.canonical_path, MOVIE.size, MOVIE.mtime_ns)
         assert ctx.store.credits_text_timed_out_at(identity) == NOW
-        assert detector.credits_text_needs_worker(MOVIE, ctx) is False
+        assert detector_due.credits_text_needs_worker(MOVIE, ctx) is False
 
     def test_a_packet_probe_not_started_for_earlier_stuck_ones_records_nothing(self, monkeypatch, pool, ctx):
         # The mount's fault, not this file's: no answer this run, and the file isn't left alone for a day.
@@ -2346,7 +2355,7 @@ class TestDetect:
         with pytest.raises(DetectorUnavailableError, match="could not read the video packets of Movie \\(2020\\).mkv"):
             detector.detect_credits_text(rec, ctx=ctx)
         assert ctx.store.credits_text_timed_out_at(identity) is None
-        assert detector.credits_text_failed_here(rec, ctx) is False
+        assert detector_due.credits_text_failed_here(rec, ctx) is False
 
     @staticmethod
     def _with_chapter(ctx, chapter_ms):
@@ -2370,7 +2379,7 @@ class TestDetect:
         rec = self._with_chapter(ctx, 5_650_000)
 
         def find(path, **kwargs):
-            return detector.CreditsTextResult(5_580.0, None, rows, (), ())
+            return detector_reads.CreditsTextResult(5_580.0, None, rows, (), ())
 
         monkeypatch.setattr(detector, "find_credits", find)
         answer = detector.detect_credits_text(rec, ctx=ctx)
@@ -2399,7 +2408,7 @@ class TestDetect:
         monkeypatch.setattr(
             detector,
             "find_credits",
-            lambda path, **kwargs: detector.CreditsTextResult(5_780.0, None, story + crawl, (), ()),
+            lambda path, **kwargs: detector_reads.CreditsTextResult(5_780.0, None, story + crawl, (), ()),
         )
         answer = detector.detect_credits_text(rec, ctx=ctx)
         assert answer.candidates == (
@@ -2414,7 +2423,7 @@ class TestDetect:
         monkeypatch.setattr(
             detector,
             "find_credits",
-            lambda path, **kwargs: detector.CreditsTextResult(
+            lambda path, **kwargs: detector_reads.CreditsTextResult(
                 None, None, (), (), (), story_spans=((5_652.0, rec.duration_ms / 1000),)
             ),
         )
@@ -2429,8 +2438,8 @@ class TestDetect:
         monkeypatch.setattr(
             detector,
             "find_credits",
-            lambda path, **kwargs: detector.CreditsTextResult(
-                5_580.0, 5_600.0, (), (), (), sections=(detector.Section(5_580.0, 5_600.0, ("casting",)),),
+            lambda path, **kwargs: detector_reads.CreditsTextResult(
+                5_580.0, 5_600.0, (), (), (), sections=(detector_reads.Section(5_580.0, 5_600.0, ("casting",)),),
                 story_spans=((5_652.0, rec.duration_ms / 1000),),
             ),
         )  # fmt: skip
@@ -2459,19 +2468,19 @@ class TestDetect:
         ctx.store.replace_detector_answer(
             rec.id,
             {Source.CREDITS_TEXT: [chapter_over_story(5_650_000, rec.duration_ms)]},
-            version=detector.CREDITS_TEXT_VERSION,
+            version=detector_due.CREDITS_TEXT_VERSION,
             run=(Source.CREDITS_TEXT, stored_basis),
         )
-        assert detector.credits_text_due(rec, ctx) is due
+        assert detector_due.credits_text_due(rec, ctx) is due
         # An online start that arrives later is read once, as for any other file without credits.
-        monkeypatch.setattr(detector, "online_credits_starts_ms", lambda rec, ctx: (5_600_000,))
-        assert detector.credits_text_due(rec, ctx)
+        monkeypatch.setattr(detector_due, "online_credits_starts_ms", lambda rec, ctx: (5_600_000,))
+        assert detector_due.credits_text_due(rec, ctx)
 
     def test_with_chapters_off_the_answer_is_read_without_one(self, monkeypatch, pool, ctx):
         rec = self._with_chapter(ctx, 5_650_000)
         ctx.settings.off = {"chapters"}
         monkeypatch.setattr(
-            detector, "find_credits", lambda path, **kwargs: detector.CreditsTextResult(5580.0, None, (), (), ())
+            detector, "find_credits", lambda path, **kwargs: detector_reads.CreditsTextResult(5580.0, None, (), (), ())
         )
         assert detector.detect_credits_text(rec, ctx=ctx) == DetectorAnswer(
             (Candidate(MarkerType.CREDITS, 5_580_000, None, Source.CREDITS_TEXT, credit_roll=True),),
@@ -2499,10 +2508,10 @@ class TestDetect:
         ctx.store.replace_detector_answer(
             rec.id,
             {Source.CREDITS_TEXT: [Candidate(MarkerType.CREDITS, 5_580_000, None, Source.CREDITS_TEXT)]},
-            version=detector.CREDITS_TEXT_VERSION,
+            version=detector_due.CREDITS_TEXT_VERSION,
             run=(Source.CREDITS_TEXT, stored_basis),
         )
-        assert detector.credits_text_due(rec, ctx) is due
+        assert detector_due.credits_text_due(rec, ctx) is due
 
     def test_an_unknown_duration_is_no_answer(self, pool, ctx):
         rec = FileRecord(9, "/m/x.mkv", 1, 1, None, None, True)
@@ -2533,7 +2542,7 @@ class TestDetectOnANode:
         from media_preview_generator.nodes import protocol
         from media_preview_generator.nodes.executor import Placement, placed_on
 
-        result = detector.CreditsTextResult(5690.4996, None, ((5690.0, 2, 12.0, CARDS),), (), ())
+        result = detector_reads.CreditsTextResult(5690.4996, None, ((5690.0, 2, 12.0, CARDS),), (), ())
         calls = self._remote(monkeypatch, result)
         monkeypatch.setattr(detector, "find_credits", lambda *a, **k: pytest.fail("ran locally"))
         phases, notes = [], []
@@ -2588,12 +2597,12 @@ def test_spec_carries_the_version_and_asks_whether_a_worker_is_needed():
     assert (spec.source, spec.types, spec.version) == (
         Source.CREDITS_TEXT,
         frozenset({MarkerType.CREDITS}),
-        detector.CREDITS_TEXT_VERSION,
+        detector_due.CREDITS_TEXT_VERSION,
     )
     assert (spec.stored_sources, spec.due, spec.needs_worker) == (
         frozenset({Source.CREDITS_TEXT}),
-        detector.credits_text_due,
-        detector.credits_text_needs_worker,
+        detector_due.credits_text_due,
+        detector_due.credits_text_needs_worker,
     )
 
 
@@ -2603,7 +2612,7 @@ class TestNeedsWorker:
 
     def _timed_out(self, ctx, rec, at):
         ctx.store.record_credits_text_timeout(
-            FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns), at, forget_before=at - detector.TIMEOUT_RETRY
+            FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns), at, forget_before=at - detector_due.TIMEOUT_RETRY
         )
 
     @pytest.mark.parametrize(
@@ -2622,12 +2631,12 @@ class TestNeedsWorker:
         if timed_out_ago is not None:
             self._timed_out(ctx, rec, NOW - timed_out_ago)
         ctx.force = force
-        assert detector.credits_text_needs_worker(rec, ctx) is expected
+        assert detector_due.credits_text_needs_worker(rec, ctx) is expected
 
     def test_another_identity_of_the_path_still_takes_a_worker(self, ctx):
         self._timed_out(ctx, MOVIE, NOW - timedelta(hours=1))
         replaced = FileRecord(MOVIE.id, MOVIE.canonical_path, MOVIE.size + 1, 2, MOVIE.duration_ms, None, True)
-        assert detector.credits_text_needs_worker(replaced, ctx) is True
+        assert detector_due.credits_text_needs_worker(replaced, ctx) is True
 
 
 class TestCheckStage:
@@ -2649,7 +2658,7 @@ class TestCheckStage:
         st = os.stat(media)
         at = ctx.now() - timedelta(hours=1)
         store.record_credits_text_timeout(
-            FileIdentity(media, st.st_size, st.st_mtime_ns), at, forget_before=at - detector.TIMEOUT_RETRY
+            FileIdentity(media, st.st_size, st.st_mtime_ns), at, forget_before=at - detector_due.TIMEOUT_RETRY
         )
 
     def test_a_file_that_timed_out_lately_is_settled_without_a_worker(self, store, media, monkeypatch):
@@ -2665,7 +2674,7 @@ class TestCheckStage:
         # The day after a timeout can end between the hand-off check and the detector's own guard. Read twice, the
         # second read would say "decode" on the checking thread; the verdict is read once per run of the file.
         answers = iter([True, False])
-        monkeypatch.setattr(detector, "_timed_out_lately", lambda rec, ctx: next(answers))
+        monkeypatch.setattr(detector_due, "_timed_out_lately", lambda rec, ctx: next(answers))
         monkeypatch.setattr(detector, "find_credits", lambda path, **kwargs: pytest.fail("decoded on the check thread"))
         out, _ = pipeline_helpers._run(self._ctx(store, media), media, {"plex-1": ready_publisher()}, stage="check")
         assert out is not None
@@ -2731,7 +2740,7 @@ class TestProseCards:
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         monkeypatch.setattr(detector.frames, "read_text_at", reads)
         # The sections step decodes and reads more; these scripts hold the prose cards' decodes only.
-        monkeypatch.setattr(detector, "_sections", lambda path, found, **_: found)
+        monkeypatch.setattr(detector, "find_sections", lambda path, found, **_: found)
         phases: list[str] = []
         result = find(
             duration_ms=duration_ms,
@@ -2789,14 +2798,14 @@ class TestProseCards:
         decodes = Decodes(*[AFTER_START] * 6)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         monkeypatch.setattr(detector.frames, "read_text_at", Reads((5690, 5699, PROSE), (5701, 5704, CREDIT)))
-        found = detector.CreditsTextResult(5690.0, 5701.0, tuple(STORY + ROLL), tuple(FINE), ())
+        found = detector_reads.CreditsTextResult(5690.0, 5701.0, tuple(STORY + ROLL), tuple(FINE), ())
         decode = decode_arguments(detect_boxes=count, start_time_s=START_TIME_S, download_format=DOWNLOAD)
-        kept = detector._past_prose(
+        kept = detector_rows.past_prose(
             MOVIE.canonical_path, found, decode=decode, read_text=read_text, show=lambda _step: None
         )
         assert kept is found
         later_end = dataclasses.replace(found, end_s=5702.0)
-        moved = detector._past_prose(
+        moved = detector_rows.past_prose(
             MOVIE.canonical_path, later_end, decode=decode, read_text=read_text, show=lambda _step: None
         )
         assert (moved.start_s, moved.end_s, moved.prose_start_s) == (5701.0, 5702.0, 5690.0)
@@ -2819,9 +2828,9 @@ class TestProseCards:
         reads = Reads((5690, 5699, PROSE), (5701, 5704, CREDIT))
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         monkeypatch.setattr(detector.frames, "read_text_at", reads)
-        found = detector.CreditsTextResult(5690.0, end_s, tuple(STORY + ROLL), tuple(FINE), ())
+        found = detector_reads.CreditsTextResult(5690.0, end_s, tuple(STORY + ROLL), tuple(FINE), ())
         decode = decode_arguments(detect_boxes=count, start_time_s=START_TIME_S, download_format=DOWNLOAD)
-        result = detector._past_prose(
+        result = detector_rows.past_prose(
             MOVIE.canonical_path, found, decode=decode, read_text=read_text, show=lambda _step: None
         )
         windows = [(call["start_s"], call["length_s"], call["scale"]) for call in calls]
@@ -2843,9 +2852,9 @@ class TestProseCards:
         reads = Reads((5690, 5704, PROSE))
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         monkeypatch.setattr(detector.frames, "read_text_at", reads)
-        found = detector.CreditsTextResult(5690.0, 5702.0, tuple(STORY + ROLL), tuple(FINE), ())
+        found = detector_reads.CreditsTextResult(5690.0, 5702.0, tuple(STORY + ROLL), tuple(FINE), ())
         decode = decode_arguments(detect_boxes=count, start_time_s=START_TIME_S, download_format=DOWNLOAD)
-        result = detector._past_prose(
+        result = detector_rows.past_prose(
             MOVIE.canonical_path, found, decode=decode, read_text=read_text, show=lambda _step: None
         )
         assert result is found
@@ -2930,12 +2939,12 @@ class TestProseCards:
 
 class TestChapterOnProse:
     def _result(self, start_s, prose_start_s):
-        return detector.CreditsTextResult(start_s, None, tuple(STORY + ROLL), (), (), prose_start_s=prose_start_s)
+        return detector_reads.CreditsTextResult(start_s, None, tuple(STORY + ROLL), (), (), prose_start_s=prose_start_s)
 
     @pytest.mark.parametrize("chapter_s", [5681.0, 5690.0, 5700.0])
     def test_a_chapter_on_the_prose_cards_moves_to_the_start_past_them(self, chapter_s):
         # A Beautiful Imperfection: the "Credits" chapter on the epilogue, where rule J started too.
-        origin = detector.chapter_origin(self._result(5701.0, 5690.0), int(chapter_s * 1000))
+        origin = detector_due.chapter_origin(self._result(5701.0, 5690.0), int(chapter_s * 1000))
         assert origin == chapter_hint(int(chapter_s * 1000), moves=True)
 
     @pytest.mark.parametrize(
@@ -2947,11 +2956,11 @@ class TestChapterOnProse:
         ids=["before-the-prose-cards", "after-the-start"],
     )
     def test_a_chapter_off_the_prose_cards_is_read_as_before(self, chapter_s, expected):
-        assert detector.chapter_origin(self._result(5701.0, 5690.0), int(chapter_s * 1000)) == expected
+        assert detector_due.chapter_origin(self._result(5701.0, 5690.0), int(chapter_s * 1000)) == expected
 
     def test_an_unmoved_start_reads_its_chapter_as_before(self):
         result = self._result(5690.0, None)
-        assert detector.chapter_origin(result, 5_690_000) == chapter_hint(5_690_000, moves=False)
+        assert detector_due.chapter_origin(result, 5_690_000) == chapter_hint(5_690_000, moves=False)
 
 
 class TestSectionsFailures:
@@ -2964,7 +2973,7 @@ class TestSectionsFailures:
         def sections(path, found, **_):
             raise error
 
-        monkeypatch.setattr(detector, "_sections", sections)
+        monkeypatch.setattr(detector, "find_sections", sections)
         return find(duration_ms=5910000, gpu="NVIDIA", gpu_device_path="cuda:0", read_text=read_text)
 
     @pytest.mark.parametrize(
@@ -2996,21 +3005,21 @@ class TestCutShortReason:
     """The stored reason carries where the file ends, so a later run clamps markers without reading the file."""
 
     def test_the_reason_round_trips_to_the_end_it_names(self):
-        reason = detector.cut_short_reason(1630.4, 6_000_000)
+        reason = detector_due.cut_short_reason(1630.4, 6_000_000)
         assert reason == "the file ends before its stated length (27:10 of 1:40:00 readable)"
-        assert detector.readable_end_from_reason(reason, 6_000_000) == 1_630_000
+        assert detector_due.readable_end_from_reason(reason, 6_000_000) == 1_630_000
 
     def test_an_hour_long_end_round_trips(self):
-        reason = detector.cut_short_reason(3725.0, 7_200_000)
-        assert detector.readable_end_from_reason(reason, 7_200_000) == 3_725_000
+        reason = detector_due.cut_short_reason(3725.0, 7_200_000)
+        assert detector_due.readable_end_from_reason(reason, 7_200_000) == 3_725_000
 
     def test_a_reason_measured_against_another_length_gives_no_end(self):
-        reason = detector.cut_short_reason(1630.4, 6_000_000)
-        assert detector.readable_end_from_reason(reason, 6_100_000) is None
+        reason = detector_due.cut_short_reason(1630.4, 6_000_000)
+        assert detector_due.readable_end_from_reason(reason, 6_100_000) is None
 
     @pytest.mark.parametrize(
         "failure",
         [None, "", "the GPU read no frames", "reading the file timed out", "the file ends before its stated length"],
     )
     def test_anything_but_a_cut_short_reason_gives_no_end(self, failure):
-        assert detector.readable_end_from_reason(failure, 6_000_000) is None
+        assert detector_due.readable_end_from_reason(failure, 6_000_000) is None

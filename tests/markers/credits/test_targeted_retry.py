@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from media_preview_generator.freeze import Freeze
-from media_preview_generator.markers.credits import detector, frames
+from media_preview_generator.markers.credits import detector, detector_due, detector_reads, detector_start, frames
 from media_preview_generator.markers.credits.textdet_helper import TextDetShuttingDownError, TextDetUnavailableError
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.pipeline_context import DetectorAnswer
@@ -22,8 +22,8 @@ DURATION_MS = 1_500_000
 ONLINE_S = 1346.0
 
 
-def answer(start_s: float | None = None) -> detector.CreditsTextResult:
-    return detector.CreditsTextResult(start_s, None, (), (), ())
+def answer(start_s: float | None = None) -> detector_reads.CreditsTextResult:
+    return detector_reads.CreditsTextResult(start_s, None, (), (), ())
 
 
 @pytest.fixture
@@ -32,7 +32,9 @@ def no_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(frames, "keyframe_thinning", lambda *a, **k: frames.KeyframeThinning())
 
 
-def find(*, online_starts_s: tuple[float, ...] = (ONLINE_S,), is_episode: bool = True) -> detector.CreditsTextResult:
+def find(
+    *, online_starts_s: tuple[float, ...] = (ONLINE_S,), is_episode: bool = True
+) -> detector_reads.CreditsTextResult:
     return detector.find_credits(
         "/video/S01E01.mkv",
         duration_ms=DURATION_MS,
@@ -44,6 +46,12 @@ def find(*, online_starts_s: tuple[float, ...] = (ONLINE_S,), is_episode: bool =
         read_text=None,
         online_starts_s=online_starts_s,
     )
+
+
+def stub_the_roll(monkeypatch: pytest.MonkeyPatch, roll) -> None:
+    """Stand in for both callers of ``the_roll``: the tail's reading and the one at an online start."""
+    for module in (detector, detector_start):
+        monkeypatch.setattr(module, "the_roll", roll)
 
 
 def decode_video(monkeypatch: pytest.MonkeyPatch, frame_at) -> list[dict]:
@@ -80,7 +88,7 @@ class TestFindCredits:
         assert [window(call) for call in decodes] == [
             (1050, None, True, None, 1),
             (1050, None, True, None, 2),
-            (1301, 125, False, detector.ONLINE_READ_FPS, 1),
+            (1301, 125, False, detector_start.ONLINE_READ_FPS, 1),
             (1326, 21, False, 1.0, 1),
         ]
 
@@ -90,26 +98,26 @@ class TestFindCredits:
         assert [window(call) for call in decodes] == [
             (1050, None, True, None, 1),
             (1050, None, True, None, 2),
-            (1301, 125, False, detector.ONLINE_READ_FPS, 1),
-            (1301, 125, False, detector.ONLINE_READ_FPS, 2),
+            (1301, 125, False, detector_start.ONLINE_READ_FPS, 1),
+            (1301, 125, False, detector_start.ONLINE_READ_FPS, 2),
         ]
 
     def test_the_start_on_the_files_clock_is_read_when_the_first_holds_no_roll(self, monkeypatch, no_probes) -> None:
         # A 25 fps file: the credits are on its own clock, 1290.9 s, and the raw online start finds nothing there.
         decodes = decode_video(monkeypatch, lambda t: dark(t, 4) if 1291.0 <= t < 1300.0 else bright(t))
         find(online_starts_s=(ONLINE_S, 1290.9))
-        starts = [window(call)[0] for call in decodes if call["fps"] == detector.ONLINE_READ_FPS]
+        starts = [window(call)[0] for call in decodes if call["fps"] == detector_start.ONLINE_READ_FPS]
         assert list(dict.fromkeys(starts)) == [ONLINE_S - 45.0, pytest.approx(1290.9 - 45.0)]
 
     def test_a_roll_at_the_first_start_reads_no_second(self, monkeypatch, no_probes) -> None:
         roll = Mock(side_effect=[answer(), answer(1351.0)])
-        monkeypatch.setattr(detector, "_the_roll", roll)
+        stub_the_roll(monkeypatch, roll)
         assert find(online_starts_s=(ONLINE_S, 1403.5)).start_s == 1351.0
         assert roll.call_count == 2
 
     def test_a_tail_answer_is_kept_without_reading_again(self, monkeypatch, no_probes) -> None:
         roll = Mock(return_value=answer(1300.0))
-        monkeypatch.setattr(detector, "_the_roll", roll)
+        stub_the_roll(monkeypatch, roll)
         assert find().start_s == 1300.0
         assert roll.call_count == 1
 
@@ -124,7 +132,7 @@ class TestFindCredits:
     )
     def test_no_second_reading_when_it_cannot_help(self, monkeypatch, no_probes, online_s, episode) -> None:
         roll = Mock(return_value=answer())
-        monkeypatch.setattr(detector, "_the_roll", roll)
+        stub_the_roll(monkeypatch, roll)
         assert find(online_starts_s=online_s, is_episode=episode).start_s is None
         assert roll.call_count == 1
 
@@ -141,7 +149,7 @@ class TestFindCredits:
     )
     def test_an_answer_counts_only_within_the_agreement_tolerance(self, monkeypatch, no_probes, start_s, kept) -> None:
         answers = iter([answer(), answer(start_s)])
-        monkeypatch.setattr(detector, "_the_roll", lambda *_args, **_kwargs: next(answers))
+        stub_the_roll(monkeypatch, lambda *_args, **_kwargs: next(answers))
         assert find().start_s == (start_s if kept else None)
 
     @pytest.mark.parametrize(
@@ -150,7 +158,7 @@ class TestFindCredits:
         ids=["gpu", "stalled", "shutting-down"],
     )
     def test_a_failure_that_is_the_files_is_raised(self, monkeypatch, no_probes, error) -> None:
-        monkeypatch.setattr(detector, "_the_roll", Mock(side_effect=[answer(), error]))
+        stub_the_roll(monkeypatch, Mock(side_effect=[answer(), error]))
         with pytest.raises(type(error)):
             find()
 
@@ -168,7 +176,7 @@ class TestFindCredits:
         ids=["timeout", "gpu-read-nothing", "no-decoder", "decode", "text-detection"],
     )
     def test_any_other_failure_keeps_nothing_found(self, monkeypatch, no_probes, error) -> None:
-        monkeypatch.setattr(detector, "_the_roll", Mock(side_effect=[answer(), error]))
+        stub_the_roll(monkeypatch, Mock(side_effect=[answer(), error]))
         assert find().start_s is None
 
 
@@ -181,7 +189,7 @@ class TestReadingWindow:
             return []
 
         monkeypatch.setattr(frames, "decode_rows", decode_rows)
-        detector._read_credits(
+        detector_start.read_credits(
             "/video/S01E01.mkv", duration_ms=DURATION_MS, tail_start=1301.0, decode={"cancel_check": None,
             "pause_check": None}, thinning=frames.KeyframeThinning(), earliest_start_s=1336.0, show=lambda _t: None,
             scale=1, seen=(), decoded=None, sample_fps=2, window_end_s=1426.0,
@@ -220,7 +228,7 @@ def _nothing_found(ctx, rec, basis: str | None) -> None:
     ctx.store.replace_detector_answer(
         rec.id,
         {Source.CREDITS_TEXT: []},
-        version=detector.CREDITS_TEXT_VERSION,
+        version=detector_due.CREDITS_TEXT_VERSION,
         run=None if basis is None else (Source.CREDITS_TEXT, basis),
     )
 
@@ -234,21 +242,21 @@ class TestServerCreditsSections:
             Candidate(MarkerType.CREDITS, 1_200_000, 1_230_000, Source.SERVER_MARKERS, stale=True),
             Candidate(MarkerType.INTRO, 10_000, 40_000, Source.SERVER_MARKERS),
         ])  # fmt: skip
-        assert detector.server_credits_sections_ms(rec, ctx) == ((1_300_000, 1_330_000), (1_400_000, None))
+        assert detector_due.server_credits_sections_ms(rec, ctx) == ((1_300_000, 1_330_000), (1_400_000, None))
 
     def test_none_when_the_server_markers_are_off(self, ctx) -> None:
         rec = _episode(ctx)
         ctx.settings.off = {"server_markers"}
         _online(ctx, rec, Source.SERVER_MARKERS, 1_300_000)
-        assert detector.server_credits_sections_ms(rec, ctx) == ()
+        assert detector_due.server_credits_sections_ms(rec, ctx) == ()
 
     def test_a_nothing_found_is_read_again_once_a_server_gives_sections(self, ctx) -> None:
         rec = _episode(ctx)
-        _nothing_found(ctx, rec, detector.LOOK_BACK_BASIS)
+        _nothing_found(ctx, rec, detector_due.LOOK_BACK_BASIS)
         _online(ctx, rec, Source.SERVER_MARKERS, 1_300_000)
-        assert detector.credits_text_due(rec, ctx) is True
-        _nothing_found(ctx, rec, detector._nothing_found_basis((), ((1_300_000, None),)))
-        assert detector.credits_text_due(rec, ctx) is False
+        assert detector_due.credits_text_due(rec, ctx) is True
+        _nothing_found(ctx, rec, detector_due.nothing_found_basis((), ((1_300_000, None),)))
+        assert detector_due.credits_text_due(rec, ctx) is False
 
 
 class TestOnlineCreditsStart:
@@ -257,7 +265,7 @@ class TestOnlineCreditsStart:
         _online(ctx, rec, Source.INTRODB, 1_346_000)
         _online(ctx, rec, Source.SKIPDB, 1_351_000)
         _online(ctx, rec, Source.THEINTRODB, 1_349_000)
-        assert detector.online_credits_starts_ms(rec, ctx) == (1_349_000,)
+        assert detector_due.online_credits_starts_ms(rec, ctx) == (1_349_000,)
 
     @pytest.mark.parametrize(
         ("skipdb_ms", "off", "season", "expected"),
@@ -274,28 +282,28 @@ class TestOnlineCreditsStart:
         ctx.settings.off = off
         _online(ctx, rec, Source.INTRODB, 1_346_000)
         _online(ctx, rec, Source.SKIPDB, skipdb_ms)
-        assert detector.online_credits_starts_ms(rec, ctx) == expected
+        assert detector_due.online_credits_starts_ms(rec, ctx) == expected
 
     def test_a_start_before_the_tail_is_none(self, ctx) -> None:
         rec = _episode(ctx)
         _online(ctx, rec, Source.INTRODB, 1_049_000)
-        assert detector.online_credits_starts_ms(rec, ctx) == ()
+        assert detector_due.online_credits_starts_ms(rec, ctx) == ()
         ctx.settings.credits_tv_s = 600  # a longer window chosen in Settings reaches it
-        assert detector.online_credits_starts_ms(rec, ctx) == (1_049_000,)
+        assert detector_due.online_credits_starts_ms(rec, ctx) == (1_049_000,)
 
     @pytest.mark.parametrize(("start_ms", "expected"), [(2_249_000, ()), (2_250_000, (2_250_000,))])
     def test_a_long_episode_reads_only_inside_its_tail(self, ctx, start_ms, expected) -> None:
         # 45 minutes: the last quarter starts at 33:45, the 450 s tail at 37:30. Only the frames of the tail are read.
         rec = _episode(ctx, duration_ms=2_700_000)
         _online(ctx, rec, Source.SKIPDB, start_ms)
-        assert detector.online_credits_starts_ms(rec, ctx) == expected
+        assert detector_due.online_credits_starts_ms(rec, ctx) == expected
 
     @pytest.mark.parametrize(("start_ms", "expected"), [(299_000, ()), (300_000, (300_000,))])
     def test_a_short_episode_keeps_no_start_before_its_second_half(self, ctx, start_ms, expected) -> None:
         # 10 minutes: the 450 s tail starts at 2:30, but the decision keeps no credits before 5:00.
         rec = _episode(ctx, duration_ms=600_000)
         _online(ctx, rec, Source.SKIPDB, start_ms)
-        assert detector.online_credits_starts_ms(rec, ctx) == expected
+        assert detector_due.online_credits_starts_ms(rec, ctx) == expected
 
     @pytest.mark.parametrize(
         ("frame_rate", "sources", "expected"),
@@ -322,7 +330,7 @@ class TestOnlineCreditsStart:
             _online(ctx, rec, source, 1_346_000)
         if frame_rate is not None:
             ctx.store.set_frame_rate(rec.id, frame_rate, identity=(100, 1))
-        assert detector.online_credits_starts_ms(rec, ctx) == expected
+        assert detector_due.online_credits_starts_ms(rec, ctx) == expected
 
     @pytest.mark.parametrize(("frame_rate", "expected"), [(25.0, (1_457_263,)), (None, ())])
     def test_a_start_past_the_end_is_read_on_the_files_clock(self, ctx, frame_rate, expected) -> None:
@@ -331,14 +339,14 @@ class TestOnlineCreditsStart:
         _online(ctx, rec, Source.INTRODB, 1_519_500)
         if frame_rate is not None:
             ctx.store.set_frame_rate(rec.id, frame_rate, identity=(100, 1))
-        assert detector.online_credits_starts_ms(rec, ctx) == expected
+        assert detector_due.online_credits_starts_ms(rec, ctx) == expected
 
     def test_a_start_on_the_files_clock_outside_the_reading_is_left_out(self, ctx) -> None:
         # 1052 s is inside the 450 s tail (from 1050 s); 4.1 % sooner, on a 25 fps file, it isn't.
         rec = _episode(ctx)
         _online(ctx, rec, Source.INTRODB, 1_052_000)
         ctx.store.set_frame_rate(rec.id, 25.0, identity=(100, 1))
-        assert detector.online_credits_starts_ms(rec, ctx) == (1_052_000,)
+        assert detector_due.online_credits_starts_ms(rec, ctx) == (1_052_000,)
 
 
 class TestDue:
@@ -363,7 +371,7 @@ class TestDue:
         if online_ms is not None:
             _online(ctx, rec, Source.INTRODB, online_ms)
         _nothing_found(ctx, rec, basis)
-        assert detector.credits_text_due(rec, ctx) is due
+        assert detector_due.credits_text_due(rec, ctx) is due
 
     def test_both_clocks_are_one_basis(self, ctx) -> None:
         rec = _episode(ctx)
@@ -371,11 +379,11 @@ class TestDue:
         ctx.store.set_frame_rate(rec.id, 25.0, identity=(100, 1))
         _nothing_found(ctx, rec, "steps back to the earliest kept start; online credits start at 1346000 ms")
         # Read at the raw start only (before the rate was probed): the file's own clock is still to read.
-        assert detector.credits_text_due(rec, ctx) is True
+        assert detector_due.credits_text_due(rec, ctx) is True
         _nothing_found(
             ctx, rec, "steps back to the earliest kept start; online credits start at 1346000 ms, 1290869 ms"
         )
-        assert detector.credits_text_due(rec, ctx) is False
+        assert detector_due.credits_text_due(rec, ctx) is False
 
     def test_a_found_start_is_not_read_again_for_an_online_start(self, ctx) -> None:
         rec = _episode(ctx)
@@ -383,10 +391,10 @@ class TestDue:
         ctx.store.replace_detector_answer(
             rec.id,
             {Source.CREDITS_TEXT: [Candidate(MarkerType.CREDITS, 1_300_000, None, Source.CREDITS_TEXT)]},
-            version=detector.CREDITS_TEXT_VERSION,
-            run=(Source.CREDITS_TEXT, detector.LOOK_BACK_BASIS),
+            version=detector_due.CREDITS_TEXT_VERSION,
+            run=(Source.CREDITS_TEXT, detector_due.LOOK_BACK_BASIS),
         )
-        assert detector.credits_text_due(rec, ctx) is False
+        assert detector_due.credits_text_due(rec, ctx) is False
 
 
 class TestDetect:
@@ -409,16 +417,16 @@ class TestDetect:
         assert result == DetectorAnswer((), "steps back to the earliest kept start; online credits start at 1346000 ms")
         # Stored that way, the file isn't read again for the same start.
         ctx.store.replace_detector_answer(
-            rec.id, {Source.CREDITS_TEXT: []}, version=detector.CREDITS_TEXT_VERSION,
+            rec.id, {Source.CREDITS_TEXT: []}, version=detector_due.CREDITS_TEXT_VERSION,
             run=(Source.CREDITS_TEXT, result.signature),
         )  # fmt: skip
-        assert detector.credits_text_due(rec, ctx) is False
+        assert detector_due.credits_text_due(rec, ctx) is False
 
     def test_without_an_online_start_nothing_changes(self, monkeypatch, ctx) -> None:
         rec = _episode(ctx)
         result, (call,) = self._detect(monkeypatch, ctx, rec, None)
         assert "online_starts_s" not in call
-        assert result == DetectorAnswer((), detector.LOOK_BACK_BASIS)
+        assert result == DetectorAnswer((), detector_due.LOOK_BACK_BASIS)
 
     def test_a_found_start_keeps_its_usual_basis(self, monkeypatch, ctx) -> None:
         rec = _episode(ctx)
@@ -426,7 +434,7 @@ class TestDetect:
         result, _ = self._detect(monkeypatch, ctx, rec, 1351.0)
         assert result == DetectorAnswer(
             (Candidate(MarkerType.CREDITS, 1_351_000, None, Source.CREDITS_TEXT, credit_roll=True),),
-            detector.LOOK_BACK_BASIS,
+            detector_due.LOOK_BACK_BASIS,
         )
 
 
@@ -450,14 +458,14 @@ class TestRuleJAtTwoFramesASecond:
     """The real reading of the window (``_read_credits``) on frames made up per decode window."""
 
     @staticmethod
-    def _read(monkeypatch, frame_at, window_end_s: float = ONLINE_S + 80.0) -> detector.CreditsTextResult:
+    def _read(monkeypatch, frame_at, window_end_s: float = ONLINE_S + 80.0) -> detector_reads.CreditsTextResult:
         def decode_rows(path, *, start_s, length_s, fps, keyframes_only, **_kwargs):
             end_s = DURATION_MS / 1000.0 if length_s is None else start_s + length_s
             step = 1.0 / fps
             return [frame_at(start_s + i * step) for i in range(int(round((end_s - start_s) / step)))]
 
         monkeypatch.setattr(frames, "decode_rows", decode_rows)
-        return detector._read_credits(
+        return detector_start.read_credits(
             "/video/S01E01.mkv", duration_ms=DURATION_MS, tail_start=ONLINE_S - 45.0,
             decode={"cancel_check": None, "pause_check": Freeze.of(None)}, thinning=frames.KeyframeThinning(),
             earliest_start_s=ONLINE_S - 10.0, show=lambda _t: None, scale=1, seen=(), decoded=None,
@@ -487,8 +495,10 @@ def test_the_roll_reads_after_an_answers_end_only_when_asked(after_end: bool, re
 
     def read(*, scale, seen, decoded, **_after):
         scales.append(scale)
-        return detector.CreditsTextResult(1351.0 if scale == 1 else None, 1380.0, ((1300.0, 0, 120.0, ()),), (), ())
+        return detector_reads.CreditsTextResult(
+            1351.0 if scale == 1 else None, 1380.0, ((1300.0, 0, 120.0, ()),), (), ()
+        )
 
-    found = detector._the_roll("/video/S01E01.mkv", read, after_end=after_end)
+    found = detector_start.the_roll("/video/S01E01.mkv", read, after_end=after_end)
     assert scales == readings
     assert (found.start_s, found.end_s) == (1351.0, 1380.0)

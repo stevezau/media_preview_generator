@@ -11,7 +11,7 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.ffprobe import Chapter
 from media_preview_generator.markers import intro_passes, pipeline_setup
-from media_preview_generator.markers.credits import detector, frames
+from media_preview_generator.markers.credits import detector, detector_due, frames
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.decide_chapters import TEXT_CHECKS_CHAPTER_REASON, chapter_hint
 from media_preview_generator.markers.decide_model import DecisionStatus
@@ -37,6 +37,12 @@ def ctx_for(store, media, *, force=False, redo_older=False, clients=None, credit
 
 def pubs():
     return {"plex-1": ready_publisher()}
+
+
+def set_credits_text_version(patched: pytest.MonkeyPatch, version: int) -> None:
+    """A release with another credits text version: the spec and the answers' version both read it."""
+    for module in (detector, detector_due):
+        patched.setattr(module, "CREDITS_TEXT_VERSION", version)
 
 
 class TestWorkerHandOff:
@@ -235,7 +241,7 @@ class TestWorkerHandOff:
     def test_reader_never_runs_on_a_locked_answer_from_an_older_version(self, monkeypatch, store, media, find):
         clients = self._online_pair()
         with monkeypatch.context() as patched:
-            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION - 1)
+            set_credits_text_version(patched, detector.CREDITS_TEXT_VERSION - 1)
             _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="process")
         rec = store.get_file(media)
         find.calls.clear()
@@ -294,7 +300,7 @@ class TestWorkerHandOff:
 
         assert again is not None and len(find.calls) == 1
         with monkeypatch.context() as patched:
-            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION + 1)
+            set_credits_text_version(patched, detector.CREDITS_TEXT_VERSION + 1)
             newer, _ = _run(ctx, media, pubs(), stage="check")
         assert newer is None  # handed to a worker to read at the new version
 
@@ -360,7 +366,7 @@ class TestWorkerHandOff:
         # older version's answer beside its chapter would never get the newer version, which moves such a chapter.
         chapters = _probe((Chapter(0, 1_290_000, "Episode"), Chapter(1_290_000, None, "Credits")))
         with monkeypatch.context() as patched:
-            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION - 1)
+            set_credits_text_version(patched, detector.CREDITS_TEXT_VERSION - 1)
             _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="process")
         rec = store.get_file(media)
         assert store.get_markers(rec.id)[T.CREDITS][0].decided_by == ("chapters",)

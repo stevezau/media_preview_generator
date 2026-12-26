@@ -844,7 +844,7 @@ class TestCpuHelpers:
         # The path below the worker (which passes gpu_worker on its CPU rerun, test_job_runner_real): the credits
         # detector with no GPU asks the real pool as a GPU worker, so with the saved CPU worker count at 0 it gets a
         # helper of its own while a CPU worker's request holds the only one CPU workers may, and neither waits.
-        from media_preview_generator.markers.credits import detector
+        from media_preview_generator.markers.credits import detector, detector_reads
         from media_preview_generator.markers.pipeline_context import DetectorAnswer
         from media_preview_generator.markers.store import MarkerStore
         from media_preview_generator.markers.store_rows import FileRecord
@@ -855,7 +855,7 @@ class TestCpuHelpers:
 
         def find(path, **kwargs):
             boxes.append(kwargs["detect_boxes"](PLANES))
-            return detector.CreditsTextResult(None, None, (), (), ())
+            return detector_reads.CreditsTextResult(None, None, (), (), ())
 
         monkeypatch.setattr(detector, "find_credits", find)
         store = MarkerStore(str(tmp_path / "markers.db"))
