@@ -956,7 +956,7 @@ def finish_job(
     failed or on warnings.
 
     Files missing from disk count against the job like failures only when it queued no retry, as in the preview
-    runner (``web.routes.job_runner._classify_job_completion``'s ``all_not_found``: any retry keeps the job's chain
+    runner (``jobs.job_messages.classify_job_completion``'s ``all_not_found``: any retry keeps the job's chain
     pending). Given the job's pipeline context,
     the job's log gets its closing lines first (``PipelineContext.summary_lines``).
 
@@ -1151,7 +1151,7 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
         state: What the pass kept as it went.
         handler_id: The job log handler to remove.
     """
-    # Same teardown as the preview runner (web/routes/job_runner.py run_job finally): slot first (a job that
+    # Same teardown as the preview runner (``jobs.preview_job``): slot first (a job that
     # ended before submitting its files still holds one), then per-job flags, then worker cards once nothing
     # else is running.
     if state.read_ahead is not None:
@@ -1499,6 +1499,139 @@ def _start_dispatcher(jm, settings, job_id: str, config, state: _PassState, ctx:
     return dispatcher
 
 
+@dataclasses.dataclass
+class _Owed:
+    """What a run's files have left to do so far. A parked job's checkpoint carries it to the next pass.
+
+    Attributes:
+        waiting: Reason -> the files a retry is owed for.
+        replaced: Files published after they were replaced, which get a later check.
+        unchecked: Server name -> files whose markers on it couldn't be read.
+        gone_items: File -> the server items confirmed gone.
+        ended_as: File -> the outcome it ended with.
+    """
+
+    waiting: dict[str, set[str]]
+    replaced: set[str]
+    unchecked: dict[str, set[str]]
+    gone_items: dict[str, set[tuple]]
+    ended_as: dict[str, str]
+
+    @classmethod
+    def from_checkpoint(cls, saved: dict, replaced_before_restart: set[str]) -> _Owed:
+        """What ``saved`` (a checkpoint's bookkeeping, or nothing) carries over."""
+        return cls(
+            waiting={key: set(values) for key, values in saved.get("waiting", {}).items()},
+            replaced=set(saved.get("replaced", replaced_before_restart)),
+            unchecked={key: set(values) for key, values in saved.get("unchecked", {}).items()},
+            gone_items={key: {tuple(value) for value in values} for key, values in saved.get("gone_items", {}).items()},
+            ended_as=dict(saved.get("ended_as", {})),
+        )
+
+    def saved(self) -> dict:
+        """The checkpoint bookkeeping ``from_checkpoint`` reads back."""
+        return {
+            "waiting": {key: sorted(values) for key, values in self.waiting.items()},
+            "replaced": sorted(self.replaced),
+            "unchecked": {key: sorted(values) for key, values in self.unchecked.items()},
+            "gone_items": {key: sorted(values) for key, values in self.gone_items.items()},
+            "ended_as": dict(self.ended_as),
+        }
+
+
+def _settle_run(
+    jm,
+    job,
+    state: _PassState,
+    ctx: PipelineContext,
+    result: dict,
+    owed: _Owed,
+    *,
+    warnings: list[str],
+    sender_paths: dict[str, str],
+    checks_replaced_later: bool,
+    cancel_check: Callable[[], bool],
+) -> None:
+    """Count a finished dispatch, queue the retry and the later check it owes, and finish the job.
+
+    Args:
+        jm: The job manager.
+        job: The job manager's job object.
+        state: The pass state the teardown reads.
+        ctx: The run's pipeline context.
+        result: The tracker's result.
+        owed: What the run's files left to do.
+        warnings: What listing the files warned about.
+        sender_paths: Canonical path -> the path the sender gave.
+        checks_replaced_later: Whether replaced files get a later check.
+        cancel_check: True once the job is cancelled.
+    """
+    job_id = job.id
+    cfg = state.cfg
+    chain_head = cfg.get("parent_job_id")
+    _log_missing(ctx)
+    outcome = dict(result["outcome"])  # includes the carried counts
+    # Worker threads store their snapshots in any order; the last one stored may not be the newest.
+    results = own = ChainResults(outcome, ctx.decided_by.snapshot())
+    jm.set_job_outcome(job_id, own.outcome)
+    jm.set_marker_sources(job_id, own.sources)
+    if result["cancelled"] or cancel_check():
+        jm.cancel_job(job_id)
+        return
+    if chain_head:
+        results = _count_chain(jm, cfg, own, ctx.store)
+    # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
+    # head open, and the next start revives it and settles them.
+    # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
+    unfinished = outcome.get(FileOutcome.FAILED.value, 0) + outcome.get(FileOutcome.PARTLY_FAILED.value, 0)
+    if is_shutting_down() and (owed.waiting or unfinished):
+        jm.leave_for_revive(job_id)
+        return
+    # Those files stay "Up to date": a read failure mustn't rewrite them, but it mustn't go unseen either.
+    unchecked_warnings = [
+        f"Couldn't check what {len(files)} file(s) show on {name}" for name, files in sorted(owed.unchecked.items())
+    ]
+    # Before the retry is queued: it carries them to the end of the chain, where the visible job shows them.
+    completion_warnings = [
+        *warnings,
+        *unchecked_warnings,
+        *budget_exhausted_warnings(ctx),
+        *_share_step(jm, job_id, ctx, cancel_check),
+    ]
+    results = dataclasses.replace(results, warnings=[*results.warnings, *completion_warnings])
+    # Sharing can take a while, and a retry queued for a job cancelled meanwhile would run with nothing to show it.
+    if cancel_check():
+        jm.cancel_job(job_id)
+        return
+    # The retry is queued before completing, as the preview runner does: its chain keeps the chain head's
+    # row pending, so completing the head only settles its run's bookkeeping.
+    # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
+    # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
+    # file still waiting keeps its item and is listed again by a later run.
+    retried = (
+        _queue_retry(
+            job,
+            cfg,
+            owed.waiting,
+            sender_paths,
+            ctx.busy_promised(),
+            results=results,
+            counted=_counted_files(owed.waiting, owed.ended_as, ctx.store),
+        )
+        if owed.waiting
+        else []
+    )
+    state.chain_settled = bool(retried)  # the next retry has the chain head
+    _mark_retried_items_gone(ctx.store, owed.gone_items, retried, sender_paths)
+    finish_job(jm, job_id, outcome, completion_warnings, ctx, retried=bool(retried))
+    if chain_head and not retried:
+        _end_chain(jm, cfg, results, owed.waiting, owed.ended_as)
+        state.chain_settled = True
+    if owed.replaced and checks_replaced_later:
+        _queue_verify(job, cfg, owed.replaced, sender_paths)
+    state.sweep_store = ctx.store
+
+
 def _run_job(
     jm,
     job_id: str,
@@ -1639,11 +1772,7 @@ def _run_job(
             _queue_verify(job, cfg, replaced_before_restart, sender_paths)
         state.sweep_store = ctx.store
         return
-    waiting = {key: set(values) for key, values in saved.get("waiting", {}).items()}
-    replaced = set(saved.get("replaced", replaced_before_restart))
-    unchecked = {key: set(values) for key, values in saved.get("unchecked", {}).items()}
-    gone_items = {key: {tuple(value) for value in values} for key, values in saved.get("gone_items", {}).items()}
-    ended_as = dict(saved.get("ended_as", {}))
+    owed = _Owed.from_checkpoint(saved, replaced_before_restart)
 
     set_file_result_callback(
         _file_result_callback(
@@ -1654,11 +1783,11 @@ def _run_job(
             registry=registry,
             listing=listing,
             retries_missing_files=retries_missing_files,
-            waiting=waiting,
-            replaced=replaced,
-            unchecked=unchecked,
-            gone_items=gone_items,
-            ended_as=ended_as,
+            waiting=owed.waiting,
+            replaced=owed.replaced,
+            unchecked=owed.unchecked,
+            gone_items=owed.gone_items,
+            ended_as=owed.ended_as,
             cancel_check=cancel_check,
             head_paths=cfg.get(RETRY_HEAD_PATHS) or {},
             sender_paths=sender_paths,
@@ -1700,81 +1829,23 @@ def _run_job(
             jm,
             job_id,
             JOB_KIND_INTRO_CREDITS,
-            lambda: {
-                "context": ctx.snapshot(),
-                "warnings": warnings,
-                "sender_paths": sender_paths,
-                "waiting": {key: sorted(values) for key, values in waiting.items()},
-                "replaced": sorted(replaced),
-                "unchecked": {key: sorted(values) for key, values in unchecked.items()},
-                "gone_items": {key: sorted(values) for key, values in gone_items.items()},
-                "ended_as": dict(ended_as),
-            },
+            lambda: {"context": ctx.snapshot(), "warnings": warnings, "sender_paths": sender_paths, **owed.saved()},
         )
 
     wait_for_tracker(tracker, cancel_check=cancel_check, park_check=park_check)
     result = tracker.get_result()
-    _log_missing(ctx)
-    outcome = dict(result["outcome"])  # includes the carried counts
-    # Worker threads store their snapshots in any order; the last one stored may not be the newest.
-    results = own = ChainResults(outcome, ctx.decided_by.snapshot())
-    jm.set_job_outcome(job_id, own.outcome)
-    jm.set_marker_sources(job_id, own.sources)
-    if result["cancelled"] or cancel_check():
-        jm.cancel_job(job_id)
-        return
-    if chain_head:
-        results = _count_chain(jm, cfg, own, ctx.store)
-    # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
-    # head open, and the next start revives it and settles them.
-    # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
-    unfinished = outcome.get(FileOutcome.FAILED.value, 0) + outcome.get(FileOutcome.PARTLY_FAILED.value, 0)
-    if is_shutting_down() and (waiting or unfinished):
-        jm.leave_for_revive(job_id)
-        return
-    # Those files stay "Up to date": a read failure mustn't rewrite them, but it mustn't go unseen either.
-    unchecked_warnings = [
-        f"Couldn't check what {len(files)} file(s) show on {name}" for name, files in sorted(unchecked.items())
-    ]
-    # Before the retry is queued: it carries them to the end of the chain, where the visible job shows them.
-    completion_warnings = [
-        *warnings,
-        *unchecked_warnings,
-        *budget_exhausted_warnings(ctx),
-        *_share_step(jm, job_id, ctx, cancel_check),
-    ]
-    results = dataclasses.replace(results, warnings=[*results.warnings, *completion_warnings])
-    # Sharing can take a while, and a retry queued for a job cancelled meanwhile would run with nothing to show it.
-    if cancel_check():
-        jm.cancel_job(job_id)
-        return
-    # The retry is queued before completing, as the preview runner does: its chain keeps the chain head's
-    # row pending, so completing the head only settles its run's bookkeeping.
-    # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
-    # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
-    # file still waiting keeps its item and is listed again by a later run.
-    retried = (
-        _queue_retry(
-            job,
-            cfg,
-            waiting,
-            sender_paths,
-            ctx.busy_promised(),
-            results=results,
-            counted=_counted_files(waiting, ended_as, ctx.store),
-        )
-        if waiting
-        else []
+    _settle_run(
+        jm,
+        job,
+        state,
+        ctx,
+        result,
+        owed,
+        warnings=warnings,
+        sender_paths=sender_paths,
+        checks_replaced_later=checks_replaced_later,
+        cancel_check=cancel_check,
     )
-    state.chain_settled = bool(retried)  # the next retry has the chain head
-    _mark_retried_items_gone(ctx.store, gone_items, retried, sender_paths)
-    finish_job(jm, job_id, outcome, completion_warnings, ctx, retried=bool(retried))
-    if chain_head and not retried:
-        _end_chain(jm, cfg, results, waiting, ended_as)
-        state.chain_settled = True
-    if replaced and checks_replaced_later:
-        _queue_verify(job, cfg, replaced, sender_paths)
-    state.sweep_store = ctx.store
 
 
 def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = None) -> None:
