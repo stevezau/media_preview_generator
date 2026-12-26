@@ -30,7 +30,9 @@ def after_change(before: dict, after: dict, where: str) -> None:
 
 
 def set_enabled(node: dict, enabled: bool, where: str) -> bool:
-    """Turn a node's switch on or off. Files already running on it are left to finish.
+    """Turn a node's switch on or off, for its own machine. Files already running on it are left to finish.
+
+    The Nodes page saves the switch with the rest of the record, in ``PUT /api/nodes/<id>``.
 
     Args:
         node: The node's record, as it was when the request's key was checked against it.

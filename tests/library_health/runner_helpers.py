@@ -16,7 +16,7 @@ from media_preview_generator.servers.base import ServerType
 
 
 def _cfg(server_id, server_type=ServerType.PLEX, enabled=True):
-    return SimpleNamespace(id=server_id, type=server_type, name=f"name-{server_id}", enabled=enabled)
+    return SimpleNamespace(id=server_id, type=server_type, name=f"name-{server_id}", enabled=enabled, markers={})
 
 
 class FakeRegistry:

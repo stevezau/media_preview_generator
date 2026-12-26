@@ -54,7 +54,7 @@ def _media_folder(tmp_path):
     (tmp_path / "plex" / "Media" / "localhost" / "0").mkdir(parents=True, exist_ok=True)
 
 
-def _run(monkeypatch, tmp_path, cfg, items, nothing_found=None, cancel=lambda: False, unreadable=None):
+def _run(monkeypatch, tmp_path, cfg, items, nothing_found=None, cancel=lambda: False, unreadable=None, older=None):
     db_path = tmp_path / "plex.db"
     build_plex_db(db_path, items)
     _media_folder(tmp_path)
@@ -66,6 +66,7 @@ def _run(monkeypatch, tmp_path, cfg, items, nothing_found=None, cancel=lambda: F
         cancel_check=cancel,
         progress=lambda *_: None,
         unreadable=unreadable,
+        older=older,
     )
 
 
@@ -1191,3 +1192,39 @@ def test_a_cancel_stops_the_api_count_before_the_next_page(monkeypatch, tmp_path
         plex.count_plex(cfg, server, nothing_found={}, cancel_check=lambda: bool(cancelled), progress=lambda *_: None)
 
     assert server.connect.return_value.query.call_count == 1
+
+
+def test_older_answers_count_only_the_files_the_cell_counts_as_finished(monkeypatch, tmp_path):
+    items = [
+        _episode("Done", "/tv/done.mkv", tags=["intro"]),
+        _episode("Nothing", "/tv/nothing.mkv"),
+        _episode("Todo", "/tv/todo.mkv"),
+        _episode("Unreadable", "/tv/bad.mkv"),
+        _episode("Current", "/tv/current.mkv", tags=["intro"]),
+    ]
+    cfg = _cfg(tmp_path, [_lib("2", "TV", "show")])
+    found = {"/tv/nothing.mkv": {Feature.INTRO}}
+    unreadable = {Feature.INTRO: frozenset({"/tv/bad.mkv"})}
+    older = {
+        Feature.INTRO: frozenset({"/tv/done.mkv", "/tv/nothing.mkv", "/tv/todo.mkv", "/tv/bad.mkv", "/tv/gone.mkv"})
+    }
+
+    without = _run(monkeypatch, tmp_path, cfg, items, nothing_found=found, unreadable=unreadable)
+    (tmp_path / "plex.db").unlink()
+    with_older = _run(monkeypatch, tmp_path, cfg, items, nothing_found=found, unreadable=unreadable, older=older)
+
+    intro = _cell(with_older, "2", Feature.INTRO)
+    assert (intro.older, intro.done, intro.nothing_found, intro.cant_do, intro.todo) == (2, 2, 1, 1, 1)
+    assert _cell(with_older, "2", Feature.CREDITS).older == 0
+    assert _cell(without, "2", Feature.INTRO).older == 0
+    assert _cell(without, "2", Feature.INTRO).todo == intro.todo
+    assert with_older.todo == without.todo
+
+
+def test_older_answers_match_a_path_in_another_unicode_form(monkeypatch, tmp_path):
+    items = [_episode("Pilot", unicodedata.normalize("NFD", "/tv/Engaño.mkv"), tags=["credits"])]
+    older = {Feature.CREDITS: frozenset({unicodedata.normalize("NFC", "/tv/Engaño.mkv")})}
+
+    result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib("2", "TV", "show")]), items, older=older)
+
+    assert _cell(result, "2", Feature.CREDITS).older == 1

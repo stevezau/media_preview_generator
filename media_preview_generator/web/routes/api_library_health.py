@@ -5,6 +5,7 @@ from __future__ import annotations
 from flask import jsonify, request
 
 from ...library_health.models import Feature, ServerResult
+from ...library_health.older import show_older_results
 from ...library_health.runner import FILES_PER_JOB, get_runner
 from ...library_health.store import default_store
 from ...servers.base import ServerType, chapter_thumbnails_on
@@ -48,6 +49,7 @@ def get_library_health():
         entry = server.to_dict()
         entry["error"] = runner.server_error(server.server_id) or entry.get("error", "")
         payload.append(entry)
+    show_older_results(payload)
     stored_ids = {server.server_id for server in servers}
     for server_id, name, server_type, error in runner.failed_servers():
         if server_id not in stored_ids:

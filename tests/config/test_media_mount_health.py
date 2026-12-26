@@ -99,37 +99,86 @@ class TestEveryServersMappings:
 class TestStalledShare:
     """Listing a folder on a hard-mounted share whose server is down never returns."""
 
-    def test_a_folder_that_does_not_answer_is_reported_without_holding_up_the_caller(self, tmp_path, monkeypatch):
-        stalled, missing = tmp_path / "nfs", tmp_path / "gone"
-        stalled.mkdir()
-        (stalled / "x").write_text("hi")
+    @pytest.fixture
+    def stalled(self, tmp_path, monkeypatch):
+        """A folder with a file in it whose listing doesn't return until ``release`` is set."""
+        folder = tmp_path / "nfs"
+        folder.mkdir()
+        (folder / "x").write_text("hi")
         release = threading.Event()
         real_isdir = os.path.isdir
 
         def isdir(path):
-            if path == str(stalled):
+            if path == str(folder):
                 release.wait(10)
             return real_isdir(path)
 
-        def checks():
-            return [t for t in threading.enumerate() if t.name == "media-folder-check" and t.is_alive()]
-
         monkeypatch.setattr(os.path, "isdir", isdir)
         monkeypatch.setattr(paths, "_FOLDER_ANSWER_WAIT_S", 0.05)
-        servers = [{"path_mappings": [_mapping(str(stalled)), _mapping(str(missing))]}]
-        expected = [{"path": str(stalled), "issue": "not_answering"}, {"path": str(missing), "issue": "missing"}]
-        try:
-            started = time.monotonic()
-            assert media_mount_issues(servers) == expected
-            assert media_mount_issues(servers) == expected
-            assert time.monotonic() - started < 5
-            assert len(checks()) == 1  # the second call waits on the first one's check, it starts no other
-        finally:
-            release.set()
-            for thread in checks():
+        yield str(folder), release
+        release.set()
+        for thread in self._checks():
+            thread.join(5)
+
+    @staticmethod
+    def _checks():
+        return [t for t in threading.enumerate() if t.name == "media-folder-check" and t.is_alive()]
+
+    def test_a_folder_stuck_for_long_is_reported_without_holding_up_the_caller(self, tmp_path, monkeypatch, stalled):
+        monkeypatch.setattr(paths, "FOLDER_STALLED_AFTER_S", 0.2)
+        folder, release = stalled
+        missing = {"path": str(tmp_path / "gone"), "issue": "missing"}
+        servers = [{"path_mappings": [_mapping(folder), _mapping(missing["path"])]}]
+
+        started = time.monotonic()
+        assert media_mount_issues(servers) == [missing]
+        time.sleep(0.2)
+        assert media_mount_issues(servers) == [{"path": folder, "issue": "not_answering"}, missing]
+        assert time.monotonic() - started < 5
+        assert len(self._checks()) == 1  # the second call asks the first one's check, it starts no other
+
+        release.set()
+        for thread in self._checks():
+            thread.join(5)
+        assert media_mount_issues(servers) == [missing]
+
+    def test_a_folder_that_is_only_slow_is_not_reported(self, stalled):
+        folder, _release = stalled
+
+        assert media_mount_issues([{"path_mappings": [_mapping(folder)]}]) == []
+
+    def test_a_slow_answer_counts_from_the_next_call_on(self, tmp_path, monkeypatch):
+        """A share whose server is down can fail after 10 to 25 s: after the caller gave up, before the stall limit."""
+        monkeypatch.setattr(paths, "_FOLDER_ANSWER_WAIT_S", 0.02)
+        answers = iter(["missing", "missing", "", ""])
+
+        def slowly(_folder):
+            time.sleep(0.1)
+            return next(answers)
+
+        monkeypatch.setattr(paths, "_folder_issue", slowly)
+        folder = str(tmp_path / "share")
+
+        seen = []
+        for _ in range(4):
+            seen.append([issue["issue"] for issue in media_mount_issues([{"path_mappings": [_mapping(folder)]}])])
+            for thread in self._checks():
                 thread.join(5)
 
-        assert media_mount_issues(servers) == [{"path": str(missing), "issue": "missing"}]
+        assert seen == [[], ["missing"], ["missing"], []]
+
+    def test_a_folder_that_does_not_answer_at_startup_is_logged_at_once(self, stalled, warnings):
+        """Nothing asks again until a page is open, so the log can't wait for the longer limit."""
+        from media_preview_generator.web.app import _warn_unhealthy_media_mounts
+
+        folder, _release = stalled
+
+        assert _warn_unhealthy_media_mounts([{"path_mappings": [_mapping(folder)]}]) == [
+            {"path": folder, "issue": "not_answering"}
+        ]
+        (message,) = warnings
+        assert folder in message
+        assert "isn't answering" in message
 
 
 class TestStartupMediaMountWarning:

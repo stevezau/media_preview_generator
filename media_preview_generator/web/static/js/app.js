@@ -1590,7 +1590,7 @@ const STATUS_META = {
     markers_none:           { label: 'No markers found', cls: 'bg-secondary', tip: 'No source found an intro or credits for this file' },
     markers_no_owners:      { footnote: true, label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
     markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers now (for example a missing plugin), or the file is a trailer or extra.' },
-    markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server can\'t take this file\'s markers yet. The job tries again later.' },
+    markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet, or can\'t take its markers now. The job tries again later.' },
 
 
     // Plex loudness: file outcomes and per-server row statuses (loudness/job.py).
@@ -4416,10 +4416,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // window._initBootstrapTooltips(scope), see below.
     _initBootstrapTooltips(document);
 
-    // Config-health banner (issue #278) — runs on every page so a
-    // read-only /config or a missing media mount is visible even on the
-    // Settings/Schedules pages, not just the dashboard. Polled so it
-    // clears once the user fixes permissions (no restart needed).
+    // Config-health banner (issue #278): runs on every page so a
+    // read-only /config is visible even on the Settings/Schedules
+    // pages, not just the dashboard. Polled so it clears once the user
+    // fixes permissions (no restart needed).
     if (document.getElementById('configHealthBanner')) {
         checkConfigHealth();
         startPoller(checkConfigHealth, 60000);
@@ -4427,10 +4427,11 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 /**
- * Fetch config-dir + media-mount health and render the global banner.
- * Red (danger) when /config isn't writable — the app can't save anything;
- * yellow (warning) for non-fatal advisories (network fs, low space,
- * missing media mount). Clears when everything is healthy.
+ * Fetch config-dir health and render the global banner.
+ * Red (danger) when /config isn't writable: the app can't save anything;
+ * yellow (warning) for non-fatal advisories (network fs, low space).
+ * Clears when everything is healthy. Media folders with a problem are a
+ * card in the bell (notifications.py), not a banner.
  */
 async function checkConfigHealth() {
     const banner = document.getElementById('configHealthBanner');
@@ -4467,19 +4468,6 @@ async function checkConfigHealth() {
                         data-dismiss-config-warning="${kind}"></button>
             </div>`);
     });
-    (data.media_mount_issues || []).forEach((m) => {
-        const msg = {
-            empty: `The folder ${m.path} is empty inside the container. The share may not be mounted, or the container started before it was. Mount the share, then restart the container. Files on it will show as Not found.`,
-            missing: `The folder ${m.path} doesn't exist inside the container. Check the volume mount and the path mapping on the Servers page.`,
-            not_answering: `The folder ${m.path} isn't answering. The share or disk behind it may be offline or stalled. Check it on the host. Jobs for files on it wait or fail until it answers.`,
-        }[m.issue];
-        cards.push(`
-            <div class="alert alert-warning d-flex align-items-start mb-2" role="alert">
-                <i class="bi bi-hdd-network me-2 mt-1"></i>
-                <div class="small">${escapeHtml(msg)}</div>
-            </div>`);
-    });
-
     // The cards are alerts: putting the same ones in again would make a screen reader repeat them and drop the focus.
     const html = cards.join('');
     if (banner._html === html) return;

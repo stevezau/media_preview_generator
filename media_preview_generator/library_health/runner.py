@@ -10,13 +10,14 @@ from typing import cast
 
 from loguru import logger
 
+from ..markers.settings import get_global_settings, load_server
 from ..servers.base import ServerConfig, ServerType, chapter_thumbnails_on
 from ..servers.plex import PlexServer
 from ..servers.registry import ServerRegistry
 from . import embyish as embyish_counter
 from . import plex as plex_counter
 from .failures import unreadable_paths
-from .markers_db import MarkersDbError, nothing_found
+from .markers_db import MarkersDbError, kept_items, nothing_found, older_answers
 from .markers_db import markers_db_path as default_markers_db_path
 from .models import (
     CellState,
@@ -50,6 +51,15 @@ class RereadRefusal:
 
     message: str
     status: int
+
+
+@dataclass(frozen=True)
+class _OlderAnswers:
+    """What one check needs to count older results: ``markers_db.older_answers`` and, per server set to keep its own
+    markers, ``markers_db.kept_items``."""
+
+    paths: dict[Feature, frozenset[str]]
+    kept: dict[str, dict[Feature, frozenset[str]]]
 
 
 class HealthRunner:
@@ -296,6 +306,7 @@ class HealthRunner:
         except MarkersDbError as exc:
             markers_error = str(exc)
         configs = [c for c in registry.configs() if c.enabled and (server_ids is None or c.id in server_ids)]
+        older = self._read_older_answers(configs)
         enabled_ids = {c.id for c in registry.configs() if c.enabled}
         with self._lock:
             # A server that was removed or disabled must not keep a card of its own.
@@ -307,12 +318,38 @@ class HealthRunner:
             if self._is_cancelled():
                 raise CheckCancelled
             self._set_server_name(cfg.name)
-            self._check_one(registry, cfg, found, markers_error)
+            self._check_one(registry, cfg, found, older, markers_error)
         # Enabled ids, not just the ones checked now, so a limited check keeps other servers' rows.
         self._store.remove_missing_servers(enabled_ids)
 
+    def _read_older_answers(self, configs: list[ServerConfig]) -> _OlderAnswers | None:
+        """Which intro and credits answers an older version made, and the items of each server that show the server's
+        own marker instead; None when that can't be read.
+
+        It only feeds a note on the page, so a failure never turns a count into an error.
+        """
+        try:
+            db_path = self._markers_db_path()
+            older = older_answers(db_path, get_global_settings())
+            kept = {
+                cfg.id: kept_items(db_path, cfg.id)
+                for cfg in configs
+                if load_server(cfg.markers, cfg.type.value).keeps_server_markers
+            }
+        except Exception as exc:
+            logger.warning(
+                "Library Health: couldn't count the older version results, keeping the last numbers: {}", exc
+            )
+            return None
+        return _OlderAnswers(older, kept)
+
     def _check_one(
-        self, registry: ServerRegistry, cfg: ServerConfig, found: dict[str, set[Feature]], markers_error: str
+        self,
+        registry: ServerRegistry,
+        cfg: ServerConfig,
+        found: dict[str, set[Feature]],
+        older: _OlderAnswers | None,
+        markers_error: str,
     ) -> None:
         """Count one server; a failure is remembered for that server and leaves its saved rows alone."""
         server = registry.get(cfg.id)
@@ -325,12 +362,14 @@ class HealthRunner:
                 cfg,
                 server,
                 nothing_found=found,
+                older=older.paths if older else {},
+                kept_items=older.kept.get(cfg.id, {}) if older else {},
                 cancel_check=self._is_cancelled,
                 progress=self._report,
                 unreadable=unreadable_paths(self._store),
                 markers_error=markers_error,
             )
-            self._carry_forward_errors(result)
+            self._carry_forward(result, keep_older=older is None)
             result.checked_at = time.time()
             result.duration_s = time.monotonic() - started
             self._store.replace_server(result)
@@ -354,10 +393,11 @@ class HealthRunner:
             self._server_errors[cfg.id] = message
             self._server_labels[cfg.id] = (cfg.name, cfg.type.value)
 
-    def _carry_forward_errors(self, result: ServerResult) -> None:
+    def _carry_forward(self, result: ServerResult, *, keep_older: bool) -> None:
         """Keep the last good numbers and to-do rows for every cell that errored this time.
 
-        The cell stays in the ERROR state with its new reason, so the page shows both.
+        The cell stays in the ERROR state with its new reason, so the page shows both. With ``keep_older``, every cell
+        also keeps its last ``older`` number: 0 would read as nothing left to redo.
         """
         previous = next((s for s in self._store.load() if s.server_id == result.server_id), None)
         if previous is None:
@@ -369,6 +409,8 @@ class HealthRunner:
                 continue
             for feature, cell in library.cells.items():
                 old_cell = old_library.cells.get(feature)
+                if keep_older and old_cell is not None:
+                    cell.older = old_cell.older
                 if cell.state is not CellState.ERROR or old_cell is None or old_cell.total <= 0:
                     continue
                 if old_cell.state not in (CellState.COUNTED, CellState.ERROR):
@@ -379,6 +421,7 @@ class HealthRunner:
                 cell.not_showing = old_cell.not_showing
                 cell.waiting = old_cell.waiting
                 cell.cant_do = old_cell.cant_do
+                cell.older = old_cell.older
                 library.total = max(library.total, old_library.total)
                 result.todo.extend(self._store.todo_for(result.server_id, library.library_id, feature))
 

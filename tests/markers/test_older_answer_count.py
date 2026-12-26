@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 
 import pytest
 
-from media_preview_generator.marker_types import FileIdentity, Source
+from media_preview_generator.marker_types import SEASON_AUDIO_SOURCES, FileIdentity, MarkerType, Source
 from media_preview_generator.markers import versions
 from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
-from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
+from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION, WINDOW_VERSION_STEP
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decision_rules import Rule
+from media_preview_generator.markers.outcomes import kept_own_reason
 from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import ServerType
@@ -62,3 +66,161 @@ def test_a_file_in_no_library_with_markers_counts_only_as_older(tmp_path, db_pat
 
     assert versions.count_files_to_redo(db_path, load_global({}), servers) == 0
     assert versions.count_files_with_older_answers(db_path) == 2
+
+
+def _named(tmp_path, found):
+    return {mtype: {os.path.relpath(path, tmp_path) for path in paths} for mtype, paths in found.items()}
+
+
+@pytest.mark.parametrize(
+    ("markers", "expected"),
+    [
+        ({}, {MarkerType.CREDITS: {"credits.mkv"}, MarkerType.INTRO: {"intro.mkv"}}),
+        ({"sources": [{"id": "credits_text", "enabled": False}]}, {MarkerType.INTRO: {"intro.mkv"}}),
+        ({"sources": [{"id": "season_audio", "enabled": False}]}, {MarkerType.CREDITS: {"credits.mkv"}}),
+        ({"detect": {"intro": False, "credits": False}}, {}),
+    ],
+    ids=["all-on", "credit-text-off", "season-audio-off", "neither"],
+)
+def test_older_answers_are_split_by_marker_type(tmp_path, db_path, markers, expected):
+    found = versions.older_answer_paths(db_path, load_global(markers))
+
+    assert {mtype: paths for mtype, paths in _named(tmp_path, found).items() if paths} == expected
+
+
+def _file(store, tmp_path, name):
+    return store.get_file(str(tmp_path / name))
+
+
+def _lock(db_path, file_id, mtype):
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT INTO markers (file_id, type, start_ms, end_ms, decided_by, locked, updated_at) "
+        "VALUES (?, ?, 1, 2, '[]', 1, 'now')",
+        (file_id, mtype.value),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_a_locked_type_is_left_out(tmp_path, db_path):
+    store = MarkerStore(db_path)
+    rec = _file(store, tmp_path, "credits.mkv")
+    _lock(db_path, rec.id, MarkerType.CREDITS)
+    store.close()
+
+    found = versions.older_answer_paths(db_path, load_global({}))
+
+    assert _named(tmp_path, found) == {MarkerType.CREDITS: set(), MarkerType.INTRO: {"intro.mkv"}}
+
+
+def test_a_file_missing_from_disk_is_left_out(tmp_path, db_path):
+    store = MarkerStore(db_path)
+    store.mark_missing(_file(store, tmp_path, "intro.mkv"))
+    store.close()
+
+    found = versions.older_answer_paths(db_path, load_global({}))
+
+    assert _named(tmp_path, found) == {MarkerType.CREDITS: {"credits.mkv"}, MarkerType.INTRO: set()}
+
+
+def test_a_file_kept_as_the_servers_own_marker_is_counted_by_the_page_and_the_bell(tmp_path, db_path):
+    """A stored kept-own decision says nothing about the next run: a server set back to restore is read again, and can
+    be decided. Library Health leaves it off the row of a server that is set to keep its own (``kept_items``)."""
+    servers = [server_config("p", ServerType.PLEX, root=str(tmp_path))]
+    store = MarkerStore(db_path)
+    rec = _file(store, tmp_path, "intro.mkv")
+    reason = kept_own_reason(["Plex"])
+    decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DISABLED, (), None, reason, rule=Rule.KEPT_OWN)
+    store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="fp")
+    store.close()
+
+    found = versions.older_answer_paths(db_path, load_global({}))
+
+    assert _named(tmp_path, found) == {MarkerType.CREDITS: {"credits.mkv"}, MarkerType.INTRO: {"intro.mkv"}}
+    assert versions.count_files_to_redo(db_path, load_global({}), servers) == 2
+    assert versions.count_files_with_older_answers(db_path) == 2
+
+
+def test_no_database_or_a_broken_one_gives_none(tmp_path):
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"not a database at all" * 100)
+
+    assert versions.older_answer_paths(str(tmp_path / "nope.db"), load_global({})) is None
+    assert versions.older_answer_paths(str(broken), load_global({})) is None
+
+
+def test_a_database_from_before_the_rule_columns_is_read(tmp_path, db_path):
+    """The check can run after an upgrade before anything has opened markers.db to add the columns."""
+    conn = sqlite3.connect(db_path)
+    for column in ("rule", "notes", "shortening_servers"):
+        conn.execute(f"ALTER TABLE decisions DROP COLUMN {column}")
+    conn.commit()
+    conn.close()
+
+    found = versions.older_answer_paths(db_path, load_global({}))
+
+    assert _named(tmp_path, found) == {MarkerType.CREDITS: {"credits.mkv"}, MarkerType.INTRO: {"intro.mkv"}}
+
+
+def _mixed_versions(tmp_path):
+    """A markers.db of files read at every kind of version, some locked, missing or with a server's own answer.
+
+    Returns:
+        Its path, and per marker type the paths ``AnswerVersion.is_older`` picks row by row.
+    """
+    answers = {source: answer for answer in versions.answer_versions() for source in answer.sources}
+    stored = {
+        Source.CREDITS_TEXT: [
+            code + window * WINDOW_VERSION_STEP
+            for code in (CREDITS_TEXT_VERSION - 1, CREDITS_TEXT_VERSION, CREDITS_TEXT_VERSION + 1)
+            for window in (0, 3)
+        ],
+        **{source: [SEASON_AUDIO_ANSWER_VERSION + offset for offset in (-1, 0, 1)] for source in SEASON_AUDIO_SOURCES},
+    }
+    odd_names = ['a "quoted" name', "back\\slash", "emoji \U0001f3ac", "Enga\u00f1o \u5b57"]
+    store = MarkerStore(str(tmp_path / "mixed.db"))
+    expected = {MarkerType.INTRO: set(), MarkerType.CREDITS: set()}
+    number = 0
+    for source, source_versions in stored.items():
+        (mtype,) = answers[source].types
+        for version in source_versions:
+            for state in ("plain", "locked", "other-type-locked", "missing"):
+                path = str(tmp_path / f"{number} {odd_names[number % len(odd_names)]}.mkv")
+                number += 1
+                rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=1000, season_key=None, is_movie=True)
+                store.replace_evidence(rec.id, source, [], version=version)
+                if state == "missing":
+                    store.mark_missing(rec)
+                elif state != "plain":
+                    other = MarkerType.INTRO if mtype is MarkerType.CREDITS else MarkerType.CREDITS
+                    _lock(store.db_path, rec.id, mtype if state == "locked" else other)
+                if answers[source].is_older(version) and state in ("plain", "other-type-locked"):
+                    expected[mtype].add(path)
+    store.close()
+    return store.db_path, expected
+
+
+def test_the_query_picks_the_rows_is_older_picks(tmp_path):
+    path, expected = _mixed_versions(tmp_path)
+
+    assert all(expected.values())
+    assert versions.older_answer_paths(path, load_global({})) == expected
+    assert versions.count_files_with_older_answers(path) == len(set().union(*expected.values()))
+
+
+def test_older_answers_come_back_as_one_row_however_many_files(tmp_path, monkeypatch):
+    """Each row costs a turn of the GIL, which made this take a minute while jobs ran."""
+    path, expected = _mixed_versions(tmp_path)
+    rows = []
+    real = versions.open_readonly
+
+    def counting(db):
+        conn = real(db)
+        conn.row_factory = lambda _cursor, row: rows.append(row) or row
+        return conn
+
+    monkeypatch.setattr(versions, "open_readonly", counting)
+
+    assert versions.older_answer_paths(path, load_global({})) == expected
+    assert len(rows) == 1
