@@ -51,16 +51,15 @@ from media_preview_generator.markers.decide_model import (
     support_of,
     unusable_server_marker,
 )
-from media_preview_generator.markers.decide_refine import LATEST_START_REASON, shortened_by
+from media_preview_generator.markers.decide_refine import (
+    shortened_by,
+)
 from media_preview_generator.markers.decide_sources import (
-    LISTED_PAST_REASON,
-    NAME_SHOWN_REASON,
-    PLAYS_LATER_REASON,
     SEASON_AUDIO_WITH_SERVER_REASON,
-    SEASON_CONFIRMED_REASON,
     SHARED_PART_REASON,
     copied_opening,
 )
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.models import (
     SEASON_AUDIO_SOURCES,
     SERVER_SOURCES,
@@ -142,6 +141,10 @@ class TestLockAndDisabled:
 
     def test_all_four_types_always_present_in_result(self):
         assert set(decide([], ctx(), {})) == set(T)
+
+    def test_a_decision_from_the_files_own_answers_isnt_marked_as_told_by_others(self):
+        d = decide([intro(S.CHAPTERS, 60_000, 90_000)], ctx(), {})[T.INTRO]
+        assert d.told_by_others is False
 
 
 class TestChapters:
@@ -420,7 +423,7 @@ class TestChapters:
             DecisionStatus.DECIDED,
             (Marker(T.CREDITS, 1_220_000, DUR, ("chapters", "theintrodb", "skipdb")),),
         )
-        assert d.reason == f"{LATEST_START_REASON}: chapters and TheIntroDB and SkipDB"
+        assert d.reason == f"{Rule.LATEST_START.phrase}: chapters and TheIntroDB and SkipDB"
         # A server's own marker elsewhere stays as it is, so nothing is written and the reason says who disagrees.
         d = decide([*cands, credits(S.SERVER_MARKERS, 1_100_000, 1_150_000, "plex-1")], ctx(), {})[T.CREDITS]
         assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
@@ -450,7 +453,7 @@ class TestChapters:
             (
                 1_210_001,
                 ("chapters", "theintrodb", "skipdb"),
-                f"{LATEST_START_REASON}: chapters and TheIntroDB and SkipDB",
+                f"{Rule.LATEST_START.phrase}: chapters and TheIntroDB and SkipDB",
             ),
         ],
     )
@@ -492,6 +495,26 @@ class TestChapters:
         d = decide(cands, ctx(order=order), {})[T.CREDITS]
         assert (the_marker(d), d.reason) == (decided, reason)
         assert d.proposed == (None if decided else Marker(T.CREDITS, 1_200_000, DUR, ("chapters",)))
+
+    def test_a_cluster_left_with_one_source_never_overrules_a_chapter(self):
+        # Credit text and the server's marker agree, but the server's ends before credit text starts, so only credit
+        # text's own edges are left of them.
+        cands = [credits(S.CHAPTERS, 1_230_000), credits(S.CREDITS_TEXT, 1_247_000)]
+        cands.append(credits(S.SERVER_MARKERS, 1_240_000, 1_245_000, "plex"))
+        d = decide(cands, ctx(), {})[T.CREDITS]
+        assert (d.status, d.rule) == (DecisionStatus.NO_EVIDENCE, Rule.CHAPTERS_CONTRADICTED)
+
+    def test_season_audio_keeps_a_chapter_it_is_not_credited_with(self):
+        cands = [intro(S.CHAPTERS, 60_000, 90_000), intro(S.SEASON_AUDIO, 60_000, 95_000)]
+        cands.append(intro(S.SERVER_MARKERS, 60_000, 130_000, "plex"))
+        cands.append(replace(intro(S.SERVER_MARKERS_IMPORTED, 60_000, 130_000, "jf"), copied_from="skipdb"))
+        d = decide(cands, ctx(), {})[T.INTRO]
+        assert (d.rule, the_marker(d).decided_by) == (Rule.CHAPTERS, ("chapters",))
+
+    def test_season_audio_backs_no_credits_chapter(self):
+        cands = [credits(S.CHAPTERS, 1_250_000), credits(S.SEASON_AUDIO, 1_250_000)]
+        d = decide([*cands, credits(S.INTRODB, 1_100_000), credits(S.SKIPDB, 1_100_000)], ctx(), {})[T.CREDITS]
+        assert d.rule is Rule.LATEST_START
 
 
 @pytest.mark.parametrize(
@@ -1045,6 +1068,75 @@ class TestAgreement:
         assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         assert d.proposed == Marker(T.INTRO, 105_272, 194_986, ("chapters",))
         assert d.reason == reason
+
+    def test_starts_exactly_5s_apart_back_each_other(self):
+        # A start only one source has (80 s) gives way to the later of two 5 s apart.
+        cands = [intro(S.SKIPDB, 60_000, 90_000), intro(S.INTRODB, 65_000, 90_000), intro(S.THEINTRODB, 80_000, 90_000)]
+        assert the_marker(decide(cands, ctx(), {})[T.INTRO]).start_ms == 65_000
+
+    def test_an_imported_copy_of_another_database_backs_a_start(self):
+        copy = replace(intro(S.SERVER_MARKERS_IMPORTED, 60_000, 90_000, "jf-1"), copied_from="skipdb")
+        cands = [copy, intro(S.THEINTRODB, 61_000, 90_000), intro(S.SEASON_AUDIO, 80_000, 90_000)]
+        assert the_marker(decide(cands, ctx(), {})[T.INTRO]).start_ms == 61_000
+
+    @pytest.mark.parametrize(
+        ("listed_start", "audio", "start"),
+        [
+            (47_500, (7_500, 67_500), 47_500),  # 20 s are left: enough to be the titles
+            (47_501, (7_500, 67_500), 7_500),  # under 20 s left: season audio's start
+            (46_000, (41_000, 64_000), 46_000),  # season audio only 5 s earlier
+            (46_000, (40_999, 64_000), 40_999),  # more than 5 s earlier
+            (46_000, (26_000, 46_000), 46_000),  # doesn't agree on the end
+        ],
+        ids=["20s-left", "under-20s-left", "5s-earlier", "over-5s-earlier", "other-end"],
+    )
+    def test_an_agreed_intro_left_under_20s_takes_season_audios_earlier_start(self, listed_start, audio, start):
+        end = 67_500 if listed_start > 47_000 else 64_000
+        cands = [intro(S.THEINTRODB, listed_start, end), intro(S.SEASON_AUDIO, *audio)]
+        d = decide(cands, ctx(), {})[T.INTRO]
+        assert (the_marker(d).start_ms if d.markers else start) == start
+
+    def test_season_audio_heard_for_exactly_20s_gives_the_start_back(self):
+        cands = [intro(S.THEINTRODB, 10_000, 20_001), intro(S.SEASON_AUDIO, 1_999, 21_999)]
+        assert the_marker(decide(cands, ctx(), {})[T.INTRO]).start_ms == 1_999
+
+    def test_clusters_whose_ends_are_exactly_5s_apart_dont_conflict(self):
+        # Two agreeing pairs share the middle answer; their winners end at 95 s and 100 s.
+        cands = [intro(S.THEINTRODB, 60_000, 95_000), intro(S.SKIPDB, 60_000, 100_000)]
+        d = decide([*cands, intro(S.SERVER_MARKERS, 60_000, 105_000, "plex")], ctx(), {})[T.INTRO]
+        assert (d.status, the_marker(d).end_ms) == (DecisionStatus.DECIDED, 95_000)
+
+    def test_the_more_confident_of_two_credit_text_answers_gives_its_own_edges(self):
+        # The composed marker fails: IntroDB's start is after credit text's end.
+        cands = [
+            Candidate(T.CREDITS, 1_140_000, DUR, S.INTRODB),
+            Candidate(T.CREDITS, 1_142_500, 1_147_500, S.CREDITS_TEXT, confidence=0.5),
+            Candidate(T.CREDITS, 1_137_500, 1_142_500, S.CREDITS_TEXT),
+        ]
+        d = decide(cands, ctx(), {})[T.CREDITS]
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(1_137_500, 1_142_500)]
+
+    def test_of_two_credit_text_starts_agreeing_answers_take_the_later(self):
+        cands = [credits(S.CREDITS_TEXT, 1_026_000), credits(S.SERVER_MARKERS, 1_027_000, origin="plex-1")]
+        cands += [credits(S.CREDITS_TEXT, 1_055_000), credits(S.SKIPDB, 1_056_000)]
+        assert the_marker(decide(cands, ctx(), {})[T.CREDITS]).start_ms == 1_055_000
+
+    def test_a_season_audio_answer_doesnt_shield_an_intro_no_chapter_gave(self):
+        cands = [intro(S.INTRODB, 60_000, 100_000), intro(S.SEASON_AUDIO, 60_000, 100_000)]
+        cands += [intro(S.SERVER_MARKERS, 60_000, 150_000, "plex"), intro(S.SEASON_AUDIO_PREVIOUS, 60_000, 150_000)]
+        d = decide(cands, ctx(order=SOURCE_ORDER), {}, settle_intro=False)[T.INTRO]
+        assert (d.status, d.rule) == (DecisionStatus.NO_EVIDENCE, Rule.RESULT_CONTRADICTED)
+
+    def test_a_lone_answers_proposal_is_the_latest_credits_start(self):
+        # The two ends differ too: the start decides which is the shorter skip.
+        cands = [credits(S.SKIPDB, 1_100_000, 1_200_000), credits(S.SKIPDB, 1_250_000)]
+        d = decide(cands, ctx(), {})[T.CREDITS]
+        assert (d.status, d.proposed.start_ms) == (DecisionStatus.NO_EVIDENCE, 1_250_000)
+
+    def test_an_agreeing_pair_that_leaves_no_marker_is_no_contradiction_to_settle(self):
+        cands = [Candidate(T.CREDITS, 1_042_500, 1_047_500, S.SERVER_MARKERS_IMPORTED, copied_from="aniskip")]
+        d = decide([*cands, credits(S.SKIPDB, 1_045_000, 1_075_000)], ctx(), {})[T.CREDITS]
+        assert (d.status, d.rule) == (DecisionStatus.NO_EVIDENCE, Rule.AGREEING_OTHER_EDGE_DISAGREES)
 
 
 class TestSingleSource:
@@ -1658,6 +1750,22 @@ class TestServerMarkersShortenTheDecidedEdge:
         d = decide(cands, ctx(types=(T.CREDITS, T.PREVIEW)), {})[T.CREDITS]
         assert (the_marker(d), d.reason) == (Marker(T.CREDITS, 1_239_000, DUR, ("chapters",)), "chapters")
 
+    def test_a_preview_keeps_the_10s_tolerance_that_online_credits_give_up(self):
+        cands = [Candidate(T.PREVIEW, 1_225_000, None, S.INTRODB)]
+        cands.append(Candidate(T.PREVIEW, 1_233_000, None, S.SERVER_MARKERS, origin="plex"))
+        d = decide(cands, ctx(types=(T.PREVIEW,)), {})[T.PREVIEW]
+        assert the_marker(d).start_ms == 1_225_000
+
+    def test_only_the_best_ranked_servers_later_sections_are_added(self):
+        def server(start, end, origin):
+            return credits(S.SERVER_MARKERS, start, end, origin)
+
+        cands = [credits(S.CHAPTERS, 1_090_000, 1_150_000)]
+        cands += [server(1_100_000, 1_150_000, "a"), server(1_250_000, 1_300_000, "a")]
+        cands += [server(1_090_000, 1_150_000, "b"), server(1_200_000, 1_220_000, "b")]
+        d = decide(cands, ctx(), {})[T.CREDITS]
+        assert [m.start_ms for m in d.markers][1:] == [1_250_000]
+
 
 @pytest.mark.parametrize(
     ("reason", "expected"),
@@ -1776,6 +1884,25 @@ class TestSanity:
     def test_clamped_end_is_used_in_marker(self):
         d = decide([credits(S.CHAPTERS, 1_300_000, 1_321_500)], ctx(), {})[T.CREDITS]
         assert the_marker(d).end_ms == DUR
+
+    @pytest.mark.parametrize(
+        ("cand", "rule"),
+        [
+            (intro(S.SEASON_AUDIO, 123_000, 143_000), Rule.LATE_NEEDS_PROOF),
+            (intro(S.SEASON_AUDIO, 96_000, 98_000), Rule.SANITY_FAILED),  # late, and 2 s long as well
+            (intro(S.SEASON_AUDIO, 10_000, 12_000), Rule.SANITY_FAILED),  # too short, not late
+            (credits(S.CREDITS_TEXT, 100_000), Rule.SANITY_FAILED),
+        ],
+        ids=["only-late", "late-and-short", "short", "early-credits"],
+    )
+    def test_an_intro_refused_only_for_starting_late_says_it_needs_a_second_proof(self, cand, rule):
+        d = decide([cand], ctx(duration=SHORT_DUR), {})[cand.type]
+        assert (d.status, d.rule) == (DecisionStatus.NO_EVIDENCE, rule)
+
+    def test_the_reason_counts_the_answers_that_failed(self):
+        cands = [intro(S.THEINTRODB, 0, 13_000), intro(S.INTRODB, 0, 14_000)]
+        d = decide(cands, ctx(), {})[T.INTRO]
+        assert d.reason == "2 answers failed the sanity checks: their times can't be right for this file"
 
 
 class TestOnlineLogoAtTheFileStart:
@@ -1955,7 +2082,7 @@ class TestShortOpeningAtTheFileStart:
         """Futurama S06E05: TheIntroDB gives 30.2 s here and 17 s, the title sequence, on 14 other episodes."""
         d = self._decide(intro(S.SEASON_AUDIO, 0, 16_500), intro(online, 0, 30_200), season_ends=((17_200,),) * 2)
         assert d.markers == (Marker(T.INTRO, 0, 16_500, ("season_audio",)),)
-        assert d.reason.startswith(SEASON_CONFIRMED_REASON)
+        assert d.rule is Rule.SEASON_CONFIRMED
 
     def test_an_importers_copy_of_a_listing_that_runs_on_doesnt_outweigh_the_season(self):
         copy = replace(intro(S.SERVER_MARKERS_IMPORTED, 0, 30_200, "jf-1"), copied_from="introdb")
@@ -1985,7 +2112,7 @@ class TestShortOpeningAtTheFileStart:
     def test_a_listing_that_runs_on_up_to_10s_confirms_season_audios_part(self, online, listed_end, decided):
         d = self._decide(intro(S.SEASON_AUDIO, 0, 14_100), intro(online, 0, listed_end))
         assert d.markers == ((Marker(T.INTRO, 0, 14_100, ("season_audio",)),) if decided else ())
-        assert d.reason.startswith(LISTED_PAST_REASON) is decided
+        assert (d.rule is Rule.LISTED_PAST) is decided
 
     def test_the_listing_confirms_beside_a_skipdb_answer_that_ends_too_soon(self):
         """Black Mirror S02E03: the title fades at 14 s, and the listings run on over the episode's own card."""
@@ -2024,13 +2151,13 @@ class TestShortOpeningAtTheFileStart:
         x = replace(ctx(), opening_plays_later=later)
         d = decide([intro(S.SEASON_AUDIO, 0, 14_000)], x, {})[T.INTRO]
         assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if later else [])
-        assert d.reason.startswith(PLAYS_LATER_REASON if later else UNCONFIRMED_OPENING_REASON)
+        assert d.rule is (Rule.PLAYS_LATER if later else Rule.UNCONFIRMED_OPENING)
 
     @pytest.mark.parametrize(("shows_name", "decided"), [(True, True), (False, False), (None, False)])
     def test_one_with_the_shows_name_on_screen_is_no_logo(self, shows_name, decided):
         d = self._decide(replace(intro(S.SEASON_AUDIO, 0, 14_000), shows_name=shows_name))
         assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if decided else [])
-        assert d.reason.startswith(NAME_SHOWN_REASON if decided else UNCONFIRMED_OPENING_REASON)
+        assert d.rule is (Rule.NAME_SHOWN if decided else Rule.UNCONFIRMED_OPENING)
 
     @pytest.mark.parametrize(
         ("skipdb", "both"), [((0, 30_000), (0, 14_000)), ((4_001, 30_000), None), ((60_000, 90_000), None)]
@@ -2091,7 +2218,7 @@ class TestShortOpeningAtTheFileStart:
 
     def test_no_reason_that_is_read_back_starts_with_another(self):
         """What the season told is found again by how the stored reason starts."""
-        read_back = (SEASON_CONFIRMED_REASON, PLAYS_LATER_REASON, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
+        read_back = (Rule.SEASON_CONFIRMED.phrase, Rule.PLAYS_LATER.phrase, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
         assert not [(a, b) for a in read_back for b in read_back if a is not b and a.startswith(b)]
 
     def test_a_copied_opening_no_other_episode_sounds_like_confirms_nothing(self):
@@ -2206,6 +2333,93 @@ class TestShortOpeningAtTheFileStart:
     def test_an_unconfirmed_one_says_what_it_needs(self, audio):
         assert self._decide(intro(audio, 0, 16_000)).reason == UNCONFIRMED_OPENING_REASON
         assert self._decide(intro(audio, 0, 9_000)).reason == "no evidence"  # nothing can confirm one that short
+
+    def test_an_intro_the_usual_rules_give_is_left_as_they_gave_it(self):
+        x = replace(ctx(), opening_plays_later=True)
+        d = decide([intro(S.SEASON_AUDIO, 0, 20_000)], x, {})[T.INTRO]
+        assert (d.status, d.rule) == (DecisionStatus.DECIDED, Rule.SINGLE_SOURCE)
+
+    @pytest.mark.parametrize(
+        ("types", "lock", "rule"),
+        [
+            ((T.CREDITS,), {}, Rule.DETECTION_OFF),
+            ((T.INTRO,), {T.INTRO: (Marker(T.INTRO, 0, 30_000, ("user",)),)}, Rule.LOCKED),
+        ],
+        ids=["off", "locked"],
+    )
+    def test_a_lock_or_a_turned_off_intro_is_never_touched_by_the_opening_rules(self, types, lock, rule):
+        x = replace(ctx(types=types), copied_opening_unheard=True)
+        d = decide([intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_000)], x, lock)[T.INTRO]
+        assert d.rule is rule
+
+    def test_a_recap_chapter_beside_a_confirmed_opening_is_no_part_of_the_intro(self):
+        x = ctx(types=(T.INTRO, T.RECAP))
+        recap = Candidate(T.RECAP, 0, 4_000, S.CHAPTERS)
+        d = decide([recap, intro(S.THEINTRODB, 0, 14_000), intro(S.SEASON_AUDIO, 0, 13_000)], x, {})[T.INTRO]
+        assert (d.rule, [(m.start_ms, m.end_ms) for m in d.markers]) == (Rule.SOURCES_AGREE, [(0, 13_000)])
+
+    def test_a_confirmed_opening_over_a_locked_recap_is_not_published(self):
+        x = ctx(types=(T.INTRO, T.RECAP))
+        recap = {T.RECAP: (Marker(T.RECAP, 0, 60_000, ("user",)),)}
+        d = decide([intro(S.INTRODB, 0, 16_000), intro(S.SEASON_AUDIO, 0, 16_000)], x, recap)[T.INTRO]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    def test_an_opening_that_would_take_the_recap_leaves_what_the_usual_rules_had(self):
+        x = ctx(types=(T.INTRO, T.RECAP))
+        cands = [Candidate(T.RECAP, 0, 60_000, S.CHAPTERS), intro(S.THEINTRODB, 0, 10_000)]
+        cands += [intro(S.SKIPDB, 0, 15_000), intro(S.SERVER_MARKERS, 1_999, 15_999, "plex")]
+        d = decide(cands, x, {})[T.INTRO]
+        assert (d.status, d.proposed.start_ms, d.proposed.end_ms) == (DecisionStatus.NO_EVIDENCE, 1_999, 15_000)
+
+    @pytest.mark.parametrize(("end", "rule"), [(10_000, Rule.UNCONFIRMED_OPENING), (9_999, Rule.NO_EVIDENCE)])
+    def test_10s_is_the_shortest_stretch_named_as_an_unconfirmed_opening(self, end, rule):
+        assert self._decide(intro(S.SEASON_AUDIO, 0, end)).rule is rule
+
+    def test_an_opening_is_measured_from_its_start(self):
+        # 9 s from 2 s in: under the 10 s an opening needs, whatever the frames show.
+        d = self._decide(replace(intro(S.SEASON_AUDIO, 1_999, 10_999), shows_name=True))
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    def test_the_seasons_confirmation_is_named_before_where_the_sound_plays(self):
+        x = replace(ctx(), season_opening_ends_ms=((15_000,),) * 2, opening_plays_later=True)
+        d = decide([intro(S.SEASON_AUDIO, 0, 15_000)], x, {})[T.INTRO]
+        assert d.rule is Rule.SEASON_CONFIRMED
+
+    def test_an_answer_that_is_no_short_opening_itself_stays_to_disagree(self):
+        # Last season's audio starts at 2 s: not at the file's start, so it isn't set aside as the logo it could be.
+        x = replace(ctx(order=SOURCE_ORDER), opening_plays_later=True)
+        d = decide([intro(S.SEASON_AUDIO_PREVIOUS, 2_000, 19_000), intro(S.SEASON_AUDIO, 0, 13_000)], x, {})[T.INTRO]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    def test_another_sources_short_answer_still_counts_beside_the_confirmed_opening(self):
+        x = replace(ctx(), opening_plays_later=True)
+        d = decide([intro(S.SEASON_AUDIO, 0, 15_000), intro(S.SKIPDB, 1_999, 10_999)], x, {})[T.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(1_999, 15_000)]
+
+    def test_listings_that_confirm_by_agreeing_are_all_kept(self):
+        d = self._decide(
+            intro(S.INTRODB, 2_000, 14_000), intro(S.THEINTRODB, 0, 19_000), intro(S.SEASON_AUDIO, 0, 15_000)
+        )
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(2_000, 15_000)]
+
+    def test_a_listing_is_held_against_the_longest_confirmed_opening(self):
+        x = replace(ctx(), opening_plays_later=True)
+        cands = [intro(S.SEASON_AUDIO, 0, 14_000), intro(S.SEASON_AUDIO, 0, 19_000), intro(S.INTRODB, 14_000, 19_000)]
+        d = decide(cands, x, {})[T.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(0, 14_000)]
+
+    @pytest.mark.parametrize(
+        ("listed", "decided"),
+        [(intro(S.SKIPDB, 0, 23_000), True), (intro(S.THEINTRODB, 0, 12_000), False)],
+        ids=["ends-5s-past", "ends-6s-short"],
+    )
+    def test_the_decided_end_must_be_within_5s_of_a_confirmed_one(self, listed, decided):
+        d = self._decide(replace(intro(S.SEASON_AUDIO, 0, 18_000), shows_name=True), listed)
+        assert (d.status is DecisionStatus.DECIDED) is decided
+
+    def test_only_an_end_skipdb_gave_is_moved_on_to_where_it_is_still_heard(self):
+        named = [replace(intro(S.SEASON_AUDIO, *span), shows_name=True) for span in ((0, 19_000), (1_999, 18_999))]
+        assert [(m.start_ms, m.end_ms) for m in self._decide(*named).markers] == [(1_999, 18_999)]
 
 
 class TestRecapAndPreview:
@@ -2351,6 +2565,12 @@ class TestCrossTypeOverlap:
         assert out[T.RECAP].status is DecisionStatus.DECIDED and the_marker(out[T.RECAP]).locked is True
         assert out[T.INTRO].status is DecisionStatus.NO_EVIDENCE
         assert out[T.INTRO].proposed == Marker(T.INTRO, 0, 40_000, ("chapters",))
+
+    def test_a_recap_chapter_stays_only_beside_an_intro_two_sources_back(self):
+        # Season audio alone is one source: the recap it overlaps doesn't give way, so both are left out.
+        x = ctx(types=(T.INTRO, T.RECAP))
+        out = decide([Candidate(T.RECAP, 0, 60_000, S.CHAPTERS), intro(S.SEASON_AUDIO, 30_000, 70_000)], x, {})
+        assert (out[T.INTRO].rule, out[T.RECAP].rule) == (Rule.INTRO_RECAP_OVERLAP,) * 2
 
 
 class TestAgreementSearch:
@@ -2796,6 +3016,11 @@ class TestThePartBothHave:
         d = self._decide(intro(sources[0], 0, 25_000), intro(sources[1], 0, 38_000))
         assert d.status is DecisionStatus.NO_EVIDENCE
 
+    def test_a_named_opening_shorter_than_10s_counts_when_all_of_it_is_listed(self):
+        audio = replace(intro(S.SEASON_AUDIO, 2_000, 11_000), shows_name=True)
+        d = decide([audio, intro(S.SKIPDB, 1_999, 18_999)], ctx(), {})[T.INTRO]
+        assert (d.rule, [(m.start_ms, m.end_ms) for m in d.markers]) == (Rule.SHARED_PART, [(2_000, 11_000)])
+
 
 class TestProperties:
     """Properties of the finished decide() over dense random files (chapters, every crowd
@@ -3059,6 +3284,12 @@ class TestSeasonAudioSources:
             157_000,  # season audio's end: IntroDB's times are another release's
             ("introdb", "season_audio"),
         )
+
+    def test_the_previous_seasons_hint_is_credited_beside_this_seasons_audio(self):
+        x = replace(ctx(order=SOURCE_ORDER), opening_plays_later=True)
+        cands = [intro(S.SEASON_AUDIO_PREVIOUS, 1_999, 13_999), intro(S.SEASON_AUDIO, 0, 18_000)]
+        marker = the_marker(decide(cands, x, {})[T.INTRO])
+        assert set(marker.decided_by) == {"season_audio", "season_audio_previous"}
 
 
 class TestSeasonIntroChapterLimit:
@@ -4692,7 +4923,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         assert (d.status, the_marker(d), d.reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
-            decide_chapters.AUDIO_CHECKS_CHAPTER_REASON,
+            Rule.AUDIO_CHECKS_CHAPTER.phrase,
         )
         assert d.proposed == Marker(T.INTRO, 0, 134_000, ("chapters",))
 
@@ -4724,7 +4955,7 @@ class TestSeasonAudioChecksAnIntroChapter:
             assert (d.status, d.markers, d.reason) == (
                 DecisionStatus.NO_EVIDENCE,
                 (),
-                decide_chapters.AUDIO_CHECKS_CHAPTER_REASON,
+                Rule.AUDIO_CHECKS_CHAPTER.phrase,
             )
         else:
             assert [(m.start_ms, m.end_ms, m.decided_by) for m in d.markers] == [(0, 134_000, ("chapters",))]
@@ -5203,7 +5434,7 @@ class TestAgreeingSourcesContradictAChapter:
         ]
         d = self._credits(cands)
         assert d.markers == (Marker(T.CREDITS, 1_270_000, 1_278_400, ("chapters", "theintrodb", "skipdb")),)
-        assert d.reason == f"{LATEST_START_REASON}: chapters and TheIntroDB and SkipDB"
+        assert d.reason == f"{Rule.LATEST_START.phrase}: chapters and TheIntroDB and SkipDB"
         assert rests_on_a_disagreement(d.notes)
 
     def test_the_latest_start_leaves_out_earlier_credit_text_sections(self):
@@ -5284,6 +5515,39 @@ class TestAgreeingSourcesContradictAChapter:
         cands = [credits(S.CHAPTERS, 1_270_000, 1_283_000), credits(S.SKIPDB, 1_238_000, DUR)]
         d = self._credits(cands)
         assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, TEXT_CHECKS_CHAPTER_REASON)
+
+    def test_credits_are_settled_though_the_intro_needs_no_settling(self):
+        cands = [intro(S.CHAPTERS, 60_000, 90_000), credits(S.CHAPTERS, 1_200_000)]
+        cands += [credits(S.INTRODB, 1_100_000), credits(S.SKIPDB, 1_100_000)]
+        d = decide(cands, ctx(), {})[T.CREDITS]
+        assert (d.rule, the_marker(d).start_ms) == (Rule.LATEST_START, 1_200_000)
+
+    def test_another_chapter_is_undone_like_the_first_where_two_sources_contradict_it(self):
+        cands = [Candidate(T.RECAP, 13_750, 58_750, S.CHAPTERS), Candidate(T.RECAP, 52_500, 72_500, S.CHAPTERS)]
+        cands.append(replace(Candidate(T.RECAP, 40_000, 60_000, S.SERVER_MARKERS_IMPORTED), copied_from="skipdb"))
+        cands.append(Candidate(T.RECAP, 63_750, 68_750, S.SERVER_MARKERS))
+        d = decide(cands, ctx(types=(T.RECAP,)), {})[T.RECAP]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    def test_a_contradicted_last_preview_chapter_gives_way_to_an_earlier_one(self):
+        cands = [Candidate(T.PREVIEW, 1_145_000, None, S.CHAPTERS)]
+        cands.append(Candidate(T.PREVIEW, 1_152_500, 1_182_500, S.CHAPTERS))
+        cands.append(Candidate(T.PREVIEW, 1_145_000, 1_175_000, S.SERVER_MARKERS))
+        cands.append(Candidate(T.PREVIEW, 1_137_500, 1_142_500, S.INTRODB))
+        d = decide(cands, ctx(types=(T.PREVIEW,)), {})[T.PREVIEW]
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(1_145_000, DUR)]
+
+    def test_only_a_chapter_ending_where_the_intro_starts_is_joined_to_it(self):
+        cands = [intro(S.CHAPTERS, 16_250, 76_250), intro(S.CHAPTERS, 16_250, 61_250)]
+        x = replace(ctx(), intro_chapter_limit_ms=50_000)
+        d = decide([*cands, intro(S.SEASON_AUDIO, 17_250, 75_250)], x, {})[T.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(17_250, 76_250)]
+
+    def test_other_chapters_take_no_part_in_what_the_sides_share(self):
+        cands = [credits(S.CHAPTERS, 1_130_000, 1_160_000), credits(S.CHAPTERS, 1_130_000, 1_135_000)]
+        copy = Candidate(T.CREDITS, 1_135_000, 1_140_000, S.SERVER_MARKERS_IMPORTED, confidence=0.5)
+        d = decide([*cands, copy, credits(S.CREDITS_TEXT, 1_145_000)], ctx(), {})[T.CREDITS]
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(1_145_000, DUR)]
 
 
 class TestAgreedIntroStart:

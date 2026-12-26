@@ -27,7 +27,9 @@ from media_preview_generator.markers import (
     pipeline_lookups,
     titles,
 )
-from media_preview_generator.markers.decide import decide
+from media_preview_generator.markers.decide import (
+    decide,
+)
 from media_preview_generator.markers.decide_chapters import (
     AUDIO_OVER_CHAPTER_REASON,
     TEXT_MOVES_CHAPTER_REASON,
@@ -40,8 +42,10 @@ from media_preview_generator.markers.decide_model import (
     DecisionContext,
     DecisionStatus,
 )
-from media_preview_generator.markers.decide_refine import LATEST_START_REASON
-from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
+from media_preview_generator.markers.decide_sources import (
+    SHARED_PART_REASON,
+)
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -1477,7 +1481,7 @@ class TestDecidedLine:
              "intro 0:41–1:12 (IntroDB, SkipDB and season audio agree)"),
             (_decided(T.INTRO, 41_000, 72_000, "chapters", "introdb", "skipdb", reason=f"{SHARED_PART_REASON}: x"),
              "intro 0:41–1:12 (chapters, IntroDB and SkipDB disagree, so only the part they share is used)"),
-            (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", "skipdb", reason=f"{LATEST_START_REASON}: x"),
+            (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", "skipdb", reason=f"{Rule.LATEST_START.phrase}: x"),
              "credits 41:48–43:10 (chapters and SkipDB disagree, so only the latest start is used)"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "credits_text"), "credits 41:48–43:10 (credit text)"),
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "chapters", reason="chapters"),
