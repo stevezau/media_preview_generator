@@ -22,7 +22,7 @@ from .job_messages import (
     retry_reason_text,
     server_wait_reason,
 )
-from .lifecycle import RetryStart, start_one_retry
+from .lifecycle import RetryStart, another_retry_is_live, start_one_retry
 from .orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 
 if TYPE_CHECKING:
@@ -699,16 +699,6 @@ def _chain_publishers(job_manager: JobManager, head_id: str) -> tuple[list[dict]
             exc,
         )
     return publishers, truncated
-
-
-def another_retry_is_live(job_manager: JobManager, head_id: str, job_id: str) -> bool:
-    """Whether a retry of the chain other than ``job_id`` is still pending or running."""
-    return any(
-        other.id != job_id
-        and (other.config or {}).get("parent_job_id") == head_id
-        and other.status in (JobStatus.PENDING, JobStatus.RUNNING)
-        for other in job_manager.get_all_jobs()
-    )
 
 
 def settle_ended_retry_chain(job_manager: JobManager, job_id: str) -> None:

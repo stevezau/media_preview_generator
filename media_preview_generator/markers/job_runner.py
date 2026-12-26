@@ -40,8 +40,10 @@ from ..jobs.lifecycle import (
     has_ended,
     hold_pause_from_before_restart,
     job_freeze_check,
+    job_or_chain_cancelled,
     remove_job_log,
     restart_if_resume_was_missed,
+    retry_chain_is_over,
     seal_if_due,
     server_pin,
     start_one_retry,
@@ -52,7 +54,6 @@ from ..jobs.lifecycle import (
 )
 from ..jobs.orchestrator import build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
-from ..jobs.preview_retry import another_retry_is_live
 from ..jobs.worker import JOB_LOG_SKIP, job_thread, register_job_thread, unregister_job_thread
 from ..marker_types import Source
 from ..processing.failures import clear_failures, failure_scope
@@ -1087,7 +1088,7 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
     state = _PassState(cfg=cfg, listing_on_job=LISTING_CONFIG_KEY in cfg)
 
     def cancel_check() -> bool:
-        return jm.is_cancellation_requested(job_id)
+        return job_or_chain_cancelled(jm, job_id, cfg.get("parent_job_id"))
 
     def live_priority() -> int:
         # ``job`` is the job manager's own object, which the priority route updates in place.
@@ -1189,12 +1190,6 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
     if state.sweep_store is not None:
         _start_fingerprint_sweep(state.cfg, state.sweep_store, state.sweep_configs)
     remove_job_log(handler_id, lambda: logger.debug("Could not remove the job log handler for {}", job_id))
-
-
-def _chain_has_more_to_run(jm, head_id: str, job_id: str) -> bool:
-    """Whether a retry with no files of its own must leave the chain open: a stop leaves it to be revived, and another
-    retry may still be on its way."""
-    return is_shutting_down() or another_retry_is_live(jm, head_id, job_id)
 
 
 def _end_chain_of_ended_retry(jm, job_id: str, cfg: dict) -> None:
@@ -1632,7 +1627,7 @@ def _settle_run(
     state.chain_settled = bool(retried)  # the next retry has the chain head
     _mark_retried_items_gone(ctx.store, owed.gone_items, retried, sender_paths)
     finish_job(jm, job_id, outcome, completion_warnings, ctx, retried=bool(retried))
-    if chain_head and not retried:
+    if chain_head and not retried and retry_chain_is_over(jm, chain_head, job_id):
         _end_chain(jm, cfg, results, owed.waiting, owed.ended_as)
         state.chain_settled = True
     if owed.replaced and checks_replaced_later:
@@ -1750,7 +1745,7 @@ def _run_job(
         else:
             jm.complete_job(job_id, warning=" ".join(["No files to check.", *warnings]))
         chain_head = cfg.get("parent_job_id")
-        if chain_head and not _chain_has_more_to_run(jm, chain_head, job_id):
+        if chain_head and retry_chain_is_over(jm, chain_head, job_id):
             # A retry whose files all dropped out: nothing is left to wait.
             own = ChainResults({}, ctx.decided_by.snapshot(), warnings)
             _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})
@@ -1782,7 +1777,7 @@ def _run_job(
         jm.set_job_outcome(job_id, carried)
         completion_warnings = [*warnings, *_share_step(jm, job_id, ctx, cancel_check)]
         finish_job(jm, job_id, carried, completion_warnings, ctx)
-        if chain_head and not _chain_has_more_to_run(jm, chain_head, job_id):
+        if chain_head and retry_chain_is_over(jm, chain_head, job_id):
             # A retry revived after a restart that had settled all its files: nothing is left to wait.
             own = ChainResults(carried, ctx.decided_by.snapshot(), completion_warnings)
             _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})

@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from media_preview_generator.job_kinds import (
     JOB_KIND_INTRO_CREDITS,
     JOB_KIND_LOUDNESS,
@@ -40,3 +42,18 @@ def test_legacy_row_without_kind_column_loads_as_previews(tmp_path):
     conn.close()
     jobs = JobStorage(str(db)).all_jobs()
     assert jobs[0].kind == JOB_KIND_PREVIEWS
+
+
+@pytest.mark.parametrize("saved", ['{"webhook_paths": ["/m/a', "[]"], ids=["cut-short", "not-an-object"])
+def test_a_job_whose_saved_config_is_damaged_is_left_out(tmp_path, saved):
+    """Its config is what limits it to its files and server: without it, it would run as a scan of everything."""
+    jm = JobManager(config_dir=str(tmp_path))
+    job = jm.create_job(library_name="Pilot", config={"webhook_paths": ["/m/a.mkv"], "server_id": "emby-1"})
+    jm.close()
+    with sqlite3.connect(tmp_path / "jobs.db") as conn:
+        conn.execute("UPDATE jobs SET config_json = ? WHERE id = ?", (saved, job.id))
+
+    storage = JobStorage(str(tmp_path / "jobs.db"))
+
+    assert storage.all_jobs() == []
+    assert storage.unreadable_ids == {job.id}

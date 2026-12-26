@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator import shutdown
 from media_preview_generator.jobs import admission, lifecycle
 from media_preview_generator.jobs.parking import JobParked
 from media_preview_generator.marker_types import MarkerType
@@ -317,12 +318,40 @@ class TestHowAChainEnds:
         if meanwhile == "another retry is queued":
             world.jm.create_job(library_name="Retry", config=dict(retry.config), kind="intro_credits")
         else:
-            monkeypatch.setattr(job_runner, "is_shutting_down", lambda: True)
+            monkeypatch.setattr(shutdown, "_shutting_down", True)
         monkeypatch.setattr(job_runner, "build_items", lambda cfg, **kwargs: ([], [], {}))
         world.run(retry)
         head = world.jm.get_job(head.id)
         # As the retry's start left it: not ended.
         assert head.status is JobStatus.RUNNING
+
+    @pytest.mark.parametrize("warned", [False, True])
+    def test_a_stop_ends_only_the_chain_whose_retry_completed(self, world, monkeypatch, warned):
+        """A retry that a stop leaves Running for the next start (it has a warning) leaves its chain open too."""
+        world.files = {"/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        (retry,) = world.retries(head)
+        monkeypatch.setattr(job_runner, "_skip_finished_before_restart", lambda *_: ([], {PUBLISHED: 1}, set(), {}))
+        monkeypatch.setattr(job_runner.share, "send_ready", lambda **_: ["Couldn't share"] if warned else [])
+        monkeypatch.setattr(shutdown, "_shutting_down", True)
+        status = JobStatus.RUNNING if warned else JobStatus.COMPLETED
+        assert world.run(retry).status is status
+        assert world.jm.get_job(head.id).status is status
+
+    @pytest.mark.parametrize("gone", ["cancelled", "deleted"])
+    def test_a_retry_runs_nothing_once_its_job_is(self, world, gone):
+        # The cancel came before the job was a chain, so it didn't reach the retry.
+        world.files = {"/m/b.mkv": NOT_INDEXED}
+        head = world.run(world.job(world.files))
+        (retry,) = world.retries(head)
+        if gone == "cancelled":
+            head.status = JobStatus.CANCELLED
+        else:
+            del world.jm._jobs[head.id]
+        world.files["/m/b.mkv"] = WRITTEN
+        retry = world.run(retry)
+        assert retry.status is JobStatus.CANCELLED
+        assert world.outcome(retry) == {}
 
     def test_running_the_job_again_inherits_nothing_of_its_chain(self, world):
         from media_preview_generator.markers.job_results import CHAIN_BASELINE

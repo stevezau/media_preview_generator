@@ -223,6 +223,10 @@ class JobStorage:
             _psi = row["parent_schedule_id"] or ""
         except (IndexError, KeyError):
             pass
+        # What limits the job to its files and server: without it, the job would run as a scan of everything.
+        config = json.loads(row["config_json"] or "{}")
+        if not isinstance(config, dict):
+            raise ValueError("its saved config isn't an object")
         _kind = JOB_KIND_PREVIEWS
         try:
             _kind = row["kind"] or JOB_KIND_PREVIEWS
@@ -243,7 +247,7 @@ class JobStorage:
             paused=bool(row["paused"]),
             error=row["error"],
             progress=_safe_json(row["progress_json"], {}),
-            config=_safe_json(row["config_json"], {}),
+            config=config,
             publishers=_safe_json(row["publishers_json"], []),
             parent_schedule_id=_psi,
             kind=_kind,

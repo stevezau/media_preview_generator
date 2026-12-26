@@ -35,8 +35,10 @@ from ..jobs.lifecycle import (
     has_ended,
     hold_pause_from_before_restart,
     job_freeze_check,
+    job_or_chain_cancelled,
     remove_job_log,
     restart_if_resume_was_missed,
+    retry_chain_is_over,
     seal_if_due,
     server_pin,
     start_one_retry,
@@ -525,11 +527,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     chain_head = cfg.get("parent_job_id")
 
     def cancel_check() -> bool:
-        parent = jm.get_job(chain_head) if chain_head else None
-        return jm.is_cancellation_requested(job_id) or bool(
-            chain_head
-            and (parent is None or parent.status is JobStatus.CANCELLED or jm.is_cancellation_requested(chain_head))
-        )
+        return job_or_chain_cancelled(jm, job_id, chain_head)
 
     def held_by_pause() -> bool:
         return jm.is_pause_requested(job_id) or get_settings_manager().processing_paused
@@ -1071,12 +1069,14 @@ def _finish_chain(
     cfg: dict,
     warnings: list[str],
     *,
-    attempt_id: str | None = None,
+    attempt_id: str,
     completion_ledger: CompletionLedger | None = None,
     spec: AudioJobKind,
     gave_up_after: int | None = None,
 ) -> None:
-    """Finish from all files, preserving earlier failures outside this retry attempt."""
+    """Finish from all files, preserving earlier failures outside this retry attempt, unless the chain goes on."""
+    if not retry_chain_is_over(jm, head_id, attempt_id):
+        return
     outcome = _recount_chain(jm, head_id, cfg, attempt_id, completion_ledger=completion_ledger)
     successes, reason = _completion(outcome, warnings, spec, gave_up_after)
     _chain_state(jm, head_id, cfg, "exhausted" if reason else "completed", successes=successes, reason=reason)

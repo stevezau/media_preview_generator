@@ -156,6 +156,37 @@ def start_one_retry(
     return retry, RetryStart.STARTED if started else RetryStart.NOT_STARTED
 
 
+def job_or_chain_cancelled(jm: JobManager, job_id: str, head_id: str | None) -> bool:
+    """Whether a job has to stop: it was cancelled, or the job it retries (``head_id``) was cancelled or deleted."""
+    if jm.is_cancellation_requested(job_id):
+        return True
+    if not head_id:
+        return False
+    head = jm.get_job(head_id)
+    return head is None or head.status is JobStatus.CANCELLED or jm.is_cancellation_requested(head_id)
+
+
+def another_retry_is_live(jm: JobManager, head_id: str, job_id: str) -> bool:
+    """Whether a retry of the chain other than ``job_id`` is still pending or running."""
+    return any(
+        other.id != job_id
+        and (other.config or {}).get("parent_job_id") == head_id
+        and other.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        for other in jm.get_all_jobs()
+    )
+
+
+def retry_chain_is_over(jm: JobManager, head_id: str, job_id: str) -> bool:
+    """Whether a retry that has just completed was the last of its chain, so the head gets its final status.
+
+    It isn't when a stop left the retry running for the next start (``JobManager.complete_job``), or when another
+    retry is on its way.
+    """
+    retry = jm.get_job(job_id)
+    left_running = retry is not None and retry.status is JobStatus.RUNNING
+    return not left_running and not another_retry_is_live(jm, head_id, job_id)
+
+
 def restart_if_resume_was_missed(job_id: str, start: Callable[[str, dict], None]) -> None:
     """Start a job that stopped for Pause all, when processing was resumed before its thread had ended.
 

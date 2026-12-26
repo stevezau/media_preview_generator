@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator import shutdown
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.audio_jobs.kind import FAILED, FILE_NOT_FOUND, server_row
 from media_preview_generator.job_kinds import ItemOutcome
@@ -247,6 +248,20 @@ def test_a_retry_status_that_cant_be_saved_does_not_fail_the_job(lifecycle: Life
 
     assert parent.status is not JobStatus.FAILED
     assert len(lifecycle.children(parent)) == 1
+
+
+def test_an_empty_retry_a_stop_leaves_for_the_next_start_keeps_its_chain_open(
+    lifecycle: Lifecycle, monkeypatch
+) -> None:
+    parent = lifecycle.start([lifecycle.add_file("waiting.mkv")])
+    (retry,) = lifecycle.children(parent)
+    monkeypatch.setattr(audio_runner, "build_items", lambda cfg, **kwargs: ([], [], {}))
+    monkeypatch.setattr(shutdown, "_shutting_down", True)
+
+    lifecycle.retry(retry)
+
+    assert retry.status is JobStatus.RUNNING
+    assert parent.status is JobStatus.RUNNING
 
 
 @pytest.mark.parametrize("status", [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED])

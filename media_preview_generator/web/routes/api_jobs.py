@@ -1640,6 +1640,9 @@ def reprocess_job(job_id):
     # When reprocessing a retry, restore the original job's full file set
     # and library name so all files are processed again.
     parent_id = new_config.get("parent_job_id")
+    if parent_id and not any(new_config.get(key) for key in ("webhook_paths", "file_paths", "file_paths_ref")):
+        # Saved without its files it lacks its pin too: it would run more files, or on more servers, than its parent.
+        return jsonify({"error": RETRY_WITHOUT_FILES}), 409
     library_name = job.library_name
     if parent_id:
         parent_job = job_manager.get_job(parent_id)
@@ -1650,9 +1653,6 @@ def reprocess_job(job_id):
             if parent_cfg.get("path_count"):
                 new_config["path_count"] = parent_cfg["path_count"]
             library_name = parent_job.library_name or library_name
-    if parent_id and not (new_config.get("webhook_paths") or new_config.get("file_paths")):
-        # Without its files nothing limits it: it would run every library of every server.
-        return jsonify({"error": RETRY_WITHOUT_FILES}), 409
 
     for key in _per_run_config_keys():
         new_config.pop(key, None)
