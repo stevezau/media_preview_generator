@@ -1736,6 +1736,12 @@ def _run_job(
             jm.complete_job(job_id, warning=" | ".join(warnings) or None)
         else:
             jm.complete_job(job_id, warning=" ".join(["No files to check.", *warnings]))
+        chain_head = cfg.get("parent_job_id")
+        if chain_head:
+            # A retry whose files all dropped out: nothing is left to wait.
+            own = ChainResults({}, ctx.decided_by.snapshot(), warnings)
+            _end_chain(jm, cfg, _count_chain(jm, cfg, own, ctx.store), {}, {})
+            state.chain_settled = True
         state.sweep_store = ctx.store
         return
     sent_files = _sends_files(cfg)
