@@ -167,11 +167,20 @@ def job_or_chain_cancelled(jm: JobManager, job_id: str, head_id: str | None) -> 
 
 
 def another_retry_is_live(jm: JobManager, head_id: str, job_id: str) -> bool:
-    """Whether a retry of the chain other than ``job_id`` is still pending or running."""
+    """Whether the chain has a retry left to run after its retry ``job_id``.
+
+    An earlier attempt that still shows Running doesn't count: it queued this one and is only finishing.
+    """
+
+    def attempt(retry: Job | None) -> int:
+        return int((retry.config or {}).get("retry_attempt") or 0) if retry else 0
+
+    own_attempt = attempt(jm.get_job(job_id))
     return any(
         other.id != job_id
         and (other.config or {}).get("parent_job_id") == head_id
         and other.status in (JobStatus.PENDING, JobStatus.RUNNING)
+        and attempt(other) >= own_attempt
         for other in jm.get_all_jobs()
     )
 

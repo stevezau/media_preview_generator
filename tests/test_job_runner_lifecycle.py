@@ -373,7 +373,7 @@ class TestRetryChain:
     @pytest.mark.parametrize("ending", ["fails", "leaves-nothing-to-retry"])
     def test_a_head_with_another_retry_still_waiting_is_left_alone(self, app, ending):
         head, child, overrides = self._chain()
-        get_job_manager().create_job(library_name="Retry", config={"is_retry": True, "parent_job_id": head.id})
+        get_job_manager().create_job(library_name="Retry", config={**child.config, "retry_attempt": 2})
 
         with _processing(self._raise if ending == "fails" else lambda *a, **k: RunResult(outcome={"generated": 1})):
             start_job_async(child.id, overrides)

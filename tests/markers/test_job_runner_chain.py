@@ -316,7 +316,7 @@ class TestHowAChainEnds:
         head = world.run(world.job(world.files))
         (retry,) = world.retries(head)
         if meanwhile == "another retry is queued":
-            world.jm.create_job(library_name="Retry", config=dict(retry.config), kind="intro_credits")
+            world.jm.create_job(library_name="Retry", config={**retry.config, "retry_attempt": 2}, kind="intro_credits")
         else:
             monkeypatch.setattr(shutdown, "_shutting_down", True)
         monkeypatch.setattr(job_runner, "build_items", lambda cfg, **kwargs: ([], [], {}))
@@ -329,7 +329,7 @@ class TestHowAChainEnds:
         world.files = {"/m/b.mkv": NOT_INDEXED}
         head = world.run(world.job(world.files))
         (retry,) = world.retries(head)
-        world.jm.create_job(library_name="Retry", config=dict(retry.config), kind="intro_credits")
+        world.jm.create_job(library_name="Retry", config={**retry.config, "retry_attempt": 2}, kind="intro_credits")
         monkeypatch.setattr(job_runner, "build_items", MagicMock(side_effect=RuntimeError("boom")))
         assert world.run(retry).status is JobStatus.FAILED
         assert world.jm.get_job(head.id).status is JobStatus.RUNNING
