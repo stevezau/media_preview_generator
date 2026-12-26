@@ -17,7 +17,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
-from media_preview_generator.markers.job_runner import WEBHOOK_FILES
+from media_preview_generator.jobs.lifecycle import WEBHOOK_FILES
+from media_preview_generator.jobs.run_result import RunResult
 
 pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("no_early_scan")]
@@ -69,7 +70,7 @@ def previews():
 
     def fake_run_processing(config, selected_gpus, **kwargs):
         runs.append({"job_id": kwargs.get("job_id"), "webhook_paths": list(config.webhook_paths or [])})
-        return {"outcome": {"generated": len(config.webhook_paths or [])}}
+        return RunResult(outcome={"generated": len(config.webhook_paths or [])})
 
     with patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing):
         yield runs

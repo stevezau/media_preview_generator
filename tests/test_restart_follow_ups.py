@@ -168,14 +168,14 @@ class TestRestartWhilePausedThenResume:
         return after
 
     def _resume(self) -> None:
-        from media_preview_generator.web.routes.job_runner import start_pending_jobs
+        from media_preview_generator.jobs.start import start_pending_jobs
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().processing_paused = False
         start_pending_jobs()
 
     def test_a_recently_added_scan_held_by_the_pause_runs_its_own_window_on_resume_not_a_full_scan(self, app):
-        from media_preview_generator.web.routes.job_runner import start_recently_added_job_async
+        from media_preview_generator.jobs.recently_added import start_recently_added_job_async
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().processing_paused = True
@@ -263,14 +263,14 @@ class TestAgedFromWhenAJobCouldRun:
 
 class TestRunnersRecordWhenASlotWaitBegins:
     def test_the_preview_runner_records_it_before_it_asks_for_a_slot(self, app):
-        from media_preview_generator.web.routes.job_runner import start_job_async
+        from media_preview_generator.jobs.start import start_job_async
 
         jm = jobs_mod.get_job_manager()
         job = jm.create_job(library_name="Movies", config={})
         seen: list[dict] = []
         gate = MagicMock()
         gate.acquire.side_effect = lambda **kwargs: seen.append(dict(jm.get_job(job.id).config)) or False
-        with patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate):
+        with patch("media_preview_generator.jobs.lifecycle.get_job_gate", return_value=gate):
             start_job_async(job.id, {})
         (config,) = seen
         waited_from = datetime.fromisoformat(config[SLOT_WAIT_KEY])
@@ -281,7 +281,8 @@ class TestRunnersRecordWhenASlotWaitBegins:
     ):
         # It began waiting for a start-up slot 13 h ago and was still waiting when the app went down: its age at the
         # restart is the downtime, not the 13 h it waited, so it's revived, not failed.
-        import media_preview_generator.web.routes.job_runner as jr_mod
+        import media_preview_generator.jobs.start as jr_mod
+        from media_preview_generator.jobs import preview_wait
         from media_preview_generator.web import app as app_mod
 
         real_now = datetime.now(UTC)
@@ -293,7 +294,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
                 return clock["now"]
 
         monkeypatch.setattr(job_models, "utc_now", lambda: clock["now"])
-        monkeypatch.setattr(jr_mod, "datetime", Clock)
+        monkeypatch.setattr(preview_wait, "datetime", Clock)
         jm = jobs_mod.get_job_manager()
         job = jm.create_job(library_name="Sonarr: S01E01", config={"source": "sonarr", "webhook_paths": [EPISODE]})
         _rewrite(jm, job, created_at=clock["now"].isoformat())
@@ -307,7 +308,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
             after = JobManager(config_dir=app.config_dir)
             with (
                 patch("media_preview_generator.web.settings_manager.get_settings_manager") as sm,
-                patch("media_preview_generator.web.routes.start_job_async") as start,
+                patch("media_preview_generator.jobs.start.start_job_async") as start,
                 patch.object(jobs_mod, "job_manager", after),
             ):
                 sm.return_value.get.side_effect = lambda key, default=None: {"requeue_max_age_minutes": 720}.get(
@@ -319,7 +320,7 @@ class TestRunnersRecordWhenASlotWaitBegins:
             return False
 
         gate.acquire.side_effect = acquire
-        with patch("media_preview_generator.web.job_gate.get_job_gate", return_value=gate):
+        with patch("media_preview_generator.jobs.lifecycle.get_job_gate", return_value=gate):
             jr_mod.start_job_async(job.id, dict(jm.get_job(job.id).config))
         assert revived_after_restart == [job.id]
 

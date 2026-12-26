@@ -1462,9 +1462,9 @@ def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
         settings: The settings manager, holding the restored file.
         paused_before: Whether processing was paused before the restore.
     """
+    from ...jobs.start import start_pending_jobs
     from ..jobs import get_job_manager
     from ..scheduler import get_schedule_manager
-    from .job_runner import start_pending_jobs
 
     try:
         # Without draining: the pending jobs are started below, once, whichever owner's pause changed.

@@ -175,7 +175,7 @@ def test_waiting_jobs_start_when_a_save_ends_the_pause(send, manager, monkeypatc
         "quiet_hours", paused_after
     )
     drain = MagicMock()
-    monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_pending_jobs", drain)
+    monkeypatch.setattr("media_preview_generator.jobs.start.start_pending_jobs", drain)
 
     assert send("POST", "/api/quiet-hours", {"enabled": False, "windows": []}).status_code == 200
 

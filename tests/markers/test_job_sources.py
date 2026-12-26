@@ -11,10 +11,10 @@ from media_preview_generator.job_sources import (
     source_label,
     source_words,
 )
+from media_preview_generator.jobs.preview_config import RECENTLY_ADDED_JOB_SOURCE
 from media_preview_generator.library_health.runner import CATCH_UP_SOURCE
 from media_preview_generator.markers import job_runner, triggers
 from media_preview_generator.markers.reconcile import RECONCILE_SOURCE
-from media_preview_generator.web.routes.job_runner import RECENTLY_ADDED_JOB_SOURCE
 
 # A webhook URL's own name, or the kind of server whose webhook it is (web/webhooks.py).
 SENDERS = ["radarr", "sonarr", "sportarr", "tdarr", "custom", "plex", "emby", "jellyfin", "webhook"]

@@ -315,13 +315,13 @@ def clear_config_cache() -> None:
 def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -> dict:
     """Project a Plex entry from ``media_servers`` into flat ``plex_*`` keys.
 
-    Plex settings live in the server's own entry. Consumers that think in one Plex server (plex_client, job_runner,
+    Plex settings live in the server's own entry. Consumers that think in one Plex server (plex_client, the preview job,
     ``load_config``, the settings API) read them through this flat view.
 
     Args:
         media_servers: The persisted ``media_servers`` array.
-        server_id: When set, project from that exact entry (used by job_runner
-            when a job is pinned to a specific Plex server in a multi-Plex
+        server_id: When set, project from that exact entry (used by
+            ``jobs/preview_run.py`` when a job is pinned to a specific Plex server in a multi-Plex
             install). When None or unmatched, falls back to the first enabled
             Plex entry — the historical behaviour.
 
@@ -633,7 +633,7 @@ def load_config(*, log_validation_errors: bool = True, server_id: str | None = N
         log_level=log_level,
         plex_library_ids=plex_library_ids,
         # server_display_name intentionally NOT set here: a job pinned to an Emby or Jellyfin server still gets the
-        # first Plex entry's settings, so that name would be wrong. job_runner sets it per job.
+        # first Plex entry's settings, so that name would be wrong. ``jobs/preview_run.py`` sets it per job.
         server_display_name=None,
     )
 

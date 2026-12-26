@@ -430,8 +430,8 @@ class TestRetryNowEndpoint:
 
     def test_force_fire_now_reader_helper(self, app):
         """The back-off loop's reader and the retry-now route must agree on the ``force_fire_now`` key."""
+        from media_preview_generator.jobs.lifecycle import is_force_fire_now_set
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import is_force_fire_now_set
 
         with app.app_context():
             jm = get_job_manager()

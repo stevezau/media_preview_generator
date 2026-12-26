@@ -1442,7 +1442,7 @@ class TestJobsAPI:
         assert jm.request_pause(ic.id)
         sm.processing_paused = True
         url = "/api/processing/resume" if resume_via == "global_resume" else f"/api/jobs/{prev.id}/resume"
-        with patch("media_preview_generator.web.routes.job_runner.start_job_async"):
+        with patch("media_preview_generator.jobs.start.start_job_async"):
             resp = client.post(url, headers=_api_headers())
         assert resp.status_code == 200
         assert sm.processing_paused is (resume_via == "preview_job_resume")
@@ -2565,13 +2565,13 @@ class TestJobConfigPathMappings:
     @pytest.mark.parametrize(("server_type", "kept"), [("plex", ["1"]), ("emby", None), ("jellyfin", None)])
     def test_a_job_pinned_to_emby_or_jellyfin_keeps_no_plex_library_filter(self, server_type, kept):
         """A job that names no libraries of its own, as an older schedule's doesn't."""
-        from media_preview_generator.web.routes.job_runner import _apply_job_config
+        from media_preview_generator.jobs.preview_config import apply_job_config
 
         settings = MagicMock()
         settings.get.return_value = [{"id": "s1", "type": server_type, "name": "S", "enabled": True}]
         config = MagicMock(plex_library_ids=["1"])
 
-        _apply_job_config(config, MagicMock(), {"server_id": "s1"}, settings)
+        apply_job_config(config, MagicMock(), {"server_id": "s1"}, settings)
 
         assert config.plex_library_ids == kept
         assert config.server_display_name == "S"
@@ -3574,8 +3574,8 @@ class TestReprocessJob:
     @pytest.mark.parametrize("kind", JOB_KINDS)
     @pytest.mark.parametrize("outcome", ["completed", "exhausted"])
     def test_explicit_head_rerun_dispatches_new_job_while_generic_resume_skips_head(self, client, kind, outcome):
+        from media_preview_generator.jobs import start as preview_runner
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes import job_runner as preview_runner
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         jm = get_job_manager()
@@ -3690,7 +3690,7 @@ class TestReprocessJob:
 
         sm = get_settings_manager()
         sm.processing_paused = True
-        with patch("media_preview_generator.web.routes.job_runner.start_pending_jobs") as mock_drain:
+        with patch("media_preview_generator.jobs.start.start_pending_jobs") as mock_drain:
             resp = client.post(f"/api/jobs/{job_id}/reprocess", headers=_api_headers())
         assert resp.status_code == 201
         assert sm.processing_paused is False, "reprocess clears the global pause"
@@ -3757,7 +3757,7 @@ class TestReprocessJob:
         ids=["webhook-follow-up", "season-job"],
     )
     def test_reprocess_of_a_sealed_intro_credits_follow_up_drops_the_seal(self, client, kept):
-        from media_preview_generator.markers.job_runner import FILES_SEALED
+        from media_preview_generator.jobs.lifecycle import FILES_SEALED
         from media_preview_generator.web.jobs import get_job_manager
 
         jm = get_job_manager()
@@ -7052,8 +7052,8 @@ class TestBackupRestore:
         """A pause saves settings.json, so the newest backup is the file from just before it. Restored, processing read
         "not paused", but the jobs the pause held stayed pending until the next Resume, and the dashboard wasn't
         told."""
+        from media_preview_generator.jobs import start as start_mod
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes import job_runner
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -7066,7 +7066,7 @@ class TestBackupRestore:
         job = jm.create_job(library_name="Movies", config={})
         started: list[str] = []
         told: list[bool] = []
-        monkeypatch.setattr(job_runner, "start_job_async", lambda job_id, cfg=None: started.append(job_id))
+        monkeypatch.setattr(start_mod, "start_job_async", lambda job_id, cfg=None: started.append(job_id))
         monkeypatch.setattr(jm, "emit_processing_paused_changed", told.append)
 
         resp = client.post(
@@ -7104,8 +7104,8 @@ class TestBackupRestore:
         """Quiet hours pause and resume processing from a once-a-minute recheck that only a start-up or a quiet-hours
         save registered: restored quiet hours didn't pause processing, a restored quiet-hours pause never ended, and
         quiet hours the restore dropped went on pausing until a restart."""
+        from media_preview_generator.jobs import start as start_mod
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes import job_runner
         from media_preview_generator.web.scheduler import (
             _QUIET_HOURS_RECHECK,
             get_schedule_manager,
@@ -7134,7 +7134,7 @@ class TestBackupRestore:
             json.dump(restored, f)
         job = get_job_manager().create_job(library_name="Movies", config={})
         started: list[str] = []
-        monkeypatch.setattr(job_runner, "start_job_async", lambda job_id, cfg=None: started.append(job_id))
+        monkeypatch.setattr(start_mod, "start_job_async", lambda job_id, cfg=None: started.append(job_id))
 
         resp = client.post(
             "/api/settings/backups/restore", headers=_api_headers(), json={"file": "settings.json", "backup": backup}

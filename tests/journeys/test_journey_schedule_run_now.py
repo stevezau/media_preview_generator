@@ -25,6 +25,8 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
+
 pytestmark = pytest.mark.journey
 
 
@@ -72,7 +74,7 @@ class TestScheduleRunNow:
 
         def fake_run_processing(config, selected_gpus, **kwargs):
             run_calls.append({"job_id": kwargs.get("job_id"), "server_id_filter": config.server_id_filter})
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         client = app.test_client()
         with (

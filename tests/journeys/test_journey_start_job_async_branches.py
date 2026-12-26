@@ -14,10 +14,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
+from media_preview_generator.jobs.start import start_job_async
 from media_preview_generator.jobs.worker import resolve_per_item_regenerate
 from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.jobs import JobManager, get_job_manager
-from media_preview_generator.web.routes.job_runner import start_job_async
 
 from .waiting import patch_job_runner_sleep
 
@@ -80,7 +81,7 @@ class TestStartJobAsyncHappyPath:
             captured["config"] = config
             captured["selected_gpus"] = list(selected_gpus or [])
             captured["kwargs"] = dict(kwargs)
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
@@ -135,7 +136,7 @@ class TestStartJobAsyncHappyPath:
             jm = get_job_manager()
             for jid in list(jm._jobs.keys()):
                 status_snapshots.append(jm._jobs[jid].status.value)
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
@@ -202,10 +203,10 @@ class TestStartJobAsyncRetryBranch:
                     "file gone",
                     "[GPU 0]",
                 )
-                return {
-                    "outcome": {"skipped_file_not_found": 1, "generated": 0, "failed": 0},
-                    "webhook_resolution": _all_resolved(1),
-                }
+                return RunResult(
+                    outcome={"skipped_file_not_found": 1, "generated": 0, "failed": 0},
+                    webhook_resolution=_all_resolved(1),
+                )
             # Retry path: write a fresh "resolved" row on the parent's
             # JSONL so the retry-decision scan in job_runner doesn't see
             # the stale skipped_file_not_found row and re-spawn forever.
@@ -221,10 +222,7 @@ class TestStartJobAsyncRetryBranch:
                 "",
                 "[GPU 0]",
             )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1))
 
         # _chain_env shrinks BACKOFF_SCHEDULE, which sets the actual wait; webhook_retry_delay only scales it.
         with _chain_env(app, fake_run_processing):
@@ -297,10 +295,9 @@ class TestStartJobAsyncRetryBranch:
             get_job_manager().record_file_result(
                 kwargs.get("job_id"), "/data/tv/Show/S01E01.mkv", "skipped_file_not_found", "file gone", "[GPU 0]"
             )
-            return {
-                "outcome": {"skipped_file_not_found": 1, "generated": 0, "failed": 0},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(
+                outcome={"skipped_file_not_found": 1, "generated": 0, "failed": 0}, webhook_resolution=_all_resolved(1)
+            )
 
         with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
@@ -347,10 +344,10 @@ class TestStartJobAsyncRetryBranch:
                 ProcessableItem(canonical_path=path, server_id="plex-1"), MagicMock(), MagicMock(), job_id=job_id
             )
             worker.current_thread.join(timeout=5)
-            return {
-                "outcome": {key: count for key, count in worker.outcome_counts.items() if count},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(
+                outcome={key: count for key, count in worker.outcome_counts.items() if count},
+                webhook_resolution=_all_resolved(1),
+            )
 
         with (
             _chain_env(app, fake_run_processing),
@@ -450,10 +447,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                         }
                     ],
                 )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1))
 
         with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
@@ -601,10 +595,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                         }
                     ],
                 )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1))
 
         with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
@@ -711,10 +702,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                         }
                     ],
                 )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1))
 
         with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
@@ -780,10 +768,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                     }
                 ],
             )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1))
 
         with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
@@ -830,7 +815,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 jm.record_file_result(target, path, outcome, "", "[CPU 0]", servers=[{**row, "message": ""}])
             resolution = _all_resolved(1, {on_plex: sent, on_emby: sent})
             resolution["failed_paths"] = [sent] if failed else []
-            return {"outcome": {"generated": 1}, "webhook_resolution": resolution}
+            return RunResult(outcome={"generated": 1}, webhook_resolution=resolution)
 
         with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
@@ -867,10 +852,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "[GPU 0]",
                 servers=_plex_row("published"),
             )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1))
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(
@@ -912,10 +894,9 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
             get_job_manager().record_file_result(
                 kwargs.get("job_id"), webhook_path, "skipped_source_gone", reason, "Checking"
             )
-            return {
-                "outcome": {"skipped_source_gone": 1, "generated": 0, "failed": 0},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(
+                outcome={"skipped_source_gone": 1, "generated": 0, "failed": 0}, webhook_resolution=_all_resolved(1)
+            )
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Slow Horses S06E02", config={"source": "plex"})
@@ -956,7 +937,7 @@ class TestStartJobAsyncRegeneratePropagation:
 
         def fake_run_processing(config, selected_gpus, **kwargs):
             captured["regenerate_thumbnails"] = bool(config.regenerate_thumbnails)
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
@@ -987,7 +968,7 @@ class TestStartJobAsyncWebhookHintsPropagation:
 
         def fake_run_processing(config, selected_gpus, **kwargs):
             captured["hints"] = getattr(config, "webhook_item_id_hints", None)
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Show", config={})
@@ -1026,7 +1007,7 @@ class TestStartJobAsyncServerIdPin:
         def fake_run_processing(config, selected_gpus, **kwargs):
             captured["server_id_filter"] = getattr(config, "server_id_filter", None)
             captured["plex_url"] = config.plex_url
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
@@ -1079,7 +1060,7 @@ class TestStartJobAsyncServerIdPin:
                 plex_config_folder=config.plex_config_folder,
                 server_display_name=config.server_display_name,
             )
-            return {"outcome": {"generated": 0}}
+            return RunResult(outcome={"generated": 0})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
@@ -1120,16 +1101,16 @@ class TestStartJobAsyncSimplifiedPayload:
             ) or kwargs.get("job_id")
             if target:
                 jm.record_file_result(target, path, "failed", why, "GPU 0")
-            return {
-                "outcome": {"generated": 0, "failed": 1},
-                "webhook_resolution": {
+            return RunResult(
+                outcome={"generated": 0, "failed": 1},
+                webhook_resolution={
                     "unresolved_paths": [],
                     "node_failed": {path: why},
                     "resolved_count": 1,
                     "total_paths": 1,
                     "path_hints": [],
                 },
-            }
+            )
 
         with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
@@ -1159,9 +1140,9 @@ class TestStartJobAsyncSimplifiedPayload:
         tv_hint = "Possible prefix mismatch: webhook sends '/mnt/tv' …"
 
         def fake_run_processing(config, selected_gpus, **kwargs):
-            return {
-                "outcome": {"generated": 0, "failed": 0},
-                "webhook_resolution": {
+            return RunResult(
+                outcome={"generated": 0, "failed": 0},
+                webhook_resolution={
                     "unresolved_paths": ["/mnt/movies/Foo.mkv", "/mnt/tv/Bar.mkv"],
                     "resolved_count": 0,
                     "total_paths": 2,
@@ -1171,7 +1152,7 @@ class TestStartJobAsyncSimplifiedPayload:
                         "/mnt/tv/Bar.mkv": tv_hint,
                     },
                 },
-            }
+            )
 
         with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
@@ -1212,16 +1193,16 @@ class TestPathOutsideMediaRoot:
 
         def fake_run_processing(config, selected_gpus, **kwargs):
             runs.append(config)
-            return {
-                "outcome": {},
-                "webhook_resolution": {
+            return RunResult(
+                outcome={},
+                webhook_resolution={
                     "unresolved_paths": [],
                     "outside_media_root": [path],
                     "path_hint_map": {path: "That path is outside the media folder."},
                     "resolved_count": 0,
                     "total_paths": 1,
                 },
-            }
+            )
 
         with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
@@ -1322,10 +1303,7 @@ class TestRetryReasonPersistedOnSpawn:
                         }
                     ],
                 )
-            return {
-                "outcome": {"generated": 1},
-                "webhook_resolution": _all_resolved(1),
-            }
+            return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1))
 
         with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
@@ -1382,13 +1360,12 @@ class TestRetryReasonPersistedOnSpawn:
                     head_id, waiting, "generated", "", "[GPU 0]", servers=_plex_row("skipped_not_indexed")
                 )
                 jm.record_file_result(head_id, gone, "skipped_file_not_found", "file gone", "Checking")
-                return {
-                    "outcome": {"generated": 1, "skipped_file_not_found": 1},
-                    "webhook_resolution": _all_resolved(2),
-                }
+                return RunResult(
+                    outcome={"generated": 1, "skipped_file_not_found": 1}, webhook_resolution=_all_resolved(2)
+                )
             for path in (waiting, gone):
                 jm.record_file_result(head_id, path, "generated", "", "[GPU 0]")
-            return {"outcome": {"generated": 2}, "webhook_resolution": _all_resolved(2)}
+            return RunResult(outcome={"generated": 2}, webhook_resolution=_all_resolved(2))
 
         with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
@@ -1460,7 +1437,7 @@ def _chain_ends(jm):
 @pytest.fixture()
 def no_retry_wait():
     """Retries start at once instead of counting down their backoff."""
-    with patch("media_preview_generator.web.routes.job_runner.is_force_fire_now_set", return_value=True):
+    with patch("media_preview_generator.jobs.preview_wait.is_force_fire_now_set", return_value=True):
         yield
 
 
@@ -1473,7 +1450,7 @@ class TestFilesNotFoundBesideSuccesses:
             get_job_manager().record_file_result(
                 kwargs["job_id"], "/data/tv/Gone/S01E01.mkv", "skipped_file_not_found", "file gone", "Library scan"
             )
-            return {"outcome": {"skipped_bif_exists": 115831, "skipped_file_not_found": 6, "failed": 2}}
+            return RunResult(outcome={"skipped_bif_exists": 115831, "skipped_file_not_found": 6, "failed": 2})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
@@ -1497,7 +1474,7 @@ class TestFilesNotFoundBesideSuccesses:
 
     def test_scan_where_nothing_succeeded_still_fails_and_points_at_the_files_panel(self, app, tmp_path):
         def fake_run_processing(config, selected_gpus, **kwargs):
-            return {"outcome": {"skipped_file_not_found": 6}}
+            return RunResult(outcome={"skipped_file_not_found": 6})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
@@ -1550,7 +1527,7 @@ def test_chapter_retry_scan_uses_eligibility_and_dispatches_only_the_affected_pa
         aggregate = {}
         fold_publisher_rows_into_aggregate(aggregate, [row])
         get_job_manager().set_publishers(kwargs["job_id"], list(aggregate.values()))
-        return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {path: path})}
+        return RunResult(outcome={"skipped_bif_exists": 1}, webhook_resolution=_all_resolved(1, {path: path}))
 
     with app.app_context(), patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=processing):
         manager = get_job_manager()
@@ -1600,7 +1577,7 @@ def _pending_registration_processing(path):
         aggregate = {}
         fold_publisher_rows_into_aggregate(aggregate, [row])
         get_job_manager().set_publishers(kwargs["job_id"], list(aggregate.values()))
-        return {"outcome": {"generated": 1}, "webhook_resolution": _all_resolved(1, {path: path})}
+        return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1, {path: path}))
 
     return processing
 
@@ -1614,7 +1591,7 @@ def test_a_job_waiting_only_on_registration_stays_revivable_while_the_app_stops(
             "media_preview_generator.jobs.orchestrator.run_processing",
             side_effect=_pending_registration_processing(path),
         ),
-        patch("media_preview_generator.web.routes.job_runner.is_shutting_down", return_value=stopping),
+        patch("media_preview_generator.jobs.preview_outcome.is_shutting_down", return_value=stopping),
     ):
         manager = get_job_manager()
         job = manager.create_job(library_name="Waiting movie", config={"source": "manual"})
@@ -1652,7 +1629,7 @@ def test_chapter_progress_survives_job_runner_status_and_socket_serialization(ap
         )
         manager = get_job_manager()
         observed.extend(status.to_dict() for status in manager.get_worker_statuses())
-        return {"outcome": {"skipped_bif_exists": 1}}
+        return RunResult(outcome={"skipped_bif_exists": 1})
 
     with app.app_context(), patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=processing):
         manager = get_job_manager()
@@ -1689,12 +1666,12 @@ class TestRetryRunsOnlyTheUnresolvedFiles:
             if len(run_calls) == 1:
                 jm.record_file_result(head_id, canonical["done"], "skipped_bif_exists", "", "Checking")
                 jm.record_file_result(head_id, canonical["missing"], "skipped_file_not_found", "file gone", "Checking")
-                return {
-                    "outcome": {"skipped_bif_exists": 1, "skipped_file_not_found": 1},
-                    "webhook_resolution": resolution(["done", "missing"]),
-                }
+                return RunResult(
+                    outcome={"skipped_bif_exists": 1, "skipped_file_not_found": 1},
+                    webhook_resolution=resolution(["done", "missing"]),
+                )
             jm.record_file_result(head_id, canonical["missing"], "generated", "", "[GPU 0]")
-            return {"outcome": {"generated": 1}, "webhook_resolution": resolution(["missing"])}
+            return RunResult(outcome={"generated": 1}, webhook_resolution=resolution(["missing"]))
 
         with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
@@ -1750,11 +1727,13 @@ class TestRetryRunsOnlyTheUnresolvedFiles:
                 jm.record_file_result(
                     head_id, late, "skipped_not_indexed", "", "[GPU 0]", servers=_plex_row("skipped_not_indexed")
                 )
-                return {"outcome": {"skipped_bif_exists": 1, "skipped_file_not_found": 1, "skipped_not_indexed": 1}}
+                return RunResult(
+                    outcome={"skipped_bif_exists": 1, "skipped_file_not_found": 1, "skipped_not_indexed": 1}
+                )
             jm.record_file_result(
                 head_id, late, "skipped_bif_exists", "", "Checking", servers=_plex_row("skipped_output_exists")
             )
-            return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
+            return RunResult(outcome={"skipped_bif_exists": 1}, webhook_resolution=_all_resolved(1, {late: late}))
 
         with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
@@ -1807,7 +1786,7 @@ class TestExhaustedChainEnd:
                 servers = _plex_row("skipped_not_in_library") if result == "skipped_not_indexed" else None
                 jm.record_file_result(head_id, path, result, "", "[GPU 0]", servers=servers)
                 outcome[result] = outcome.get(result, 0) + 1
-            return {"outcome": outcome, "webhook_resolution": _all_resolved(len(rows))}
+            return RunResult(outcome=outcome, webhook_resolution=_all_resolved(len(rows)))
 
         with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
@@ -1917,11 +1896,11 @@ class TestRetryRowPastTheFileResultsCap:
                 notify_file_result(
                     late, ProcessingResult.SKIPPED_NOT_INDEXED, "", "[GPU 0]", servers=_plex_row("skipped_not_indexed")
                 )
-                return {"outcome": {"skipped_bif_exists": 4, "skipped_not_indexed": 1}}
+                return RunResult(outcome={"skipped_bif_exists": 4, "skipped_not_indexed": 1})
             notify_file_result(
                 late, ProcessingResult.SKIPPED_BIF_EXISTS, "", "Checking", servers=_plex_row("skipped_output_exists")
             )
-            return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
+            return RunResult(outcome={"skipped_bif_exists": 1}, webhook_resolution=_all_resolved(1, {late: late}))
 
         with (
             _chain_env(app, fake_run_processing, backoff=False),
@@ -1969,18 +1948,18 @@ class TestRetryRowPastTheFileResultsCap:
                 notify_file_result(
                     late, ProcessingResult.SKIPPED_NOT_INDEXED, "", "[GPU 0]", servers=_plex_row("skipped_not_indexed")
                 )
-                return {
-                    "outcome": {
+                return RunResult(
+                    outcome={
                         "skipped_bif_exists": 1,
                         "failed": failed,
                         "skipped_file_not_found": not_found,
                         "skipped_not_indexed": 1,
                     }
-                }
+                )
             notify_file_result(
                 late, ProcessingResult.SKIPPED_BIF_EXISTS, "", "Checking", servers=_plex_row("skipped_output_exists")
             )
-            return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
+            return RunResult(outcome={"skipped_bif_exists": 1}, webhook_resolution=_all_resolved(1, {late: late}))
 
         with (
             _chain_env(app, fake_run_processing, backoff=False),
@@ -2001,7 +1980,7 @@ class TestJobStartedLoggedOnce:
     def test_one_job_started_line(self, app, tmp_path):
         def fake_run_processing(config, selected_gpus, **kwargs):
             kwargs["on_dispatch_start"]()
-            return {"outcome": {"generated": 1}}
+            return RunResult(outcome={"generated": 1})
 
         with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
@@ -2029,7 +2008,7 @@ class TestJobCreationIsLoggedForTheAppNotTheJob:
             outcome = "skipped_bif_exists" if done else "skipped_not_indexed"
             row = _plex_row("skipped_output_exists" if done else "skipped_not_indexed")
             jm.record_file_result(_chain_head_id(jm, kwargs["job_id"]), late, outcome, "", "[GPU 0]", servers=row)
-            return {"outcome": {outcome: 1}, "webhook_resolution": _all_resolved(1, {late: late})}
+            return RunResult(outcome={outcome: 1}, webhook_resolution=_all_resolved(1, {late: late}))
 
         app_log: list[tuple[str, str]] = []
         sink = logger.add(lambda m: app_log.append((m.record["level"].name, m.record["message"])), level="INFO")
@@ -2072,7 +2051,7 @@ class TestDefaultRetryCount:
                 "[GPU 0]",
                 servers=_plex_row("skipped_not_indexed"),
             )
-            return {"outcome": {"skipped_not_indexed": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
+            return RunResult(outcome={"skipped_not_indexed": 1}, webhook_resolution=_all_resolved(1, {late: late}))
 
         with _chain_env(app, fake_run_processing, backoff=False):
             get_settings_manager().apply_changes(deletes=["webhook_retry_count"])
@@ -2116,7 +2095,7 @@ def test_proven_chapter_corruption_settles_with_warning_without_spawning_retry(a
         aggregate = {}
         fold_publisher_rows_into_aggregate(aggregate, [row])
         get_job_manager().set_publishers(kwargs["job_id"], list(aggregate.values()))
-        return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {path: path})}
+        return RunResult(outcome={"skipped_bif_exists": 1}, webhook_resolution=_all_resolved(1, {path: path}))
 
     with (
         app.app_context(),
@@ -2468,10 +2447,10 @@ def test_a_partly_failed_files_retry_names_it_once_and_regenerates_only_the_fail
         if len(runs) == 1:
             jm.record_file_result(head, local, "partly_failed", "", "[GPU 0]", servers=rows)
             resolution = {**_all_resolved(1, {local: sent}), "failed_paths": [sent]}
-            return {"outcome": {"partly_failed": 1}, "webhook_resolution": resolution}
+            return RunResult(outcome={"partly_failed": 1}, webhook_resolution=resolution)
         fixed = [{**row, "status": "published"} for row in rows]
         jm.record_file_result(head, local, "generated", "", "[GPU 0]", servers=fixed)
-        return {"outcome": {"generated": 1}, "webhook_resolution": _all_resolved(1, {local: sent})}
+        return RunResult(outcome={"generated": 1}, webhook_resolution=_all_resolved(1, {local: sent}))
 
     with _chain_env(app, fake_run_processing):
         jm = get_job_manager()
@@ -2519,7 +2498,7 @@ def test_a_regenerate_retry_makes_the_preview_of_a_server_that_got_none(app, mis
         resolution = _all_resolved(1)
         if first and outcome == "partly_failed":
             resolution["failed_paths"] = [path]
-        return {"outcome": {"generated": 1}, "webhook_resolution": resolution}
+        return RunResult(outcome={"generated": 1}, webhook_resolution=resolution)
 
     with _chain_env(app, fake_run_processing):
         jm = get_job_manager()
@@ -2543,7 +2522,7 @@ def test_a_retry_queued_by_an_earlier_version_leaves_the_files_it_had_regenerate
 
     def fake_run_processing(config, selected_gpus, **kwargs):
         runs.append(config)
-        return {"outcome": {}, "webhook_resolution": _all_resolved(2)}
+        return RunResult(outcome={}, webhook_resolution=_all_resolved(2))
 
     with _chain_env(app, fake_run_processing):
         job = get_job_manager().create_job(library_name="A", config={})

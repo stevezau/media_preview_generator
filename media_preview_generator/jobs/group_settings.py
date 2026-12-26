@@ -18,9 +18,8 @@ def future_job_capacity(settings: SettingsManager, kind: str) -> int:
 
 def reconcile_group_settings(settings: SettingsManager) -> str | None:
     """Apply the saved policy and wake waiters; never manufacture a processing pool."""
-    from ..web.routes.job_runner import fit_pool_to_settings
     from . import shared_pool
-    from .group_runtime import wake_group_runtime
+    from .group_runtime import fit_pool_to_settings, wake_group_runtime
 
     error = None
     failed = "Worker groups were saved, but the live worker refresh failed. Check the application log."

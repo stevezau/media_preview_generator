@@ -43,7 +43,7 @@ def _refuse_unknown_library_names(scope: dict, server_id: str | None) -> None:
     Raises:
         ScanJobRefused: A name no saved server has.
     """
-    from ..web.routes.job_runner import LibrarySelectionError, resolve_library_names
+    from .preview_config import LibrarySelectionError, resolve_library_names
 
     ids, _ = split_library_selectors(scope.get("selected_library_ids"))
     if ids:
@@ -116,7 +116,7 @@ def create_scan_job(
         text_list(config_overrides, key)
     set_library_scope(config_overrides, picks=picks, library_ids=library_ids, library_names=library_names)
     if server_id:
-        # Pin the dispatcher to this server only — handled in job_runner.
+        # Pins the job to this server.
         config_overrides["server_id"] = server_id
 
     if not picks:

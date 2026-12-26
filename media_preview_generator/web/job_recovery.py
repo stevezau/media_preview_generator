@@ -425,7 +425,7 @@ class JobRecoveryMixin(JobControlMixin, JobRetentionMixin):
         **The chain head IS the originating dispatch Job.** Its UUID is
         the chain identity. Retry firings are real child Jobs
         (``is_retry=True``, ``parent_job_id=<chain.id>``) spawned by
-        ``job_runner._spawn_retry_job``; they're hidden from the Jobs
+        ``preview_retry._spawn_retry_job``; they're hidden from the Jobs
         panel via the ``/api/jobs`` filter and surface in the parent's
         modal Attempts dropdown. The user sees ONE row per dispatch
         across the entire lifecycle (initial run + every retry), with

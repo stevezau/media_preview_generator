@@ -14,7 +14,7 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
-from media_preview_generator.jobs import admission
+from media_preview_generator.jobs import admission, group_runtime, lifecycle
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.markers import job_runner, pipeline, pipeline_publish, pipeline_server_markers, triggers
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
@@ -32,7 +32,6 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
 from media_preview_generator.web.jobs import JobManager
-from media_preview_generator.web.routes import job_runner as preview_runner
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import groups_from_legacy
 from tests.helpers.waiting import wait_for
@@ -130,7 +129,7 @@ class _JobsThroughThePipeline:
 
     def _run_retry(self, monkeypatch, retry):
         due = datetime.fromisoformat(retry.config["retry_not_before"])
-        monkeypatch.setattr(job_runner, "_utcnow", lambda: due + timedelta(seconds=1))
+        monkeypatch.setattr(lifecycle, "_utcnow", lambda: due + timedelta(seconds=1))
         job_runner.run_intro_credits_job(retry.id)
 
 
@@ -886,7 +885,7 @@ class TestCreditTextOnTheWorkers:
         config = SimpleNamespace(cpu_threads=0, gpu_threads=1, scan_workers=4, ffmpeg_path="ffmpeg")
         monkeypatch.setattr(job_runner, "load_config", lambda: config)
         selected = [("NVIDIA", "cuda:0", {"name": "Test GPU"})]
-        for module in (job_runner, preview_runner):  # the pool's GPUs, and the ones the capacity check counts
+        for module in (job_runner, group_runtime):  # the pool's GPUs, and the ones the capacity check counts
             monkeypatch.setattr(module, "build_selected_gpus", lambda s, **kw: selected)
         monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: registry)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)

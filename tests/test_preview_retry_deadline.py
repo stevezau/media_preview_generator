@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs import preview_wait, start
+from media_preview_generator.jobs.run_result import RunResult
 from media_preview_generator.web.jobs import get_job_manager
-from media_preview_generator.web.routes import job_runner
 
 NOW = datetime(2026, 10, 6, 1, 0, tzinfo=UTC)
 
@@ -28,7 +29,7 @@ NOW = datetime(2026, 10, 6, 1, 0, tzinfo=UTC)
     ],
 )
 def test_saved_deadline_is_utc_and_does_not_restart_the_original_delay(saved, seconds):
-    due = job_runner._preview_retry_deadline({"scheduled_at": saved, "retry_delay": 300}, NOW)
+    due = preview_wait._preview_retry_deadline({"scheduled_at": saved, "retry_delay": 300}, NOW)
     assert due == NOW + timedelta(seconds=seconds)
     assert due.tzinfo is UTC
 
@@ -83,16 +84,16 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
         sleeps.append(seconds)
         persisted.append(dict(manager.get_job(entry.id).config))
 
-    monkeypatch.setattr(job_runner, "datetime", FrozenDateTime)
+    monkeypatch.setattr(preview_wait, "datetime", FrozenDateTime)
     monkeypatch.setattr(manager, "update_progress", update)
     with (
         job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
         patch(
-            "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
         ) as run,
     ):
-        job_runner.start_job_async(entry.id, entry.config)
+        start.start_job_async(entry.id, entry.config)
     assert run.call_count == 1, entry.error
     assert run.call_args.kwargs["job_id"] == entry.id
     assert run.call_args.kwargs["priority"] == entry.priority
@@ -100,10 +101,10 @@ def test_real_preview_runner_waits_only_remaining_time_and_persists_deadline(
     assert run.call_args.args[0].regenerate_thumbnails is True
     assert sleeps == expected_sleeps
     assert next(row["retry_wait_total"] for row in progress if row.get("retry_wait_total") is not None) == expected_wait
-    due = job_runner._preview_retry_deadline(entry.config, NOW)
+    due = preview_wait._preview_retry_deadline(entry.config, NOW)
     assert entry.config["scheduled_at"] == due.isoformat()
     assert all(row["scheduled_at"] == due.isoformat() for row in persisted)
-    assert job_runner._preview_retry_deadline(entry.config, NOW + timedelta(seconds=2)) == due
+    assert preview_wait._preview_retry_deadline(entry.config, NOW + timedelta(seconds=2)) == due
 
 
 @pytest.mark.parametrize("action", ["cancel", "fire-now", "pause"])
@@ -135,15 +136,15 @@ def test_retry_countdown_preserves_cancel_fire_now_and_global_pause(job_runner_a
         elif action == "pause" and seconds == 0.5:
             settings.processing_paused = False
 
-    monkeypatch.setattr(job_runner, "datetime", FrozenDateTime)
+    monkeypatch.setattr(preview_wait, "datetime", FrozenDateTime)
     with (
         job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
         patch(
-            "media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
         ) as run,
     ):
-        job_runner.start_job_async(entry.id, entry.config)
+        start.start_job_async(entry.id, entry.config)
     assert sleeps == ([2, 0.5, 2, 2] if action == "pause" else [2])
     assert run.call_count == (0 if action == "cancel" else 1)
     if action != "cancel":
@@ -204,13 +205,15 @@ def test_a_pause_that_moves_the_retry_moves_the_visible_jobs_countdown(job_runne
         elif len(head_etas) == 5:  # four half-second polls while paused
             settings.processing_paused = False
 
-    monkeypatch.setattr(job_runner, "datetime", Ticking)
+    monkeypatch.setattr(preview_wait, "datetime", Ticking)
     with (
         job_runner_app.app_context(),
         patch("time.sleep", side_effect=sleep),
-        patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
+        patch(
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
+        ),
     ):
-        job_runner.start_job_async(entry.id, entry.config)
+        start.start_job_async(entry.id, entry.config)
 
     assert head_etas[-1] == (NOW + timedelta(seconds=8)).isoformat()
     assert head_etas[-1] == entry.config["scheduled_at"]
@@ -239,14 +242,16 @@ def test_a_due_retry_waiting_to_start_says_so_on_the_visible_job(job_runner_app,
         seen.append((head.status, head.progress.current_item, head.progress.retry_eta))
         return acquire(**kwargs)
 
-    monkeypatch.setattr(job_runner, "datetime", FrozenDateTime)
+    monkeypatch.setattr(preview_wait, "datetime", FrozenDateTime)
     monkeypatch.setattr(manager, "upsert_retry_chain_job", spy)
     monkeypatch.setattr(gate, "acquire", busy_then_free)
     with (
         job_runner_app.app_context(),
-        patch("media_preview_generator.jobs.orchestrator.run_processing", return_value={"outcome": {"generated": 1}}),
+        patch(
+            "media_preview_generator.jobs.orchestrator.run_processing", return_value=RunResult(outcome={"generated": 1})
+        ),
     ):
-        job_runner.start_job_async(entry.id, entry.config)
+        start.start_job_async(entry.id, entry.config)
 
     assert seen == [(JobStatus.PENDING, format_wait_message(2), None)]
     assert queued == [head.id]

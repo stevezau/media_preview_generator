@@ -83,7 +83,7 @@ def _start_job(key: str, title: str) -> str:
 
     if key in ("previews", "chapter_thumbnails"):
         from ..jobs.scan_jobs import create_scan_job
-        from ..web.routes.job_runner import start_job_async
+        from ..jobs.start import start_job_async
 
         job = create_scan_job(
             PRIORITY_LOW, {"redo_older": [key]}, [], (None, None, None), [], title, start=start_job_async

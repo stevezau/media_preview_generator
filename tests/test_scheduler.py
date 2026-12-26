@@ -296,7 +296,7 @@ class TestScheduleCRUD:
         )
 
         with patch(
-            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
+            "media_preview_generator.jobs.recently_added.start_recently_added_job_async",
             return_value="job-1",
         ) as mock_start:
             assert scheduler_manager.run_now(schedule["id"]) is True
@@ -1312,7 +1312,7 @@ class TestExecuteScheduledJobDispatch:
         # this test is about what the tick hands it.
         mock_helper = MagicMock(return_value="fake-job-id")
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
+            "media_preview_generator.jobs.recently_added.start_recently_added_job_async",
             mock_helper,
         )
 
@@ -1351,7 +1351,7 @@ class TestExecuteScheduledJobDispatch:
 
         mock_helper = MagicMock(return_value="fake-job-id")
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
+            "media_preview_generator.jobs.recently_added.start_recently_added_job_async",
             mock_helper,
         )
 
@@ -1386,7 +1386,7 @@ class TestExecuteScheduledJobDispatch:
 
         mock_helper = MagicMock(return_value="fake-job-id")
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
+            "media_preview_generator.jobs.recently_added.start_recently_added_job_async",
             mock_helper,
         )
         config = {"job_type": "recently_added", "lookback_hours": configured}
@@ -1402,7 +1402,7 @@ class TestExecuteScheduledJobDispatch:
         from media_preview_generator.web import scheduler as sched_mod
 
         monkeypatch.setattr(
-            "media_preview_generator.web.routes.job_runner.start_recently_added_job_async",
+            "media_preview_generator.jobs.recently_added.start_recently_added_job_async",
             MagicMock(return_value="fake-job-id"),
         )
 
@@ -2041,7 +2041,7 @@ class TestExecuteScheduledMultiKind:
         monkeypatch.setattr(triggers, "create_intro_credits_job", intro)
         monkeypatch.setattr(loudness_job, "create_loudness_job", loudness)
         recent = MagicMock(return_value="ra-1")
-        monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_recently_added_job_async", recent)
+        monkeypatch.setattr("media_preview_generator.jobs.recently_added.start_recently_added_job_async", recent)
         return SimpleNamespace(jobs=jobs, jm=fake_jm, callback=callback, intro=intro, loudness=loudness, recent=recent)
 
     @staticmethod
@@ -2736,7 +2736,7 @@ class TestPausedIntroCreditsJobsAfterAScheduleChanges:
         from media_preview_generator.web.scheduler import execute_schedule_stop
 
         start = MagicMock()
-        monkeypatch.setattr("media_preview_generator.web.routes.job_runner.start_job_async", start)
+        monkeypatch.setattr("media_preview_generator.jobs.start.start_job_async", start)
         scheduler_manager.run_job_callback = MagicMock()
         schedule = self._schedule(scheduler_manager, self.PREVIEWS)
         head, retry = self._retry_chain(jm, schedule["id"], running=running)
@@ -2915,7 +2915,7 @@ class TestQuietHoursRecomputeDrainsPending:
             patch.object(sched, "is_now_in_any_quiet_window", return_value=in_window),
             patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=sm),
             patch("media_preview_generator.web.jobs.get_job_manager", return_value=jm),
-            patch("media_preview_generator.web.routes.job_runner.start_pending_jobs") as mock_drain,
+            patch("media_preview_generator.jobs.start.start_pending_jobs") as mock_drain,
         ):
             sched._quiet_hours_recompute_and_apply()
         return sm, mock_drain, jm
@@ -2963,7 +2963,7 @@ def test_a_pause_schedule_ending_logs_resumed_once(loguru_caplog):
     with (
         patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings),
         patch("media_preview_generator.web.jobs.get_job_manager"),
-        patch("media_preview_generator.web.routes.job_runner.start_pending_jobs") as start,
+        patch("media_preview_generator.jobs.start.start_pending_jobs") as start,
     ):
         scheduler._quiet_hours_recompute_and_apply()
 

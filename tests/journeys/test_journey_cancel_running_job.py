@@ -28,6 +28,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs.run_result import RunResult
 from tests.helpers.waiting import wait_for
 
 pytestmark = pytest.mark.journey
@@ -79,9 +80,9 @@ class TestCancelRunningJob:
 
     @pytest.mark.real_job_async
     def test_cancel_propagates_to_cancel_check_and_terminates_job_as_cancelled(self, app):
+        from media_preview_generator.jobs.start import start_job_async
         from media_preview_generator.web.job_models import JobStatus
         from media_preview_generator.web.jobs import get_job_manager
-        from media_preview_generator.web.routes.job_runner import start_job_async
 
         # Used by the test to know that the orchestrator started running
         # so we can fire the cancel API call against a job that's actually
@@ -106,7 +107,7 @@ class TestCancelRunningJob:
                 cancel_check_polls.append(value)
                 if value:
                     cancel_seen.set()
-                    return {"cancelled": True, "outcome": {"generated": 0}}
+                    return RunResult(outcome={"generated": 0})
                 time.sleep(0.02)
             # Should never get here in this test
             raise AssertionError("cancel_check never returned True within 5s")

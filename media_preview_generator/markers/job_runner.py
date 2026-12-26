@@ -9,7 +9,6 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
-from datetime import datetime
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, TypedDict
@@ -25,10 +24,33 @@ from ..jobs.admission import start_job_thread
 from ..jobs.checkpoints import checkpoint_items, read_checkpoint
 from ..jobs.dispatcher import get_or_create_dispatcher
 from ..jobs.file_results import set_file_result_callback
-from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
+from ..jobs.group_runtime import (
+    build_selected_gpus,
+    fit_pool_to_settings,
+)
+from ..jobs.job_messages import retry_job_label
+from ..jobs.lifecycle import (
+    FILES_SEALED,
+    POLL_S,
+    WEBHOOK_FILES,
+    SlotWait,
+    add_job_log,
+    has_ended,
+    hold_pause_from_before_restart,
+    job_freeze_check,
+    remove_job_log,
+    restart_if_resume_was_missed,
+    seal_if_due,
+    server_pin,
+    start_created_job,
+    take_start_slot,
+    wait_for_retry_time,
+    wait_for_tracker,
+    worker_cards,
+)
 from ..jobs.orchestrator import build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
-from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, job_thread, register_job_thread, unregister_job_thread
+from ..jobs.worker import JOB_LOG_SKIP, job_thread, register_job_thread, unregister_job_thread
 from ..processing.failures import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
@@ -36,19 +58,11 @@ from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import ScanFilters, pick_filter_config
 from ..servers.base import ServerConfig
 from ..shutdown import is_shutting_down
-from ..utils import log_swallowed, parse_utc, redact_secrets, redacted_traceback
+from ..utils import log_swallowed, redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
-from ..web.job_logs import JobLogSink, wait_for_job_log
-from ..web.job_models import PAUSED_BY_SCHEDULE, RUNNER_STATE_CONFIG_KEYS, TERMINAL_STATUSES, JobStatus, WorkerStatus
+from ..web.job_logs import wait_for_job_log
+from ..web.job_models import RUNNER_STATE_CONFIG_KEYS, JobStatus
 from ..web.jobs import get_job_manager
-from ..web.routes.job_runner import (
-    build_selected_gpus,
-    fit_pool_to_settings,
-    format_eta,
-    is_force_fire_now_set,
-    restart_if_resume_was_missed,
-    retry_job_label,
-)
 from ..web.settings_manager import get_settings_manager
 from . import share
 from .audio.fingerprint import start_fingerprint_sweep
@@ -58,7 +72,6 @@ from .job_log import start_line
 from .job_results import CHAIN_BASELINE, NOT_DECIDED_OUTCOMES, ChainResults, CountedFile, job_verdict
 from .missing import MISSING_LINE
 from .models import Source
-from .models import utcnow as _utcnow
 from .outcomes import (
     FILE_BUSY,
     LOOKUP_FAILED,
@@ -82,7 +95,6 @@ from .settings import load_server
 from .source_counts import DecidedByTally, stored_groups
 from .store import MarkerStore
 
-_POLL_S = 1.0
 # The progress keys of a retry's countdown (``wait_for_retry_time``), which the visible job of its chain shows too.
 _COUNTDOWN_KEYS = ("retry_eta", "retry_wait_total")
 # Largest retry (or verify) job, and the most files one Check servers run takes; a bigger backlog (a new library's
@@ -91,11 +103,6 @@ MAX_RETRY_FILES = 500
 # A replaced file is checked again this long after its publish at the least (servers rescan it after the job).
 MIN_VERIFY_DELAY_S = 600
 VERIFY_DELAY_FACTOR = 3
-# A follow-up's config key once its runner has read its files: nothing joins it after that.
-FILES_SEALED = "files_sealed"
-# A webhook's job's config key: files that later webhooks report join it until it seals its files. Those are the files
-# of the same sender and pin, and episodes of a season it already covers (with the same pin).
-WEBHOOK_FILES = "webhook_files"
 # A retry's config key: per path it lists, the path the chain head's Files-panel row has that file under. The retry
 # may find the file on another disk, and its row then replaces that one.
 RETRY_HEAD_PATHS = "retry_head_paths"
@@ -103,19 +110,6 @@ RETRY_HEAD_PATHS = "retry_head_paths"
 FOLLOW_UP_LOCK = threading.Lock()
 # Config keys updated by webhook joins or the runner's file seal.
 _JOINED_KEYS = ("file_paths", "webhook_item_id_hints", FILES_SEALED)
-
-
-def server_pin(config: object) -> str | None:
-    """The one server a job publishes to (its config's ``server_id``), or None for every server with markers on.
-
-    Args:
-        config: The job's config.
-
-    Returns:
-        The pinned server's id; None when the job isn't pinned.
-    """
-    pin = config.get("server_id") if isinstance(config, dict) else None
-    return pin if isinstance(pin, str) and pin else None
 
 
 class _Pin(TypedDict, total=False):
@@ -337,27 +331,6 @@ def _end_chain(jm, cfg: dict, results: ChainResults, waiting: dict[str, set[str]
         reason=verdict.text,
         successes=verdict.successes,
     )
-
-
-def start_created_job(jm, job_id: str, start: Callable[[str], None]) -> bool:
-    """Start a job just created for another job's files; one that can't be started is failed, not left pending with
-    nothing to run it.
-
-    Args:
-        jm: The job manager.
-        job_id: The created job.
-        start: Starts it (``start_intro_credits_job_async``, or another kind's).
-
-    Returns:
-        Whether it started.
-    """
-    try:
-        start(job_id)
-    except Exception as exc:
-        logger.exception("Couldn't start job {}", job_id)
-        jm.complete_job(job_id, error=f"Couldn't start this job: {type(exc).__name__}: {exc}")
-        return False
-    return True
 
 
 def _queue_retry(
@@ -620,123 +593,6 @@ def _seal_files(jm, job_id: str, job, cfg: dict) -> dict:
         return {**(latest.config or {}), FILES_SEALED: True}
 
 
-def _due_time(cfg: dict) -> datetime | None:
-    """When a job may start (its ``retry_not_before``); None when it has no due time that can be read."""
-    return parse_utc(cfg.get("retry_not_before"))
-
-
-def seal_if_due(jm, job_id: str, lock: threading.Lock) -> bool:
-    """Seal a webhook job's files, so nothing more joins it, unless its start time is still to come.
-
-    A file that joins while the job waits for its turn moves the start (``markers.triggers``), so the start time is
-    read and the files sealed under the lock the joins take.
-
-    Args:
-        jm: The job manager.
-        job_id: The job about to start.
-        lock: The lock joins of this job's kind hold.
-
-    Returns:
-        False when the job has to wait again.
-    """
-    with lock:
-        job = jm.get_job(job_id)
-        due = _due_time((job.config or {}) if job is not None else {})
-        if due is not None and _utcnow() < due:
-            return False
-        jm.merge_job_config(job_id, {FILES_SEALED: True})
-        return True
-
-
-def wait_for_retry_time(
-    job_id: str,
-    cfg: dict,
-    cancel_check: Callable[[], bool],
-    *,
-    mirror: Callable[..., None] | None = None,
-) -> bool:
-    """Hold a retry, a verify or a webhook's job until it is due. Runs before the gate, so waiting costs no slot.
-
-    The due time is read from the job on every poll: a file that joins the job moves it (``markers.triggers``).
-
-    Args:
-        job_id: The job that waits.
-        cfg: The job's config; ``retry_not_before`` says when it is due.
-        cancel_check: Returns True once the wait should stop.
-        mirror: Called with every progress write of the waiting job, to show the countdown elsewhere (a retry
-            chain's head). It decides which of the keys it keeps.
-
-    Returns:
-        False if the job was cancelled while waiting.
-    """
-    listed, due = cfg.get("retry_not_before"), _due_time(cfg)
-    if due is None:
-        return True
-    jm = get_job_manager()
-
-    def follow_a_move() -> bool:
-        nonlocal listed, due
-        job = jm.get_job(job_id)
-        latest = (job.config or {}) if job is not None else {}
-        moved = _due_time(latest)
-        if moved is None or latest.get("retry_not_before") == listed:
-            return False
-        listed, due = latest.get("retry_not_before"), moved
-        return True
-
-    follow_a_move()
-    if _utcnow() >= due:
-        return True
-    get_job_gate().defer_preflight(job_id)
-
-    def update_wait(**kwargs) -> None:
-        jm.update_progress(job_id, **kwargs)
-        if mirror:
-            mirror(**kwargs)
-
-    def show_countdown() -> None:
-        remaining = int((due - _utcnow()).total_seconds())
-        if cfg.get("verify"):
-            waiting_for = (
-                f"Check starting in {remaining}s. Servers often rescan a replaced file after its markers are sent."
-            )
-        elif not cfg.get("retry_attempt"):
-            waiting_for = f"Starting in {remaining}s to give the servers time to add these files"
-        else:
-            waiting_for = f"Retry starting in {remaining}s. Waiting for these files to appear on disk or on a server."
-        update_wait(
-            percent=0,
-            processed_items=0,
-            total_items=0,
-            current_item=waiting_for,
-            retry_eta=listed,
-            retry_wait_total=int(cfg.get("retry_delay") or remaining),
-        )
-
-    show_countdown()
-    was_paused = False
-    while _utcnow() < due:
-        if cancel_check():
-            return False
-        # The chain head's "Retry now" (POST /api/jobs/<head>/retry-now) flags this retry, as for preview retries.
-        if is_force_fire_now_set(jm, job_id):
-            jm.add_log(job_id, "INFO - Retry started now, as you asked")
-            break
-        paused = get_settings_manager().processing_paused
-        if was_paused and not paused:
-            update_wait(retry_eta=due.isoformat())
-        was_paused = paused
-        slept_from = _utcnow()
-        time.sleep(_POLL_S)
-        if paused:
-            # The countdown stands still while everything is paused (Pause all, quiet hours), as a preview retry's does.
-            due += _utcnow() - slept_from
-        if follow_a_move():
-            show_countdown()
-    update_wait(retry_eta=None)
-    return True
-
-
 def _all_libraries_listed(cfg: ServerConfig) -> ServerConfig:
     # Vendor enumeration skips libraries with previews turned off; markers have their own library selection.
     return dataclasses.replace(cfg, libraries=[dataclasses.replace(lib, enabled=True) for lib in cfg.libraries])
@@ -932,27 +788,6 @@ def _mark_retried_items_gone(
                 )
 
 
-def hold_pause_from_before_restart(job_id: str, cancel_check: Callable[[], bool]) -> bool:
-    """Keep a job paused before a restart paused, holding no slot, until it is resumed.
-
-    The pending job keeps its existing pause owners. A schedule's next start
-    clears its own stop-time hold; any independent manual hold remains.
-
-    Returns:
-        False if the job was cancelled while paused.
-    """
-    jm = get_job_manager()
-    job = jm.get_job(job_id)
-    jm.request_pause(job_id, by_schedule=bool(job and (job.config or {}).get(PAUSED_BY_SCHEDULE)))
-    jm.add_log(job_id, "INFO - Still paused from before the restart; resume the job to continue")
-    jm.update_progress(job_id, current_item="Paused. Resume this job to continue.")
-    while jm.is_pause_requested(job_id):
-        if cancel_check():
-            return False
-        time.sleep(_POLL_S)
-    return not cancel_check()
-
-
 # Outcomes a restart can't change. Waiting, skipped, file-not-found, gone-from-disk and failed files run again: the
 # server may have indexed the item meanwhile, a plugin may have been installed, a stale mount often comes back with the
 # restart.
@@ -1118,7 +953,7 @@ def finish_job(
     failed or on warnings.
 
     Files missing from disk count against the job like failures only when it queued no retry, as in the preview
-    runner (``web.routes.job_runner._classify_job_completion``'s ``all_not_found``: any retry keeps the job's chain
+    runner (``jobs.job_messages.classify_job_completion``'s ``all_not_found``: any retry keeps the job's chain
     pending). Given the job's pipeline context,
     the job's log gets its closing lines first (``PipelineContext.summary_lines``).
 
@@ -1137,38 +972,6 @@ def finish_job(
         jm.complete_job(job_id, error=verdict.text)
     else:
         jm.complete_job(job_id, warning=verdict.text)
-
-
-def wait_for_tracker(
-    tracker,
-    *,
-    cancel_check: Callable[[], bool],
-    park_check: Callable[[], None] | None = None,
-) -> None:
-    """Wait for the tracker, giving the job a chance to park on each tick."""
-    while not tracker.wait(timeout=_POLL_S):
-        if cancel_check():
-            continue
-        if park_check is not None:
-            park_check()
-
-
-def job_freeze_check(jm, job_id: str) -> Callable[[], bool]:
-    """The job's ``PipelineContext.freeze_check``: True while its running files' ffmpeg must stop where it is, as
-    previews' does -- all processing paused (Pause all, quiet hours) or this job paused by its schedule's stop time
-    (``PAUSED_BY_SCHEDULE``). A pause of this job by hand is not one: it lets the running file finish and only stops new
-    files being picked.
-    """
-
-    def frozen() -> bool:
-        if get_settings_manager().processing_paused:
-            return True
-        if not jm.is_pause_requested(job_id):
-            return False
-        job = jm.get_job(job_id)
-        return bool(job is not None and (job.config or {}).get(PAUSED_BY_SCHEDULE))
-
-    return frozen
 
 
 def _start_decode_checks(ctx: PipelineContext, config, selected_gpus: Sequence[tuple]) -> None:
@@ -1206,55 +1009,10 @@ def _cancel_check_waiting_out_pause(
             if not jm.is_pause_requested(job_id) and not get_settings_manager().processing_paused:
                 return False
             on_pause()
-            time.sleep(_POLL_S)
+            time.sleep(POLL_S)
         return True
 
     return check
-
-
-def worker_cards(jm) -> Callable[[list], None]:
-    """The dispatcher's ``worker_callback`` for a kind's runner: keeps the dashboard's worker cards current."""
-
-    def update(workers_list) -> None:
-        keys = set()
-        for w in workers_list:
-            key = f"{w['worker_type']}_{w['worker_id']}"
-            keys.add(key)
-            remaining = w.get("remaining_time")
-            jm.update_worker_status(
-                key,
-                WorkerStatus(
-                    worker_id=w["worker_id"],
-                    slot_number=w.get("slot_number", 0),
-                    worker_type=w["worker_type"],
-                    worker_name=w["worker_name"],
-                    group_id=w.get("group_id"),
-                    member_id=w.get("member_id"),
-                    group_name=w.get("group_name"),
-                    group_resource=w.get("group_resource"),
-                    retiring=bool(w.get("retiring", False)),
-                    status=w["status"],
-                    job_id=w.get("job_id"),
-                    current_file=w.get("current_file", ""),
-                    current_title=w.get("current_title", ""),
-                    progress_percent=w.get("progress_percent", 0),
-                    speed=w.get("speed", "0.0x"),
-                    eta=format_eta(float(remaining)) if isinstance(remaining, int | float) and remaining > 0 else "",
-                    ffmpeg_started=bool(w.get("ffmpeg_started", False)),
-                    current_phase=w.get("current_phase", "") or "",
-                    chapter_progress=w.get("chapter_progress"),
-                    fallback_active=bool(w.get("fallback_active", False)),
-                    fallback_reason=w.get("fallback_reason"),
-                    fallback_title=w.get("fallback_title", "") or "",
-                    node=w.get("node"),
-                    node_state=w.get("node_state"),
-                    fallback_until=w.get("fallback_until"),
-                ),
-            )
-        jm.prune_worker_statuses(keys)
-        jm.emit_worker_statuses()
-
-    return update
 
 
 def run_intro_credits_job(job_id: str) -> None:
@@ -1295,19 +1053,6 @@ class _PassState:
 _stopped_for_pause: set[str] = set()
 
 
-def has_ended(job) -> bool:
-    """Whether a job is over, so a thread about to run it must not.
-
-    Args:
-        job: The job manager's job object.
-
-    Returns:
-        True for a completed, failed or cancelled job (one cancelled while it was parking among them: the gate would
-        never admit it, and its thread would wait for good).
-    """
-    return job.status in TERMINAL_STATUSES
-
-
 def _run_intro_credits_pass(job_id: str) -> bool | None:
     """Run one Intro & Credits job to completion (called on its own thread).
 
@@ -1332,12 +1077,7 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
         _stopped_for_pause.add(job_id)
         return None
     register_job_thread(job_id)
-    handler_id = logger.add(
-        JobLogSink(jm, job_id),
-        level=str(settings.get("log_level", "INFO")).upper(),
-        format="{message}",
-        filter=lambda record: not record["extra"].get(JOB_LOG_SKIP) and is_job_thread_for(record["thread"].id, job_id),
-    )
+    handler_id = add_job_log(jm, job_id, str(settings.get("log_level", "INFO")))
     cfg = dict(job.config or {})
     state = _PassState(cfg=cfg, listing_on_job=LISTING_CONFIG_KEY in cfg)
 
@@ -1408,7 +1148,7 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
         state: What the pass kept as it went.
         handler_id: The job log handler to remove.
     """
-    # Same teardown as the preview runner (web/routes/job_runner.py run_job finally): slot first (a job that
+    # Same teardown as the preview runner (``jobs.preview_job``): slot first (a job that
     # ended before submitting its files still holds one), then per-job flags, then worker cards once nothing
     # else is running.
     if state.read_ahead is not None:
@@ -1443,11 +1183,7 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
     # After the slot is back, and outside the job's log: a skipped cleanup's warning isn't about this job.
     if state.sweep_store is not None:
         _start_fingerprint_sweep(state.cfg, state.sweep_store, state.sweep_configs)
-    try:
-        logger.complete()
-        logger.remove(handler_id)
-    except (ValueError, TypeError):
-        logger.debug("Could not remove the job log handler for {}", job_id)
+    remove_job_log(handler_id, lambda: logger.debug("Could not remove the job log handler for {}", job_id))
 
 
 def _end_chain_of_ended_retry(jm, job_id: str, cfg: dict) -> None:
@@ -1545,41 +1281,36 @@ def _wait_for_job_slot(
     # detection check), so they run before the job holds a slot; build_context reads the answers they keep.
     # None: the ffmpeg load_config picks is one of the same candidates (``fingerprint._ffmpeg_candidates``).
     run_detector_checks(None)
+
+    def held_by_pause() -> bool:
+        return jm.is_pause_requested(job_id) or get_settings_manager().processing_paused
+
+    def forget_shown_head() -> None:
+        nonlocal head_shows
+        head_shows = None  # waiting for open workers may have put its own text on the visible job
+
     while True:
-        if not wait_for_capacity(
+        taken = take_start_slot(
             jm,
             job_id,
             JOB_KIND_INTRO_CREDITS,
-            cancel_check,
-            lambda: jm.is_pause_requested(job_id) or get_settings_manager().processing_paused,
-        ):
-            jm.cancel_job(job_id)
-            return False
-        jm.note_slot_wait(job_id)
-        head_shows = None  # waiting for open workers may have put its own text on the visible job
-        if not get_job_gate().acquire(
-            priority=live_priority(),
+            state.slot,
+            priority=live_priority,
             cancel_check=cancel_check,
+            held_by_pause=held_by_pause,
             on_wait=on_wait,
-            **admission_options(jm, job_id, JOB_KIND_INTRO_CREDITS),
-        ):
+            before_gate=forget_shown_head,
+        )
+        if taken is not SlotWait.TAKEN:
             jm.cancel_job(job_id)
             return False
-        state.slot["held"] = True
-        if (
-            runtime_capacity(JOB_KIND_INTRO_CREDITS)["open"]
-            and not jm.is_pause_requested(job_id)
-            and not get_settings_manager().processing_paused
-        ):
-            if not cfg.get(WEBHOOK_FILES) or seal_if_due(jm, job_id, FOLLOW_UP_LOCK):
-                return True
-            # A file joined while this job waited for its slot and moved its start: give the slot back and wait.
-            release_slot(state.slot, get_job_gate())
-            if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=mirror_countdown if chain_head else None):
-                jm.cancel_job(job_id)
-                return False
-            continue
+        if not cfg.get(WEBHOOK_FILES) or seal_if_due(jm, job_id, FOLLOW_UP_LOCK):
+            return True
+        # A file joined while this job waited for its slot and moved its start: give the slot back and wait.
         release_slot(state.slot, get_job_gate())
+        if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=mirror_countdown if chain_head else None):
+            jm.cancel_job(job_id)
+            return False
 
 
 def _list_files(
@@ -1765,6 +1496,139 @@ def _start_dispatcher(jm, settings, job_id: str, config, state: _PassState, ctx:
     return dispatcher
 
 
+@dataclasses.dataclass
+class _Owed:
+    """What a run's files have left to do so far. A parked job's checkpoint carries it to the next pass.
+
+    Attributes:
+        waiting: Reason -> the files a retry is owed for.
+        replaced: Files published after they were replaced, which get a later check.
+        unchecked: Server name -> files whose markers on it couldn't be read.
+        gone_items: File -> the server items confirmed gone.
+        ended_as: File -> the outcome it ended with.
+    """
+
+    waiting: dict[str, set[str]]
+    replaced: set[str]
+    unchecked: dict[str, set[str]]
+    gone_items: dict[str, set[tuple]]
+    ended_as: dict[str, str]
+
+    @classmethod
+    def from_checkpoint(cls, saved: dict, replaced_before_restart: set[str]) -> _Owed:
+        """What ``saved`` (a checkpoint's bookkeeping, or nothing) carries over."""
+        return cls(
+            waiting={key: set(values) for key, values in saved.get("waiting", {}).items()},
+            replaced=set(saved.get("replaced", replaced_before_restart)),
+            unchecked={key: set(values) for key, values in saved.get("unchecked", {}).items()},
+            gone_items={key: {tuple(value) for value in values} for key, values in saved.get("gone_items", {}).items()},
+            ended_as=dict(saved.get("ended_as", {})),
+        )
+
+    def saved(self) -> dict:
+        """The checkpoint bookkeeping ``from_checkpoint`` reads back."""
+        return {
+            "waiting": {key: sorted(values) for key, values in self.waiting.items()},
+            "replaced": sorted(self.replaced),
+            "unchecked": {key: sorted(values) for key, values in self.unchecked.items()},
+            "gone_items": {key: sorted(values) for key, values in self.gone_items.items()},
+            "ended_as": dict(self.ended_as),
+        }
+
+
+def _settle_run(
+    jm,
+    job,
+    state: _PassState,
+    ctx: PipelineContext,
+    result: dict,
+    owed: _Owed,
+    *,
+    warnings: list[str],
+    sender_paths: dict[str, str],
+    checks_replaced_later: bool,
+    cancel_check: Callable[[], bool],
+) -> None:
+    """Count a finished dispatch, queue the retry and the later check it owes, and finish the job.
+
+    Args:
+        jm: The job manager.
+        job: The job manager's job object.
+        state: The pass state the teardown reads.
+        ctx: The run's pipeline context.
+        result: The tracker's result.
+        owed: What the run's files left to do.
+        warnings: What listing the files warned about.
+        sender_paths: Canonical path -> the path the sender gave.
+        checks_replaced_later: Whether replaced files get a later check.
+        cancel_check: True once the job is cancelled.
+    """
+    job_id = job.id
+    cfg = state.cfg
+    chain_head = cfg.get("parent_job_id")
+    _log_missing(ctx)
+    outcome = dict(result["outcome"])  # includes the carried counts
+    # Worker threads store their snapshots in any order; the last one stored may not be the newest.
+    results = own = ChainResults(outcome, ctx.decided_by.snapshot())
+    jm.set_job_outcome(job_id, own.outcome)
+    jm.set_marker_sources(job_id, own.sources)
+    if result["cancelled"] or cancel_check():
+        jm.cancel_job(job_id)
+        return
+    if chain_head:
+        results = _count_chain(jm, cfg, own, ctx.store)
+    # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
+    # head open, and the next start revives it and settles them.
+    # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
+    unfinished = outcome.get(FileOutcome.FAILED.value, 0) + outcome.get(FileOutcome.PARTLY_FAILED.value, 0)
+    if is_shutting_down() and (owed.waiting or unfinished):
+        jm.leave_for_revive(job_id)
+        return
+    # Those files stay "Up to date": a read failure mustn't rewrite them, but it mustn't go unseen either.
+    unchecked_warnings = [
+        f"Couldn't check what {len(files)} file(s) show on {name}" for name, files in sorted(owed.unchecked.items())
+    ]
+    # Before the retry is queued: it carries them to the end of the chain, where the visible job shows them.
+    completion_warnings = [
+        *warnings,
+        *unchecked_warnings,
+        *budget_exhausted_warnings(ctx),
+        *_share_step(jm, job_id, ctx, cancel_check),
+    ]
+    results = dataclasses.replace(results, warnings=[*results.warnings, *completion_warnings])
+    # Sharing can take a while, and a retry queued for a job cancelled meanwhile would run with nothing to show it.
+    if cancel_check():
+        jm.cancel_job(job_id)
+        return
+    # The retry is queued before completing, as the preview runner does: its chain keeps the chain head's
+    # row pending, so completing the head only settles its run's bookkeeping.
+    # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
+    # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
+    # file still waiting keeps its item and is listed again by a later run.
+    retried = (
+        _queue_retry(
+            job,
+            cfg,
+            owed.waiting,
+            sender_paths,
+            ctx.busy_promised(),
+            results=results,
+            counted=_counted_files(owed.waiting, owed.ended_as, ctx.store),
+        )
+        if owed.waiting
+        else []
+    )
+    state.chain_settled = bool(retried)  # the next retry has the chain head
+    _mark_retried_items_gone(ctx.store, owed.gone_items, retried, sender_paths)
+    finish_job(jm, job_id, outcome, completion_warnings, ctx, retried=bool(retried))
+    if chain_head and not retried:
+        _end_chain(jm, cfg, results, owed.waiting, owed.ended_as)
+        state.chain_settled = True
+    if owed.replaced and checks_replaced_later:
+        _queue_verify(job, cfg, owed.replaced, sender_paths)
+    state.sweep_store = ctx.store
+
+
 def _run_job(
     jm,
     job_id: str,
@@ -1905,11 +1769,7 @@ def _run_job(
             _queue_verify(job, cfg, replaced_before_restart, sender_paths)
         state.sweep_store = ctx.store
         return
-    waiting = {key: set(values) for key, values in saved.get("waiting", {}).items()}
-    replaced = set(saved.get("replaced", replaced_before_restart))
-    unchecked = {key: set(values) for key, values in saved.get("unchecked", {}).items()}
-    gone_items = {key: {tuple(value) for value in values} for key, values in saved.get("gone_items", {}).items()}
-    ended_as = dict(saved.get("ended_as", {}))
+    owed = _Owed.from_checkpoint(saved, replaced_before_restart)
 
     set_file_result_callback(
         _file_result_callback(
@@ -1920,11 +1780,11 @@ def _run_job(
             registry=registry,
             listing=listing,
             retries_missing_files=retries_missing_files,
-            waiting=waiting,
-            replaced=replaced,
-            unchecked=unchecked,
-            gone_items=gone_items,
-            ended_as=ended_as,
+            waiting=owed.waiting,
+            replaced=owed.replaced,
+            unchecked=owed.unchecked,
+            gone_items=owed.gone_items,
+            ended_as=owed.ended_as,
             cancel_check=cancel_check,
             head_paths=cfg.get(RETRY_HEAD_PATHS) or {},
             sender_paths=sender_paths,
@@ -1966,81 +1826,23 @@ def _run_job(
             jm,
             job_id,
             JOB_KIND_INTRO_CREDITS,
-            lambda: {
-                "context": ctx.snapshot(),
-                "warnings": warnings,
-                "sender_paths": sender_paths,
-                "waiting": {key: sorted(values) for key, values in waiting.items()},
-                "replaced": sorted(replaced),
-                "unchecked": {key: sorted(values) for key, values in unchecked.items()},
-                "gone_items": {key: sorted(values) for key, values in gone_items.items()},
-                "ended_as": dict(ended_as),
-            },
+            lambda: {"context": ctx.snapshot(), "warnings": warnings, "sender_paths": sender_paths, **owed.saved()},
         )
 
     wait_for_tracker(tracker, cancel_check=cancel_check, park_check=park_check)
     result = tracker.get_result()
-    _log_missing(ctx)
-    outcome = dict(result["outcome"])  # includes the carried counts
-    # Worker threads store their snapshots in any order; the last one stored may not be the newest.
-    results = own = ChainResults(outcome, ctx.decided_by.snapshot())
-    jm.set_job_outcome(job_id, own.outcome)
-    jm.set_marker_sources(job_id, own.sources)
-    if result["cancelled"] or cancel_check():
-        jm.cancel_job(job_id)
-        return
-    if chain_head:
-        results = _count_chain(jm, cfg, own, ctx.store)
-    # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
-    # head open, and the next start revives it and settles them.
-    # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
-    unfinished = outcome.get(FileOutcome.FAILED.value, 0) + outcome.get(FileOutcome.PARTLY_FAILED.value, 0)
-    if is_shutting_down() and (waiting or unfinished):
-        jm.leave_for_revive(job_id)
-        return
-    # Those files stay "Up to date": a read failure mustn't rewrite them, but it mustn't go unseen either.
-    unchecked_warnings = [
-        f"Couldn't check what {len(files)} file(s) show on {name}" for name, files in sorted(unchecked.items())
-    ]
-    # Before the retry is queued: it carries them to the end of the chain, where the visible job shows them.
-    completion_warnings = [
-        *warnings,
-        *unchecked_warnings,
-        *budget_exhausted_warnings(ctx),
-        *_share_step(jm, job_id, ctx, cancel_check),
-    ]
-    results = dataclasses.replace(results, warnings=[*results.warnings, *completion_warnings])
-    # Sharing can take a while, and a retry queued for a job cancelled meanwhile would run with nothing to show it.
-    if cancel_check():
-        jm.cancel_job(job_id)
-        return
-    # The retry is queued before completing, as the preview runner does: its chain keeps the chain head's
-    # row pending, so completing the head only settles its run's bookkeeping.
-    # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
-    # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
-    # file still waiting keeps its item and is listed again by a later run.
-    retried = (
-        _queue_retry(
-            job,
-            cfg,
-            waiting,
-            sender_paths,
-            ctx.busy_promised(),
-            results=results,
-            counted=_counted_files(waiting, ended_as, ctx.store),
-        )
-        if waiting
-        else []
+    _settle_run(
+        jm,
+        job,
+        state,
+        ctx,
+        result,
+        owed,
+        warnings=warnings,
+        sender_paths=sender_paths,
+        checks_replaced_later=checks_replaced_later,
+        cancel_check=cancel_check,
     )
-    state.chain_settled = bool(retried)  # the next retry has the chain head
-    _mark_retried_items_gone(ctx.store, gone_items, retried, sender_paths)
-    finish_job(jm, job_id, outcome, completion_warnings, ctx, retried=bool(retried))
-    if chain_head and not retried:
-        _end_chain(jm, cfg, results, waiting, ended_as)
-        state.chain_settled = True
-    if replaced and checks_replaced_later:
-        _queue_verify(job, cfg, replaced, sender_paths)
-    state.sweep_store = ctx.store
 
 
 def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = None) -> None:
@@ -2080,6 +1882,6 @@ def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = N
         if job_id not in _stopped_for_pause:
             return None
         _stopped_for_pause.discard(job_id)
-        return partial(restart_if_resume_was_missed, job_id)
+        return partial(restart_if_resume_was_missed, job_id, start_intro_credits_job_async)
 
     start_job_thread(get_job_manager(), job_id, run, name=f"run_job_intro_credits_{job_id}", last_seen=queued)

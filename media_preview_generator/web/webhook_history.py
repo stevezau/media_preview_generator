@@ -113,7 +113,7 @@ def add_history_entry(
     if path_count is not None:
         entry["path_count"] = path_count
     if files_preview is not None:
-        from .routes.job_runner import FILE_NAMES_SHOWN
+        from ..jobs.job_messages import FILE_NAMES_SHOWN
 
         entry["files_preview"] = files_preview[:FILE_NAMES_SHOWN]
     entry["server_id"] = server_id or _EVERY_SERVER

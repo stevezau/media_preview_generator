@@ -954,7 +954,7 @@ def _sync_start_job_async(request, monkeypatch):
 
     Route handlers (``POST /api/jobs``, webhook endpoints, settings resume, …)
     normally spawn a daemon ``run_job`` thread: previews in
-    ``web/routes/job_runner``, Intro & Credits in ``markers/job_runner``,
+    ``jobs/preview_job``, Intro & Credits in ``markers/job_runner``,
     loudness and voice activity in ``audio_jobs/runner``. That
     thread escapes the test's ``with patch(...)`` scope and keeps running
     after teardown — enumerating the real Plex library (if ``PLEX_URL`` is
@@ -963,7 +963,7 @@ def _sync_start_job_async(request, monkeypatch):
     surviving threads pile up in a single xdist worker and stall progress
     for ~10 minutes before the last batch drains.
 
-    Replacing ``threading.Thread`` (only inside those three modules)
+    Replacing ``threading.Thread`` (only inside the runners and ``jobs.admission``)
     with a synchronous shim means ``run_job`` runs to completion *before*
     the route handler returns. Patches on ``run_processing`` /
     ``load_config`` / etc. are still in effect, coverage of ``run_job`` /
@@ -981,7 +981,6 @@ def _sync_start_job_async(request, monkeypatch):
     from media_preview_generator.audio_jobs import runner as audio_job_runner
     from media_preview_generator.jobs import admission
     from media_preview_generator.markers import job_runner as markers_job_runner
-    from media_preview_generator.web.routes import job_runner
 
     class _SyncThread:
         """Drop-in for ``threading.Thread`` that runs ``target`` inline."""
@@ -1012,7 +1011,7 @@ def _sync_start_job_async(request, monkeypatch):
         def __getattr__(self, name):
             return getattr(_real_threading, name)
 
-    for module in (job_runner, markers_job_runner, audio_job_runner):
+    for module in (markers_job_runner, audio_job_runner):
         monkeypatch.setattr(module, "threading", _ThreadingShim())
 
     # ``start_job_thread`` starts every kind's runner: previews, Intro & Credits, loudness and voice run inline.

@@ -205,7 +205,7 @@ def test_boolean_dismissal_flag_does_not_dismiss(app):
 
 
 def test_rerun_of_a_dismissed_job_does_not_inherit_the_dismissal(app, auth_headers, monkeypatch):
-    import media_preview_generator.web.routes.job_runner as job_runner
+    import media_preview_generator.jobs.start as job_runner
 
     monkeypatch.setattr(job_runner, "start_job_async", lambda *args, **kwargs: None)
     manager = get_job_manager()

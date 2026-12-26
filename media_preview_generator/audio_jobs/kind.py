@@ -96,7 +96,7 @@ class PlexAudioContext:
     registry: Any
     ffmpeg: str
     freeze_check: Callable[[], bool] | None = None
-    # The job's pin (``job_runner.server_pin``): only this server; None = every server with the feature on.
+    # The job's pin (``jobs.lifecycle.server_pin``): only this server; None = every server with the feature on.
     server_id: str | None = None
     deleted_paths: frozenset[str] = frozenset()
     # Library scans only (``trusts_server_hash``): Plex's part hash stands in for reading the file when the size

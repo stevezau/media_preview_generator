@@ -123,6 +123,11 @@ def log_swallowed(level: str, message: str, *args: object, exc: BaseException) -
     )
 
 
+def utcnow() -> datetime:
+    """The current time (UTC); the default clock of jobs and triggers, replaced in tests."""
+    return datetime.now(UTC)
+
+
 def parse_utc(raw: object) -> datetime | None:
     """A time the app stored as ISO-8601 text, as an aware UTC datetime; one without a zone is taken as UTC.
 

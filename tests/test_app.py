@@ -154,7 +154,7 @@ class TestRunScheduledJob:
         from media_preview_generator.web.jobs import get_job_manager
 
         with patch(
-            "media_preview_generator.web.routes.start_job_async", side_effect=RuntimeError("can't start new thread")
+            "media_preview_generator.jobs.start.start_job_async", side_effect=RuntimeError("can't start new thread")
         ):
             run_scheduled_job(library_name="Movies")
 
@@ -162,7 +162,7 @@ class TestRunScheduledJob:
         assert job.status == JobStatus.FAILED
         assert "can't start new thread" in job.error
 
-    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.jobs.start.start_job_async")
     def test_creates_and_starts_job(self, mock_start, tmp_path):
         """run_scheduled_job creates a job and calls start_job_async.
 
@@ -207,7 +207,7 @@ class TestRunScheduledJob:
                     f"library_name='Movies'; got library_name={job.library_name!r}."
                 )
 
-    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.jobs.start.start_job_async")
     def test_unpinned_full_scan_stays_normal_even_when_incoming_is_high(self, mock_start, tmp_path):
         """``incoming_job_priority`` must not leak into full-library scans.
 
@@ -278,7 +278,7 @@ class TestScheduledJobServerPin:
         )
         get_job_manager(config_dir=str(tmp_path))
         one = library_ids[0] if len(library_ids) == 1 else None
-        with patch("media_preview_generator.web.routes.start_job_async") as start:
+        with patch("media_preview_generator.jobs.start.start_job_async") as start:
             run_scheduled_job(
                 library_id=one,
                 config={} if one or not library_ids else {"selected_library_ids": library_ids},
@@ -376,7 +376,7 @@ class TestWsgiModule:
 class TestRequeueInterruptedOnStartup:
     """Startup helper only requeues jobs when the setting is enabled."""
 
-    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.jobs.start.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_string_false_disables_requeue(self, mock_get_settings_manager, mock_get_job_manager, mock_start_job):
@@ -401,7 +401,7 @@ class TestRequeueInterruptedOnStartup:
         mock_start_job.assert_not_called()
 
     @pytest.mark.parametrize("stored", ["on", "ture", None])
-    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.jobs.start.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_on_and_a_typo_keep_requeue_on(self, mock_get_settings_manager, mock_get_job_manager, mock_start, stored):
@@ -415,7 +415,7 @@ class TestRequeueInterruptedOnStartup:
 
         mock_get_job_manager.return_value.requeue_interrupted_jobs.assert_called_once()
 
-    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.jobs.start.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_string_true_requeues_jobs(self, mock_get_settings_manager, mock_get_job_manager, mock_start_job):
@@ -441,7 +441,7 @@ class TestRequeueInterruptedOnStartup:
         ]
         mock_start_job.assert_called_once_with("job-123", {"foo": "bar"})
 
-    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.jobs.start.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_processing_paused_survives_startup(self, mock_get_settings_manager, mock_get_job_manager, mock_start_job):
@@ -471,7 +471,7 @@ class TestRequeueInterruptedOnStartup:
         ]
 
     @pytest.mark.parametrize("auto_requeue", [True, False])
-    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.jobs.start.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_revived_jobs_start_even_when_settling_leftover_intro_credits_jobs_fails(
@@ -513,7 +513,7 @@ class TestRequeueInterruptedOnStartup:
         )
         assert "Could not resume jobs" not in text
 
-    @patch("media_preview_generator.web.routes.start_job_async")
+    @patch("media_preview_generator.jobs.start.start_job_async")
     @patch("media_preview_generator.web.app.get_job_manager")
     @patch("media_preview_generator.web.settings_manager.get_settings_manager")
     def test_leftover_intro_credits_jobs_are_settled_when_nothing_is_revived(
@@ -726,7 +726,7 @@ class TestResumeInterruptedRetryChains:
         before.start_job(retry.id)
         before.close()
 
-        with patch("media_preview_generator.web.routes.start_job_async"):
+        with patch("media_preview_generator.jobs.start.start_job_async"):
             create_app(config_dir=str(tmp_path))
 
         manager = get_job_manager()

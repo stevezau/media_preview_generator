@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.jobs import start
 from media_preview_generator.web import job_models, jobs, webhook_arr, webhook_batching
 from media_preview_generator.web import webhooks as wh
 from media_preview_generator.web.app import _requeue_interrupted_on_startup
-from media_preview_generator.web.routes import job_runner
 
 from .waiting import patch_job_runner_sleep
 from .webhook_client import source_payload
@@ -178,7 +178,7 @@ def test_resume_and_stale_timer_cannot_bypass_updated_deadline(delay_flow) -> No
     flow.clock.now += timedelta(seconds=10)
     _post(flow, "sonarr", "?delay=60", "/data/show/two.mkv")
     current = flow.timers[-1]
-    job_runner.start_pending_jobs()
+    start.start_pending_jobs()
     stale.fire()
     flow.run.assert_not_called()
     assert not current.cancelled
@@ -268,7 +268,7 @@ def test_resume_uses_finalized_config_after_snapshot_races_timer(delay_flow) -> 
     assert job.status == job_models.JobStatus.PENDING
     assert not job.config.get("webhook_debounce_pending")
     flow.settings.processing_paused = False
-    job_runner.start_job_async(job.id, stale_snapshot)
+    start.start_job_async(job.id, stale_snapshot)
     assert flow.run.call_count == 1
     assert sorted(flow.run.call_args.args[0].webhook_paths) == ["/data/show/one.mkv", "/data/show/two.mkv"]
     assert not job.config.get("webhook_debounce_pending")
@@ -411,7 +411,7 @@ def test_automatic_retry_uses_its_own_backoff_not_global_webhook_delay(
     sleeps: list[float] = []
     patch_job_runner_sleep(monkeypatch, lambda seconds, _real_sleep: sleeps.append(seconds))
     with patch.object(flow.settings, "get", wraps=flow.settings.get) as get:
-        job_runner.start_job_async(job.id, job.config)
+        start.start_job_async(job.id, job.config)
     assert flow.run.call_count == 1
     config = flow.run.call_args.args[0]
     assert config.webhook_paths == ["/data/show/one.mkv"]

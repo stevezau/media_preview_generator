@@ -74,8 +74,8 @@ class TestARunThatCouldDoNothingSaysSo:
 
         dispatch.assert_not_called()
         listing.assert_not_called()
-        assert "No media servers are set up" in result["error"]
-        assert sum(result["outcome"].values()) == 0
+        assert "No media servers are set up" in result.error
+        assert sum(result.outcome.values()) == 0
 
     def test_a_plex_listing_that_raises_fails_the_run(self):
         processor = MagicMock()
@@ -83,15 +83,15 @@ class TestARunThatCouldDoNothingSaysSo:
         with patch("media_preview_generator.processing.get_processor_for", return_value=processor):
             result = _run(_config(), [PLEX])
 
-        assert result["warning"].startswith("Couldn't list items on 1 server(s)")
-        assert "ConnectionError: refused" in result["warning"]
-        assert "ConnectionError: refused" in result["error"]
+        assert result.warning.startswith("Couldn't list items on 1 server(s)")
+        assert "ConnectionError: refused" in result.warning
+        assert "ConnectionError: refused" in result.error
 
     def test_a_webhook_job_without_its_file_list_is_a_warning(self):
         result = _run(_config(webhook_source="sonarr"), [PLEX])
 
-        assert result["error"] == "webhook_paths_missing"
-        assert "Send the webhook again" in result["warning"]
+        assert result.error == "webhook_paths_missing"
+        assert "Send the webhook again" in result.warning
 
     @pytest.mark.parametrize("recently_added", [False, True], ids=["full-scan", "recently-added"])
     def test_a_pin_no_enabled_server_matches_is_a_warning(self, recently_added):
@@ -134,7 +134,7 @@ class TestARunThatCouldDoNothingSaysSo:
 
         result = _run(_config(**overrides), [PLEX])
 
-        assert result["error"] == "No enabled server matches this job's server choice. Nothing was processed."
+        assert result.error == "No enabled server matches this job's server choice. Nothing was processed."
 
     def test_one_server_failing_to_list_stays_a_warning(self):
         def _listing(*args, **kwargs):
@@ -147,8 +147,8 @@ class TestARunThatCouldDoNothingSaysSo:
         ):
             result = _run(_config(), [PLEX])
 
-        assert result["warning"].startswith("Couldn't list items on 1 server(s)")
-        assert "error" not in result
+        assert result.warning.startswith("Couldn't list items on 1 server(s)")
+        assert result.error is None
 
     @pytest.mark.parametrize("recently_added", [False, True], ids=["full-scan", "recently-added"])
     def test_one_server_down_and_nothing_new_on_the_others_is_a_warning(self, recently_added):
@@ -158,8 +158,8 @@ class TestARunThatCouldDoNothingSaysSo:
         with patch(f"{MODULE}.enumerate_items_for_servers", return_value=([], [("Other", "ConnectionError: refused")])):
             result = _run(_config(**overrides), [PLEX, other])
 
-        assert "Couldn't list items on 1 server(s) (Other)" in result["warning"]
-        assert "error" not in result
+        assert "Couldn't list items on 1 server(s) (Other)" in result.warning
+        assert result.error is None
 
 
 def _dispatcher(failed_paths=()):
@@ -219,6 +219,6 @@ def test_a_parked_webhook_job_resumes_with_its_webhook_resolution():
     ):
         result = _run(config, [PLEX], continuation={"context": saved_context, "state": {}})
 
-    assert result["webhook_resolution"]["unresolved_paths"] == ["/elsewhere/b.mkv"]
-    assert result["webhook_resolution"]["failed_paths"] == ["/media/Movies/a.mkv"]
+    assert result.webhook_resolution["unresolved_paths"] == ["/elsewhere/b.mkv"]
+    assert result.webhook_resolution["failed_paths"] == ["/media/Movies/a.mkv"]
     assert resumed.submit_items.call_args.kwargs["library_name"] == "Webhook Targets"

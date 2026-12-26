@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
+from media_preview_generator.jobs.group_runtime import build_selected_gpus
 from media_preview_generator.markers.credits.textdet_helper import _configured_cpu_workers
-from media_preview_generator.web.routes.job_runner import build_selected_gpus
 from tests.helpers.worker_groups import group, member
 
 

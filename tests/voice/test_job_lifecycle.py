@@ -15,6 +15,7 @@ import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.audio_jobs.ledger import CompletionLedger
+from media_preview_generator.jobs import lifecycle as lifecycle_mod
 from media_preview_generator.loudness import job as shared
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.markers.publishers.base import Capability, PublishError
@@ -199,7 +200,7 @@ def test_a_voice_retry_wait_keeps_the_heads_counts(lifecycle, monkeypatch):
     (child,) = lifecycle.children(parent)
     lifecycle.manager.update_progress(parent.id, total_items=7)
     lifecycle.manager.merge_job_config(child.id, {"retry_not_before": "2099-01-01T00:00:00+00:00"})
-    monkeypatch.setattr(shared_runner, "is_force_fire_now_set", lambda *_: True)
+    monkeypatch.setattr(lifecycle_mod, "is_force_fire_now_set", lambda *_: True)
     writes = []
     real = lifecycle.manager.update_progress
 

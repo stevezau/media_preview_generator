@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from enum import Enum
 
 # Plex's own maximum seen on a real library is 9 (from noise); Jellyfin's plugin accepts 64 segments.
@@ -186,8 +185,3 @@ class MediaIds:
     def is_episode(self) -> bool:
         """Whether these ids describe a TV episode."""
         return self.kind == "episode"
-
-
-def utcnow() -> datetime:
-    """The current time (UTC); the default clock of jobs and triggers, replaced in tests."""
-    return datetime.now(UTC)

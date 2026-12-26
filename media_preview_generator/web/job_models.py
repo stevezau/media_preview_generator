@@ -415,7 +415,7 @@ class Job:
     # at Plex (source) even though the dispatch publishes to every owning
     # server. Optional / nullable for back-compat with jobs created before
     # the multi-server transition (those render as "All servers" in the UI).
-    # See ``_spawn_retry_job`` in ``web/routes/job_runner.py`` for the
+    # See ``_spawn_retry_job`` in ``jobs/preview_retry.py`` for the
     # source-vs-pin discrimination logic — getting this wrong has shipped
     # before.
     server_id: str | None = None

@@ -9,6 +9,7 @@ import pytest
 
 from media_preview_generator.audio_jobs import chain, inputs
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import lifecycle
 from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as shared
 from media_preview_generator.web.jobs import JobManager
@@ -78,9 +79,11 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
     settings = SimpleNamespace(processing_paused=True)
     manager = MagicMock()
     monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_settings_manager", lambda: settings)
-    monkeypatch.setattr(shared, "_utcnow", lambda: clock[0])
-    monkeypatch.setattr(shared, "is_force_fire_now_set", lambda *_: False)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: settings)
+    monkeypatch.setattr(lifecycle, "_utcnow", lambda: clock[0])
+    monkeypatch.setattr(lifecycle, "is_force_fire_now_set", lambda *_: False)
 
     def advance(_seconds):
         clock[0] += timedelta(seconds=1)
@@ -88,7 +91,7 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
 
     monkeypatch.setattr(shared.time, "sleep", advance)
     due = now + timedelta(seconds=2)
-    assert shared.wait_for_retry_time(
+    assert lifecycle.wait_for_retry_time(
         "child",
         {"retry_not_before": due.isoformat(), "retry_delay": 60},
         lambda: False,
@@ -104,13 +107,16 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
 def test_retry_now_clears_the_countdown_on_the_job_and_its_mirror(monkeypatch):
     manager = MagicMock()
     monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: manager)
     monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(lifecycle, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
-    monkeypatch.setattr(shared, "is_force_fire_now_set", lambda *_: True)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(lifecycle, "is_force_fire_now_set", lambda *_: True)
     due = (datetime.now(UTC) + timedelta(seconds=60)).isoformat()
     mirrored = []
 
-    assert shared.wait_for_retry_time(
+    assert lifecycle.wait_for_retry_time(
         "child", {"retry_not_before": due}, lambda: False, mirror=lambda **kwargs: mirrored.append(kwargs)
     )
 
@@ -123,13 +129,16 @@ def test_a_saved_retry_time_without_a_zone_is_waited_for_as_utc(monkeypatch):
     now = datetime(2026, 10, 4, tzinfo=UTC)
     clock = [now]
     monkeypatch.setattr(shared, "get_job_manager", lambda: MagicMock())
+    monkeypatch.setattr(lifecycle, "get_job_manager", lambda: MagicMock())
     monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(lifecycle, "get_job_gate", lambda: MagicMock())
     monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
-    monkeypatch.setattr(shared, "_utcnow", lambda: clock[0])
-    monkeypatch.setattr(shared, "is_force_fire_now_set", lambda *_: False)
+    monkeypatch.setattr(lifecycle, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(lifecycle, "_utcnow", lambda: clock[0])
+    monkeypatch.setattr(lifecycle, "is_force_fire_now_set", lambda *_: False)
     monkeypatch.setattr(shared.time, "sleep", lambda _s: clock.__setitem__(0, clock[0] + timedelta(seconds=1)))
 
-    assert shared.wait_for_retry_time("child", {"retry_not_before": "2026-10-04T00:00:02"}, lambda: False)
+    assert lifecycle.wait_for_retry_time("child", {"retry_not_before": "2026-10-04T00:00:02"}, lambda: False)
 
     assert clock[0] == now + timedelta(seconds=2)
 

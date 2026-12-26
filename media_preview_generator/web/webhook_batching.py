@@ -421,7 +421,7 @@ def create_vendor_webhook_job(
         # Save the complete executable config before the job is visible to recovery.
         # These jobs retain their item hints and one-job-per-version response shape;
         # they do not join the path-only source batches used by dedicated routes.
-        from .routes.job_runner import file_name_fields
+        from ..jobs.job_messages import file_name_fields
 
         with pending_lock:
             fire_at = datetime.now(UTC).timestamp() + delay
@@ -686,7 +686,7 @@ def schedule_webhook_job(
                 fire_at_ts = now_ts + wait_s
                 fire_at_iso = datetime.fromtimestamp(fire_at_ts, tz=UTC).isoformat()
 
-                from .routes.job_runner import file_name_fields
+                from ..jobs.job_messages import file_name_fields
 
                 if is_fresh_batch:
                     job_manager = get_job_manager()
@@ -944,7 +944,7 @@ def _start_ready_webhook_job(job_id: str, updates: dict | None = None) -> None:
         job_id: The waiting job.
         updates: Config keys to set as it starts; every other key stays as it is now.
     """
-    from .routes import start_job_async
+    from ..jobs.start import start_job_async
 
     job_manager = get_job_manager()
     if not job_manager.merge_job_config(job_id, updates or {}, remove=_WAIT_KEYS):
@@ -1055,7 +1055,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> bool:
             overrides["server_id"] = b_sid
         if webhook_deleted_paths:
             overrides["webhook_deleted_paths"] = webhook_deleted_paths
-        from .routes.job_runner import file_name_fields
+        from ..jobs.job_messages import file_name_fields
 
         _start_ready_webhook_job(job.id, {**overrides, **file_name_fields(webhook_paths)})
         add_history_entry(
