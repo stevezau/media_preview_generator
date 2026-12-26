@@ -35,142 +35,78 @@ The first time you open the web interface, the setup wizard connects a server an
 [Getting started](getting-started.md#step-3-complete-the-setup-wizard) explains each step. Add more servers later from
 the **Servers** page.
 
-To test a path mapping, open the **Paths** step, paste a **File path on the server or webhook** under **Check a real
-file** and choose **Check file**. It applies the mappings in the form and shows the container path and whether it is a
-readable file, missing, a folder or unreadable. Check file starts no job and doesn't say which library owns the
-file. Use **Setup Health** and a one-file job to verify the whole output path.
-
-Reopening an unfinished setup resumes at the saved step and server. Saved path choices return. Unsaved field edits do not.
+To test a path mapping, open the **Paths** step, paste a path under **Check a real file** and choose **Check file**. It
+shows the container path and whether that file can be read. It doesn't check which library owns the file: run a one-file
+job for that.
 
 ### Open the dashboard
 
-1. Start the container.
-2. Open `http://YOUR_SERVER_IP:8080`.
-3. Sign in with your access token. See [Access token](getting-started.md#authentication-token) for where to find it.
+Open `http://YOUR_SERVER_IP:8080` and sign in with your [access token](getting-started.md#authentication-token).
 
-The version you're running shows under the app's name in the top bar. A dot beside it means a newer version is out. Click
-the version for the release notes.
-
-The top bar has **Dashboard**, **Servers**, **Automation**, **Settings** and **Tools**. **Tools** opens the Inspector and
-also holds **Library Health**, **Logs** and **Webhook activity**. On a phone, tap an entry in the
-menu to list what's inside.
+The version you're running is under the app's name in the top bar. A dot beside it means a newer version is out. Click
+the version for the release notes. The **Tools** menu holds the **Inspector**, **Library Health**, **Logs** and
+**Webhook activity**.
 
 ### Dashboard
 
-- The **System** card shows each media server with its connection state, one line per worker group with its worker count,
-  and the app version. With no server set up, a card links to the **Servers** page.
-- **Quick actions** has **Start new job**, **Process a file or folder**, a button named after your next schedule that runs
-  it at once (**Run Nightly previews now**, say), and links to the Inspector, Webhook activity and Logs.
-- **Job statistics** shows Pending, Running, Completed, Failed, Cancelled and Total tiles, an outcome bar and the next
-  schedule.
-- The **Workers** panel has one card per worker group, with a row and **−** / **+** stepper for each device (including
-  devices on [nodes](#remote-nodes)), and **Pause** / **Resume** and **Manage groups** in the header.
-- **Jobs** is the job list, with status tabs, search, filters and per-job controls.
+Jobs have a priority: **High**, **Normal** or **Low**. Change a waiting job's priority from the **Priority** menu in its
+row. Priority decides who gets the next free worker, file by file: a High job overtakes a running full scan without
+cancelling it, and the scan gets no new files until the High job is done. Jobs of the same priority take turns.
 
-The Workers panel lists busy workers and workers with a problem (a CPU fallback, say) first. Idle workers fold into one
-line ("N workers idle"). A device with more than 8 rows shows the first 8 plus a **Show N more** button. Rows with a problem
-always stay visible.
-
-Jobs have a priority: 1 is high, 2 normal, 3 low. A job's files run as soon as a worker that handles that job type is free.
-Only job start-up (loading settings and listing the files) is limited, to 3 jobs at a time. A job waiting for a start-up
-place shows **Waiting to start**. One whose files are listed but not yet picked up shows **Waiting for a free worker**.
-Manual, webhook and scheduled jobs follow the same rules. Start-up order is priority, then creation time. Change a
-waiting job's priority from the **Priority** menu in its row.
-
-Priority also decides who gets the next free worker, file by file. A High job overtakes a running full scan without
-cancelling or pausing it: the scan gets no new files until the High job is done. Jobs of the same priority take turns.
-
-A job whose type has no open worker (every compatible worker group disabled or outside its hours) waits without taking a
-start-up place, and other jobs can pass it. A schedule that comes due while its previous job is unfinished reuses that
-job instead of starting another.
+At most 3 jobs start up (load settings and list files) at a time. The others show **Waiting to start**, highest priority
+and then oldest first. A job that no open worker group can run waits without holding up other jobs. A schedule that comes
+due while its previous job is unfinished reuses that job.
 
 ### Choosing media for a library scan
 
 In **Start new job**, select your libraries and open **Filter media**:
 
-- **Added to library** applies to all selected media: any time, the last X days, or a date range including both
-  endpoints, in the app's timezone. It is the date your server added the item, not its release date or file modification
-  time.
-- **TV shows** keeps all seasons or the most recent X available seasons per show. The default count is 1 when you turn
-  the limit on. Season numbers decide which are latest, and an ended show's final season still qualifies. Specials are
-  excluded when limiting seasons.
-- **Movies** keeps all release years or an inclusive year range. Leave either bound blank for an open-ended range, such as
-  2020 onwards.
+- **Added to library**: any time, the last X days, or a date range including both ends, in the app's timezone. It is the
+  date your server added the item.
+- **TV shows**: all seasons, or the most recent X available seasons of each show (1 when you turn the limit on).
+  Specials are left out.
+- **Movies**: all release years, or an inclusive year range. Leave either end blank for an open range.
 
-All applicable filters must match. If season 10 is the latest but season 9 was added yesterday, "latest 1 season" with
-"last 7 days" does not select season 9. If the latest season already has previews, missing previews in older seasons
-don't make those seasons eligible.
+Every filter that applies must match. If season 10 is the latest but only season 9 was added in the last 7 days,
+"latest 1 season" with "last 7 days" selects neither.
 
-The summary shows active restrictions. **Clear** restores all selected media. Switching to movie-only or TV-only libraries
-clears the other type's restrictions. **Missing only** is the default **Processing mode**.
+**Processing order** (newest or oldest added, or random) sets the order within each library for previews, Plex loudness
+and Plex voice activity. Intro & Credits always checks a season's episodes together.
 
-**Processing order** sets the job order, separately from these filters. Newest and oldest use the library-added date and
-apply within each library. Random mixes the selected files. Parallel workers can start or finish out of order. It applies
-to Previews, Plex loudness and Plex voice activity. Intro & Credits always checks a season's episodes together.
-
-The same filters work for Intro & Credits, Plex loudness and Plex voice activity jobs, and on scheduled **Whole library** jobs. A "last 30 days"
-schedule moves its window forward on every job. A date range stays fixed. Webhooks, **Recently added** schedules and
-**Process a file or folder** use their own selection rules.
+The filters work for every job type and for **Whole library** schedules. A "last 30 days" window moves forward with each
+scheduled job, and a date range stays fixed. Webhooks, **Recently added** schedules and **Process a file or folder**
+don't use them.
 
 ### Letting new imports jump the queue
 
-Open **Settings → Processing options → Job execution → Incoming job priority**. It sets the priority of jobs the app
-creates when new media arrives: webhooks from Sonarr, Radarr, Plex, Emby and Jellyfin, and **Recently added** scans. The
-default is **High**, so a freshly imported episode is processed within one file of arriving even while a full scan runs.
-Set it to **Normal** for strict first-come, first-served order.
+**Settings → Processing options → Job execution → Incoming job priority** sets the priority of jobs from webhooks and
+**Recently added** scans. The default is **High**, so a new episode is processed even while a full scan runs. **Normal**
+gives first-come, first-served order.
 
-Manual jobs keep the priority you give them. A new **Previews** job starts at **Normal**. **Intro & Credits**,
-**Plex loudness** and **Plex voice activity** jobs start at **Low**.
+A new **Previews** job you start yourself is **Normal**. **Intro & Credits**, **Plex loudness** and **Plex voice
+activity** jobs start at **Low**.
 
-A schedule's **Priority** starts on **Default**. In a **Recently added** schedule, previews then use
-**Incoming job priority**. In a **Whole library** schedule, previews run at **Normal**. In both, the other job types
-run at **Low**. Pick **High**, **Normal** or **Low** to fix that schedule's priority.
+A schedule's **Priority** starts on **Default**: previews use **Incoming job priority** in a **Recently added** schedule
+and **Normal** in a **Whole library** one, and the other job types run at **Low**.
 
 ### Process a file or folder
 
-**Process a file or folder** runs **Previews**, **Intro & Credits**, **Plex loudness** or **Plex voice activity** for specific media. Tick one or more
-job types, then pick at least one file or folder, in any mix of three ways:
+**Process a file or folder** runs **Previews**, **Intro & Credits**, **Plex loudness** or **Plex voice activity** on
+media you pick. Tick the job types, then search for a show, movie or episode, browse to a folder or video file, or paste
+absolute container paths, one per line.
 
-- **Search.** Type a show, movie or episode name. The app searches your enabled servers and lists matches grouped by
-  **Shows / Movies / Episodes**, each tagged with its server. Pick a show to process its episodes, or a movie or episode
-  for just that file. The path comes from the server, so you don't need to know the in-container path.
-- **Browse.** Open the folder picker and select a folder (every video inside) or one video file.
-- **Paste paths.** The collapsible box takes one absolute container path per line.
-
-Each pick becomes a removable chip. The start button processes the chips and any pasted paths. Per job type:
-
-- Previews: **Publish to** limits both search and publishing. Regeneration applies to previews.
-- Intro & Credits: **Search on** limits search results only. Processing uses the enabled servers that own the file. It can
-  re-check completed work.
-- Plex loudness and Plex voice activity: **Search on** limits search results only. Both need a Plex server and a CPU worker
-  group, and have no force-regeneration option.
+- Previews: **Publish to** limits both the search and the servers published to.
+- Other job types: **Search on** limits the search only. Every enabled server that has the file is processed.
+- Plex loudness and Plex voice activity need a Plex server and a CPU worker group. They have no option to redo finished
+  work.
 
 ### The jobs list
 
-**Jobs** opens on **Unfinished** work: pending and running jobs, including paused jobs and retries. The other tabs are
-**Running**, **Pending**, **Completed**, **Failed**, **Cancelled**, **Chapter warnings** (only when a job has them) and
-**All** (all jobs and history). Each shows a count where one applies. The search box finds jobs by title or ID, and
-**Filters** adds server, library and job type. The trash menu clears finished jobs by status.
+**Jobs** opens on **Unfinished**: pending and running jobs, including paused ones and retries. The search box finds jobs
+by title or ID, **Filters** narrows by server, library and job type, and the trash menu clears finished jobs. Tick jobs to
+cancel or delete several at once. Cancelling a job that is waiting to retry cancels its retries.
 
-Row buttons:
-
-- **View logs** opens the job's details.
-- **Pause** / **Resume** holds or continues the job.
-- **Retry now** skips a retry wait (see [Retries and attempts](#retries-and-attempts)).
-- **Start now** skips a webhook batch's wait.
-- **Cancel** stops the job.
-- Finished jobs offer **View logs**, **Re-run** and **Delete**.
-
-To act on many jobs, tick their checkboxes (or the header checkbox for every selectable job shown). The toolbar then shows
-**Cancel (n)** for the ticked waiting and running jobs and **Delete finished (n)** for the ticked completed, failed and
-cancelled jobs. A job waiting to retry is cancelled with its retries. Intro & Credits, loudness and voice activity jobs
-started from the same request are indented beneath their originating job when both are on the current page.
-
-**View logs** opens **Job details** with **Logs** and **Files** tabs. **Results by server** groups outcomes by server, with
-file issues, detection sources and CPU fallback information when available. **Current activity** shows the current item
-when the job provides it. The **Files** tab lists **Recorded outcomes** and **Requested paths** (the whole selection, with
-search and pagination). A requested path may not be processed yet. An expanded row shows up to five requested paths, and
-**View all** opens the Files tab.
+**View logs** opens **Job details**, with the log and a **Files** tab showing what happened to each file.
 
 ### Pause and resume
 
@@ -185,374 +121,217 @@ schedule start can't clear a manual pause. **Resume** in the Workers header does
 
 ### Schedules
 
-The Dashboard shows the next scheduled job in **Job statistics**, and **Quick actions** can run it now. Manage schedules on
-the **Automation** page, under **Schedules**. **Add schedule** asks for:
+Add schedules on the **Automation** page, under **Schedules**, with **Add schedule**:
 
-- **Job type**: any of **Previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**, as in **Start new job**. Each tick creates
-  its own job.
+- **Job type**: each type you tick creates its own job.
 - **Libraries**: all, or specific ones.
-- **Files**: **Whole library**, or **Recently added** (see [Auto-trigger from Plex](#auto-trigger-from-plex-no-sonarrradarr)).
-  Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
+- **Files**: **Whole library**, or **Recently added** (see [Recently added scan](#option-b--recently-added-scanner-universal)).
+  Recently added makes previews only if **Previews** is ticked, and runs the other ticked job types on the files it
+  finds.
 - **When**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
-- **Priority** (see [Letting new imports jump the queue](#letting-new-imports-jump-the-queue)), and for a whole library
-  **Processing order** (Previews, loudness and voice activity) and the same media filters as **Start new job**.
+- **Priority**, and for a whole library **Processing order** and the media filters of **Start new job**.
 
 #### Built-in jobs
 
-The app runs two daily jobs of its own. They have their own card below your schedules, with **Run now**, **Edit** and
-**Disable**. You can change their time or switch them off, but not delete them.
+The app runs two daily jobs. You can change their time or switch them off, but not delete them.
 
-- **Library Health check** counts what every library still needs, by default at 03:00. Afterwards it starts a
-  low-priority catch-up job for each Plex library with 500 files or fewer still to do. The 500-file limit is fixed.
-  Catch-up jobs show **Library Health** as their source in the jobs list. You can change its time, turn the
-  daily check off, and turn the catch-up jobs off. **Check again** on the Library Health page works even when the daily
-  check is off.
-- **Check servers** puts back markers a server lost, by default at 04:30. It sits idle while Intro & Credits is off for
-  every server, and waits while processing is paused. **Run now** works even when it is off. See
-  [Check servers](#check-servers).
+- **Library Health check** (03:00) counts what each library still needs. It then starts one low-priority catch-up job for
+  each Plex library with 500 files or fewer missing previews or chapter thumbnails, covering just those files. A library
+  with more is left to your own schedules. The 500 limit is fixed. You can turn the catch-up jobs off on their own.
+- **Check servers** (04:30) puts back markers a server lost. It does nothing while Intro & Credits is off for every
+  server, and waits while processing is paused. **Run now** works even when it is off. See [Check servers](#check-servers).
 
 ### Logs and webhook activity
 
-Open **Tools → Logs** to follow application output. **View** switches between **Structured** rows and **Raw** text. The
-**Source** filter narrows the loaded records, and **Wrap lines** controls long messages. **Group by source** keeps records
-in time order within each source. **Copy** and **Download** keep the timestamp, level, module, function, line and message of
-the visible records, and only those already loaded. The live status shows whether new entries are arriving and whether
-the view follows them.
+**Tools → Logs** follows the app's log. **Copy** and **Download** take only the records already loaded and shown.
 
-Open **Tools → Webhook activity** to see recent incoming deliveries. Filter by **Title or file**, **Source**, **Outcome** or
-**Server**. The list keeps the 100 most recent deliveries, also after a restart. **Reset filters** restores the full list,
-and **Refresh** fetches the current history. An empty list can mean the filters hid every delivery, or that the history failed to
-load. Neither proves no webhook was sent.
+**Tools → Webhook activity** lists the 100 most recent incoming deliveries, kept across restarts. If the list is empty,
+check the filters with **Reset filters**.
 
 ### Settings
 
-Open **Settings**. On a wide screen a side menu groups the sections. On a phone the same sections are in a picker at the
-top. The sections are **Workers**, **Nodes**, **Pause schedule**, **Processing options**, **Intro & Credits**,
-**Logging**, **Authentication**, **Backups** and **About**. A server's connection, libraries and path mappings are on the
-**Servers** page.
+A server's connection, libraries and path mappings are on the **Servers** page. **Servers → Edit → Setup Health** checks a
+server's settings: see the [Setup Health guide](guides/previews-readiness.md).
 
-To audit a server's settings (Plex FSEvent flags, Jellyfin trickplay flags, the Media Preview Bridge plugin, Plex config
-folder writability, path mappings), open **Servers → Edit → Setup Health**. Every check is in the
-[Setup Health guide](guides/previews-readiness.md).
-
-Most Settings controls and the **Triggers** settings on the Automation page save as you edit. A status indicator in the page
-header shows `Saving…` and then `Saved`. Toggles, sliders and dropdowns save immediately. Text fields save when you leave
-them or about 1 second after you stop typing. Worker group edits use **Apply group changes**, and the pause schedule has
-its own **Save**.
+Most settings, and **Triggers** on the Automation page, save as you edit. Worker groups need **Apply group changes**, and
+the pause schedule has its own **Save**.
 
 ### Worker groups and availability
 
-Open **Settings → Workers** (or **Manage groups** in the Dashboard's Workers header) to choose which jobs can use your
-hardware. A group has:
+**Settings → Workers** (or **Manage groups** on the Dashboard) says which jobs use your hardware, and when. A group has
+a name, one or more devices (the CPU or a GPU, on this app or a [node](#remote-nodes)) and an availability: **Always
+available** or **Weekly hours**. Each device has its own **Workers** count (1 to 64) and the **Jobs** it may run. A worker
+handles one file at a time. Start with one group and add more when devices need different hours.
 
-- A **Name**.
-- **Devices**: each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
-  then under the name of each [node](#remote-nodes). Each device has its own **Workers** count (1 to 64) and the **Jobs** it
-  may run: **Previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**. A worker handles one file at a
-  time.
-- **Availability**: **Always available**, or **Weekly hours** with one or more time windows. It applies to every device
-  in the group.
-
-Add a device with **Add device**. Remove it to use zero workers on it. Start with one group and add more when devices
-need different hours. **Add group**, **Add CPU group for loudness**, the enable switch, **Edit**, **Duplicate group** and
-**Remove group** manage them. For a group with weekly hours, **This group's week** draws its active hours as a 7-day
-graph, one lane per device. **Apply group changes** saves all edits at once and **Discard changes** drops them. If another
-Settings session changed the groups first, applying shows a conflict instead of overwriting. Discard and reload before
-editing again.
-
-A CPU device can run every job type. A GPU device can run previews and Intro & Credits. Loudness and voice activity need CPU
-workers, so with only GPU devices they wait until you add a CPU device. Chapter thumbnails stay part of Previews. A GPU
-video job can still use CPU stages or CPU fallback. Set FFmpeg threads per GPU worker under **Processing options → GPU
-device tuning**.
+A CPU device can run every job type. A GPU device can run previews (chapter thumbnails included) and Intro & Credits.
+Loudness and voice activity wait until you add a CPU device. Set FFmpeg threads per GPU worker under **Processing options
+→ GPU device tuning**.
 
 For example, an **Off-hours** group open daily 01:00 to 07:00 can hold 3 NVIDIA workers for previews and Intro & Credits
-plus 10 CPU workers for loudness only. Outside those hours the group is idle. To keep loudness to one analysis at a time,
-give a CPU device 1 worker and allow only loudness.
+plus 10 CPU workers for loudness. For one loudness analysis at a time, give a CPU device 1 worker and allow only loudness.
 
-On the Dashboard, each device row in the **Workers** panel has a **−** / **+** stepper that changes its worker count and
-saves at once. A decrease retires workers after their current files finish. An increase can restore workers that were
-about to retire. The stepper never goes below 1. To use zero workers, remove the device in Settings or disable the group
-(a disabled group shows **Enable** and keeps its counts).
+The **−** / **+** buttons in the Dashboard's **Workers** panel change a device's count at once, down to 1. To use zero
+workers, remove the device or disable the group. Neither stops a file that is already running.
 
-A group's card says why it takes no new files: **Outside hours** (with its next opening), **Finishing current files**,
-**Hardware unavailable**, **Node unavailable** or **Disabled**. While everything is paused, a line above the groups says
-**Processing paused** and what paused it. No open workers means the job waits for capacity. Current files can still
-finish. Counts from different open groups add, including groups that use the same device. Overlapping windows within one
-group don't multiply its workers. The weekly peak is capped at 64 CPU and 64 GPU workers per machine (this app, and each
-node on its own). The editor shows the current and peak totals.
+Counts from groups that are open at the same time add up, even for the same device. The weekly peak is capped at 64 CPU
+and 64 GPU workers per machine (this app, and each node). A waiting job's row says why it is waiting.
 
 Three controls decide when work runs:
 
 | Control | Where | What it stops |
 |---|---|---|
-| Job schedule stop time | **Automation → Schedules** | Pauses that schedule's jobs and their active processing. It does not disable a worker group. |
-| Worker availability | **Settings → Workers** | New file starts only. Closing a window lets current files finish. Days select when a window starts: Monday 23:00 to 07:00 runs Monday night through Tuesday morning, in the app's timezone. |
-| Pause schedule | **Settings → Pause schedule** | All processing, including active files. |
+| Job schedule stop time | **Automation → Schedules** | Pauses that schedule's jobs, including files being processed. |
+| Worker availability | **Settings → Workers** | New files only. Files already running finish. |
+| Pause schedule | **Settings → Pause schedule** | All processing, including files being processed. |
 
-A waiting job's row says why: no compatible workers, workers outside their hours, busy workers, or a full job limit. It
-keeps its ID and unfinished files and continues when capacity returns.
+Days select when a window starts: Monday 23:00 to 07:00 ends on Tuesday morning. Times are in the app's timezone.
 
 ### Routing rules
 
-When you have both GPU and CPU workers making previews, routing rules send the files a CPU handles badly to a GPU worker.
-Open **Settings → Processing options → Routing rules** to switch each rule on or off. With only GPU workers, or only CPU
-workers, the rules change nothing.
+With both GPU and CPU workers making previews, **Settings → Processing options → Routing rules** sends the files a CPU
+handles badly to a GPU. The rules apply to preview jobs started after you change them.
 
-| Rule | Starts | What happens to a matching file |
+| Rule | Default | What happens to a matching file |
 |---|---|---|
 | **Dolby Vision Profile 5 needs a GPU** | On | It waits for a GPU worker, even a busy one. A CPU is much slower on these files and usually gets the colours wrong. |
-| **HDR prefers a GPU** | Off | It waits for a GPU worker while your CPU workers have other files. A CPU worker with nothing else to do takes it, so no worker sits idle. |
+| **HDR prefers a GPU** | Off | It waits for a GPU worker while your CPU workers have other files. An idle CPU worker takes it. |
 
-A file goes to a CPU worker anyway when no GPU worker can take it: the GPU worker group is switched off or outside its
-hours, or the only GPU worker is on a node that can't see the file. If a GPU can't decode the file, the
-[GPU to CPU fallback](#automatic-gpu--cpu-fallback) still applies.
-
-While files wait, the job card says so, for example `2 files waiting for a GPU (Dolby Vision Profile 5) · 120/340
-completed`. The job log names each file when it starts waiting, and says when a CPU worker took one instead. Changes
-apply to preview jobs started afterwards. Other job types don't use routing rules.
+A CPU worker takes the file anyway when no GPU worker can: the GPU group is off or outside its hours, or the only GPU is
+on a node that can't see the file.
 
 ### Pause schedule
 
-**Settings → Pause schedule** pauses all processing, including files already running, during weekly windows. Turn on
-**Enable pause schedule**, then **Add window**. Each window has **Start days** (every day, weekdays, weekends or chosen days),
-**Pause at** and **Resume at**, in the app's timezone. Days select when a window starts: Monday 23:00 to 07:00 ends Tuesday
-morning. **Pause windows this week** draws them as a week graph. The section has its own **Save**. Windows are saved but not
-applied while the toggle is off.
+**Settings → Pause schedule** pauses all processing, including files already running, in weekly windows. Turn on **Enable
+pause schedule**, **Add window**, then **Save**.
 
-While a window is active, the Dashboard shows **Paused**. Scheduled jobs that come due are skipped and not caught up later.
-Manual and webhook jobs can still be created. A manual **Pause** stays until you **Resume**, even after a window ends.
+Scheduled jobs that come due during a window are skipped and not caught up. Webhook and manual jobs are still created and
+wait. A **Pause** you set yourself stays until you **Resume**, even after a window ends.
 
 ### Retries and attempts
 
-**Settings → Processing options → Retry policy** has two controls:
+A file is retried when the media server hasn't indexed it yet, or when its failure can be recovered from. **Settings →
+Processing options → Retry policy** sets:
 
 - **Retry count**: 0 to 10, default 5. **0** turns retries off.
-- **Initial retry delay**: 10 to 300 seconds, default 30. At 30 seconds the waits are 1 min, 2 min, 5 min, 15 min, then 1 h
-  each. Other values scale those waits.
+- **Initial retry delay**: 10 to 300 seconds, default 30. At 30 the waits are 1 min, 2 min, 5 min, 15 min, then 1 h each.
+  Other values scale them.
 
-A file is retried when the media server hasn't indexed it yet or a per-file failure is recoverable. A job and its retries
-stay one row in the list. While it retries, the row shows a **Retry N/M** chip and **Waiting to retry** with a countdown.
-**Retry now** (on the row, or in **Job details**) skips the wait. In **Job details**, **Attempts** lists each attempt, such
-as "1 original + 2 retries", so a retry count of 5 allows up to 6 attempts. Pick an attempt to read its log. **Files**
-combines the results of all attempts. When the retries run out, the job reports the files that were still missing, and the
-next scheduled scan picks them up. [Multi-server](multi-server.md#slow-backoff-retry-queue) has the full retry policy.
+A count of 5 allows up to 6 attempts. A job and its retries are one row. **Retry now** skips the wait, and **Job details** has each attempt's log. When the
+retries run out, the job lists the files still missing and the next scheduled scan picks them up.
 
 ### Plex chapter thumbnails
 
-Chapter thumbnails are optional images for the chapters Plex already knows about. They support Plex Media Server
-**1.43.4 or newer**. The app never changes the video or Plex's chapter times.
+Optional images for the chapters Plex already knows about. They need Plex Media Server **1.43.4 or newer**. The app never
+changes the video or Plex's chapter times.
 
-1. Open **Servers → your Plex → Edit → Processing → Chapter thumbnails**, turn on **Generate chapter thumbnails**, and
-   save. It is off by default. It lets this app write chapter images and update their references in Plex's database.
-2. Open **Setup Health**. The app needs a Plex database it can identify on the same machine, or a compatible
-   [Plex database node](#plex-on-another-machine-the-plex-database-node) beside Plex. For a node, pick it under **Edit →
-   Connection → Plex database**. Intro & Credits can stay off.
-3. In Plex's **Settings → Library → Generate chapter thumbnails**, select **Never**, so Plex doesn't repeat the work and
-   replace these images. This Plex setting covers all its libraries. The app checks it but doesn't change it.
-4. Run your usual **Previews** job. Existing schedules and webhooks include chapters while the toggle is on, and there is
-   no separate chapter schedule. Extraction runs on the CPU within the existing worker and thread limits. A normal job
-   keeps current previews and fills missing or stale chapter images. A title whose chapters all have images Plex made
-   itself is left as it is. **Regenerate** rebuilds the enabled outputs, including those.
+1. In **Servers → your Plex → Edit → Processing → Chapter thumbnails**, turn on **Generate chapter thumbnails** and save.
+   It is off by default. It lets the app write chapter images and update their references in Plex's database.
+2. Open **Setup Health**. The app needs Plex's database on the same machine, or a
+   [Plex database node](#plex-on-another-machine-the-plex-database-node) beside Plex, picked under **Edit → Connection →
+   Plex database**. Intro & Credits can stay off.
+3. In Plex's **Settings → Library → Generate chapter thumbnails**, select **Never**, so Plex doesn't replace these images.
+   It covers all Plex libraries. The app checks it but doesn't change it.
+4. Run your usual **Previews** job. Schedules and webhooks include chapters while the toggle is on. A normal job fills
+   missing or out-of-date chapter images and leaves titles whose images Plex made itself. **Regenerate** rebuilds those too.
 
-Extraction handles SDR, HDR10, HLG and Dolby Vision with a compatible HDR base layer, and tone-maps HDR chapter images to
-SDR. Dolby Vision whose video declares an SDR curve (such as BT.709) and isn't Profile 5 is extracted as plain SDR.
-Other Dolby Vision without that base layer, such as Profile 5, is skipped and the preview is kept. With several versions of
-a title, the thumbnails come from one version, as in Plex. A version split into several files is skipped.
+Extraction runs on the CPU, even on a GPU worker, and stops after five minutes of active time. These get no chapter thumbnails:
 
-Worker cards show the chapter count and percentage as images are checked or attempted, followed by **Registering with
-Plex**. Extraction runs on the CPU even on a GPU worker. The job's **Files** panel reports previews and chapters
-separately:
+- Dolby Vision Profile 5, and other Dolby Vision with neither an HDR base layer nor an SDR picture.
+- A version split into several files. With several versions of a title, the images come from one version, as in Plex.
+- A chapter that starts after the video ends.
 
-| Result | Meaning |
-|---|---|
-| **Ready** | Chapter images are complete and registered with Plex. |
-| **Waiting for Plex** | Plex has not indexed the file or analysed its chapters yet. The detail names what is missing. |
-| **Failed** | Chapter extraction or registration failed. The detail gives the error, even when a retry is allowed. |
-| **No chapters** | There are no chapter images to generate. |
+The job's **Files** panel reports previews and chapters separately: **Ready**, **Waiting for Plex** (Plex hasn't indexed
+the file or analysed its chapters yet), **Failed** or **No chapters**, with the reason. If seeking in a video stalls, the
+app tries to fill the missing images from its own previews (a frame within 5 seconds of the chapter start), at lower
+resolution. **Review chapter warnings** on the
+Dashboard opens past jobs that ended with chapter problems, and **Re-run job** starts one again.
 
-Server summaries count previews and chapters separately, in files, not images. They name **Chapters updated**, **Chapters
-already existed**, **Chapters waiting for Plex** and **Chapters failed**. Open **Files** for per-file details. A chapter
-retry reuses completed output and doesn't regenerate a current preview. If seeking in the video stalls or the video's seek
-index is damaged, the app tries to recover missing chapter images from its own previews, at lower resolution. A chapter
-extraction stops after five minutes of active time. A file with no verified frame keeps a chapter failure. A chapter that
-starts after the video ends is reported as past the end and gets no image.
-
-Recovery uses the app's own previews only when they match the current file, so a preview file Plex made on its own isn't
-used. The frame must fall within 5 seconds of the chapter start. A stall follows the retry policy. Proven file corruption
-isn't retried. A partial chapter set is never registered with Plex, and the app never overwrites references another
-publisher changed. **Ready** also needs Plex's API to show the expected image references.
-
-The Dashboard reports how many past jobs ended with chapter issues. **Review chapter warnings** opens those saved results.
-The count is of past jobs. A completed job with warnings can have working previews and incomplete chapters. Its details
-offer **Re-run job**, which starts a new job with the original full selection and settings and keeps the old result.
-**Retry now** applies only while a retry is pending.
-
-Plex's normal file checks can rewrite chapter image references even when its own generation is set to **Never**. A later
-Previews job restores those references without decoding images again. Plex can keep showing an older chapter image after
-regeneration, even after reloading Plex Web. **Never** doesn't clear Plex's cached images. The first job after you turn
-the toggle on rebuilds chapter images Plex made earlier, using Plex's existing chapter times. Plex's chapters and other
-marker types are kept. Turning the toggle off keeps
-the images already written. For connection and native-generation problems, see the
-[chapter Setup Health checks](guides/previews-readiness.md#chapter-thumbnails).
+Plex can keep showing an old chapter image after it is replaced, even after reloading Plex Web. Plex can also drop the
+image references when it re-checks a file: the next Previews job restores them. Turning the toggle off keeps the images
+already written. For other problems, see the [chapter Setup Health checks](guides/previews-readiness.md#chapter-thumbnails).
 
 ### Automatic GPU to CPU fallback<a id="automatic-gpu--cpu-fallback"></a>
 
-When FFmpeg fails on a GPU, the file tries your other GPUs first, then the CPU. That happens for:
-
-- a codec the GPU's decoder doesn't support
-- a hardware error (CUDA sync or transfer failure, VAAPI surface exhaustion, an OpenCL filter failing)
-- FFmpeg stopped from outside (out of memory, a stalled or failing read)
-- a crash before 95% of the thumbnails were written (past that, the thumbnails it wrote are published)
-
-The file goes first to another GPU that has workers for that job type and hasn't tried it yet. This helps when your GPUs
-decode different formats, such as an older NVIDIA card without HEVC next to an Intel iGPU with it. The file waits at the
-front of the line for that GPU's next free worker while the job's other files keep going. The job shows **1 file waiting
-for another GPU**, or **Waiting for another GPU** when nothing else in the job is left. A read or disk failure stays on its
-worker.
-
-When no other GPU is left, the worker holding the file retries it on the CPU. The job log records the reason ("Dolby Vision
-Profile 5 rejected by Intel VAAPI", "signal kill (signal 11)"), and the worker card shows a yellow **CPU fallback** badge
-with a toast. Intro & Credits work on a GPU worker shows the same badge whenever a step of it runs on the CPU instead.
+When FFmpeg fails on a GPU (an unsupported codec, a hardware error, a crash or a stall), the file goes to another of your
+GPUs, then to the CPU. A read or disk failure stays on its worker. The job log gives the reason, and the worker card shows
+**CPU fallback**.
 
 When one GPU falls back on 5 files in a row, the bell shows **GPU keeps failing: files are running on the CPU** with the
-last reason. It goes away once that GPU finishes a file on its own again. A finished job's summary says how many files ran on
-the CPU because the GPU failed. The worker is busy on the CPU while the retry runs. If a lot of content never decodes on the
-GPU, add a CPU worker group (**Settings → Workers**) so that content goes straight to CPU workers.
+last reason. It clears once that GPU finishes a file. If much of your library never decodes on the GPU, add a CPU worker
+group (**Settings → Workers**) so those files go straight to CPU workers.
 
 #### Slow scans on big libraries
 
-A full scan first checks every file for an existing preview, then generates the missing ones. **Settings → Processing
-options → Library scanning → Files checked at once** sets how many files the first step checks in parallel. Leave it on
-**Auto** for most setups. Raise it if checking is slow on fast storage, or lower it if a single spinning disk thrashes. It
-never starts more FFmpeg processes. Your worker counts govern those.
+A full scan first checks every file for an existing preview. **Settings → Processing options → Library scanning → Files
+checked at once** sets how many are checked in parallel. Leave it on **Auto**, raise it if checking is slow on fast
+storage, or lower it if a single spinning disk thrashes. It doesn't change the number of FFmpeg processes.
 
 ### Automation page
 
-The **Automation** page has two tabs, switched from its side menu:
-
-- **Triggers**: incoming webhooks from Radarr, Sonarr, Sportarr, Tdarr, FileFlows and custom scripts, and how to hook up
-  Plex, Emby and Jellyfin. It has **Enable webhook processing**, **Delay before processing** and **Webhook secret**
-  controls, a **Publish to which server?** menu that scopes the copy-ready webhook URLs to one server, and setup
-  instructions for each source.
-- **Schedules**: recurring job starts and optional stops (cron, interval or specific time). See [Schedules](#schedules).
-  Worker hours live in Settings.
-
-The Plex webhook and the Recently added scan are set up under **Servers → Edit → Webhook & Scanner**.
+**Triggers** holds the webhook settings and copy-ready URLs ([Webhook integration](#webhook-integration)). **Publish to
+which server?** limits the URLs to one server. **Schedules** is under [Schedules](#schedules). The Plex webhook and the
+Recently added scan are set up under **Servers → Edit → Webhook & Scanner**
+([Auto-trigger from Plex](#auto-trigger-from-plex-no-sonarrradarr)).
 
 ### Inspector
 
-**Tools → Inspector** shows one film or episode on one page: its preview thumbnails, where its intro and credits are on each
-server, the loudness measurements Plex reports for its audio tracks, and whether Plex has its voice activity.
+**Tools → Inspector** shows one film or episode on one page: its preview thumbnails, its intro and credits on each server,
+Plex's loudness measurements and whether Plex has voice activity for it. Search by name, or type a path starting with `/`.
+`/inspector?path=<file>` can be bookmarked, and the eye button on a job's file rows opens it. Click a thumbnail to see it
+large (**←** / **→** step, **Esc** closes).
 
-- **Search.** Results appear as you type, from every server (or the one picked in the dropdown). A film several servers have
-  is one row. Each row says whether the preview is ready (and how many thumbnails it has) and what Intro & Credits has for it:
-  **Intro + credits**, **Intro only**, **Credits only**, **Credits set** (films), **Not checked yet** or **Nothing found**.
-  A TV show opens in place: pick the season, then the episode, each with its own state. A path starting with `/` opens that
-  file directly. Choosing a file folds the results away, and **Results for “…”** brings them back.
-- Links. `/inspector?path=<file>` opens a file and can be bookmarked. The eye button on a job's file rows opens the
-  Inspector on that file.
-- The file. Four tiles show what your servers show, what the app found, the preview (how many thumbnails, how far apart,
-  and where it stops if it is shorter than the video), and when Intro & Credits last checked it.
-- **Timeline.** One strip of every preview thumbnail, each labelled with its time. Scroll it, drag it, use **‹ ›** to step ten
-  thumbnails, or click the bar above it to jump. **Jump to** goes straight to the intro, the credits or a server's own markers.
-  Under the strip, on the same scale, **Found by this app** shows the app's intro (blue) and credits (orange), then one row per server
-  shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a thumbnail to
-  see it large. **←** / **→** step and **Esc** closes. Places the preview doesn't cover say **No preview**.
-- **How it was decided** lists every source, what it found and whether it was used, agreed or was not used, with the reason.
-  A file last checked by an earlier version shows the reason after its next Intro & Credits check. **On your servers** says, per server,
-  what it shows, its Intro & Credits state and its preview. **File locations** opens to each preview's path (Plex's bundle
-  BIF, Emby's BIF next to the video, Jellyfin's trickplay folder).
-- **Loudness** shows each Plex audio track's integrated loudness, true peak, loudness range, threshold and gain offset, and
-  whether Plex can normalize the track. These are Plex's own measurements, shown even when this app's loudness analysis is
-  off. Missing or incomplete results are labelled. Opening the Inspector starts no analysis. Use **Start new job → Plex
-  loudness** for that.
-- **Voice activity** shows, per Plex server and file, whether Plex has voice activity for it. It reads and never
-  starts a job. Use **Start new job → Plex voice activity** for that. See [Plex voice activity](plex-subtitle-auto-sync.md).
-- A file not checked yet has the same page. The rows show what each server has today, and **Check Intro & Credits now**
-  checks it.
-- **Regenerate preview** rebuilds the preview for every server that has the file (a job on the Dashboard).
-  **Re-detect Intro & Credits** asks every source again. While a job works on the file, a bar shows its progress, and the
-  page reads the file again when the job ends.
-- A path in no server's library says **Not in any library**. A file that has gone says **Gone from disk**. A server that
-  can't be reached marks only its own row. An item with several files shows a switch between them.
+Looking changes nothing. Loudness and voice activity are read from Plex: start a job from **Start new job** to analyse
+them (see [Plex voice activity](plex-subtitle-auto-sync.md)). **Regenerate preview** rebuilds the preview for every server
+that has the file, and **Re-detect Intro & Credits** asks every source again.
 
-**Reset** (next to **Adjust**) undoes what the Inspector or a server holds for the open file. Each entry asks first.
+**Reset** (next to **Adjust**) asks before each action:
 
-- **Use this app's markers for this file** sends this app's Intro & Credits markers to every server, replacing the ones a server
-  detected itself even when it is set to keep its own. The file is read again as a job. The entry then reads **Keep the
-  server's markers for this file**, which goes back to each server's setting. Neither switch removes markers this app
-  already wrote: they stay until the server detects its own again, or a job replaces them.
-- **Remove Plex's markers** (one entry per Plex server showing markers it made itself, named after the server)
-  deletes those markers from Plex's database and reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers** and
-  a [Plex database node](remote-nodes.md) when Plex runs on another machine. Plex may detect its own again the next
-  time it analyses the file.
-- **Clear what this app found** forgets everything this app found for the file, locked and adjusted markers included, and reads
-  it again as a job. Servers keep their current markers until that job finishes.
-- **Delete preview** removes this app's preview from every server that has one. A preview a server made itself stays, and
-  nothing is made again until the next job.
+- **Use this app's markers for this file** replaces the markers on every server, including ones a server detected itself
+  and is set to keep. **Keep the server's markers for this file** goes back to each server's setting. Neither removes
+  markers this app already wrote: they stay until the server detects its own again or a job replaces them.
+- **Remove Plex's markers** (one entry per Plex server with markers of its own) deletes those from Plex's database and
+  reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers**, and a
+  [Plex database node](remote-nodes.md) when Plex runs on another machine. Plex may detect its own again when it next
+  analyses the file.
+- **Clear what this app found** forgets everything found for the file, locked and adjusted markers included, and reads it
+  again. Servers keep their markers until that job finishes.
+- **Delete preview** removes this app's preview from every server. A preview a server made itself stays. Nothing is made
+  again until the next job.
 
-Preview thumbnails are 2 to 10 seconds apart, too coarse to place an edge, so **Adjust** reads frames one second apart straight
-from the video. Only a file the app already knows is read. Frames are read on the CPU, and HDR10 and HLG frames are
-tone-mapped like the previews. Dolby Vision Profile 5 frames aren't, so their colours look off. Nothing is written next to
-your media.
+**Adjust** reads frames one second apart from the video, on the CPU, for a file the app already knows. Nothing is written
+next to your media. Dolby Vision Profile 5 frames aren't tone-mapped, so their colours look off.
 
 ### Library Health
 
-**Tools → Library Health** shows, for every library on every server, how many files still need previews, chapter
-thumbnails, loudness, voice activity or Intro & Credits. There is one card per server and one row per library, with the columns
-**Previews**, **Chapters** (Plex with chapter thumbnails on), **Loudness**, **Voice**, **Intro** and **Credits**.
+**Tools → Library Health** shows how many files in each library still need previews, chapter thumbnails, loudness, voice
+activity or Intro & Credits. Click a number to list those files and start the matching job for them. Past 1,000 files, the
+job covers the whole library.
 
-- The bold number is how many files still have work to do. For Intro and Credits, that means nobody has looked yet, and
-  many shows have no intro. The striped part of the bar is files with nothing left to do. For Intro and Credits, the app
-  looked and found none. For Chapters, it is files with no chapters in the video plus files that can't get thumbnails (a
-  chapter that starts after the video ends, a version split across several files, a title Plex shows from another version,
-  or a video no preview job could decode).
-- A preview counts as there when its file is on disk (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin,
-  Library Health doesn't check that it was made from the video that's there now. A preview job does, using the note
-  this app saved beside its own preview. A preview with no note (made by the server or another tool) is kept as it is.
-- A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
-  **can't be read** until the file changes. Loudness doesn't count files with no audio.
-- A column that isn't counted says why. A feature turned off in Servers says so (**Loudness is off for this library**, for
-  example) with a **Change in Servers** link. **Films don't get intro markers** is Intro on a movie library. **Plex only**
-  is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Chapters, Intro, Credits, Loudness or Voice on a
-  Plex Photo library.
-- Click a number to list those files. From the list you can open a file in the Inspector, or start the matching job
-  (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
-  Chapters starts preview jobs for exactly those files, and existing previews are skipped.
+- For Intro and Credits, the number is files nobody has looked at yet. Many shows have no intro: those are in the striped
+  part of the bar.
+- A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
+  check that it was made from the current video. A preview job does, for previews this app made.
+- A file a job found broken counts as **can't be read** until the file changes.
+- Checking only reads. **Check again** runs it, as does the [nightly check](#built-in-jobs).
 
-Checking only reads. It never changes your servers or files. **Check again** runs it, and it runs every night at 03:00. After
-the nightly check, a Plex library with up to 500 files still missing previews or chapter thumbnails gets one low-priority
-job for exactly those files (for example, chapter thumbnails Plex dropped when it re-read an upgraded file). A library with
-more is left to your own scan or schedule.
+Without access to Plex's database (directly or through a
+[Plex database node](#plex-on-another-machine-the-plex-database-node)), only previews are counted for Plex. Jellyfin Intro
+and Credits and Emby previews take longer to count, and show the last check's numbers until it finishes.
 
-Plex with access to its database, directly or through a
-[Plex database node](#plex-on-another-machine-the-plex-database-node), takes seconds, even for 100,000+ files. Without that
-(for example, Plex's folder on a network share such as Docker Desktop's mount of a Windows folder), only previews are
-counted. Jellyfin Intro and Credits and Emby previews take longer, because they need one request or folder read per file.
-Until a check finishes, they show the last check's numbers.
+Two notices can appear here and in the bell:
 
-Two notices can appear here and in the bell at the top of every page:
-
-- **"N previews are made but Plex isn't showing them."** The preview file exists, but Plex hasn't re-read the video since.
-  **Review & fix** asks Plex to re-read those videos one at a time, in the background. Plex can take a few seconds each, so
-  thousands take hours. No previews are made again. A re-read clears chapter thumbnails, so if those are on, a preview job
-  adds them back afterwards. Dismiss the bell notice if a few never clear. A failed check shows in the bell too.
-- **"New previews only show in Plex after its maintenance window (…)"** (the hours are Plex's own, under Plex Settings →
-  Scheduled Tasks). No action needed. To see
-  new previews within a minute, set the Plex jobs listed there to "As a scheduled task and when media is added". Setup
-  Health offers the change. A server this app makes chapter thumbnails for is asked straight away, because those need Plex
-  to re-read the file first.
-  Jobs this app does itself for the server, such as voice activity detection when voice activity is on, are recommended
-  as **Never**.
+- **"N previews are made but Plex isn't showing them."** **Review & fix** asks Plex to re-read those videos, one at a
+  time. Thousands take hours. A re-read clears chapter thumbnails, and if those are on, a preview job adds them back.
+- **"New previews only show in Plex after its maintenance window (…)"**. To see them sooner, set the Plex jobs it lists to
+  "As a scheduled task and when media is added". **Setup Health** offers the change. Jobs this app does for that server
+  are best set to **Never**.
 
 ### Reverse proxy
 
-To expose the web UI outside your local network, for example with HTTPS or a custom domain, put it behind a reverse proxy
-such as Nginx, Apache or Traefik. The app listens on port `8080` (HTTP) and the proxy forwards requests to it. The web UI
-uses WebSocket (Socket.IO) for live updates, so the proxy must forward WebSocket upgrade requests. The events are in
-[WebSocket events](reference.md#websocket-events). A proxy that has its own sign-in can sign users in here too. See
-[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy).
+The app serves HTTP on port `8080`. A reverse proxy must forward WebSocket upgrade requests, which carry the
+[live updates](reference.md#websocket-events). A proxy with its own sign-in can
+[sign users in](reference.md#reverse-proxy-sign-in-auth_methodproxy) here too.
 
 #### Nginx
 
@@ -607,25 +386,18 @@ Example HTTPS virtual host:
 
 #### Traefik
 
-Traefik v2 and later forwards WebSocket upgrade headers automatically. A standard HTTP router and service is enough.
+Traefik v2 and later forwards WebSocket upgrades by itself. A standard HTTP router and service is enough.
 
 ### Authentication
 
-The web interface signs in with an access token. It comes from one of three places:
+The web interface signs in with an access token. It is generated on first run (saved in `/config/auth.json`), set in the
+setup wizard's **Security** step, or fixed by the `WEB_AUTH_TOKEN` environment variable, which overrides the wizard.
 
-1. Generated: created on first run and saved to `/config/auth.json`.
-2. Custom: set your own in the setup wizard (the **Security** step).
-3. Fixed: set the `WEB_AUTH_TOKEN` environment variable. It overrides the wizard setting.
+**Sign out** signs out this browser only. Changing the access token signs out every browser, except the one that changed
+it in the setup wizard or by restoring a full backup. If a button says the page's security token is out of date, reload
+the page.
 
-A media server token, API key or password inside an error shows as `****` in the app log (tracebacks included), in a job's
-error and log, and in the Files panel.
-
-If a button says the page's security token is out of date, reload the page. **Sign out** signs out this browser only.
-Changing the access token signs out every browser. The browser that sets the token in the setup wizard, or restores a
-full backup, stays signed in.
-
-Scripts send the token in a header on every request. Signing in once with `POST /api/auth/login` and reusing the cookie
-doesn't work for changes:
+Scripts send the token in a header on every request. A cookie from `POST /api/auth/login` doesn't work for changes:
 
 ```bash
 # Bearer token
@@ -635,24 +407,16 @@ curl -H "Authorization: Bearer YOUR_TOKEN" http://localhost:8080/api/jobs
 curl -H "X-Auth-Token: YOUR_TOKEN" http://localhost:8080/api/jobs
 ```
 
-With a proxy that has its own sign-in, set `AUTH_METHOD=proxy` so people who come through the proxy skip the token page. See
-[Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy). Wrong access tokens and webhook secrets are rate limited, and so are some API calls.
-[Authentication](reference.md#authentication) and [Rate limiting](reference.md#rate-limiting) in the reference have the
-details.
+Wrong access tokens and webhook secrets are rate limited, as are some API calls. See
+[Authentication](reference.md#authentication) and [Rate limiting](reference.md#rate-limiting).
 
 ---
+
 ## Nodes<a id="remote-nodes"></a>
 
-[Use another machine's GPU](remote-nodes.md) explains what nodes are for and has a quick setup. This section has the
-details.
-
-A **node** is another machine that helps this app. The app keeps the queue, the schedules, your server tokens and every
-write to your servers. A node runs the heavy step it is handed and sends the result back. A node has one or both roles:
-
-- A **worker node** lends its GPU or CPU for every job type. It must be able to read your media. It never gets a server
-  token and writes nothing outside its own temp folder.
-- A **Plex database node** runs where Plex runs (Linux, Windows or macOS) and opens Plex's database for Intro & Credits,
-  chapter thumbnails, loudness, voice activity and Library Health counts.
+A node is another machine that runs part of the app's work: a **worker node** lends its GPU or CPU, and a **Plex database
+node** runs beside Plex to open its database. [Use another machine's GPU](remote-nodes.md) says which you need and has the
+quick setup.
 
 ### Running a worker node
 
@@ -682,71 +446,46 @@ docker run -d --name media-preview-node -p 9494:9494 \
 1. Open **Settings → Nodes → Add node**, enter a name, the node's address (`http://machine:9494`) and its key, then click
    **Connect**.
 2. Click **Next: where it sees your media**. For each library, enter the folder this app uses and the folder the node sees
-   the same files at, then click **Test access** and **Save**. You can change the mappings later on the node's **Media**
-   tab.
-   - **Test access** takes 3 real files per library and checks that the node sees each one with the same size and modified
-     time (within 2 seconds, for shares that store coarser times). A wrong mapping shows the exact path tried.
-   - A library with no mapping row is skipped: the node never takes its files, so other workers do. To keep one library
-     off the node, give every other library its own row and leave that one out.
-   - If a library's files are links into another folder, the node follows a link only into a folder it has a row for, so
-     add a row for the folder the links point into.
-3. Open **Settings → Workers** and add the node's GPU or CPU to a worker group. Its devices are listed under the node's
-   name, after **This app**'s own. Hours, job types and worker counts work as for this app's devices.
+   the same files at, click **Test access**, then **Save**. You can change these later on the node's **Media** tab.
+   - **Test access** checks 3 real files per library for the same size and modified time (within 2 seconds).
+   - The node takes no files from a library with no mapping row.
+   - If a library's files are links into another folder, add a row for that folder too.
+3. In **Settings → Workers**, add the node's GPU or CPU to a worker group.
 
-The node card shows its state: **Ready**, **Connecting…** (not checked yet), **Offline**, **Key refused**, **Update needed**,
-**FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost**, **Added twice** (the same machine at two
-addresses) or **Turned off**. Only a ready node gets work. A node that lost a GPU pauses only that GPU's workers:
-its other GPUs and its CPU workers keep running. Each node also
-has its own **Setup Health** and **Log** tabs.
-
-If a node goes away mid-file, the file goes back to the line and runs on another worker. A file the node can't see at its
-mapped path also goes to another worker, and fails only when no other worker can run it. Three different files it can't see
-within 10 minutes pause it with **Access problem** until **Test access** passes, or until the check it runs every 5
-minutes does. A file that changed since this app last looked at it doesn't count.
+Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
+needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
+**Added twice** (one machine at two addresses) and **Turned off**. Its **Setup Health** tab says what is wrong. Three
+files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
+every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
 ### Updating a node
 
-When you update this app, update every worker node to the same image tag. Until then its card says **Update needed** and it
-gets no work. Pull the new image and recreate the container with the same settings, keeping its `/config`:
-`docker compose pull && docker compose up -d`, or `docker pull`, then
-`docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again. Watchtower can update nodes
-too.
+When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
+work. Recreate the container with the same settings and keep its `/config`: `docker compose pull && docker compose up -d`,
+or `docker pull`, `docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again.
+Watchtower can do this too.
 
-A Plex database node only has to be new enough, and its Setup Health says when it isn't. On Linux, set its image tag to the
-one in [`nodes/plex-db/docker-compose.yml`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/docker-compose.yml)
-and run `docker compose pull && docker compose up -d`. Keep its `/config` volume, which holds the loudness undo record. If
-your container has no `/config` volume, add `-v plex-db-node-config:/config` (or the compose file's `volumes:` line), or it
-writes no loudness. On Windows, download `PlexDbNode-windows.zip` from the newest
-[Plex database node release](https://github.com/stevezau/media_preview_generator/releases) and run its `install.ps1` again
-with the options you installed with (`-Port`, `-PlexConfigDir`). On macOS, download `PlexDbNode-macos.tar.gz` from the
-same release and run its `install.sh` again with your options. The key stays.
+A Plex database node only has to be new enough, and its **Setup Health** says when it isn't. Follow the update steps for
+[Linux](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md),
+[Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or
+[macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md). Keep its `/config`, which
+holds the loudness undo record.
 
 ### Removing a node
 
-Open the node and click **Remove** on its **Settings** tab. A node that a worker group or a Plex server still uses can't be
-removed until you take it out of them. The node keeps running after that. Stop and delete its container (`docker compose
-down` in its folder, or `docker rm -f media-preview-node`) and, if you won't add it again, its `/config` folder.
+Open the node and click **Remove** on its **Settings** tab. First take it out of any worker group or Plex server that uses
+it. The node keeps running: stop and delete its container (`docker compose down`, or `docker rm -f media-preview-node`).
 
-A Plex database node keeps the undo record of its loudness writes in `/config` (`loudness-writes.jsonl`; on Windows, in
-`%LOCALAPPDATA%\MediaPreviewGenerator\node`; on macOS, in `~/Library/Application Support/MediaPreviewGenerator/node`).
-Keep it, or [undo](plex-loudness-normalization.md#undoing-it) those writes first. On Windows, remove the node with its
-`uninstall.ps1`, and on macOS with its `uninstall.sh`. Both keep the record.
+A Plex database node's `/config` holds the undo record of its loudness writes (`loudness-writes.jsonl`; on Windows in
+`%LOCALAPPDATA%\MediaPreviewGenerator\node`, on macOS in `~/Library/Application Support/MediaPreviewGenerator/node`).
+Keep it, or [undo](plex-loudness-normalization.md#undoing-it) those writes first. The Windows `uninstall.ps1` and macOS
+`uninstall.sh` keep the record.
 
 ### Plex on another machine
 
-Run a Plex database node beside Plex: the
-[Linux image](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md) or the
-[Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
-[macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md). Add it under
-**Settings → Nodes**, then pick it in **Servers → your Plex → Edit → Connection → Plex database**. An existing Plex database node that
-uses `AGENT_TOKEN` keeps working and shows on the Nodes page.
-
-Plex on Windows with this app in Docker Desktop on the same PC needs the Windows node too. Its address is
-`http://host.docker.internal:9494`. If Plex runs as a service or starts before anyone signs in, install the Windows node
-with `-AtStartup` so it starts at boot too. Plex's Windows user must be an administrator.
-
-Plex on a Mac with this app in Docker Desktop on the same Mac needs the macOS node too, at the same address. It starts
-when Plex's user signs in, as Plex for macOS does.
+Run a [Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex, add it under **Settings → Nodes**,
+then pick it in **Servers → your Plex → Edit → Connection → Plex database**. Plex on Windows or macOS needs one even when
+the app runs in Docker Desktop on the same computer.
 
 ### One node with both roles
 
@@ -770,43 +509,32 @@ docker run -d --name media-preview-node -p 9494:9494 \
 
 ### A node behind a reverse proxy
 
-Send only this app's traffic to the node through the proxy, and give anything else that reaches it the right key. The node
-sees every request through a proxy as coming from the proxy's address, and its limits are per address. After too many wrong
-keys it holds back everyone behind that proxy for a while, and one address can hold only so many connections open.
+Send only this app's traffic to the node through the proxy. The node counts every request as coming from the proxy, so
+after too many wrong keys it holds back everyone behind it for a while, and it limits the connections open from one
+address.
 
-If the node's https certificate is your own (self-signed, or from your own certificate authority), the app has to trust it.
-Put a file in the app's container that holds the usual public authorities plus yours (for example your host's
-`/etc/ssl/certs/ca-certificates.crt` with your certificate added at the end) and set `REQUESTS_CA_BUNDLE` to its path. It
-replaces the app's built-in list for every https connection, Plex, Emby and Jellyfin included, so keep the public
-authorities in it.
+If the node's https certificate is self-signed or from your own certificate authority, put a file in the app's container
+with the usual public authorities plus yours (for example your host's `/etc/ssl/certs/ca-certificates.crt` with your
+certificate added at the end) and set `REQUESTS_CA_BUNDLE` to its path. The file replaces the app's list for every https
+connection, Plex, Emby and Jellyfin included, so keep the public authorities in it.
 
 ---
 
 ## Webhook integration
 
-Create previews when Radarr or Sonarr imports new media, or when a tool such as Tdarr or a script changes a file. A webhook
-processes only the imported files, after a delay that gives your media server time to index them.
-
-### Prerequisites
-
-- Media Preview Generator running with the web UI accessible.
-- Radarr, Sonarr or another tool that can send a webhook.
-- At least one media server on the **Servers** page (Plex, Emby or Jellyfin, in any combination). Work from Sonarr,
-  Radarr or a script is published to every server that owns the file. A media server's own webhook covers only that
-  server ([exception for Plex](multi-server.md#webhook-configuration-per-vendor)).
+Radarr, Sonarr, or a tool such as Tdarr or a script can tell the app about a new or changed file. The app processes just
+that file, after a delay that gives your media server time to add it. You need at least one server on the **Servers**
+page. Work from Radarr, Sonarr or a script is published to every server that has the file. A media server's own webhook
+covers only that server ([exception for Plex](multi-server.md#webhook-configuration-per-vendor)).
 
 ### Webhook secret
 
-Webhooks authenticate with your access token by default. You can set a separate **webhook secret** instead:
+Webhooks authenticate with your access token by default. To use a separate **webhook secret**, open **Automation →
+Triggers** and click **Generate** next to **Webhook secret**, or type one and click **Save secret**. It can't be the same
+as your access token. Use it wherever these steps say token.
 
-1. On **Automation → Triggers**, click **Generate** next to **Webhook secret**, which saves it. To choose your own, type
-   it and click **Save secret**. When a secret is already set, the app asks before replacing it. It can't be the same as
-   your access token.
-2. Use the secret wherever these steps say token.
-
-In Radarr and Sonarr, leave **Username** empty and put the token or webhook secret in **Password**, which works in all
-versions. If your webhook form has a Headers section, you can add a header instead: **Key** `X-Auth-Token`, **Value** the
-token or webhook secret. The `Authorization: Bearer` header works too.
+In Radarr and Sonarr, leave **Username** empty and put the token or secret in **Password**. A Headers section also works:
+**Key** `X-Auth-Token`, **Value** the token or secret. `Authorization: Bearer` works too.
 
 ### Configure Radarr
 
@@ -829,42 +557,21 @@ token or webhook secret. The `Authorization: Bearer` header works too.
 
 ### Set a delay per webhook URL
 
-Append `?delay=<seconds>` to the copied webhook URL to override **Delay before processing** for that request. Use a whole
-number from 1 to 3600 (up to one hour). For example, give movie imports 30 seconds and allow five minutes for an episode
-batch:
+Add `?delay=<seconds>` (1 to 3600) to a webhook URL to override **Delay before processing** for it. Use `&delay=` if the
+URL already has a `?`.
 
 ```text
 http://your-server:8080/api/webhooks/radarr?delay=30
 http://your-server:8080/api/webhooks/sonarr?delay=300
+http://your-server:8080/api/webhooks/incoming?token=YOUR_TOKEN&delay=30
 ```
 
-If the URL already contains a query parameter such as `server_id` or `token`, append `&delay=30` instead:
-
-```text
-http://your-server:8080/api/webhooks/radarr?server_id=plex-main&delay=30
-```
-
-Without `delay`, every webhook URL uses the global setting. `delay` sets the initial wait only. Automatic retries keep their
-own backoff, and a manual **Reprocess** skips the initial wait.
-
-For Plex, Emby or Jellyfin, use `/api/webhooks/incoming?token=YOUR_TOKEN&delay=30`.
-
-Keep the delay the same on every URL of one source: when requests in a batch use different delays, the latest sets the
-timer. Duplicate notifications don't reset it. Pending webhook jobs keep their deadline across a restart when automatic job
-recovery is on. Media-server scan requests still happen when each import arrives.
+Keep the delay the same on every URL of one source: the latest request sets the timer.
 
 ### Custom webhook (Tdarr, scripts, etc.)
 
-The custom webhook starts preview generation when a tool POSTs a file path. Use it when a tool such as Tdarr changes a file
-after Sonarr or Radarr imported it. Sonarr and Radarr send no new webhook then, because no import happened.
-
-Send `POST /api/webhooks/custom` with one file or several:
-
-```json
-{
-  "file_path": "/media/movies/Movie (2024)/Movie.mkv"
-}
-```
+Use it when a tool such as Tdarr changes a file after Sonarr or Radarr imported it, because they send no new webhook then.
+Send `POST /api/webhooks/custom` with `file_path` (one file) or `file_paths` (several):
 
 ```json
 {
@@ -876,51 +583,39 @@ Send `POST /api/webhooks/custom` with one file or several:
 }
 ```
 
-`title` is a label shown in the jobs list (default: the first file's name). `{"eventType": "Test"}` checks the connection
-without processing anything. Authenticate as described in [Webhook secret](#webhook-secret). The
-[reference](reference.md#post-apiwebhookscustom) has every field.
+`title` is the label in the jobs list. `{"eventType": "Test"}` checks the connection without processing anything.
+Authenticate as in [Webhook secret](#webhook-secret). Every field is in the
+[reference](reference.md#post-apiwebhookscustom).
 
 #### Configure Tdarr
 
-Tdarr has no built-in webhooks. Use the **Send Web Request** Flow plugin to POST to the custom endpoint after each transcode.
+Use the **Send Web Request** Flow plugin.
 
-1. In the web UI, open **Automation → Triggers** and copy the **Custom Webhook URL**.
-2. In Tdarr, open the **Flow** you want to trigger previews from.
-3. Add a **Send Web Request** plugin after your transcode step.
-4. Configure the plugin:
+1. In the app, open **Automation → Triggers** and copy the **Custom Webhook URL**.
+2. In Tdarr, open your **Flow** and add **Send Web Request** after the transcode step:
    - **Method**: `POST`
-   - **Request URL**: the Custom Webhook URL (for example `http://your-server:8080/api/webhooks/custom`)
+   - **Request URL**: the Custom Webhook URL
    - **Request Headers**: `{"Content-Type": "application/json", "X-Auth-Token": "YOUR_TOKEN"}`
    - **Request Body**: `{"file_path": "{{{args.inputFileObj._id}}}"}`
-5. Save the Flow.
-
-Tdarr replaces `{{{args.inputFileObj._id}}}` with the full path of the transcoded file.
+3. Save the Flow.
 
 > [!TIP]
-> If the webhook request fails (for example the server is briefly down), add a **Reset Flow Error** plugin after the Send
-> Web Request step so Tdarr doesn't mark the whole transcode as failed.
+> Add a **Reset Flow Error** plugin after it, so a failed request (the app is down, say) doesn't mark the transcode as
+> failed.
 
 #### Configure FileFlows
 
-FileFlows needs two nodes at the end of your flow: **Set Variable** to build the final output path, then **Web Request** to
-POST it to the custom endpoint.
-
-1. In FileFlows, install the **Web** plugin (Plugins page, search "Web") so the **Web Request** node becomes available.
-2. Open the **Flow** you want to trigger previews from.
-3. Add a **Set Variable** node just before the Web Request. FileFlows has no "final output path" variable, so build it from
-   the folder, final filename and extension:
+1. In FileFlows, install the **Web** plugin to get the **Web Request** node.
+2. In your **Flow**, add a **Set Variable** node near the end to build the final path:
    - **Variable**: `output_file`
    - **Value**: `{folder.Orig.FullName}/{file.NameNoExtension}{ext}`
-4. Add a **Web Request** node after the Set Variable node:
+3. Add a **Web Request** node after it:
    - **Method**: `POST`
-   - **URL**: the Custom Webhook URL (for example `http://your-server:8080/api/webhooks/custom`)
+   - **URL**: the Custom Webhook URL from **Automation → Triggers**
    - **Content Type**: `JSON`
    - **Headers**: key `X-Auth-Token`, value `YOUR_TOKEN`
    - **Body**: `{"file_path": "{output_file}"}`
-5. Save the flow.
-
-FileFlows replaces `{output_file}` with the absolute path of the file as it exists at the end of the flow, after any rename or
-re-extension steps.
+4. Save the flow.
 
 #### curl example
 
@@ -933,114 +628,79 @@ curl -X POST "http://your-server:8080/api/webhooks/custom" \
 
 ### Webhook settings
 
-These settings are on **Automation → Triggers**. They save as you edit.
+On **Automation → Triggers**:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| **Enable webhook processing** | On | Master toggle |
-| **Delay before processing** | 60 s | Initial wait for every webhook URL (slider: 10 to 300 s). Override per request with `delay`. |
-| **Webhook secret** | empty | A separate token for webhooks. See [Webhook secret](#webhook-secret). |
+| **Enable webhook processing** | On | Turns webhooks on or off. |
+| **Delay before processing** | 60 s | Wait before a webhook job starts (slider: 10 to 300 s). |
+| **Webhook secret** | empty | See [Webhook secret](#webhook-secret). |
 
-Webhook processing uses each server's library selection (**Servers → Edit → Libraries**). If a webhook path belongs to a
-library that isn't selected, it is skipped.
+A file in a library you haven't selected (**Servers → Edit → Libraries**) is skipped.
 
 ### Batching and the delay
 
-The delay gives your media server time to add a new file to its library. Plex and Emby previews are written from the
-file itself. Work that needs the server to list the file first is retried with a backoff (see [Retries and
-attempts](#retries-and-attempts)). Once the retries run out, the job says how many files still need attention, and the next
-scheduled scan picks them up.
+Files that arrive close together, such as a season pack, become one job for each source and server selection. Each new file restarts the delay.
+The job starts at the latest 10 minutes after its first file (or after the longest delay in it, if that is longer), and
+later files start a new job. **Start now** on the job skips the wait. The `/incoming` and `/server/<server_id>` URLs don't
+batch this way: see [Webhook delay parameter](reference.md#webhook-delay-parameter).
 
-On the Radarr, Sonarr, Sportarr, custom and `/api/webhooks/plex` URLs, files imported in quick succession (a season pack,
-say) are batched per source and server selection. Each accepted new file resets the timer to that request's delay. A batch is ready when the
-timer expires or it reaches its maximum age: 10 minutes, or the longest delay accepted into the batch if that is longer,
-measured from its first file. Files arriving after that start the next batch. Radarr and Sonarr have separate batches, so a
-new episode doesn't extend a movie's wait. The `/incoming` and `/server/<server_id>` URLs keep a separate job for each file
-version (a whole show or season added in Plex is one job), each with its own deadline. [Register with Plex](#plex-webhook) uses the `/server/<server_id>` URL.
-
-For example, Sonarr imports 10 episodes over 30 seconds with a 60 s delay. The timer resets as each episode arrives. One job
-runs 60 seconds after the last episode and processes all 10 files.
-
-In the **Jobs** list, a webhook job shows a label like "Sonarr: 3 files", and **Show files** expands the list.
-**Tools → Webhook activity** lists each delivery and its outcome. When the job runs, the app finds the configured servers
-that own each path (only the sender for a media server's own webhook), processes the file once, and publishes to each
-server in its own format. Files that already have a fresh
+If your server hasn't added the file yet, the work that needs it is [retried](#retries-and-attempts). Files with a current
 preview are skipped.
-
-A file already replaced by a newer one when its job runs isn't retried. This happens when Sonarr or Radarr imports the same
-episode or movie again under a new name. The Files panel shows **Gone from disk**, and the newer file is processed on its
-own. Any other missing file is retried as usual.
 
 ---
 
 ## Auto-trigger from Plex (no Sonarr/Radarr)
 
-For media you add to Plex by hand (copying files into a watched folder, importing through Plex, or any tool other than
-Sonarr, Radarr or Tdarr), two built-in options start preview generation. Both are under **Servers → your Plex → Edit →
-Webhook & Scanner** and feed the same job pipeline as the other webhooks.
+For media that Sonarr, Radarr or Tdarr don't send, use the Plex webhook or the Recently added scan. Both are under
+**Servers → your Plex → Edit → Webhook & Scanner**.
 
 > [!IMPORTANT]
-> Both options trigger only on new library items. When Sonarr or Radarr upgrades a file in place, Plex keeps the same
-> library item, so neither option sees it. Use the Sonarr and Radarr webhooks (On Upgrade) for that.
+> Both see new library items only. When Sonarr or Radarr upgrades a file, Plex keeps the same item, so use their webhooks
+> (On Upgrade) for upgrades.
 
 ### Plex webhook
 
-The app registers its own `/api/webhooks/server/<server_id>` address through Plex's account API, so you don't have to paste
-anything into Plex Web → Settings → Webhooks (you can if you prefer).
-
 It needs:
 
-- An active Plex Pass subscription on the server-owner account.
-- Mobile push notifications turned on in your Plex server (Plex Web → Settings → General, **Enable mobile push
-  notifications**). Plex drops library events when push is off. You don't have to use mobile push.
+- An active Plex Pass on the server owner's account.
+- **Enable mobile push notifications** on under Plex Web → Settings → General. Plex drops library events without it.
 
 To set it up:
 
 1. Open **Servers → your Plex → Edit → Webhook & Scanner**.
-2. The URL field is pre-filled with the address you're using to reach the app, which is usually right when Plex and the app
-   share a host. If Plex is on another host or behind a different network or proxy, replace it with a URL Plex can reach.
-3. Click **Register with Plex**. If your account has no Plex Pass, the page says so.
-4. To confirm, check Plex Web → Settings → Webhooks for your URL. **Remove from Plex** unregisters it.
+2. Check the URL. It is filled with the address you're using. Change it if Plex can't reach that address.
+3. Click **Register with Plex**. It registers `/api/webhooks/server/<server_id>` with your Plex account, and you can check
+   it under Plex Web → Settings → Webhooks. **Remove from Plex** unregisters it.
 
-Plex sends an event whenever a new item is added, and the app creates a job for that Plex server only. For your other
-servers, set up their own webhooks.
-**Register with Plex** adds your webhook secret to the stored URL as `?token=…`, and makes a secret first if you have
-none. The URL never holds your access token. Saving a new webhook secret updates the registered URL by itself, and so does
-the next start for a webhook registered with another token. At start-up the app updates only webhooks at the address
-saved on the server, and changes their token, not their address. Click **Re-register with Plex** if the log says that
-failed.
+The job covers that Plex server only. Set up webhooks for your other servers separately.
+
+The registered URL carries your webhook secret as `?token=…` (one is made if you have none), never your access token.
+Saving a new secret updates it. Click **Re-register with Plex** if the log says an update failed, or if the app's address
+changes.
 
 ### Recently added scan<a id="option-b--recently-added-scanner-universal"></a>
 
-A scheduled check for items Plex added within a look-back window. It needs no Plex Pass and no push notifications, but new
-items wait up to one polling interval.
+A schedule that looks for items Plex added recently. It needs no Plex Pass or push notifications. You can have several,
+for example Movies every 15 minutes and 4K every 6 hours.
 
-A scanner is a schedule. You create, edit, turn on, turn off and delete it on the **Schedules** tab, and you can have
-several scanners with different libraries, intervals or look-back windows. For example, scan Movies every 15 minutes with a
-1-hour look back, and your 4K library every 6 hours with a 24-hour look back.
-
-1. Open **Automation → Schedules** and click **Add schedule** (or **Edit** on an existing scanner). The **Recently added scan**
-   card under **Servers → Edit → Webhook & Scanner** has **Edit schedules** and **Scan all now**.
-2. Under **Files**, choose **Recently added**. Under **When**, pick how often it runs (an interval suits a scanner).
-3. Choose a **Look back** window: 15 minutes, 30 minutes, 1 hour (default), 2 hours, 6 hours, 24 hours, 3 days or 7 days.
+1. Open **Automation → Schedules** and click **Add schedule**.
+2. Under **Files**, choose **Recently added**. Under **When**, pick how often it runs.
+3. Choose a **Look back** window: 15 or 30 minutes, 1 (default), 2, 6 or 24 hours, or 3 or 7 days.
 4. Pick a server and libraries (or leave all) and save.
 
-Items that already have previews are skipped, so a larger window is cheap. Pick a window a few times your scan interval so a
-short outage doesn't cause missed items. The default 1 hour is 4 times a 15-minute interval. The Library column of the
-Schedules table shows a scanner as **Recently added** with its look-back window.
+Make the window a few times your interval, so a short outage doesn't miss items. Items that already have previews are
+skipped. **Servers → Edit → Webhook & Scanner** has **Edit schedules** and **Scan all now**.
 
 ### Which option to pick
 
 | | Plex webhook | Recently added scan |
 |---|---|---|
-| Latency | Instant | Up to your scan interval |
-| Plex Pass required | Yes | No |
-| Other Plex requirements | Mobile push notifications on | None |
-| Detects new items | Yes | Yes |
-| Detects in-place file upgrades | No | No |
-| Network requirement | Plex must be able to reach this app | This app must be able to reach Plex |
+| Delay | Instant | Up to your scan interval |
+| Needs | Plex Pass and mobile push notifications | Nothing extra |
+| Network | Plex must reach this app | This app must reach Plex |
 
-You can turn on both. The scanner then catches any new-item event Plex drops.
+You can turn on both. The scan then catches events Plex drops.
 
 ---
 ## Intro & Credits
