@@ -451,3 +451,27 @@ def test_a_staff_card_in_japanese_is_one() -> None:
 )
 def test_a_time_caption_over_places_is_no_cast_list(lines: list[str]) -> None:
     assert not credit_words.is_cast_list(lines)
+
+
+@pytest.mark.parametrize(
+    ("line", "role"),
+    [("Yap\u0131mc\u0131", "yapimci"), ("regiss\u00f8r", "regissor"), ("Instrukt\u00f8r", "instruktor")],
+)
+def test_letters_nfkd_leaves_whole_fold_to_their_plain_letter(line: str, role: str) -> None:
+    assert credit_words.roles_in([line]) == (role,)
+
+
+def test_a_title_card_folds_the_same_letters() -> None:
+    assert credit_words.title_key("\u0141\u00f3d\u017a \u0110\u00f8\u0131") == "lodzdoi"
+
+
+@pytest.mark.parametrize("line", ["In Memoriam.", "In loving memory.", "EN MEMORIA."])
+def test_a_full_stop_does_not_hide_a_dedication(line: str) -> None:
+    lines = [line, "CARLOS PAEZ", "ROBERTO CANESSA", "ALFREDO DELGADO"]
+    assert credit_words.is_dedication(lines)
+    assert not credit_words.is_cast_list(lines)
+    assert not cards.is_billing(lines)
+
+
+def test_a_trailing_full_stop_bills_the_same_person() -> None:
+    assert credit_words.billed_words(["CHRIS PRATT."]) == credit_words.billed_words(["CHRIS PRATT"])

@@ -165,11 +165,29 @@ def ctc_decode(pred: np.ndarray, chars: list[str]) -> tuple[str, float]:
     return text, float(prob[keep].mean()) if keep.any() else 0.0
 
 
+def _over_each_other(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two boxes cover each other sideways by more than half the narrower one's width: they are on two lines."""
+    shared = min(a[:, 0].max(), b[:, 0].max()) - max(a[:, 0].min(), b[:, 0].min())
+    return bool(shared > min(np.ptp(a[:, 0]), np.ptp(b[:, 0])) / 2)
+
+
 def reading_order(quads: np.ndarray) -> list[int]:
-    """The boxes top to bottom, then left to right (indices)."""
-    return sorted(
-        range(len(quads)), key=lambda i: (round(float(quads[i][:, 1].mean()) / 8), float(quads[i][:, 0].min()))
-    )
+    """The boxes top to bottom, then left to right (indices).
+
+    A box joins the line above while its centre is within half a box height (the smaller of the two) of the line's
+    first box and it lies beside the line's boxes, not under one.
+    """
+    lines: list[list[int]] = []
+    for i in sorted(range(len(quads)), key=lambda i: float(quads[i][:, 1].mean())):
+        if lines:
+            first = quads[lines[-1][0]]
+            reach = min(np.ptp(first[:, 1]), np.ptp(quads[i][:, 1])) / 2
+            below = float(quads[i][:, 1].mean() - first[:, 1].mean())
+            if below <= reach and not any(_over_each_other(quads[i], quads[j]) for j in lines[-1]):
+                lines[-1].append(i)
+                continue
+        lines.append([i])
+    return [i for line in lines for i in sorted(line, key=lambda i: float(quads[i][:, 0].min()))]
 
 
 class TextReader:

@@ -91,6 +91,29 @@ class TestPreprocess:
         assert textrec.preprocess(np.zeros((1, 50, 3), np.uint8)) is None
 
 
+class TestReadingOrderLines:
+    @staticmethod
+    def _quad(left: float, centre: float, height: float = 16.0) -> np.ndarray:
+        top, bottom = centre - height / 2, centre + height / 2
+        return np.array([[left, top], [left + 80, top], [left + 80, bottom], [left, bottom]], np.float32)
+
+    def test_boxes_of_one_line_either_side_of_a_band_edge_read_left_to_right(self):
+        quads = np.stack([self._quad(10, 124.4), self._quad(200, 123.6)])
+        assert textrec.reading_order(quads) == [0, 1]
+
+    def test_a_role_and_a_larger_name_on_one_line_read_left_to_right(self):
+        quads = np.stack([self._quad(10, 100, 12), self._quad(200, 104, 30)])
+        assert textrec.reading_order(quads) == [0, 1]
+
+    def test_two_close_lines_stay_apart(self):
+        quads = np.stack([self._quad(200, 100), self._quad(10, 117)])
+        assert textrec.reading_order(quads) == [0, 1]
+
+    def test_a_small_line_under_a_tall_title_is_read_after_it(self):
+        quads = np.stack([self._quad(60, 100, 60), self._quad(40, 120, 16)])
+        assert textrec.reading_order(quads) == [0, 1]
+
+
 class TestCtcDecode:
     def test_repeats_and_blanks_are_dropped_and_the_confidence_is_the_kept_steps_mean(self):
         chars = ["blank", "A", "B", " "]

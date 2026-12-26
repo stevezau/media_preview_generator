@@ -893,7 +893,7 @@ def _opens_credits(lines: list[str]) -> bool:
     MILLS", "WRITTEN BY" over a name too faint to read), a staff card in Japanese, Chinese or Korean
     (:func:`credit_words.cjk_staff_card`), billing, characters beside their actors, or a roll of names. A role word
     alone ("DIRECTOR") is a door's sign as often."""
-    if _is_story(lines):
+    if cards.is_sentence(lines):
         return False
     roles = credit_words.roles_in(lines)
     return (
@@ -902,8 +902,13 @@ def _opens_credits(lines: list[str]) -> bool:
         or credit_words.cjk_staff_card(lines)
         or cards.is_billing(lines)
         or credit_words.is_cast_list(lines)
-        or cards.is_roll(lines)
+        or _is_name_roll(lines)
     )
+
+
+def _is_name_roll(lines: list[str]) -> bool:
+    """A roll of names that is no dedication: the names under one are no credits, however many it lists."""
+    return cards.is_roll(lines) and not credit_words.is_dedication(lines)
 
 
 def _with_server_sections(
@@ -1097,13 +1102,9 @@ def _last_card_end_s(
     (a server's stretch of text runs on over an epilogue the cards came before). A title or a dedication after the last
     card is the credits' own. Called only for a part that ends before the file does."""
     cards_at = [i for i, at_s in enumerate(picks) if _is_card(read(at_s))]
-    if not cards_at or not any(_is_story(read(at_s)) for at_s in picks[cards_at[-1] + 1 :]):
+    if not cards_at or not any(cards.is_sentence(read(at_s)) for at_s in picks[cards_at[-1] + 1 :]):
         return end_s
     return picks[cards_at[-1]] + step_s
-
-
-def _is_story(lines: list[str]) -> bool:
-    return cards.card_kind(lines) is cards.CardKind.PROSE or cards.is_sentence(lines)
 
 
 def _starts_section(lines: list[str]) -> bool:
@@ -1111,8 +1112,7 @@ def _starts_section(lines: list[str]) -> bool:
     their actors, or a roll of names (Society of the Snow's cast, character and actor read as one line). A few names, a
     title or a dedication ("EN MEMORIA DE", however many names it lists) come before credits as often as on them."""
     is_role_card = cards.card_kind(lines) is cards.CardKind.CREDIT and credit_words.has_role(lines)
-    is_roll = cards.is_roll(lines) and not credit_words.is_dedication(lines)
-    return is_role_card or is_roll or cards.is_billing(lines) or credit_words.is_cast_list(lines)
+    return is_role_card or _is_name_roll(lines) or cards.is_billing(lines) or credit_words.is_cast_list(lines)
 
 
 def _title_card(
@@ -1131,7 +1131,7 @@ def _title_card(
     if not shown:
         return None
     card_s = _first_card_s(start_s, picks, read, shows_title)
-    if any(_is_story(read(at_s)) for at_s in picks[shown[-1] + 1 :]):
+    if any(cards.is_sentence(read(at_s)) for at_s in picks[shown[-1] + 1 :]):
         end_s = picks[shown[-1]] + step_s
     return Section(card_s, end_s, tuple(read(picks[shown[0]]))[:SECTION_WORDS])
 

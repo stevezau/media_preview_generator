@@ -1159,6 +1159,11 @@ ROLL_OF_NAMES = ["Eduardo Strauch RAFAEL FEDERMAN", "VALENTINO ALONSO", "TOMÁS 
 def test_a_roll_of_names_can_start_a_servers_section(lines: list[str], starts: bool) -> None:
     assert detector.cards.is_roll(ROLL_OF_NAMES)
     assert detector._starts_section(lines) is starts
+    assert detector._opens_credits(lines) is starts
+
+
+def test_a_roll_with_a_name_ending_in_a_full_stop_opens_the_credits() -> None:
+    assert detector._opens_credits([*ROLL_OF_NAMES, "Harry J. Smith Esq."])
 
 
 class TestReadOn:

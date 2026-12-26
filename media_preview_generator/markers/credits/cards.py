@@ -176,8 +176,10 @@ def is_sentence(lines: Sequence[str]) -> bool:
         lines: The card's lines as read, top to bottom.
 
     Returns:
-        True for a sentence.
+        True for a sentence; never for a roll of names (:func:`is_roll`), whose full stops trip the prose test.
     """
+    if is_roll(lines):
+        return False
     if is_prose(lines):
         return True
     if credit_words.has_role(lines) or credit_words.names_in(lines):
@@ -216,6 +218,8 @@ def is_roll(lines: Sequence[str]) -> bool:
     if sum(line == line.lower() for line in lines) * 2 > len(lines):
         names += credit_words.lower_name_lines(lines)
     names += credit_words.cjk_name_lines(lines)
+    # Names, not lines holding one: a crew card whose bullets are read as spaces keeps few name lines among many it
+    # lists several on. Counting lines lost such a card and kept out nothing on 394 measured cards.
     return names >= ROLL_NAME_LINES and 2 * names > len(lines)
 
 
@@ -266,10 +270,14 @@ def past_prose(
     Returns:
         The first second of the first card after the prose ones, or None to keep the start.
     """
-    if first is None or not first.dark or not is_prose(read(first)):
+
+    def prose(card: Card) -> bool:
+        return card_kind(read(card)) is CardKind.PROSE
+
+    if first is None or not first.dark or not prose(first):
         return None
     for card in rest():
-        if _moving(card) or not is_prose(read(card)):
+        if _moving(card) or not prose(card):
             return card.first_s
     return None
 
