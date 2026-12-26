@@ -1,8 +1,7 @@
 """Routes package for the web interface.
 
-Splits route handlers into domain-specific modules while maintaining a
-single public API. All previously-importable names remain accessible
-from ``media_preview_generator.web.routes``.
+Each ``api_*`` module and ``pages`` registers its handlers on the two blueprints below. What more than one of
+them needs is in a module named with a leading underscore; logic the rest of the app uses lives outside ``routes``.
 """
 
 import os
@@ -56,7 +55,7 @@ from . import (  # noqa: E402
 if reset_routes_enabled():
     from . import api_test  # noqa: F401
 
-# Re-export names used by other modules (app.py, webhooks.py, tests)
+# Re-export names used by other modules (app.py, webhooks, tests)
 from ._helpers import limiter, param_to_bool  # noqa: E402, F401
 from .job_runner import start_job_async  # noqa: E402, F401
 from .socketio_handlers import register_socketio_handlers  # noqa: E402, F401
