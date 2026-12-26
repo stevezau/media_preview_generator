@@ -117,17 +117,17 @@ def test_a_library_redo_leaves_the_offer_alone_even_after_it_ends_clean(world, a
     get_job_manager().complete_job(job_id)
 
     assert state.read_state()["intro_credits"] == before
-    assert report.redo_since("intro_credits") == before.since
+    assert report.redo_offered("intro_credits") is True
 
 
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        ({"server_id": "one"}, "server_id and library_id must both be given as text."),
-        ({"library_id": "1"}, "server_id and library_id must both be given as text."),
-        ({"server_id": "one", "library_id": ""}, "server_id and library_id must both be given as text."),
-        ({"server_id": 1, "library_id": "1"}, "server_id and library_id must both be given as text."),
-        ({"server_id": "one", "library_id": None}, "server_id and library_id must both be given as text."),
+        ({"server_id": "one"}, "server_id and library_id must both be filled in."),
+        ({"library_id": "1"}, "server_id and library_id must both be filled in."),
+        ({"server_id": "one", "library_id": ""}, "server_id and library_id must both be filled in."),
+        ({"server_id": 1, "library_id": "1"}, "server_id and library_id must both be filled in."),
+        ({"server_id": "one", "library_id": None}, "server_id and library_id must both be filled in."),
         ({"server_id": "nope", "library_id": "1"}, "isn't set up or is turned off"),
         ({"server_id": "off", "library_id": "1"}, "isn't set up or is turned off"),
         ({"server_id": "one", "library_id": "9"}, "one doesn't list that library. Check its Libraries tab."),

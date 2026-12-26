@@ -14,7 +14,7 @@ def show_older_results(servers: list[dict]) -> None:
     Args:
         servers: The servers as the page gets them (``ServerResult.to_dict``); their cells are changed in place.
     """
-    offered = report.redo_since("intro_credits") is not None
+    offered = report.redo_offered("intro_credits")
     redos = actions.live_older_redos()
     for server in servers:
         for library in server["libraries"]:

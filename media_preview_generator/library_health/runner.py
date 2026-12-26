@@ -10,14 +10,14 @@ from typing import cast
 
 from loguru import logger
 
-from ..markers.settings import get_global_settings
+from ..markers.settings import get_global_settings, load_server
 from ..servers.base import ServerConfig, ServerType, chapter_thumbnails_on
 from ..servers.plex import PlexServer
 from ..servers.registry import ServerRegistry
 from . import embyish as embyish_counter
 from . import plex as plex_counter
 from .failures import unreadable_paths
-from .markers_db import MarkersDbError, nothing_found, older_answers
+from .markers_db import MarkersDbError, kept_items, nothing_found, older_answers
 from .markers_db import markers_db_path as default_markers_db_path
 from .models import (
     CellState,
@@ -51,6 +51,15 @@ class RereadRefusal:
 
     message: str
     status: int
+
+
+@dataclass(frozen=True)
+class _OlderAnswers:
+    """What one check needs to count older results: ``markers_db.older_answers`` and, per server set to keep its own
+    markers, ``markers_db.kept_items``."""
+
+    paths: dict[Feature, frozenset[str]]
+    kept: dict[str, dict[Feature, frozenset[str]]]
 
 
 class HealthRunner:
@@ -296,8 +305,8 @@ class HealthRunner:
             found = nothing_found(self._markers_db_path())
         except MarkersDbError as exc:
             markers_error = str(exc)
-        older = self._read_older_answers()
         configs = [c for c in registry.configs() if c.enabled and (server_ids is None or c.id in server_ids)]
+        older = self._read_older_answers(configs)
         enabled_ids = {c.id for c in registry.configs() if c.enabled}
         with self._lock:
             # A server that was removed or disabled must not keep a card of its own.
@@ -313,25 +322,33 @@ class HealthRunner:
         # Enabled ids, not just the ones checked now, so a limited check keeps other servers' rows.
         self._store.remove_missing_servers(enabled_ids)
 
-    def _read_older_answers(self) -> dict[Feature, frozenset[str]] | None:
-        """Which intro and credits answers an older version made; None when that can't be read.
+    def _read_older_answers(self, configs: list[ServerConfig]) -> _OlderAnswers | None:
+        """Which intro and credits answers an older version made, and the items of each server that show the server's
+        own marker instead; None when that can't be read.
 
         It only feeds a note on the page, so a failure never turns a count into an error.
         """
         try:
-            return older_answers(self._markers_db_path(), get_global_settings())
+            db_path = self._markers_db_path()
+            older = older_answers(db_path, get_global_settings())
+            kept = {
+                cfg.id: kept_items(db_path, cfg.id)
+                for cfg in configs
+                if load_server(cfg.markers, cfg.type.value).keeps_server_markers
+            }
         except Exception as exc:
             logger.warning(
                 "Library Health: couldn't count the older version results, keeping the last numbers: {}", exc
             )
             return None
+        return _OlderAnswers(older, kept)
 
     def _check_one(
         self,
         registry: ServerRegistry,
         cfg: ServerConfig,
         found: dict[str, set[Feature]],
-        older: dict[Feature, frozenset[str]] | None,
+        older: _OlderAnswers | None,
         markers_error: str,
     ) -> None:
         """Count one server; a failure is remembered for that server and leaves its saved rows alone."""
@@ -345,7 +362,8 @@ class HealthRunner:
                 cfg,
                 server,
                 nothing_found=found,
-                older=older or {},
+                older=older.paths if older else {},
+                kept_items=older.kept.get(cfg.id, {}) if older else {},
                 cancel_check=self._is_cancelled,
                 progress=self._report,
                 unreadable=unreadable_paths(self._store),

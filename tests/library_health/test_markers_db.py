@@ -8,12 +8,13 @@ import pytest
 from media_preview_generator.library_health import markers_db
 from media_preview_generator.library_health.markers_db import (
     MarkersDbError,
+    kept_items,
     markers_db_path,
     nothing_found,
     older_answers,
 )
 from media_preview_generator.library_health.models import Feature
-from media_preview_generator.marker_types import FileIdentity, Source
+from media_preview_generator.marker_types import FileIdentity, MarkerType, Source
 from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.store import MarkerStore
@@ -136,3 +137,22 @@ def test_older_answers_are_keyed_by_feature_and_composed_path(tmp_path):
         Feature.CREDITS: frozenset({unicodedata.normalize("NFC", str(path))}),
         Feature.INTRO: frozenset(),
     }
+
+
+def test_kept_items_are_one_servers_item_ids_by_feature(tmp_path):
+    store = MarkerStore(str(tmp_path / "markers.db"))
+    store.set_item_publish_state("s1", "7", [], "written", kept_types=[MarkerType.INTRO, MarkerType.RECAP])
+    store.set_item_publish_state("s1", "8", [], "written", kept_types=[MarkerType.INTRO, MarkerType.CREDITS])
+    store.set_item_publish_state("s2", "9", [], "written", kept_types=[MarkerType.CREDITS])
+    store.close()
+
+    assert kept_items(store.db_path, "s1") == {Feature.INTRO: {"7", "8"}, Feature.CREDITS: {"8"}}
+
+
+def test_kept_items_without_a_database_are_none_and_a_damaged_one_is_an_error(tmp_path):
+    bad = tmp_path / "markers.db"
+
+    assert kept_items(str(bad), "s1") == {}
+    bad.write_bytes(b"not a database at all" * 100)
+    with pytest.raises(MarkersDbError):
+        kept_items(str(bad), "s1")

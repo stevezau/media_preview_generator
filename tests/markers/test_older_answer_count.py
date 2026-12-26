@@ -125,7 +125,8 @@ def test_a_file_missing_from_disk_is_left_out(tmp_path, db_path):
 
 
 def test_a_file_kept_as_the_servers_own_marker_is_counted_by_the_page_and_the_bell(tmp_path, db_path):
-    """A redo reads such a file again and can decide it, so a stored kept-own decision leaves nothing out."""
+    """A stored kept-own decision says nothing about the next run: a server set back to restore is read again, and can
+    be decided. Library Health leaves it off the row of a server that is set to keep its own (``kept_items``)."""
     servers = [server_config("p", ServerType.PLEX, root=str(tmp_path))]
     store = MarkerStore(db_path)
     rec = _file(store, tmp_path, "intro.mkv")

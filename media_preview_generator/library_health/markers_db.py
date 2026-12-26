@@ -22,6 +22,12 @@ _NOTHING_FOUND_SQL = (
 )
 
 
+_KEPT_ITEMS_SQL = (
+    "SELECT json_group_array(json_array(item_id, type)) FROM item_kept_types "
+    "WHERE server_id = ? AND type IN ('intro','credits')"
+)
+
+
 class MarkersDbError(Exception):
     """markers.db is there but can't be read. The text is fit to show on the page."""
 
@@ -90,3 +96,34 @@ def older_answers(db_path: str, settings: GlobalMarkersSettings) -> dict[Feature
     if older is None:
         raise MarkersDbError(f"Couldn't read the Intro & Credits results in {db_path}")
     return {Feature(mtype.value): frozenset(map(nfc_path, paths)) for mtype, paths in older.items()}
+
+
+def kept_items(db_path: str, server_id: str) -> dict[Feature, frozenset[str]]:
+    """The server items that showed the server's own intro or credits marker instead of ours at their last publish.
+
+    Rows stay when the server is set back to restore, so the caller asks only for a server set to keep its own.
+
+    Args:
+        db_path: Path to markers.db.
+        server_id: The server.
+
+    Returns:
+        The INTRO and/or CREDITS feature -> item ids. Empty when there is no file.
+
+    Raises:
+        MarkersDbError: The file is there but can't be read.
+    """
+    if not os.path.isfile(db_path):
+        return {}
+    kept: dict[Feature, set[str]] = {}
+    try:
+        conn = open_readonly(db_path)
+        try:
+            (rows,) = conn.execute(_KEPT_ITEMS_SQL, (server_id,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise MarkersDbError(f"Couldn't read the Intro & Credits results in {db_path}: {exc}") from exc
+    for item_id, kind in json.loads(rows):
+        kept.setdefault(Feature(kind), set()).add(item_id)
+    return {feature: frozenset(item_ids) for feature, item_ids in kept.items()}

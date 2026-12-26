@@ -18,8 +18,8 @@
         chapters: 'Counts Plex\'s chapter thumbnails, from this app or Plex. Striped: no chapters, or a chapter that can\'t get a thumbnail (for example one that starts after the video ends).',
         loudness: 'Counts loudness from this app or Plex, not files without audio. Files with incomplete Plex loudness data stay to do: only Plex\'s own analysis fixes them.',
         voice: 'Counts files with voice activity from this app or Plex. Files with no audio aren\'t counted.',
-        intro: 'Counts intros from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there is no intro. Redo reads that library\'s older intros and credits again.',
-        credits: 'Counts credits from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there are no credits. Redo reads that library\'s older intros and credits again.',
+        intro: 'Counts intros from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there is no intro.',
+        credits: 'Counts credits from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there are no credits.',
     };
     const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', voice: 'All analysed', intro: 'All checked', credits: 'All checked' };
     // [for one file, for any other count]

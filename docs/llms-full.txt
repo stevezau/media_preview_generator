@@ -1618,7 +1618,7 @@ job covers the whole library.
 - A file a job found broken counts as **can't be read** until the file changes.
 - **N from an older version** under Intro or Credits counts results an earlier version of this app made. **Redo** reads
   both intros and credits again for those files in that library. The number changes at the next check, not when the redo
-  ends. The nightly check never redoes them.
+  ends. The nightly check never redoes them. Files where the server keeps its own marker aren't counted.
 - Checking only reads. **Check again** runs it, as does the [nightly check](https://mediapreviewgenerator.dev/guides/#built-in-jobs).
 
 Without access to Plex's database (directly or through a
@@ -2146,8 +2146,8 @@ A database that had no entry for a file is asked again after 14 to 28 days, by t
 regular re-checks, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**.
 
 After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings → Intro &
-Credits**. **Redo** on [Library Health](https://mediapreviewgenerator.dev/guides/#library-health) does one library.
-([After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)) Locked markers stay unchanged.
+Credits**. **Redo** on [Library Health](https://mediapreviewgenerator.dev/guides/#library-health) does one library. Locked markers stay unchanged. See
+[After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone).
 
 When a file is replaced by one of the same length and no source finds a marker in the new one, the old marker stays.
 

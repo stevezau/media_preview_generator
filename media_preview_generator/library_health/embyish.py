@@ -59,6 +59,7 @@ def count_embyish(
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
     markers_error: str = "",
     older: Mapping[Feature, frozenset[str]] | None = None,
+    kept_items: Mapping[Feature, frozenset[str]] | None = None,
 ) -> ServerResult:
     """Count previews and intro/credits for every library of an Emby or Jellyfin server.
 
@@ -72,6 +73,8 @@ def count_embyish(
             "can't" rather than to do.
         markers_error: Why ``nothing_found`` couldn't be read; intro and credits are then errors, not counts.
         older: Per intro/credits feature, the paths whose answer an earlier version made (``markers_db.older_answers``).
+        kept_items: Per intro/credits feature, the item ids that show this server's own marker
+            (``markers_db.kept_items``); their files never count as older.
 
     Returns:
         The server's per-library cells and the files still to do.
@@ -99,6 +102,7 @@ def count_embyish(
                 progress=progress,
                 unreadable=unreadable or {},
                 older=older or {},
+                kept_items=kept_items or {},
             )
         except CheckCancelled:
             raise
@@ -278,6 +282,7 @@ def _count_library(
     progress: Callable[[str, int, int], None],
     unreadable: Mapping[Feature, frozenset[str]],
     older: Mapping[Feature, frozenset[str]],
+    kept_items: Mapping[Feature, frozenset[str]],
 ) -> tuple[LibraryResult, list[TodoFile]]:
     is_jellyfin = cfg.type == ServerType.JELLYFIN
     counted = scope.to_count
@@ -346,5 +351,5 @@ def _count_library(
                 else:
                     add_todo(feature, item)
                 continue
-            cell.older += key in older.get(feature, ())
+            cell.older += key in older.get(feature, ()) and item.item_id not in kept_items.get(feature, ())
     return LibraryResult(scope.library_id, scope.name, scope.kind, len(items), cells), todo
