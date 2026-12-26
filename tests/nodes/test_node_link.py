@@ -24,7 +24,7 @@ from media_preview_generator import __version__
 from media_preview_generator.nodes.link import wire
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import healthcheck, identity, link, wsgi
-from media_preview_generator.nodes.server.link_app import AppConnection, Timing
+from media_preview_generator.nodes.server.link_app import AppConnection, AppProblem, Timing
 from media_preview_generator.nodes.server.link_messages import MessageRunner
 from tests.helpers.waiting import wait_for
 from tests.nodes.fake_app import LINK_KEY, NODE_ID, OLD_KEY, FakeApp, refusal
@@ -279,18 +279,23 @@ class TestPairing:
         assert len(fake.pairs) == 4
         assert lines.count(text) == 1
 
-    @pytest.mark.parametrize(("kind", "waits"), [("version", 60.0), ("build", 60.0), ("busy", 1.0)])
-    def test_how_long_it_waits_after_each_refusal_to_pair(self, me, config_dir, local, fake, kind, waits):
-        runner = link.LinkRunner(fake.url, CODE, config_dir, me, local.url, ["worker"])
+    @pytest.mark.parametrize(
+        ("kind", "timing"),
+        [
+            ("version", Timing(refused_retry_s=0.01, retry_delays_s=(60.0,), bye_timeout_s=0.5)),
+            ("build", Timing(refused_retry_s=0.01, retry_delays_s=(60.0,), bye_timeout_s=0.5)),
+            ("busy", Timing(refused_retry_s=60.0, retry_delays_s=(0.01,), bye_timeout_s=0.5)),
+        ],
+    )
+    def test_which_wait_follows_each_refusal_to_pair(self, fake, start, kind, timing):
         fake.pair_always = refusal(kind)
-        asked: list[float] = []
-        runner._stopping.wait = lambda seconds: asked.append(seconds) or True  # type: ignore[method-assign]
 
-        runner.start()
-        wait_for(lambda: "node-link-ask" not in link_threads())
-        runner.stop(1.0)
+        start(fake.url, timing=timing)
 
-        assert asked == [waits]
+        fake.wait_for(lambda: len(fake.pairs) >= 3)  # the other wait is a minute
+
+    def test_another_version_is_tried_again_once_a_minute(self):
+        assert Timing().refused_retry_s == 60.0
 
 
 class TestWhatItSays:
@@ -442,6 +447,7 @@ class TestMessages:
         assert (call["method"], call["path"], json.loads(call["body"])) == ("POST", "/v1/tasks", {"op": "preview"})
         assert call["headers"]["Authorization"] == f"Bearer {me.key}"
         assert call["headers"]["X-Mpg-Node-Protocol"] == "1"
+        assert call["headers"]["X-Mpg-Node-Link"] == "1"
         assert call["headers"]["Content-Type"] == "application/json"
         assert (answer["status"], answer["content_type"]) == (202, "application/json")
         assert json.loads(answer["data"]) == {"ok": True, "path": "tasks"}
@@ -579,6 +585,65 @@ class TestMessages:
         fake.done("m2")
 
         assert [p["number"] for p in fake.pieces if p["id"] == "m1"] == [0]
+
+
+class TestSwitch:
+    """The app's on/off switch for this node, as the node hears and flips it."""
+
+    @pytest.mark.parametrize(
+        ("extra", "heard"),
+        [({"enabled": True}, True), ({"enabled": False}, False), ({}, None), ({"enabled": "no"}, None)],
+        ids=["on", "paused", "an-app-that-doesnt-say", "not-a-bool"],
+    )
+    def test_it_remembers_what_each_request_for_messages_said(self, fake, start, extra, heard):
+        fake.next_extra = extra
+
+        runner = start(fake.url)
+        after_more_asks(fake)
+
+        assert runner.enabled is heard
+
+    @pytest.mark.parametrize("enabled", [False, True], ids=["pause", "resume"])
+    def test_setting_it_asks_the_app_with_the_links_key(self, fake, start, lines, enabled):
+        fake.next_extra = {}
+        runner = start(fake.url)
+        lines.wait("Connected to the app")
+
+        assert runner.set_enabled(enabled) is enabled
+
+        (sent,) = fake.switches
+        assert (sent["link"], sent["enabled"]) == (wire.LINK_VERSION, enabled)
+        assert sent["headers"]["Authorization"] == f"Bearer {LINK_KEY}"
+        assert sent["headers"][wire.NODE_HEADER] == NODE_ID
+        assert runner.enabled is enabled
+
+    def test_no_connection_yet(self, me, config_dir, local, fake):
+        runner = link.LinkRunner(fake.url, CODE, config_dir, me, local.url, ["worker"], timing=FAST)
+
+        with pytest.raises(AppProblem, match="hasn't connected to the app yet"):
+            runner.set_enabled(False)
+
+        assert fake.switches == []
+
+    @pytest.mark.parametrize(
+        ("answer", "said"),
+        [
+            (refusal("auth"), REMOVED),
+            (refusal("gone", "This node was removed from the app"), "This node was removed from the app"),
+            (lambda: jsonify({}), "didn't answer as the app"),
+        ],
+        ids=["key-refused", "refused", "no-value"],
+    )
+    def test_an_app_that_doesnt_take_it(self, fake, start, lines, answer, said):
+        runner = start(fake.url)
+        lines.wait("Connected to the app")
+        wait_for(lambda: runner.enabled is True)
+        fake.switch_script.append(answer)
+
+        with pytest.raises(AppProblem, match=said.split(".")[0]):
+            runner.set_enabled(False)
+
+        assert runner.enabled is True
 
 
 class TestStatus:

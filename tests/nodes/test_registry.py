@@ -556,7 +556,7 @@ class TestStates:
         h.change(enabled=False)
         view = check_now(h.registry, "n1")
         assert view.state == reg.STATE_DISABLED and h.client().info_calls == 0
-        assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "node turned off")
+        assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "node paused")
 
 
 class TestLegacyHelper:
@@ -2002,7 +2002,7 @@ def test_a_turned_off_node_keeps_no_cause_from_its_last_check(h):
     h.change(enabled=False)
     view = next(v for v in h.registry.views() if v.id == "n1")
     assert (view.state, view.cause) == (reg.STATE_DISABLED, "")
-    assert h.registry.capacity("n1").reason == "node turned off"
+    assert h.registry.capacity("n1").reason == "node paused"
 
 
 @pytest.mark.parametrize(

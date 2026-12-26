@@ -1671,6 +1671,7 @@ const JOB_KINDS = {
     },
 };
 const JOB_KIND_LABELS = Object.fromEntries(Object.entries(JOB_KINDS).map(([kind, spec]) => [kind, spec.label]));
+window.JOB_KIND_LABELS = JOB_KIND_LABELS;
 
 function _jobKindKey(kind) {
     return JOB_KINDS[kind] ? kind : JOB_KIND_PREVIEWS;
@@ -2831,7 +2832,7 @@ window.NODE_STATES = Object.freeze({
     offline: { tone: 'bad', label: 'Offline', short: 'node offline', causes: { restarting: 'node restarting', rate_limited: 'node asks to wait' } },
     key_refused: { tone: 'bad', label: 'Key refused', short: 'key refused' },
     connecting: { tone: 'off', label: 'Connecting…', short: 'connecting to node' },
-    disabled: { tone: 'off', label: 'Turned off', short: 'node turned off' },
+    disabled: { tone: 'off', label: 'Paused', short: 'node paused' },
 });
 
 function _patchWorkerCard(col, worker, anyOnNode = false) {

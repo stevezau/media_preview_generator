@@ -1,8 +1,9 @@
 """REST API behind the Nodes page.
 
 Keys never come back: a node's key is stored, sent to the node, and nothing else. Posting ``****`` keeps it, also for a
-new address: a node whose address changed is still the same node, and its key opens nothing but the node (a media
-server's token opens more, so a new server address asks for it again). Every route needs a signed-in session or the API
+new address, as a node that moved is still the same node: whatever answers at an address typed wrong is sent that node's
+key. It opens that one node, where a media server's token opens the account, so a new server address asks for its token
+again. Every route needs a signed-in session or the API
 token, even before setup is complete (the setup wizard doesn't use them), because they send stored keys out.
 """
 
@@ -11,6 +12,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,7 +20,7 @@ from flask import current_app, jsonify, request
 from loguru import logger
 
 from ...jobs.group_settings import reconcile_group_settings
-from ...nodes import protocol
+from ...nodes import protocol, switch
 from ...nodes.client import (
     NodeAuthError,
     NodeClient,
@@ -57,6 +59,7 @@ from ...nodes.settings import (
 )
 from ...utils import available_cores
 from ..auth import api_token_required
+from ..jobs import get_job_manager
 from ..settings_manager import get_settings_manager
 from . import api
 from ._helpers import read_json_object
@@ -90,14 +93,34 @@ def _node_sent(value: object) -> Any:
 
 
 def _edit_tag(record: dict) -> str:
-    """A fingerprint of what the node dialog edits: name, address, on/off and mappings (never the key).
+    """A fingerprint of what the node dialog edits: name, address and mappings (never the key).
 
     The dialog sends back the tag it opened with, so a save from a tab opened before another tab's save is refused
     instead of quietly putting the old values back. The id the node reports isn't in it: the app records that by
     itself, and it must not make a dialog's save look stale.
     """
-    edited = [record.get("name"), record.get("url"), record.get("enabled"), record.get("path_mappings")]
+    edited = [record.get("name"), record.get("url"), record.get("path_mappings")]
     return hashlib.sha256(json.dumps(edited, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _running_on(node_id: str) -> list[dict[str, Any]]:
+    """``[{"title", "kind", "percent"}]`` for each file a worker on the node holds, in slot order."""
+    rows = [
+        w
+        for w in get_job_manager().get_worker_statuses()
+        if (w.node or {}).get("id") == node_id and w.status == "processing" and w.current_file
+    ]
+    return [
+        {
+            # A file with no title of its own carries its path there.
+            "title": w.current_title
+            if w.current_title and w.current_title != w.current_file
+            else os.path.basename(w.current_file),
+            "kind": w.job_kind or "",
+            "percent": float(w.progress_percent or 0),
+        }
+        for w in sorted(rows, key=lambda w: w.worker_id)
+    ]
 
 
 def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
@@ -125,6 +148,7 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "used_by": _used_by(record["id"]),
         "to_fix": _to_fix(record, details),
         "edit_tag": _edit_tag(record),
+        "running": _running_on(record["id"]),
     }
 
 
@@ -528,11 +552,7 @@ def update_node(node_id: str):
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
     if reconnect:
-        from ...markers.inspect import forget_node_capability
-
-        get_registry().report_unavailable(node_id)
-        # The servers' configs name only the node, so their cached Intro & Credits answers don't see the change.
-        forget_node_capability(node_id)
+        switch.after_change(node_id)
     return jsonify(_row_for(node_id))
 
 

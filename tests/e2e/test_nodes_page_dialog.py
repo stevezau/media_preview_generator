@@ -887,7 +887,7 @@ class TestNodeDialog:
         _node_tab(authed_page, "settings")
         expect(authed_page.locator("#nodeSetKey")).to_have_value("****")
         authed_page.locator("#nodeSetName").fill("tower-2")
-        authed_page.locator("label[for='nodeSetEnabled']").click()
+        expect(authed_page.locator("#node-tab-settings [role='switch']")).to_have_count(0)
         authed_page.locator("#nodeSettingsSave").click()
         expect(authed_page.locator("#nodeSettingsResult")).to_have_text("Saved")
         assert api.bodies("PUT", "/nodes/n-tower") == [
@@ -895,7 +895,6 @@ class TestNodeDialog:
                 "name": "tower-2",
                 "url": "http://tower.lan:9494",
                 "key": "****",
-                "enabled": False,
                 "edit_tag": "n-tower-1",
             }
         ]
@@ -915,7 +914,6 @@ class TestNodeDialog:
         page.clock.run_for(10_500)
         expect(page.locator("#node-n-tower .nd-name")).to_have_text("tower-renamed")
 
-        page.locator("label[for='nodeSetEnabled']").click()
         page.locator("#nodeSettingsSave").click()
 
         expect(page.locator("#nodeSettingsResult")).to_have_text(CHANGED_ELSEWHERE)
@@ -1054,19 +1052,11 @@ class TestNodeDialog:
         expect(result).to_have_class("sm-tres warn")
         assert len(api.bodies("PUT", "/nodes/n-tower")) == 1
 
-    def test_send_work_switch_and_its_label_have_room(self, authed_page: Page, app_url: str) -> None:
-        _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-tower")
-        _node_tab(authed_page, "settings")
-        switch = authed_page.locator("#nodeSetEnabled").bounding_box()
-        label = authed_page.locator("label[for='nodeSetEnabled']").bounding_box()
-        assert label["x"] - (switch["x"] + switch["width"]) >= 6
-
     def test_a_plex_servers_database_node_cant_be_removed_and_says_where_to_pick_another(
         self, authed_page: Page, app_url: str
     ) -> None:
         reason = (
-            "It opens Plex's database for Plex server Home. "
+            'It opens Plex\'s database for Plex server "Home". '
             "First choose something else under Plex database on the server's Connection tab."
         )
         api = _open_nodes(authed_page, app_url, _four_nodes())
@@ -1088,7 +1078,7 @@ class TestNodeDialog:
         authed_page.locator("#nodeRemove").click()
         accept_app_confirm(authed_page)
         expect(authed_page.locator("#nodeRemoveResult")).to_have_text(
-            "It opens Plex's database for Plex server Home. "
+            'It opens Plex\'s database for Plex server "Home". '
             "First choose something else under Plex database on the server's Connection tab."
         )
         expect(authed_page.locator("#nodeModal")).to_be_visible()
@@ -1099,17 +1089,17 @@ class TestNodeDialog:
             ([], "This app stops using it. The node itself keeps running."),
             (
                 [("GPUs", False), ("CPU Workers", False)],
-                "This app stops using it and takes it out of worker groups GPUs, CPU Workers. "
+                'This app stops using it and takes it out of worker groups "GPUs", "CPU Workers". '
                 "The node itself keeps running.",
             ),
             (
                 [("GPUs", False), ("Laptop", True)],
-                "This app stops using it and takes it out of worker group GPUs. Worker group Laptop has no other "
+                'This app stops using it and takes it out of worker group "GPUs". Worker group "Laptop" has no other '
                 "device, so it is removed too. The node itself keeps running.",
             ),
             (
                 [("Laptop", True), ("Night", True)],
-                "This app stops using it. Worker groups Laptop, Night have no other device, so they are removed too. "
+                'This app stops using it. Worker groups "Laptop", "Night" have no other device, so they are removed too. '
                 "The node itself keeps running.",
             ),
         ],

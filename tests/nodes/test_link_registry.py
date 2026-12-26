@@ -86,7 +86,7 @@ class TestLinkedNode:
                 return called if today else called + timedelta(days=1)
 
         monkeypatch.setattr(reg, "datetime", Now)
-        links.next("n1", "p", [], APP_URL)
+        links.next("n1", "p", [], APP_URL, generation=0)
         node = FakeNode()
         node.answer = _not_calling()
         registry = _harness([_linked()], node).registry
@@ -104,7 +104,7 @@ class TestLinkedNode:
         node.answer = node_info()
         registry.start()
         try:
-            links.next("n1", "p", [], APP_URL)
+            links.next("n1", "p", [], APP_URL, generation=0)
 
             assert wait_for(lambda: registry.view("n1").state == reg.STATE_READY)
         finally:

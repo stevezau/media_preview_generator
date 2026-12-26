@@ -608,7 +608,7 @@ class TestLinkedNode:
         page.locator("#nodeSetName").fill("desk")
         page.locator("#nodeSettingsSave").click()
         expect(page.locator("#nodeSettingsResult")).to_have_text("Saved")
-        assert api.bodies("PUT", "/nodes/n-pc") == [{"name": "desk", "enabled": True, "edit_tag": "n-pc-1"}]
+        assert api.bodies("PUT", "/nodes/n-pc") == [{"name": "desk", "edit_tag": "n-pc-1"}]
         assert not api.bodies("POST", "/nodes/probe")
 
     @pytest.mark.parametrize("platform,choice", [("Linux", "Docker"), ("Darwin", "Mac")])
@@ -659,10 +659,9 @@ class TestLinkedNode:
         expect(state).to_contain_text("nuc connected", timeout=6000)
         expect(pane.locator("#nodeSetUrl")).to_be_hidden()
         expect(pane.locator("#nodeSetKey")).to_be_hidden()
-        page.locator("#nodeSetEnabled").uncheck()
         page.locator("#nodeSettingsSave").click()
         expect(page.locator("#nodeSettingsResult")).to_have_text("Saved")
-        assert api.bodies("PUT", "/nodes/n-nuc") == [{"name": "nuc", "enabled": False, "edit_tag": "n-nuc-2"}]
+        assert api.bodies("PUT", "/nodes/n-nuc") == [{"name": "nuc", "edit_tag": "n-nuc-2"}]
 
     @pytest.mark.parametrize("roles", [["plex_db"], ["worker", "plex_db"]])
     def test_a_plex_database_node_has_neither(self, authed_page: Page, app_url: str, roles: list[str]) -> None:

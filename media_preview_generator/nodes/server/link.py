@@ -98,6 +98,8 @@ class LinkRunner:
         self._queue: queue.Queue[dict | None] = queue.Queue()
         self._link: Link | None = None
         self._said = ""
+        # The app's on/off switch for this node, as it last said; None until it has (an app that doesn't say).
+        self.enabled: bool | None = None
         # (state, the last thing that went wrong). Replaced whole, so another thread reads a matching pair.
         self._status = ("connecting", "")
         # A new code the app refused while the old link stays in use: still worth saying once connected.
@@ -119,6 +121,34 @@ class LinkRunner:
         """
         state, problem = self._status
         return {"url": self._app.url, "state": state, "problem": problem}
+
+    def set_enabled(self, enabled: bool) -> bool:
+        """Ask the app to turn this node's switch on or off.
+
+        Args:
+            enabled: False pauses the node.
+
+        Returns:
+            The switch as the app saved it.
+
+        Raises:
+            AppProblem: There is no connection yet, or the app can't be asked or refused.
+        """
+        link = self._link
+        if link is None:
+            raise AppProblem("This node hasn't connected to the app yet.")
+        body = {"link": wire.LINK_VERSION, "enabled": enabled}
+        try:
+            answer = self._app.post(wire.ROUTE_ENABLED, body=body, headers=self._auth(link))
+        except AppProblem as problem:
+            if problem.kind == wire.KIND_AUTH:
+                raise AppProblem(_REMOVED, kind=problem.kind) from problem
+            raise
+        saved = answer.get("enabled")
+        if type(saved) is not bool:
+            raise AppProblem(f"{self._app.url} didn't answer as the app.")
+        self.enabled = saved
+        return saved
 
     def stop(self, wait_s: float) -> None:
         """Stop asking, give the answers being sent ``wait_s``, then tell the app this process is leaving.
@@ -248,6 +278,8 @@ class LinkRunner:
                 continue
             attempt, other_since = 0, None
             self._status = ("connected", self._refusal)
+            switched = answer.get("enabled")
+            self.enabled = switched if type(switched) is bool else None
             self._say(f"Connected to the app at {self._app.url}", "INFO")
             sent = answer.get("messages")
             messages = [m for m in sent if isinstance(m, dict)] if isinstance(sent, list) else []

@@ -5,7 +5,7 @@ requests the node makes. Both sides import this module, so nothing here holds an
 
 The node pairs once with a code (:data:`ROUTE_PAIR`) and gets a key of its own. From then on it asks for messages
 (:data:`ROUTE_NEXT`), a request the app holds until there is one, and posts each answer in numbered pieces
-(:data:`ROUTE_ANSWER`).
+(:data:`ROUTE_ANSWER`). It can flip its own on/off switch (:data:`ROUTE_ENABLED`).
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ ROUTE_PAIR = f"{ROUTE_PREFIX}/pair"
 ROUTE_NEXT = f"{ROUTE_PREFIX}/next"
 ROUTE_ANSWER = f"{ROUTE_PREFIX}/answer"  # then "/<message id>"
 ROUTE_BYE = f"{ROUTE_PREFIX}/bye"
+ROUTE_ENABLED = f"{ROUTE_PREFIX}/enabled"
 
 # The app's id of the node, beside "Authorization: Bearer <the link's key>".
 NODE_HEADER = "X-MPG-Link-Node"
@@ -90,6 +91,7 @@ PROCESS_MAX_LEN = 64
 
 # Said by the app to a node that pairs, and by the node itself.
 CODE_GONE = "This code isn't valid. Open Add node in the app and copy a new command."
+UNKNOWN_KEY = "This app doesn't know this node's key"
 PLEX_DB_NODE = "This node opens Plex's database, so add it by its address."
 
 

@@ -1754,9 +1754,18 @@ On the node's **Media** tab, each row pairs a folder this app uses with the fold
 
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
-**Added twice** (one machine at two addresses) and **Turned off**. Its **Setup Health** tab says what is wrong. Three
+**Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
 files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
 every 5 minutes). If a node goes away mid-file, another worker takes the file.
+
+### Pausing a node
+
+Click **Pause** on the node's card. It finishes the files it has, then takes no more. **Resume** gives it work again.
+
+The card lists the files the node is working on, with how far each one is.
+
+A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
+resume it.
 
 ### Moving a node to connect to the app
 
@@ -1796,7 +1805,7 @@ holds the loudness undo record.
 
 ### Removing a node
 
-Click the bin icon on the node's card. The node leaves its worker groups, and a group with no other device is removed too. If a
+Click **Remove** (the bin) on the node's card. The node leaves its worker groups, and a group with no other device is removed too. If a
 Plex server uses it, first choose something else under **Plex database** on that server's **Connection** tab. The node
 keeps running: stop and delete its container (`docker compose down`, or `docker rm -f media-preview-node`).
 
@@ -2794,7 +2803,7 @@ Plex's library-setting and detection rows have buttons (**Turn on**, **Set serve
 | **Skip buttons need Plex Pass** (critical) / **Plex Pass is active** | Without Plex Pass, Plex shows no markers and this app writes none. Get Plex Pass on the server. Viewers need Plex Pass or to be in your Plex Home. |
 | **Plex hasn't made its marker list yet** (critical) / **Plex's marker list is ready** | Turn on Plex's own intro detection for one library, play a file, then check again. After that you can set Plex's server-wide detection back to Never. Leave the library's own setting on. |
 | **Plex's library database isn't on this machine** (critical) / **…is on this machine** | Run this app on the Plex machine, or run the [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) next to Plex. With a node picked, the row reads **The Plex database node isn't on the machine with Plex's database**, with the badge **Fix on the node**. Give the node Plex's config folder from one of that machine's own disks. |
-| **The Plex database node** (critical, shown only when a node is picked) | **…is connected** is the good state. Otherwise it reads **isn't answering** (markers wait, nothing is lost), **refused this app's key** (set the same key on the node and on the Nodes page), **and this app are different versions** (the message says which to update) or **is beside a different Plex** (check the address, or markers would go into the wrong database). While it is red no marker reaches this server, and the badge reads **Fix on the node**. A node that is turned off on the Nodes page, or no longer exists, reads **Fix in this app**. |
+| **The Plex database node** (critical, shown only when a node is picked) | **…is connected** is the good state. Otherwise it reads **isn't answering** (markers wait, nothing is lost), **refused this app's key** (set the same key on the node and on the Nodes page), **and this app are different versions** (the message says which to update) or **is beside a different Plex** (check the address, or markers would go into the wrong database). While it is red no marker reaches this server, and the badge reads **Fix on the node**. A node that is paused on the Nodes page, or no longer exists, reads **Fix in this app**. |
 | **TV Shows: skip buttons are hidden** (critical, one row per library, named after it) / **Plex shows skip buttons in your Intro & Credits libraries** | Each library has its own *Intro markers* and *Credits markers* setting in Plex (**Edit library → Advanced**; only TV libraries have the intro one). While one is off, Plex hides every marker of that type in the library. **Turn on** switches it back on after you confirm, and **Fix must-fix items** turns on all of them. |
 | **Plex's own detection can replace your markers** (recommended) | When Plex analyses a file again it replaces the markers on it with its own, this app's included. The next Intro & Credits job puts this app's markers back, but the file shows Plex's times until then. **Set server-wide to Never** sets Plex's *Generate intro video markers* and *Generate credits video markers* to Never for the types Plex detects in your Intro & Credits libraries, after you confirm. It changes every library on the server, so **Fix all** leaves it out. |
 
@@ -4098,7 +4107,8 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
 `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
-(`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key. `connects` is `node` for one that calls the app,
+(`{"must_fix", "recommended"}`), `edit_tag` and `running`. It never holds the key. `enabled` is `false` for a paused
+node. `running` lists the files its workers hold, each `{"title", "kind", "percent"}`. `connects` is `node` for one that calls the app,
 `address` for one the app calls. `last_called` is when a node last called, in seconds since the epoch, or `null`. In
 `used_by`, a group's `only_node` is `true` when all its devices are on this node.
 
@@ -4131,6 +4141,7 @@ them.
 | POST | `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
 | POST | `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
 | POST | `/api/node-link/bye` | Says it is stopping. |
+| POST | `/api/node-link/enabled` | `{"link", "enabled"}` pauses (`false`) or resumes its own node. Answers `{"enabled"}`. |
 
 ### Processing state (Pause all)
 

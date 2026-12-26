@@ -187,7 +187,9 @@ class NodesApi:
             answer = {"id": f"pair-{self.pair_count}", "code": code, "expires_at": time.time() + 1800}
             return _fulfill_json(route, {**answer, **self.pair_fields}, 201)
         if parts[:2] == ["nodes", "pairing"]:
-            return _fulfill_json(route, self.pair_state)
+            # Only the newest code: a page still asking after an older one must not see this one's node connect.
+            newest = parts[2:] == [f"pair-{self.pair_count}"] and request.method == "GET"
+            return _fulfill_json(route, self.pair_state if newest else _pair_state("expired"))
         if parts == ["nodes", "probe"]:
             return _fulfill_json(route, self.probe_answer)
         if parts == ["nodes"] and request.method == "POST":

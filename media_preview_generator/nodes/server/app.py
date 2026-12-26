@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import platform
+import time
 from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
@@ -53,6 +54,8 @@ class NodeServerState:
     worker_info: Any = None
     plex_db: Any = None  # plex_db.PlexDbRole, imported only when the role is on
     link_status: Callable[[], dict] | None = None  # link.LinkRunner.status, on a node that calls the app
+    link: Any = None  # that link.LinkRunner: the app's switch for this node is read and flipped over it
+    asked_at: float | None = None  # when the app last sent a request with the key (time.monotonic)
 
     def close(self, wait_s: float = 0.0) -> None:
         """Stop the background threads and cancel every task.
@@ -311,6 +314,12 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         if not identity.key_accepted(request.headers.get("Authorization", ""), key_bytes, wrong_keys, caller):
             # No reason given. The node block that comes with it is what /v1/health answers without a key.
             return refuse(protocol.KIND_AUTH, 401)
+        if request.path in (protocol.ROUTE_STATUS, protocol.ROUTE_PAUSE):
+            # This machine's own questions: not the app asking, and the app's switch isn't flipped through itself.
+            if request.headers.get(protocol.LINK_HEADER):
+                return refuse(protocol.KIND_REQUEST, 403, "This node only answers that on its own machine")
+        else:
+            state.asked_at = time.monotonic()
         asked = request.headers.get(protocol.PROTOCOL_HEADER, "").strip()
         if protocol.whole_number(asked) != protocol.NODE_PROTOCOL:
             return refuse(
@@ -344,6 +353,43 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         if state.link_status is not None:
             body["app"] = state.link_status()
         return answer(body)
+
+    @bp.get(protocol.ROUTE_STATUS)
+    def status() -> Any:
+        """What this node is doing, for the person at its machine."""
+        app_block = None
+        if state.link_status is not None and state.link is not None:
+            app_block = {**state.link_status(), "enabled": state.link.enabled}
+        asked_at = state.asked_at
+        return answer(
+            {
+                "name": state.identity.name,
+                "version": __version__,
+                "roles": state.roles,
+                "stopping": table.stopping,
+                "running": table.running(),
+                "app": app_block,
+                "asked_s": None if asked_at is None else round(time.monotonic() - asked_at, 1),
+            }
+        )
+
+    @bp.post(protocol.ROUTE_PAUSE)
+    def pause() -> Any:
+        body = json_body()
+        paused = body.get("paused") if body is not None else None
+        if type(paused) is not bool:
+            return refuse(protocol.KIND_REQUEST, 400, 'The request body must be {"paused": true or false}')
+        if state.link is None:
+            return refuse(
+                protocol.KIND_REQUEST, 409, "This node is added by its address. Pause it in the app, on the Nodes page."
+            )
+        from .link_app import AppProblem
+
+        try:
+            enabled = state.link.set_enabled(not paused)
+        except AppProblem as problem:
+            return refuse(protocol.KIND_FAILED, 502, str(problem))
+        return answer({"enabled": enabled})
 
     @bp.get(protocol.ROUTE_INFO)
     def info() -> Any:
