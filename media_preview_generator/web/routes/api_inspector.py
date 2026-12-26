@@ -18,6 +18,9 @@ from flask import jsonify, request
 
 from ...allowed_paths import MEDIA_ROOT, clean_absolute_path, library_roots, path_under_roots, safe_resolve_within
 from ...config import VALID_TONEMAP_ALGORITHMS
+from ...inspector.statuses import file_kind, file_title, markers_state, quality_from_name, show_seasons
+from ...markers import store as markers_store
+from ...markers.ownership import owning_servers
 from ...servers.base import ItemLookupError
 from ...utils import log_failure
 from ..auth import api_token_required
@@ -66,8 +69,6 @@ def _preview_state(rows: list[dict]) -> dict:
 
 def _status_of(path: str, registry: Any, store: Any, plex_config_folder: str) -> dict:
     from ...inspector.previews import file_previews
-    from ...inspector.statuses import file_kind, markers_state, quality_from_name
-    from ...markers.ownership import owning_servers
 
     safe = library_file(path, registry)
     if safe is None:
@@ -101,13 +102,12 @@ def inspector_status() -> Any:
         (``state`` and ``label``, from markers.db). A file whose status took too long gets ``error``. 400 for a bad
         body.
     """
-    from ...markers.store import get_marker_store
 
     paths, refused = _json_paths(MAX_STATUS_PATHS)
     if refused is not None:
         return refused
     registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
-    store = get_marker_store()
+    store = markers_store.get_marker_store()
     plex_config_folder = get_plex_config_folder()
     futures = {
         p: _STATUS_POOL.submit(_status_of, p, registry, store, plex_config_folder) for p in cast(list[str], paths)
@@ -139,8 +139,6 @@ def inspector_show():
         200 with ``{"seasons": inspector.statuses.show_seasons}``; 400 when no path is a folder inside a server
         library.
     """
-    from ...inspector.statuses import show_seasons
-    from ...markers.store import get_marker_store
 
     paths, refused = _json_paths(MAX_SHOW_FOLDERS)
     if refused is not None:
@@ -153,7 +151,7 @@ def inspector_show():
             folders.append(safe)
     if not folders:
         return jsonify({"error": "None of those folders are in a server library."}), 400
-    return jsonify({"seasons": show_seasons(folders, get_marker_store())})
+    return jsonify({"seasons": show_seasons(folders, markers_store.get_marker_store())})
 
 
 def _path_in_media_root(path: object) -> str | None:
@@ -165,8 +163,6 @@ def _path_in_media_root(path: object) -> str | None:
 
 
 def _versions(path: str, previews: list[dict]) -> list[dict]:
-    from ...inspector.statuses import quality_from_name
-
     files: list[str] = []
     for row in previews:
         for version in row.get("versions") or []:
@@ -200,17 +196,14 @@ def inspector_file() -> Any:
     """
     from ...inspector.loudness import file_loudness
     from ...inspector.previews import chosen_preview, file_previews, interval_for
-    from ...inspector.statuses import file_kind, file_title, quality_from_name
     from ...inspector.voice import file_voice
-    from ...markers.ownership import owning_servers
-    from ...markers.store import get_marker_store
     from ...servers.ownership import only_in_photo_libraries
 
     path = _path_in_media_root(request.args.get("path"))
     if path is None:
         return jsonify({"error": "Give the file's full path inside the media folder"}), 400
     registry = server_registry(timeout_s=_SERVER_TIMEOUT_S)
-    store = get_marker_store()
+    store = markers_store.get_marker_store()
     rec = store.get_file(path)
     in_library = path_under_roots(path, library_roots(registry)) is not None
     payload: dict[str, Any] = {
@@ -268,7 +261,6 @@ def inspector_delete_preview() -> Any:
         ``status`` is ``deleted``, ``none``, ``left`` (not provably this app's) or ``failed``. 400 for a path that
         isn't a file inside a server library, 409 while a job has the file.
     """
-    from ...markers.ownership import owning_servers
     from ...output.delete_preview import delete_file_previews
 
     data = read_json_object()
@@ -288,10 +280,8 @@ def _knows(path: str, registry: Any) -> bool:
     Raises:
         ItemLookupError: No server that answered lists it, and at least one couldn't be asked.
     """
-    from ...markers.ownership import owning_servers
-    from ...markers.store import get_marker_store
 
-    if get_marker_store().get_file(path) is not None:
+    if markers_store.get_marker_store().get_file(path) is not None:
         return True
     with _known_lock:
         lookup_lock = _lookup_locks.setdefault(path, threading.Lock())

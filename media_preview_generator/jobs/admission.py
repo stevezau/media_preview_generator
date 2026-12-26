@@ -11,6 +11,8 @@ from loguru import logger
 
 from ..job_kinds import JOB_KIND_PREVIEWS
 from ..utils import parse_utc
+from ..web import job_gate
+from ..web.job_models import TERMINAL_STATUSES, JobStatus
 
 if TYPE_CHECKING:
     from ..web.job_models import Job
@@ -27,7 +29,6 @@ def _future(raw: object) -> bool:
 
 
 def _policy(manager: JobManager, job_id: str, preflight_complete: bool) -> tuple[int, bool] | None:
-    from ..web.job_models import JobStatus
     from ..web.settings_manager import get_settings_manager
 
     job = manager.get_job(job_id)
@@ -58,10 +59,8 @@ def _policy(manager: JobManager, job_id: str, preflight_complete: bool) -> tuple
 
 def prepare_admissions(manager: JobManager, jobs: Iterable[Job]) -> None:
     """Register the whole recovered batch before any of its threads can race."""
-    from ..web.job_gate import get_job_gate
-    from ..web.job_models import JobStatus
 
-    gate = get_job_gate()
+    gate = job_gate.get_job_gate()
     for job in jobs:
         if job.status not in (JobStatus.PENDING, JobStatus.RUNNING) or (job.config or {}).get("is_retry_chain"):
             continue
@@ -80,13 +79,12 @@ def prepare_admissions(manager: JobManager, jobs: Iterable[Job]) -> None:
 
 def claim_admission(manager: JobManager, job_id: str, *, job: Job | None = None) -> object | None:
     """Called only by an async runner that already owns the in-flight claim."""
-    from ..web.job_gate import get_job_gate
 
     if job is None:
         job = manager.get_job(job_id)
     if job is not None:
         prepare_admissions(manager, [job])
-    return get_job_gate().claim_request(job_id)
+    return job_gate.get_job_gate().claim_request(job_id)
 
 
 def finish_admission(job_id: str, owner: object | None) -> None:
@@ -97,9 +95,8 @@ def finish_admission(job_id: str, owner: object | None) -> None:
         owner: What ``claim_admission`` returned to this runner. None, from a caller that started no runner, removes
             the request only if no runner has claimed it.
     """
-    from ..web.job_gate import get_job_gate
 
-    get_job_gate().finish_request(job_id, owner)
+    job_gate.get_job_gate().finish_request(job_id, owner)
 
 
 def start_job_thread(
@@ -124,7 +121,6 @@ def start_job_thread(
     Raises:
         BaseException: The place in the start order or the thread couldn't be taken; nothing stays claimed.
     """
-    from ..web.job_models import TERMINAL_STATUSES
 
     with _inflight_lock:
         if job_id in _inflight_jobs:

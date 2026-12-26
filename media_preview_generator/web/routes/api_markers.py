@@ -11,6 +11,9 @@ from flask import jsonify, request
 from loguru import logger
 
 from ...job_kinds import PRIORITY_LOW
+from ...marker_types import EOF_CLAMP_MS, Marker, MarkerType, Source, spans_problem
+from ...markers import inspect as markers_inspect
+from ...markers import store as markers_store
 from ..auth import api_token_required
 from . import api
 from ._helpers import (
@@ -115,16 +118,15 @@ def marker_server_status(server_id: str):
         ``unknown`` when the check failed; a server turned off on the Servers page isn't contacted), 404 for an unknown
         server, 500 with a JSON error when the status can't be built.
     """
-    from ...markers import inspect
 
     registry = server_registry()
     cfg = registry.get_config(server_id)
     if cfg is None:
         return jsonify({"error": SERVER_NOT_FOUND}), 404
     if param_to_bool(request.args.get("refresh"), False):
-        inspect.forget_capability(server_id)
+        markers_inspect.forget_capability(server_id)
     try:
-        payload = inspect.server_status_payload(registry.get(server_id), cfg)
+        payload = markers_inspect.server_status_payload(registry.get(server_id), cfg)
     except Exception as exc:
         log_failure("WARNING", f"Intro & Credits status for {cfg.name} failed", exc)
         return jsonify({"error": "Couldn't check this server's Intro & Credits status"}), 500
@@ -145,10 +147,9 @@ def marker_source_usage():
     """
     from ...markers.settings import get_global_settings
     from ...markers.sources.ratelimit import get_limiter, low_priority_exhausted
-    from ...markers.store import get_marker_store
 
     settings = get_global_settings()
-    store = get_marker_store()
+    store = markers_store.get_marker_store()
     out = {}
     for source_id in _ONLINE_SOURCE_IDS:
         limiter = get_limiter(source_id)
@@ -187,7 +188,6 @@ def _resolve_item_path(get: Callable[[str], Any], registry: Any) -> tuple[str | 
         ``(path, None)``, or ``(None, response)`` with the refusal to return as-is. The path is the server's answer,
         not yet checked against the library roots: the caller still runs it through ``library_file``.
     """
-    from ...markers import inspect
     from ...servers.base import ServerType
 
     path = get("path")
@@ -207,10 +207,10 @@ def _resolve_item_path(get: Callable[[str], Any], registry: Any) -> tuple[str | 
         return None, _server_off_response(cfg)
     version_file = get("version_file")
     try:
-        resolved = inspect.resolve_local_path(
+        resolved = markers_inspect.resolve_local_path(
             server, cfg, item_id, version_file=version_file if isinstance(version_file, str) else None
         )
-    except inspect.VersionNotHereError as exc:
+    except markers_inspect.VersionNotHereError as exc:
         return None, (jsonify({"error": str(exc), "reason": "version_not_here"}), 404)
     if not resolved:
         return None, (jsonify({"error": "No file on this app's disk for that item"}), 404)
@@ -230,8 +230,6 @@ def marker_item():
         version asked for isn't on the server any more, or its file isn't on this disk); 409 when the server is off;
         500 with a JSON error when the file's data can't be built.
     """
-    from ...markers import inspect
-    from ...markers.store import get_marker_store
     from ...markers.store_schema import MarkerStoreUnavailable
 
     registry = server_registry()
@@ -242,7 +240,7 @@ def marker_item():
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     try:
-        payload = inspect.item_payload(safe, registry=registry, store=get_marker_store())
+        payload = markers_inspect.item_payload(safe, registry=registry, store=markers_store.get_marker_store())
     except MarkerStoreUnavailable:
         raise  # the blueprint's handler answers with what to do about markers.db
     except Exception as exc:
@@ -293,13 +291,12 @@ def _reset_target(data: dict, *, needs_idle: bool = True) -> _ResetTarget | tupl
     Returns:
         The target, or a ``(response, status)`` refusal (the caller returns it as it is).
     """
-    from ...markers.store import get_marker_store
     from . import _shared_requests
 
     safe = library_file(data.get("path"), server_registry())
     if safe is None:
         return (jsonify({"error": PATH_NOT_IN_LIBRARY}), 400)
-    rec = get_marker_store().get_file(safe)
+    rec = markers_store.get_marker_store().get_file(safe)
     if rec is None:
         return (jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409)
     if needs_idle and _shared_requests.active_job_for(safe) is not None:
@@ -322,7 +319,6 @@ def marker_item_use_ours():
         outside every library or an ``on`` that isn't a boolean; 409 when the file was never checked or (turning on) a
         job is working on it; 503 when the config directory isn't writable.
     """
-    from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
 
     data = read_json_object(needs="a path")
@@ -332,7 +328,7 @@ def marker_item_use_ours():
     target = _reset_target(data, needs_idle=on is not False)
     if not isinstance(target, _ResetTarget):
         return target
-    get_marker_store().set_use_ours(target.file_id, on)
+    markers_store.get_marker_store().set_use_ours(target.file_id, on)
     if not on:
         return jsonify({"use_ours": False})
     return jsonify({"use_ours": True, "job_id": submit_redetect(target.path)}), 202
@@ -351,13 +347,12 @@ def marker_item_forget():
         202 with ``{"job_id"}``; 400 for a body it can't read or a path outside every library; 409 when the file was
         never checked or a job is working on it; 503 when the config directory isn't writable.
     """
-    from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
 
     target = _reset_target(read_json_object(needs="a path"))
     if not isinstance(target, _ResetTarget):
         return target
-    get_marker_store().forget_file(target.file_id)
+    markers_store.get_marker_store().forget_file(target.file_id)
     return jsonify({"job_id": submit_redetect(target.path)}), 202
 
 
@@ -370,7 +365,6 @@ NO_RECORD_TEXT = (
 def _remove_row(target: Any, publisher: Any) -> dict:
     """Ask one Plex server to drop its own markers of the types it shows; the row for the answer (``error`` is set
     when the server couldn't be asked or refused)."""
-    from ...marker_types import MarkerType
     from ...plex_db.errors import PublishError
 
     name = target.cfg.name
@@ -414,10 +408,8 @@ def marker_item_remove_server_markers():
         was never checked, a job is working on it, or every server asked failed (the rows are returned);
         503 when the config directory isn't writable.
     """
-    from ...markers import inspect
     from ...markers.pipeline_publish import PUBLISH_NOW_DB_WAIT_S
     from ...markers.publishers.factory import publisher_for
-    from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
 
     data = read_json_object(needs="a path")
@@ -429,7 +421,9 @@ def marker_item_remove_server_markers():
     if server_id is not None and not isinstance(server_id, str):
         return jsonify({"error": "server_id must be a text id"}), 400
     registry = server_registry()
-    targets = inspect.own_marker_targets(safe, registry=registry, store=get_marker_store(), server_id=server_id)
+    targets = markers_inspect.own_marker_targets(
+        safe, registry=registry, store=markers_store.get_marker_store(), server_id=server_id
+    )
     rows = []
     for target in targets:
         publisher = publisher_for(target.server, target.cfg, ui_details=False, db_timeout_s=PUBLISH_NOW_DB_WAIT_S)
@@ -461,7 +455,6 @@ def _stored_markers(store: Any, file_id: int) -> dict[str, list[dict]]:
 
 def _marker_types(raw: object) -> tuple[list[Any] | None, str]:
     """The ``types`` field as ``MarkerType``s, or the reason it isn't a list of them."""
-    from ...marker_types import MarkerType
 
     names = [t.value for t in MarkerType]
     if not isinstance(raw, list) or not raw:
@@ -481,7 +474,6 @@ def _user_markers(raw: object, duration_ms: int) -> tuple[list[Any] | None, str]
     file, and ending after it starts. The 3 s minimum, the intro caps and the first-35 % / last-25 % windows exist to
     catch a source that is wrong, and a user marking a 2 s intro is not wrong — the editor warns, it doesn't refuse.
     """
-    from ...marker_types import EOF_CLAMP_MS, Marker, MarkerType, Source, spans_problem
 
     names = [t.value for t in MarkerType]
     if not isinstance(raw, list) or not raw:
@@ -526,12 +518,11 @@ def _owning_configs(path: str, registry: Any) -> tuple[list[Any], set[str]]:
 
 def _unshowable_type(saved: list[Any], configs: list[Any], enabled_ids: set[str]) -> str | None:
     """Why one of the saved types can't be published at all, or None when every type has an owner that shows it."""
-    from ...markers.inspect import CAN_SHOW
 
     shown: set[str] = set()
     for cfg in configs:
         if cfg.id in enabled_ids:
-            shown |= set(CAN_SHOW.get(cfg.type, ()))
+            shown |= set(markers_inspect.CAN_SHOW.get(cfg.type, ()))
     missing = [m.type.value for m in saved if m.type.value not in shown]
     if not missing:
         return None
@@ -562,14 +553,12 @@ def _editor_server_row(
         duration_ms: The file's duration.
         enabled_ids: The servers with Intro & Credits on for this file.
     """
-    from ...marker_types import MarkerType
-    from ...markers.inspect import CAN_SHOW
     from ...markers.outcomes import REPLACED_OWN, ServerStatus
     from ...markers.publishers.emby import credits_note, native_credits_supported
     from ...servers.base import ServerType
 
     server_type = ServerType(row["server_type"])
-    can_show = CAN_SHOW.get(server_type, ())
+    can_show = markers_inspect.CAN_SHOW.get(server_type, ())
     result = _EDITOR_RESULTS.get(row["status"], row["status"])
     # A job calls both "skipped": a server Intro & Credits is off for, and one it is on for that couldn't take the
     # markers just now (down, plugin missing). Only the first is "off" -- telling the second to turn it on is wrong,
@@ -638,7 +627,6 @@ def marker_item_save():
         publish_now,
     )
     from ...markers.settings import get_global_settings
-    from ...markers.store import get_marker_store
 
     data = read_json_object()
     # One registry for the whole request: resolving the item already opens a session to the server the publish then
@@ -651,7 +639,7 @@ def marker_item_save():
     if safe is None:
         return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
 
-    store = get_marker_store()
+    store = markers_store.get_marker_store()
     rec = store.get_file(safe)
     if rec is None or not rec.duration_ms:
         return jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409
@@ -738,7 +726,6 @@ def marker_item_unlock():
         unknown server or item; 409 when the server is off or the file was never analysed; 503 when the config
         directory isn't writable.
     """
-    from ...markers.store import get_marker_store
 
     data = read_json_object()
     registry = server_registry()
@@ -751,7 +738,7 @@ def marker_item_unlock():
     types, problem = _marker_types(data.get("types"))
     if types is None:
         return jsonify({"error": problem}), 400
-    store = get_marker_store()
+    store = markers_store.get_marker_store()
     rec = store.get_file(safe)
     if rec is None:
         return jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409
@@ -794,8 +781,6 @@ def marker_season():
         200 with ``markers.inspect.season_payload``; 400 when the path isn't a file inside a server library or isn't a
         TV episode; 500 with a JSON error when the data can't be built.
     """
-    from ...markers import inspect
-    from ...markers.store import get_marker_store
     from ...markers.store_schema import MarkerStoreUnavailable
 
     registry = server_registry()
@@ -803,7 +788,7 @@ def marker_season():
     if refused is not None:
         return refused
     try:
-        payload = inspect.season_payload(safe, registry=registry, store=get_marker_store())
+        payload = markers_inspect.season_payload(safe, registry=registry, store=markers_store.get_marker_store())
     except MarkerStoreUnavailable:
         raise
     except Exception as exc:

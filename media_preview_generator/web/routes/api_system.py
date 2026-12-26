@@ -23,6 +23,18 @@ from ...logging_config import LEVEL_ORDER, get_app_log_path
 from .. import system_info
 from ..auth import api_token_required, setup_or_auth_required
 from ..jobs import get_job_manager
+from ..notifications import (
+    RESULTS_VERSIONS_ID,
+    SCHEMA_MIGRATION_ID,
+    WORKER_GROUPS_SWITCHED_OFF_ID,
+    build_active_notifications,
+    dismiss_schema_migration_notice,
+    dismiss_session,
+    dismiss_switched_off_worker_groups,
+    is_known_notification_id,
+    is_session_only_dismissal,
+    reset_session,
+)
 from ..system_info import get_timezone_info
 from . import api
 from ._helpers import read_json_object
@@ -43,7 +55,6 @@ def list_notifications():
     Filters out notifications the user has permanently dismissed (stored
     in ``settings.json``) and those dismissed for this process session.
     """
-    from ..notifications import build_active_notifications
     from ..settings_manager import get_settings_manager
 
     try:
@@ -75,15 +86,6 @@ def dismiss_notification_session(notification_id: str):
     reappears (it was a one-shot announcement, not a recurring warning).
     The switched-off worker groups card is marked read in settings the same way.
     """
-    from ..notifications import (
-        RESULTS_VERSIONS_ID,
-        SCHEMA_MIGRATION_ID,
-        WORKER_GROUPS_SWITCHED_OFF_ID,
-        dismiss_schema_migration_notice,
-        dismiss_session,
-        dismiss_switched_off_worker_groups,
-        is_known_notification_id,
-    )
 
     if not is_known_notification_id(notification_id):
         return jsonify({"ok": False, "error": "Unknown notification"}), 400
@@ -122,14 +124,6 @@ def dismiss_notification_permanent(notification_id: str):
     route does; its id is not stored, because a stored id would also hide the notice of every later migration. The
     switched-off worker groups card works the same way, so a group switched off later still shows.
     """
-    from ..notifications import (
-        SCHEMA_MIGRATION_ID,
-        WORKER_GROUPS_SWITCHED_OFF_ID,
-        dismiss_schema_migration_notice,
-        dismiss_switched_off_worker_groups,
-        is_known_notification_id,
-        is_session_only_dismissal,
-    )
     from ..settings_manager import get_settings_manager
 
     if not is_known_notification_id(notification_id):
@@ -171,7 +165,6 @@ def reset_dismissed_notifications():
     dismissed a notification can bring them back.  Requires auth because
     it modifies persistent settings state.
     """
-    from ..notifications import reset_session
     from ..settings_manager import get_settings_manager
 
     try:

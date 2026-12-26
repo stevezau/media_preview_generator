@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from .. import worker_groups
 from ..job_kinds import JOB_KIND_SENTENCE_NAMES
 
 if TYPE_CHECKING:
@@ -64,16 +65,17 @@ def capacity_for_groups(
         configuration), ``detail`` (the node and its reason when every compatible member is on an unavailable node,
         else ``""``) and ``next_opening``.
     """
-    from ..worker_groups import group_is_available, member_policies, next_group_opening, supports_job
     from .node_members import member_detected, read_node_hardware
 
     devices = {device for _, device, _ in selected_gpus}
-    compatible = [g for g in member_policies(groups) if g["enabled"] and supports_job(g, kind)]
+    compatible = [
+        g for g in worker_groups.member_policies(groups) if g["enabled"] and worker_groups.supports_job(g, kind)
+    ]
     if nodes is None:
         nodes = read_node_hardware(compatible)
     detected = [g for g in compatible if member_detected(g, devices, nodes)]
-    opened = [g for g in detected if group_is_available(g, now=now)]
-    openings = [next_group_opening(g, now=now) for g in detected]
+    opened = [g for g in detected if worker_groups.group_is_available(g, now=now)]
+    openings = [worker_groups.next_group_opening(g, now=now) for g in detected]
     future = [value for value in openings if value is not None]
     reason = "ready" if opened else "off_hours" if detected else "hardware" if compatible else "configuration"
     detail = ""
@@ -112,9 +114,8 @@ def runtime_capacity(kind: str, *, now: datetime | None = None) -> dict:
         # Application startup migrates groups before accepting jobs. Old
         # embedded callers without a SettingsManager retain their prior path.
         return {"configured": 1, "open": 1, "available": 0, "busy": 0, "reason": "ready", "next_opening": None}
-    from ..worker_groups import member_policies
 
-    local_gpu = any(p["resource"] == "gpu" and not p.get("node") for p in member_policies(groups))
+    local_gpu = any(p["resource"] == "gpu" and not p.get("node") for p in worker_groups.member_policies(groups))
     assert settings is not None  # without a SettingsManager there are no saved groups
     selected = build_selected_gpus(settings) if local_gpu else []
     return capacity_for_groups(groups, selected, kind, now=now)
@@ -200,15 +201,14 @@ def _opening_text(opening: object) -> str:
 
     The message is written once, not redrawn, so "within a day" (not "today") keeps a bare time unambiguous.
     """
-    from ..worker_groups import application_timezone, local_now
 
     try:
         when = datetime.fromisoformat(str(opening))
     except ValueError:
         return str(opening)
-    zone = application_timezone()
+    zone = worker_groups.application_timezone()
     when = (when if when.tzinfo is not None else when.replace(tzinfo=zone)).astimezone(zone)
-    ahead = when - local_now()
+    ahead = when - worker_groups.local_now()
     if ahead < timedelta(days=1):
         return when.strftime("%H:%M")
     if ahead < timedelta(days=7):
@@ -289,10 +289,8 @@ def build_selected_gpus(settings: SettingsManager, detected: list[dict] | None =
         entry["device"]: entry for entry in gpu_config if isinstance(entry, dict) and entry.get("device")
     }
 
-    from ..worker_groups import member_policies
-
     # A node's GPU is not this app's hardware, even when its device string matches a local one.
-    policies = [p for p in member_policies(settings.worker_groups) if not p.get("node")]
+    policies = [p for p in worker_groups.member_policies(settings.worker_groups) if not p.get("node")]
     grouped_devices = {p["device"] for p in policies if p["resource"] == "gpu" and p["enabled"]}
     selected = []
     for g in cached_gpus:

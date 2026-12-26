@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Optional, cast
 
 from loguru import logger
 
+from .. import worker_groups
 from ..config import Config
 from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome
 from ..markers.credits.textdet_helper import (
@@ -39,10 +40,14 @@ from .file_results import notify_file_result
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
     EMPTY_NODE_HARDWARE,
+    MEMBER_STATE_NODE_UNAVAILABLE,
     NODE_GPU_FFMPEG_THREADS,
     NodeHardware,
     NodeMemberHardware,
     checked_ready_since_drop,
+    member_detected,
+    read_node_hardware,
+    worker_node_id,
 )
 from .worker_naming import friendly_device_label
 
@@ -1273,10 +1278,7 @@ class WorkerPool:
         """
         from copy import deepcopy
 
-        from ..worker_groups import group_is_available, group_resource_key, member_policies
-        from .node_members import member_detected, read_node_hardware
-
-        by_id = {p["id"]: p for p in deepcopy(member_policies(groups))}
+        by_id = {p["id"]: p for p in deepcopy(worker_groups.member_policies(groups))}
         # Read before taking the pool lock: the registry has its own lock and the dispatch loop must not wait on it.
         nodes = read_node_hardware(by_id.values())
         added = removed = 0
@@ -1290,12 +1292,14 @@ class WorkerPool:
             selected_gpus = list(self.selected_gpus if selected_gpus is None else selected_gpus)
             devices = {device: (gpu, device, info) for gpu, device, info in selected_gpus}
             targets = {
-                pid: p["count"] if group_is_available(p, now=now) and member_detected(p, devices, nodes) else 0
+                pid: p["count"]
+                if worker_groups.group_is_available(p, now=now) and member_detected(p, devices, nodes)
+                else 0
                 for pid, p in by_id.items()
             }
             resources: dict[str, int] = {}
             for pid, policy in by_id.items():
-                key = group_resource_key(policy)
+                key = worker_groups.group_resource_key(policy)
                 resources[key] = resources.get(key, 0) + targets[pid]
             self._policies = by_id
             self._policy_targets = targets
@@ -1306,14 +1310,14 @@ class WorkerPool:
             # become another member's slot while holding an assigned task.
             for worker in list(self.workers):
                 current_policy = by_id.get(worker.policy_id)
-                if current_policy is None or worker.group_resource != group_resource_key(current_policy):
+                if current_policy is None or worker.group_resource != worker_groups.group_resource_key(current_policy):
                     if worker.is_busy:
                         worker._pending_removal = True
                     else:
                         self.workers.remove(worker)
                         removed += 1
             for pid, policy in by_id.items():
-                resource = group_resource_key(policy)
+                resource = worker_groups.group_resource_key(policy)
                 owned = [w for w in self.workers if w.policy_id == pid and w.group_resource == resource]
                 # Prefer existing non-retiring slots, then revive compatible
                 # draining slots before allocating any replacements.
@@ -1380,9 +1384,8 @@ class WorkerPool:
             return False
         if not worker.policy_id or self._policy_targets.get(worker.policy_id, 0) <= 0:
             return False
-        from ..worker_groups import group_is_available
 
-        if not group_is_available(self._policies[worker.policy_id]):
+        if not worker_groups.group_is_available(self._policies[worker.policy_id]):
             return False
         if not budget:
             return True
@@ -1425,15 +1428,15 @@ class WorkerPool:
             kind: The job kind.
             exclude_nodes: Node ids that can't run the item.
         """
-        from ..worker_groups import supports_job
-        from .node_members import member_detected
 
         with self._workers_lock:
             devices = {device for _gpu, device, _info in self.selected_gpus}
             configured = [
                 policy
                 for policy in self._policies.values()
-                if policy.get("enabled", True) and policy.get("count", 0) > 0 and supports_job(policy, kind)
+                if policy.get("enabled", True)
+                and policy.get("count", 0) > 0
+                and worker_groups.supports_job(policy, kind)
             ]
             if not configured:
                 return True
@@ -1505,7 +1508,6 @@ class WorkerPool:
             kind: The job kind.
             exclude_nodes: Node ids that can't run the item.
         """
-        from ..worker_groups import supports_job
 
         with self._workers_lock:
             hardware = self._node_hardware
@@ -1516,7 +1518,7 @@ class WorkerPool:
                 and policy["node"] not in exclude_nodes
                 and policy.get("enabled", True)
                 and policy.get("count", 0) > 0
-                and supports_job(policy, kind)
+                and worker_groups.supports_job(policy, kind)
                 and not hardware.member_can_come_back(policy)
             ]
         return list(dict.fromkeys(stuck))
@@ -1547,11 +1549,12 @@ class WorkerPool:
 
     def has_capacity_for(self, kind: str) -> bool:
         """Whether configured slots can run this kind now, even when all are busy."""
-        from ..worker_groups import group_is_available, supports_job
 
         with self._workers_lock:
             return any(
-                self._policy_targets.get(pid, 0) > 0 and supports_job(policy, kind) and group_is_available(policy)
+                self._policy_targets.get(pid, 0) > 0
+                and worker_groups.supports_job(policy, kind)
+                and worker_groups.group_is_available(policy)
                 for pid, policy in self._policies.items()
             )
 
@@ -1565,8 +1568,6 @@ class WorkerPool:
         ``node_name`` (``None`` for this app) and ``next_opening``. Draining rows have ``count`` 0 and ``enabled``
         False.
         """
-        from ..worker_groups import group_resource_key, next_group_opening
-        from .node_members import MEMBER_STATE_NODE_UNAVAILABLE, worker_node_id
 
         with self._workers_lock:
             policies = dict(self._policies)
@@ -1605,8 +1606,8 @@ class WorkerPool:
                     state = "off_hours"
                 if finishing and not target:
                     state = "draining"
-                opening = next_group_opening(policy)
-                resource = group_resource_key(policy)
+                opening = worker_groups.next_group_opening(policy)
+                resource = worker_groups.group_resource_key(policy)
                 free_budget = max(
                     0,
                     self._resource_targets.get(resource, 0)
