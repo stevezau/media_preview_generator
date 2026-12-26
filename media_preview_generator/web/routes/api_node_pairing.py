@@ -133,8 +133,8 @@ def pair_node():
         return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong codes. Try again in a minute.")
     try:
         joined = pairings.join(hello)
-    except pairing.Refused as exc:
-        return refuse_node(exc.kind, exc.message)
+    except wire.Refused as exc:
+        return refuse_node(exc.kind, str(exc))
     return jsonify({"node_id": joined.node_id, "key": joined.key})
 
 

@@ -109,7 +109,7 @@ def env_from_files(environ: MutableMapping[str, str] | None = None) -> None:
 
 
 def _resolve_roles(roles: list[str] | None) -> list[str]:
-    raw = roles if roles is not None else (os.environ.get("NODE_ROLES", "").strip() or protocol.ROLE_WORKER).split(",")
+    raw = roles if roles is not None else identity.named_roles(os.environ)
     chosen: list[str] = []
     for role in (str(r).strip() for r in raw):
         if not role:

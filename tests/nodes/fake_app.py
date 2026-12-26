@@ -1,4 +1,8 @@
-"""The app's side of a node link, faked from the wire contract (``nodes.link.wire``), served over real HTTP."""
+"""The app's side of a node link, faked from the wire contract (``nodes.link.wire``), served over real HTTP.
+
+``stand_in_app.py`` plays the same side apart from this one because the Mac workflow runs it with the system python3, so
+it can use only the standard library.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,8 @@ from media_preview_generator.nodes.link import wire
 
 NODE_ID = "entry-1"
 LINK_KEY = "link-key-0123456789abcdef"
+# The key of a link a node had before the test began.
+OLD_KEY = "an-older-link-key-0123456789"
 # How long ``next`` is held while there is nothing to hand out.
 FAKE_HOLD_S = 0.03
 
@@ -23,6 +29,8 @@ class FakeApp:
 
     def __init__(self) -> None:
         self.url = ""
+        self.codes = {"K7QF29XM", "ABCD2345"}
+        self.keys = {LINK_KEY, OLD_KEY}
         self.changed = threading.Condition()
         self.pairs: list[dict] = []
         self.nexts: list[dict] = []
@@ -72,18 +80,27 @@ class FakeApp:
             step = script.popleft() if script else always
             return step() if step is not None else None
 
+        def not_the_node() -> Any:
+            sent = request.headers.get("Authorization", "").removeprefix("Bearer ")
+            if sent in self.keys and request.headers.get(wire.NODE_HEADER) == NODE_ID:
+                return None
+            return refusal(wire.KIND_AUTH, "The node's key isn't right.")()
+
         @app.post(wire.ROUTE_PAIR)
         def pair() -> Any:
             self._record(self.pairs, request.get_json())
             usual = {"node_id": NODE_ID, "key": LINK_KEY}
-            return scripted(self.pair_script, self.pair_always) or jsonify(usual)
+            told = scripted(self.pair_script, self.pair_always)
+            if told is None and wire.clean_code(request.get_json().get("code")) not in self.codes:
+                told = refusal(wire.KIND_CODE, "This code no longer works.")()
+            return told or jsonify(usual)
 
         @app.post(wire.ROUTE_NEXT)
         def next_messages() -> Any:
             body = request.get_json()
             self.events.append("next")
             self._record(self.nexts, {**body, "headers": Headers(list(request.headers))})
-            refused = scripted(self.next_script, self.next_always)
+            refused = scripted(self.next_script, self.next_always) or not_the_node()
             if refused is not None:
                 return refused
             with self.changed:
@@ -132,6 +149,9 @@ class FakeApp:
 
         @app.post(wire.ROUTE_BYE)
         def bye() -> Any:
+            refused = not_the_node()
+            if refused is not None:
+                return refused
             self.events.append("bye")
             self._record(self.byes, {**request.get_json(), "headers": Headers(list(request.headers))})
             return jsonify({})

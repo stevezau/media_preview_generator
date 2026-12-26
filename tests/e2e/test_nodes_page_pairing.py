@@ -6,6 +6,7 @@ import re
 import socket
 import subprocess
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -55,6 +56,22 @@ def _panel(page: Page, host: str = "addNodePair") -> Locator:
 
 def _command(panel: Locator) -> str:
     return panel.locator(".np-cmd-text").text_content() or ""
+
+
+def _asks(api: NodesApi) -> int:
+    """How often the page has asked what became of its code."""
+    return sum(1 for method, path, _ in api.calls if method == "GET" and "/nodes/pairing/" in path)
+
+
+def _asking(page: Page):
+    return page.expect_request(re.compile(r"/api/nodes/pairing/"))
+
+
+def _let_polls_pass(page: Page) -> None:
+    """Move the page's fake clock past several polls; a request one of them made has arrived when this returns."""
+    for _ in range(3):
+        page.clock.run_for(2500)
+        page.evaluate("0")
 
 
 def _choose(panel: Locator, label: str) -> None:
@@ -333,6 +350,7 @@ class TestWaiting:
         expect(page.locator("#addNodeStep2 .nd-node").first).to_have_value("/media/tv")
 
     def test_it_keeps_asking_until_the_gpus_name_is_there(self, authed_page: Page, app_url: str) -> None:
+        authed_page.clock.install()
         api = _open_dialog(authed_page, app_url)
         state = _panel(authed_page).get_by_role("status")
         api.nodes.append(_linked())
@@ -342,10 +360,11 @@ class TestWaiting:
 
         api.pair_state = _pair_state("connected", node_id="n-pc", name="gaming-pc", gpu="NVIDIA RTX 3060")
         expect(state).to_contain_text("NVIDIA RTX 3060", timeout=6000)
-        asked = len([1 for method, path, _ in api.calls if method == "GET" and "/pairing/" in path])
-        authed_page.wait_for_timeout(4500)
+        asked = _asks(api)
 
-        assert len([1 for method, path, _ in api.calls if method == "GET" and "/pairing/" in path]) == asked
+        _let_polls_pass(authed_page)
+
+        assert _asks(api) == asked
 
     def test_a_node_removed_meanwhile_says_so(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [_node("n-nuc", "nuc")])
@@ -435,10 +454,9 @@ class TestWaiting:
 
     def test_it_asks_only_while_open_and_visible(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
+        page.clock.install()
         api = _open_dialog(page, app_url)
-
-        def asked() -> int:
-            return sum(1 for method, path, _ in api.calls if method == "GET" and "/nodes/pairing/" in path)
+        state = _panel(page).get_by_role("status")
 
         def set_hidden(hidden: bool) -> None:
             page.evaluate(
@@ -449,21 +467,38 @@ class TestWaiting:
                 hidden,
             )
 
-        page.wait_for_timeout(4500)
-        assert 1 <= asked() <= 3, "about every 2 seconds"
+        def answered(words: str) -> None:
+            # Once the page shows an answer it has also set the timer for its next ask.
+            api.pair_state = _pair_state("refused", kind="version", message=words)
+            page.clock.run_for(2000)
+            expect(state).to_contain_text(words)
+
+        # From here time only passes when the test says so.
+        page.clock.pause_at(datetime.now(UTC) + timedelta(seconds=10))
+        answered("first answer")
+        answered("second answer")
+        before = _asks(api)
+        page.clock.run_for(1900)
+        page.evaluate("0")
+        assert _asks(api) == before, "not sooner than every 2 seconds"
+        with _asking(page):
+            page.clock.run_for(100)
+        answered("third answer")
+
         set_hidden(True)
-        page.wait_for_timeout(300)
-        before = asked()
-        page.wait_for_timeout(4500)
-        assert asked() == before
-        set_hidden(False)
-        page.wait_for_timeout(2500)
-        assert asked() > before
+        before = _asks(api)
+        _let_polls_pass(page)
+        assert _asks(api) == before
+
+        with _asking(page):
+            set_hidden(False)
+            page.clock.run_for(100)
+        answered("fourth answer")
         page.keyboard.press("Escape")
         expect(page.locator("#addNodeModal")).to_be_hidden()
-        closed = asked()
-        page.wait_for_timeout(4500)
-        assert asked() == closed
+        closed = _asks(api)
+        _let_polls_pass(page)
+        assert _asks(api) == closed
 
     def test_opening_it_again_makes_a_new_code(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
@@ -481,9 +516,12 @@ class TestWaiting:
 
     def test_connect_by_address_shows_todays_fields(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
+        page.clock.install()
         api = _open_dialog(page, app_url)
         _panel(page).get_by_label("Name").fill("nas")
         expect(page.locator("#addNodeUrl")).to_be_hidden()
+        with _asking(page):
+            page.clock.run_for(2500)
 
         page.locator("#addNodeByAddress").click()
 
@@ -495,9 +533,9 @@ class TestWaiting:
         expect(page.locator("#addNodeCancel")).to_be_visible()
         expect(page.locator("#addNodeNext")).to_be_hidden()
         expect(page.locator("#addNodeByAddress")).to_be_hidden()
-        page.wait_for_timeout(300)
+        page.evaluate("0")
         before = len(api.calls)
-        page.wait_for_timeout(2500)
+        _let_polls_pass(page)
         assert not [1 for _, path, _ in api.calls[before:] if "/pairing" in path]
 
     def test_it_works_from_the_keyboard(self, authed_page: Page, app_url: str) -> None:
@@ -515,7 +553,7 @@ class TestWaiting:
 class TestLinkedNode:
     def test_its_card_says_connected_and_shows_no_address(self, authed_page: Page, app_url: str) -> None:
         offline_reason = (
-            "Hasn't called this app since 21:04. Check that it's on and can reach http://192.168.1.10:8080."
+            "old hasn't called this app since 21:04. Check that it's on and can reach http://192.168.1.10:8080."
         )
         _open_nodes(
             authed_page,
@@ -624,15 +662,17 @@ class TestLinkedNode:
 
     def test_closing_the_node_ends_its_command(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
+        page.clock.install()
         api = _open_nodes(page, app_url, [_node("n-nuc", "nuc")])
         modal = _open_node(page, "n-nuc")
         _node_tab(page, "settings").get_by_role("button", name="Let the node connect to this app").click()
         expect(_panel(page, "nodeLinkPanel").get_by_role("status")).to_contain_text("Waiting")
+        with _asking(page):
+            page.clock.run_for(2500)
         page.keyboard.press("Escape")
         expect(modal).to_be_hidden()
-        page.wait_for_timeout(300)
         before = len(api.calls)
-        page.wait_for_timeout(2500)
+        _let_polls_pass(page)
         assert not [1 for _, path, _ in api.calls[before:] if "/pairing" in path]
         _open_node(page, "n-nuc")
         pane = _node_tab(page, "settings")
@@ -695,6 +735,7 @@ class TestPhoneWithAWideFont:
         panel = _panel(page, "nodeLinkPanel")
         panel.get_by_label("This app is at").fill(APP)
         expect(panel.get_by_role("status")).to_contain_text("Waiting")
-        time.sleep(0.3)
+        expect(panel.locator(".np-cmd-text")).to_contain_text("NODE_CODE")
+        page.evaluate("() => document.fonts.ready.then(() => true)")
 
         assert page.evaluate(_OVERFLOW_JS, "#nodeModal") == []

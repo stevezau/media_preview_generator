@@ -7,7 +7,7 @@ import itertools
 import pytest
 
 from media_preview_generator.nodes.link import wire
-from media_preview_generator.nodes.link.hub import Dropped, LinkRefused, NoAnswer, NodeLinks, NotCalling
+from media_preview_generator.nodes.link.hub import Dropped, NoAnswer, NodeLinks, NotCalling
 from tests.helpers.waiting import wait_for
 from tests.nodes.link_hub_fakes import APP_URL, NODE, PROCESS, Background, Waits, ask, fake_links, reply
 
@@ -26,7 +26,7 @@ def _asking():
 
 
 def _refusal(call) -> str:
-    with pytest.raises(LinkRefused) as raised:
+    with pytest.raises(wire.Refused) as raised:
         call()
     return raised.value.kind
 

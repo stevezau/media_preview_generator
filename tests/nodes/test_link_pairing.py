@@ -14,27 +14,13 @@ from media_preview_generator.nodes.link import pairing, wire
 from media_preview_generator.nodes.link.hub import set_links
 from media_preview_generator.nodes.settings import default_record
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.nodes.link_hub_fakes import PROCESS, ask, fake_links
+from tests.nodes.executor_fakes import FakeRegistry
+from tests.nodes.link_hub_fakes import PROCESS, FakeClock, ask, fake_links
 
 SHARED_FLASK_APP = True
 APP_VERSION = "5.7.0"
 BUILD = "a" * 40
 CALLED_AT = 5000.0
-
-
-class FakeRegistry:
-    def __init__(self):
-        self.reported: list[str] = []
-
-    def report_unavailable(self, node_id):
-        self.reported.append(node_id)
-
-
-class Clock:
-    now = 1000.0
-
-    def __call__(self):
-        return self.now
 
 
 @pytest.fixture
@@ -47,7 +33,7 @@ def links():
 
 @pytest.fixture
 def registry(monkeypatch):
-    fake = FakeRegistry()
+    fake = FakeRegistry({})
     monkeypatch.setattr(pairing, "get_registry", lambda: fake)
     return fake
 
@@ -61,7 +47,7 @@ def forgotten_capability(monkeypatch):
 
 @pytest.fixture
 def clock():
-    return Clock()
+    return FakeClock()
 
 
 @pytest.fixture
@@ -111,7 +97,7 @@ def _linked(**fields):
 
 
 def _refusal(codes, hello):
-    with pytest.raises(pairing.Refused) as refused:
+    with pytest.raises(wire.Refused) as refused:
         codes.join(hello)
     return refused.value
 
@@ -135,7 +121,7 @@ class TestANewNode:
             "connects": "node",
         }
         assert len(joined.key) >= 40
-        assert registry.reported == [joined.node_id]
+        assert registry.reports == [("unavailable", joined.node_id)]
         assert forgotten_capability == [joined.node_id]
 
     def test_reads_as_connected_once_it_has_called_with_its_key(self, codes, links, clock):
@@ -201,7 +187,7 @@ class TestTheCode:
         clock.now += wire.CODE_TTL_S
 
         assert codes.knows(wire.clean_code(offer.code), "uid-1") is False
-        assert _refusal(codes, _hello(offer.code)).message == wire.CODE_GONE
+        assert str(_refusal(codes, _hello(offer.code))) == wire.CODE_GONE
         assert codes.state(offer.id)["state"] == "expired"
 
     def test_an_unknown_id_has_expired(self, codes):
@@ -256,7 +242,7 @@ class TestTheCode:
         def join(uid):
             try:
                 results[uid] = codes.join(_hello(offer.code, node_uid=uid))
-            except pairing.Refused as exc:
+            except wire.Refused as exc:
                 results[uid] = exc.kind
 
         first = threading.Thread(target=join, args=("uid-1",))
@@ -280,7 +266,7 @@ class TestTheCode:
             broken.setattr(_sm(), "update_nodes", fail)
             assert _refusal(codes, _hello(offer.code)).kind == wire.KIND_BUSY
         assert _sm().nodes == [before]
-        assert registry.reported == []
+        assert registry.reports == []
         assert codes.state(offer.id)["state"] == "refused"
 
         assert codes.join(_hello(offer.code)).node_id == before["id"]
@@ -310,7 +296,7 @@ class TestRefusalsAfterARightCode:
 
         refused = _refusal(codes, _hello(offer.code, **fields))
 
-        assert (refused.kind, refused.message) == (kind, message)
+        assert (refused.kind, str(refused)) == (kind, message)
         assert codes.state(offer.id) == {
             "state": "refused",
             "kind": kind,
@@ -327,7 +313,7 @@ class TestRefusalsAfterARightCode:
 
         refused = _refusal(codes, _hello(codes.offer(None).code, version="5.7.1.dev3"))
 
-        assert (refused.kind, refused.message) == (wire.KIND_BUILD, pairing.OTHER_BUILD)
+        assert (refused.kind, str(refused)) == (wire.KIND_BUILD, pairing.OTHER_BUILD)
 
 
 class TestAMachineTheAppAlreadyHas:
@@ -346,7 +332,7 @@ class TestAMachineTheAppAlreadyHas:
         assert file_after == expected
         assert joined.node_id == before["id"]
         assert codes.state(offer.id)["was_here"] is True
-        assert registry.reported == [before["id"]]
+        assert registry.reports == [("unavailable", before["id"])]
         assert forgotten_capability == [before["id"]]
 
     def test_a_copy_of_one_that_is_connected_is_refused(self, codes, links):
@@ -356,7 +342,7 @@ class TestAMachineTheAppAlreadyHas:
 
         refused = _refusal(codes, _hello(offer.code))
 
-        assert (refused.kind, refused.message) == (wire.KIND_OTHER_MACHINE, wire.other_machine(before["name"]))
+        assert (refused.kind, str(refused)) == (wire.KIND_OTHER_MACHINE, wire.other_machine(before["name"]))
         assert _sm().nodes == [before]
         links.bye(before["id"], PROCESS)
         assert codes.join(_hello(offer.code)).node_id == before["id"]
@@ -371,7 +357,7 @@ class TestAMachineTheAppAlreadyHas:
 
         refused = _refusal(codes, _hello(offer.code))
 
-        assert (refused.kind, refused.message) == (wire.KIND_ROLE, wire.PLEX_DB_NODE)
+        assert (refused.kind, str(refused)) == (wire.KIND_ROLE, wire.PLEX_DB_NODE)
         assert _sm().nodes == [before]
 
 
@@ -389,7 +375,7 @@ class TestACodeForOneNode:
 
         refused = _refusal(codes, _hello(codes.offer(before["id"]).code, node_uid="uid-2"))
 
-        assert (refused.kind, refused.message) == (
+        assert (refused.kind, str(refused)) == (
             wire.KIND_OTHER_NODE,
             "This code is for nuc. Use Add node for a new one.",
         )

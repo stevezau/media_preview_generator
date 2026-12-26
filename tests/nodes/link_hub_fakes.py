@@ -10,7 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from media_preview_generator.nodes.link import wire
-from media_preview_generator.nodes.link.hub import LinkRefused, NodeLinks
+from media_preview_generator.nodes.link.hub import NodeLinks
 
 NODE = "node-1"
 PROCESS = "process-1"
@@ -82,6 +82,13 @@ class FakeClock:
         else:
             self.now += seconds
 
+    # The two names of the ``time`` module the executor uses, for tests that put this clock in its place.
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += max(0.0, seconds)
+
 
 def fake_links(**options: Any) -> tuple[NodeLinks, FakeClock]:
     clock = FakeClock()
@@ -141,7 +148,7 @@ class LinkedNode:
                 last = number == len(pieces) - 1
                 first = status if number == 0 else None
                 self.links.answer(NODE, self.process, message["id"], number, last, first, content_type, data)
-        except LinkRefused as exc:
+        except wire.Refused as exc:
             self.refused.append(exc.kind)
         finally:
             self.done.set()

@@ -431,6 +431,16 @@ def _restarting_reason(name: object) -> str:
     return f"{name or 'The node'} is restarting; it gets no files until it is back."
 
 
+def _unreadable_answer(name: object, *, linked: bool) -> _Outcome:
+    """A node that answered with something its check can't read; a linked one has no address to check."""
+    check = "it runs" if linked else "the address is the node's and that the node runs"
+    return _Outcome(
+        STATE_OFFLINE,
+        f"{name} answered in a way this app couldn't read. Check that {check} this app's version.",
+        cause=OFFLINE_UNREADABLE,
+    )
+
+
 def other_protocol(name: str, node_block: dict, app_version: str) -> tuple[str, str]:
     """What to say about a node that refused this app's node protocol, and which side to update.
 
@@ -1332,14 +1342,8 @@ class NodeRegistry:
                     # Still a finished check: one that ended here would leave the node as it was (a ready node
                     # keeps getting work) whatever it answers now.
                     name = record.get("name") or "The node"
-                    address = "" if is_linked(record) else "the address is the node's and that "
                     logger.opt(exception=True).warning("Health check of node {} couldn't read its answer", name)
-                    outcome = _Outcome(
-                        STATE_OFFLINE,
-                        f"{name} answered in a way this app couldn't read. Check that {address}the node runs this "
-                        "app's version.",
-                        cause=OFFLINE_UNREADABLE,
-                    )
+                    outcome = _unreadable_answer(name, linked=is_linked(record))
                 with self._lock:
                     if self._nodes.get(node_id) is not live or live.client is not client:
                         return  # Settings changed while it ran: this answer is about an old address.
@@ -1601,11 +1605,7 @@ class NodeRegistry:
                     block = _node_answer({"node": exc.node}).get("node", {})
                     return self._other_protocol(name, block)
                 if linked:
-                    return _Outcome(
-                        STATE_OFFLINE,
-                        f"{name} answered in a way this app couldn't read. Check that it runs this app's version.",
-                        cause=OFFLINE_UNREADABLE,
-                    )
+                    return _unreadable_answer(name, linked=True)
                 return self._probe_legacy(record)
             except NodeError as exc:
                 if getattr(exc, "reason", "") == UNREACHABLE_NOT_CALLING:
@@ -1643,12 +1643,12 @@ class NodeRegistry:
 
     def _not_calling(self, record: dict) -> _Outcome:
         """A linked node that isn't asking for messages: nothing to try again, its next request brings a check."""
-        links, node_id = get_links(), str(record.get("id") or "")
+        links, node_id, name = get_links(), str(record.get("id") or ""), record.get("name") or "The node"
         called = links.last_called(node_id)
         since = "this app started" if called is None else _clock_time(called)
         return _Outcome(
             STATE_OFFLINE,
-            f"Hasn't called this app since {since}. Check that it's on and can reach "
+            f"{name} hasn't called this app since {since}. Check that it's on and can reach "
             f"{links.app_url(node_id) or 'this app'}.",
             cause=OFFLINE_UNREACHABLE,
         )

@@ -26,7 +26,7 @@ from typing import Any
 from loguru import logger
 
 from ...utils import atomic_json_save, get_config_dir
-from ..protocol import KEY_MAX_LEN, ROLE_PLEX_DB, sendable_key
+from ..protocol import KEY_MAX_LEN, ROLE_PLEX_DB, ROLE_WORKER, sendable_key
 from .nodelog import SECRET_EXTRA
 
 IDENTITY_FILE = "node.json"
@@ -285,6 +285,12 @@ def _unreadable(path: str, exc: OSError) -> str:
     )
 
 
+def named_roles(environ: Mapping[str, str]) -> list[str]:
+    """The roles ``NODE_ROLES`` names, as written (the worker role when it is empty); ``app`` checks them."""
+    raw = environ.get("NODE_ROLES", "").strip() or ROLE_WORKER
+    return [role.strip() for role in raw.split(",")]
+
+
 def links_to_app(environ: Mapping[str, str], roles: list[str] | None = None) -> bool:
     """Whether this node calls the app (``APP_URL``) instead of being added by its address.
 
@@ -296,8 +302,7 @@ def links_to_app(environ: Mapping[str, str], roles: list[str] | None = None) -> 
     """
     if not environ.get("APP_URL", "").strip():
         return False
-    chosen = roles if roles is not None else environ.get("NODE_ROLES", "").split(",")
-    return ROLE_PLEX_DB not in (role.strip() for role in chosen)
+    return ROLE_PLEX_DB not in (roles if roles is not None else named_roles(environ))
 
 
 def _read(path: str) -> dict[str, Any] | None:

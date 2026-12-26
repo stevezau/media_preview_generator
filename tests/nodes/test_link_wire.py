@@ -25,7 +25,7 @@ def test_a_code_is_accepted_however_it_was_typed(typed):
 @pytest.mark.parametrize(
     "raw", [None, 12345678, "", "K7QF-29X", "K7QF-29XMM", "K7QF-29X0", "K7QF-29Xé", "K" * 5000, ["K"]]
 )
-def test_what_cannot_be_a_code_is_none(raw):
+def test_what_cannot_be_a_code_gives_an_empty_string(raw):
     assert wire.clean_code(raw) == ""
 
 

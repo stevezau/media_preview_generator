@@ -31,22 +31,19 @@ _EXPIRED = {"state": STATE_EXPIRED, "kind": "", "message": "", "node_id": "", "w
 MAX_CODES = 20
 KEY_BYTES = 32
 
-OTHER_BUILD = "This node is another dev build than the app. Update both to the newest one, then run the command again."
+OTHER_BUILD = (
+    "This node is a different dev build from the app. Update both to the newest one, then run the command again."
+)
 SAVE_FAILED = "The app couldn't save the node. Check the app's log."
 
 
 def is_release(version: str) -> bool:
-    """Whether a version is a released one, which has an image tag and a Mac download of its own."""
+    """Whether a version of this app is a released one, which has an image tag and a Mac download of its own.
+
+    A dev build's version goes on after the third number. This is the version itself, not a release's tag, which may
+    start with a ``v`` (``web/release_notes.py``).
+    """
     return re.fullmatch(r"\d+\.\d+\.\d+", version) is not None
-
-
-class Refused(Exception):
-    """A node was turned away; ``kind`` is one of the wire's ``KIND_*`` and ``message`` is for the user."""
-
-    def __init__(self, kind: str, message: str) -> None:
-        super().__init__(message)
-        self.kind = kind
-        self.message = message
 
 
 @dataclass(frozen=True)
@@ -108,28 +105,28 @@ def _check_node(hello: Hello) -> None:
         by_number = released and not same_version
         kind = wire.KIND_LINK_VERSION if not same_link else wire.KIND_VERSION if by_number else wire.KIND_BUILD
         if not by_number:
-            raise Refused(kind, OTHER_BUILD)
-        raise Refused(kind, f"This node is {hello.version} and the app is {version}. Run {version} on the node.")
+            raise wire.Refused(kind, OTHER_BUILD)
+        raise wire.Refused(kind, f"This node is {hello.version} and the app is {version}. Run {version} on the node.")
     if protocol.ROLE_PLEX_DB in hello.roles or protocol.ROLE_WORKER not in hello.roles:
-        raise Refused(wire.KIND_ROLE, wire.PLEX_DB_NODE)
+        raise wire.Refused(wire.KIND_ROLE, wire.PLEX_DB_NODE)
 
 
 def _target(entry: _Code, hello: Hello, nodes: list[dict], servers: list) -> dict | None:
     """The saved node this machine takes over, or None for a new one.
 
     Raises:
-        Refused: The code is for another node, the machine is a copy of one that is connected, or the node's Plex
+        wire.Refused: The code is for another node, the machine is a copy of one that is connected, or the node's Plex
             database work needs its address.
     """
     same_machine = [n for n in nodes if n.get("node_uid") == hello.node_uid]
     if entry.for_node is None:
         existing = same_machine[0] if same_machine else None
         if existing is not None and get_links().connected(existing["id"]):
-            raise Refused(wire.KIND_OTHER_MACHINE, wire.other_machine(existing["name"]))
+            raise wire.Refused(wire.KIND_OTHER_MACHINE, wire.other_machine(existing["name"]))
     else:
         existing = find_node(nodes, entry.for_node)
         if existing is None:
-            raise Refused(wire.KIND_CODE, wire.CODE_GONE)
+            raise wire.Refused(wire.KIND_CODE, wire.CODE_GONE)
         known = existing.get("node_uid")
         if known != hello.node_uid:
             # A node that already calls the app may move to another machine (New command). One added by address may
@@ -137,10 +134,10 @@ def _target(entry: _Code, hello: Hello, nodes: list[dict], servers: list) -> dic
             replaceable = is_linked(existing) or not known
             if not replaceable or any(n["id"] != existing["id"] for n in same_machine):
                 name = existing.get("name")
-                raise Refused(wire.KIND_OTHER_NODE, f"This code is for {name}. Use Add node for a new one.")
+                raise wire.Refused(wire.KIND_OTHER_NODE, f"This code is for {name}. Use Add node for a new one.")
     # Also one whose choice is switched off: it still names the node for when it is switched on again.
     if existing is not None and any((server_agent(s) or {}).get("node_id") == existing["id"] for s in servers):
-        raise Refused(wire.KIND_ROLE, wire.PLEX_DB_NODE)
+        raise wire.Refused(wire.KIND_ROLE, wire.PLEX_DB_NODE)
     return existing
 
 
@@ -167,7 +164,7 @@ def _save(entry: _Code, hello: Hello) -> tuple[dict, bool]:
             sm.update_nodes(nodes)
         except (ValueError, OSError) as exc:
             logger.error("Couldn't save the node {}: {}", record["name"], exc)
-            raise Refused(wire.KIND_BUSY, SAVE_FAILED) from exc
+            raise wire.Refused(wire.KIND_BUSY, SAVE_FAILED) from exc
     return record, existing is not None
 
 
@@ -209,7 +206,7 @@ class Pairings:
         return Offer(pairing_id, code, time.time() + wire.CODE_TTL_S)
 
     def state(self, pairing_id: str) -> dict:
-        """What became of a code: ``{state, kind, message, node_id, was_here}``."""
+        """What became of a code: ``{state, kind, message, node_id, was_here}``. The route adds the node's own facts."""
         with self._lock:
             entry = self._codes.get(pairing_id)
             if entry is None:
@@ -238,20 +235,20 @@ class Pairings:
         The same machine may show the same code again until it first calls, in case the answer was lost on the way.
 
         Raises:
-            Refused: The code is wrong, used or old, or this node can't be added. A right code stays usable.
+            wire.Refused: The code is wrong, used or old, or this node can't be added. A right code stays usable.
         """
         with self._lock:
             entry = self._find(hello.code, hello.node_uid)
             if entry is None:
-                raise Refused(wire.KIND_CODE, wire.CODE_GONE)
+                raise wire.Refused(wire.KIND_CODE, wire.CODE_GONE)
             if entry.state == STATE_CONNECTED:
                 return Joined(entry.node_id, entry.key)
             try:
                 _check_node(hello)
                 record, was_here = _save(entry, hello)
-            except Refused as exc:
-                entry.state, entry.kind, entry.message = STATE_REFUSED, exc.kind, exc.message
-                logger.info("Refused a node that used a code: {}", exc.message)
+            except wire.Refused as exc:
+                entry.state, entry.kind, entry.message = STATE_REFUSED, exc.kind, str(exc)
+                logger.info("Refused a node that used a code: {}", exc)
                 raise
             entry.state, entry.kind, entry.message = STATE_CONNECTED, "", ""
             entry.node_uid, entry.node_id, entry.key = hello.node_uid, record["id"], record["key"]

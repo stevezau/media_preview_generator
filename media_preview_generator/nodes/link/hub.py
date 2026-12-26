@@ -19,19 +19,6 @@ from loguru import logger
 from . import wire
 
 
-class LinkRefused(Exception):
-    """A request from a node that can't be taken.
-
-    Args:
-        kind: One of ``wire.KIND_*``.
-        message: Why, for the node's log.
-    """
-
-    def __init__(self, kind: str, message: str) -> None:
-        super().__init__(message)
-        self.kind = kind
-
-
 class NotCalling(Exception):
     """The node isn't asking for messages, so it never got this one: nothing ran."""
 
@@ -44,8 +31,8 @@ class Dropped(Exception):
     """The node was removed while its answer was still to come."""
 
 
-def _gone() -> LinkRefused:
-    return LinkRefused(wire.KIND_GONE, "This app no longer waits for that answer")
+def _gone() -> wire.Refused:
+    return wire.Refused(wire.KIND_GONE, "This app no longer waits for that answer")
 
 
 @dataclass(eq=False)
@@ -123,7 +110,7 @@ class NodeLinks:
             ``[{"id", "method", "path", "body", "protocol"}]``, oldest first.
 
         Raises:
-            LinkRefused: Another process is connected as this node.
+            wire.Refused: Another process is connected as this node.
         """
         with self._lock:
             node = self._nodes.get(node_id)
@@ -131,7 +118,7 @@ class NodeLinks:
                 node = self._nodes[node_id] = _Node(threading.Condition(self._lock))
             connected = self._connected(node)
             if connected and node.process != process:
-                raise LinkRefused(wire.KIND_OTHER_MACHINE, "Another machine is already connected as this node")
+                raise wire.Refused(wire.KIND_OTHER_MACHINE, "Another machine is already connected as this node")
             node.process = process
             node.app_url = app_url
             self._heard(node)
@@ -176,7 +163,7 @@ class NodeLinks:
             data: The bytes.
 
         Raises:
-            LinkRefused: ``gone`` when nobody waits for this answer from this process, ``busy`` when the reader made no
+            wire.Refused: ``gone`` when nobody waits for this answer from this process, ``busy`` when the reader made no
                 room in time, ``request`` for a piece out of order or a first one without a status.
         """
         with self._lock:
@@ -192,16 +179,16 @@ class NodeLinks:
                 return message.gone or piece < message.next_piece or len(message.pieces) < wire.PIECES_AHEAD
 
             if not self._wait_until(message.changed, room, wire.PIECE_HOLD_S):
-                raise LinkRefused(wire.KIND_BUSY, "This app is still reading the earlier pieces. Send this one again")
+                raise wire.Refused(wire.KIND_BUSY, "This app is still reading the earlier pieces. Send this one again")
             if message.gone:
                 raise _gone()
             if piece < message.next_piece:
                 return  # Sent again because the first answer to it was lost.
             if piece > message.next_piece or message.complete:
-                raise LinkRefused(wire.KIND_REQUEST, f"Piece {piece} isn't the next one")
+                raise wire.Refused(wire.KIND_REQUEST, f"Piece {piece} isn't the next one")
             if piece == 0:
                 if status is None:
-                    raise LinkRefused(wire.KIND_REQUEST, "The first piece needs the answer's status")
+                    raise wire.Refused(wire.KIND_REQUEST, "The first piece needs the answer's status")
                 message.status, message.content_type = status, content_type
             if data:
                 message.pieces.append(data)

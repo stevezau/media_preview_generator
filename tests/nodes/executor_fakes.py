@@ -31,6 +31,9 @@ class FakeRegistry(NodeRegistry):
             return None
         return NodeView(node_id, node_id, "http://n", True, "ready", "", "1", ("worker",), self.gpus, 8, None)
 
+    def details(self, node_id: str) -> NodeView | None:
+        return self.view(node_id)
+
     def client(self, node_id: str):
         return self.clients[node_id]
 

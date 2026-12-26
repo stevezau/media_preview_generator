@@ -1,7 +1,7 @@
 """The contract of a link: how a worker node that calls the app gets its messages and sends its answers.
 
 The messages themselves are the node protocol's (``nodes.protocol``), unchanged: a link only carries them over
-requests the node makes. Both sides import this module, so everything here is plain data.
+requests the node makes. Both sides import this module, so nothing here holds any state.
 
 The node pairs once with a code (:data:`ROUTE_PAIR`) and gets a key of its own. From then on it asks for messages
 (:data:`ROUTE_NEXT`), a request the app holds until there is one, and posts each answer in numbered pieces
@@ -90,6 +90,19 @@ PROCESS_MAX_LEN = 64
 # Said by the app to a node that pairs, and by the node itself.
 CODE_GONE = "This code no longer works. Open Add node in the app and copy a new command."
 PLEX_DB_NODE = "This node also opens Plex's database, so add it by its address."
+
+
+class Refused(Exception):
+    """The app turned a node's request away.
+
+    Args:
+        kind: One of ``KIND_*``.
+        message: Why, for the user and the node's log.
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 def other_machine(name: str) -> str:

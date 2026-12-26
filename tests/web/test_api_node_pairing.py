@@ -12,23 +12,12 @@ from media_preview_generator.nodes.settings import default_record
 from media_preview_generator.web.routes import api_node_pairing, api_nodes
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.sign_in import sign_in
+from tests.nodes.executor_fakes import FakeRegistry
 from tests.nodes.link_hub_fakes import ask, fake_links
 
 SHARED_FLASK_APP = True
 APP_VERSION = "5.7.0"
 CALLED_AT = 1234.5
-
-
-class FakeRegistry:
-    gpus: tuple = ()
-
-    def report_unavailable(self, node_id):
-        pass
-
-    def details(self, node_id):
-        if not self.gpus:
-            return None
-        return type("Details", (), {"gpus": self.gpus})()
 
 
 def _sm():
@@ -45,7 +34,7 @@ def links():
 
 @pytest.fixture
 def registry(monkeypatch):
-    fake = FakeRegistry()
+    fake = FakeRegistry({})
     monkeypatch.setattr(pairing, "get_registry", lambda: fake)
     monkeypatch.setattr(api_node_pairing, "get_registry", lambda: fake)
     return fake
@@ -153,6 +142,7 @@ class TestTheDialogsState:
             "gpu": "",
             "was_here": False,
         }
+        registry.clients[joined["node_id"]] = None  # checked by now, so the registry has details of it
         registry.gpus = ({"status": "failed", "name": "Old"}, {"status": "ok", "name": "NVIDIA RTX 3060"})
         assert user.get(url).get_json()["gpu"] == "NVIDIA RTX 3060"
 

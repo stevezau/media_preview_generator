@@ -25,7 +25,8 @@ from media_preview_generator.nodes.link import wire
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import healthcheck, identity, link, wsgi
 from media_preview_generator.nodes.server.link_app import AppConnection, Timing
-from tests.nodes.fake_app import LINK_KEY, NODE_ID, FakeApp, refusal
+from media_preview_generator.nodes.server.link_messages import MessageRunner
+from tests.nodes.fake_app import LINK_KEY, NODE_ID, OLD_KEY, FakeApp, refusal
 from tests.nodes.node_http import direct_session, serve_app
 
 pytestmark = pytest.mark.usefixtures("clean_node_env")
@@ -40,7 +41,6 @@ FAST = Timing(
     other_machine_after_s=0.15,
     bye_timeout_s=0.5,
 )
-OLD_KEY = "an-older-link-key-0123456789"
 REMOVED = "This node was removed from the app, or set up again on another machine."
 CODE_DEAD = "This code no longer works."
 SIGN_IN = "A sign-in page answered instead of the app. Use the app's direct address, not the one behind your login."
@@ -276,7 +276,7 @@ class TestPairing:
         assert lines.count(text) == 1
 
     @pytest.mark.parametrize(("kind", "waits"), [("version", 60.0), ("build", 60.0), ("busy", 1.0)])
-    def test_a_version_or_build_refusal_waits_a_minute(self, me, config_dir, local, fake, kind, waits):
+    def test_how_long_it_waits_after_each_refusal_to_pair(self, me, config_dir, local, fake, kind, waits):
         runner = link.LinkRunner(fake.url, CODE, config_dir, me, local.url, ["worker"])
         fake.pair_always = refusal(kind)
         asked: list[float] = []
@@ -298,14 +298,24 @@ class TestWhatItSays:
 
         assert lines.count("Connected to the app") == 1
 
-    def test_an_app_that_cant_be_reached_is_said_once_with_the_reason(self, start, config_dir, me, lines):
+    def test_an_app_that_cant_be_reached_is_said_once_with_the_reason(self, start, config_dir, me, lines, monkeypatch):
+        tried = threading.Semaphore(0)
+        post = AppConnection.post
+
+        def counted(*args, **kwargs):
+            try:
+                return post(*args, **kwargs)
+            finally:
+                tried.release()
+
+        monkeypatch.setattr(AppConnection, "post", counted)
         with socket.socket() as taken:
             taken.bind(("127.0.0.1", 0))
             url = f"http://127.0.0.1:{taken.getsockname()[1]}"
 
         runner = start(url)
-        lines.wait("Can't reach")
-        threading.Event().wait(0.05)  # several tries
+        for _ in range(3):  # by the third, the first two have been said or not
+            assert tried.acquire(timeout=10)
         runner.stop(1.0)
 
         assert lines.count(f"Can't reach {url} (connection refused). Check the address in the command.") == 1
@@ -536,21 +546,25 @@ class TestMessages:
         assert [p["number"] for p in fake.pieces] == [0, 0, 0]
         assert len(local.calls) == 1
 
-    def test_a_piece_is_given_up_after_a_while(self, fake, start, local):
+    def test_a_piece_is_given_up_after_a_while(self, fake, start, local, monkeypatch):
+        outcomes: list[bool] = []
+        finished = threading.Event()
+        send = MessageRunner._send
+
+        def watched(*args):
+            outcomes.append(send(*args))
+            finished.set()
+            return outcomes[-1]
+
+        monkeypatch.setattr(MessageRunner, "_send", watched)
         start(fake.url)
         fake.answer_always = refusal("busy")
         fake.send("m1", "GET", "/v1/big/2")
-        fake.wait_for(lambda: len(fake.pieces) >= 2)
 
-        sent = -1
-        for _ in range(100):  # until no further try arrives
-            if len(fake.pieces) == sent:
-                break
-            sent = len(fake.pieces)
-            threading.Event().wait(0.05)
+        assert finished.wait(10), "the node never gave up"
 
-        assert len(fake.pieces) == sent
-        assert {p["number"] for p in fake.pieces} == {0}
+        assert outcomes == [False]
+        assert len(fake.pieces) >= 2 and {p["number"] for p in fake.pieces} == {0}
 
     def test_gone_stops_the_answer(self, fake, start, local):
         start(fake.url)

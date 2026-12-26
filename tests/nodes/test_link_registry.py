@@ -14,9 +14,9 @@ from media_preview_generator.nodes.link import hub
 from media_preview_generator.nodes.settings import linked_record
 from tests.helpers.waiting import wait_for
 from tests.nodes.executor_fakes import NODE_ID, NODE_NAME, FakeRegistry, ScriptedClient, finished, running, unreachable
-from tests.nodes.link_hub_fakes import APP_URL, fake_links
+from tests.nodes.link_hub_fakes import APP_URL, FakeClock, fake_links
 from tests.nodes.registry_fakes import FakeNode, node_info, record
-from tests.nodes.registry_harness import check_now
+from tests.nodes.registry_harness import Harness, check_now
 
 CALLED_AT = 1_700_000_000.0
 
@@ -33,26 +33,21 @@ def _linked(**fields):
     return {**linked_record(name="gaming-pc", key="k" * 40, node_uid="uid-1"), "id": "n1", **fields}
 
 
-def _registry(records: list[dict], node: FakeNode, built: list[dict] | None = None, pings: list | None = None):
-    revision = [0]
-
+def _harness(
+    records: list[dict], node: FakeNode, built: list[dict] | None = None, pings: list | None = None
+) -> Harness:
     def client_factory(saved: dict):
         if built is not None:
             built.append(dict(saved))
         return node
 
-    registry = reg.NodeRegistry(
-        revision_provider=lambda: revision[0],
-        nodes_provider=lambda: [dict(r) for r in records],
+    harness = Harness(
+        nodes=records,
         client_factory=client_factory,
         legacy_ping=lambda url, key: (pings if pings is not None else []).append(url) or ("unreachable", ""),
-        record_uid=lambda *args: None,
-        app_version=lambda: "9.9.9",
-        app_build=lambda: "",
-        attempt_gap_s=0.0,
     )
-    registry._submit = lambda fn, *args: fn(*args)
-    return registry, revision
+    harness.registry._submit = lambda fn, *args: fn(*args)
+    return harness
 
 
 def _not_calling() -> NodeUnreachableError:
@@ -79,13 +74,14 @@ class TestLinkedNode:
     def test_one_that_never_called_says_so_and_nothing_else_is_asked(self, links):
         node, pings = FakeNode(), []
         node.answer = _not_calling()
-        registry, _ = _registry([_linked()], node, pings=pings)
+        registry = _harness([_linked()], node, pings=pings).registry
 
         view = check_now(registry, "n1")
 
         assert view.state == reg.STATE_OFFLINE
         assert (
-            view.reason == "Hasn't called this app since this app started. Check that it's on and can reach this app."
+            view.reason
+            == "gaming-pc hasn't called this app since this app started. Check that it's on and can reach this app."
         )
         assert pings == []
 
@@ -102,17 +98,17 @@ class TestLinkedNode:
         links.next("n1", "p", [], APP_URL)
         node = FakeNode()
         node.answer = _not_calling()
-        registry, _ = _registry([_linked()], node)
+        registry = _harness([_linked()], node).registry
         since = called.strftime(shown)
 
         assert check_now(registry, "n1").reason == (
-            f"Hasn't called this app since {since}. Check that it's on and can reach {APP_URL}."
+            f"gaming-pc hasn't called this app since {since}. Check that it's on and can reach {APP_URL}."
         )
 
     def test_connecting_checks_it_at_once(self, links):
         node = FakeNode()
         node.answer = _not_calling()
-        registry, _ = _registry([_linked()], node)
+        registry = _harness([_linked()], node).registry
         assert check_now(registry, "n1").state == reg.STATE_OFFLINE
         node.answer = node_info()
         registry.start()
@@ -134,7 +130,7 @@ class TestLinkedNode:
 
         node = ConnectsMidCheck()
         node.answer = None
-        registry, _ = _registry([_linked()], node)
+        registry = _harness([_linked()], node).registry
 
         check_now(registry, "n1")
 
@@ -143,7 +139,7 @@ class TestLinkedNode:
     def test_an_answer_that_is_not_a_nodes_never_pings_an_old_helper(self, links):
         node, pings = FakeNode(), []
         node.answer = reg.NodeProtocolError("gaming-pc didn't answer as a node")
-        registry, _ = _registry([_linked()], node, pings=pings)
+        registry = _harness([_linked()], node, pings=pings).registry
 
         view = check_now(registry, "n1")
 
@@ -151,37 +147,22 @@ class TestLinkedNode:
 
     def test_moving_to_the_link_is_a_change_of_address(self, links):
         node, built = FakeNode(), []
-        records = [record("n1", key="k" * 40)]
-        registry, revision = _registry(records, node, built=built)
+        harness = _harness([record("n1", key="k" * 40)], node, built=built)
+        registry = harness.registry
         check_now(registry, "n1")
-        records[0] = {**records[0], "connects": "node"}
-        revision[0] += 1
+        harness.change(connects="node")
 
         assert registry.view("n1").state == reg.STATE_CONNECTING
         assert [r.get("connects") for r in built] == [None, "node"]
 
     def test_a_rename_reaches_the_clients_messages(self, links):
         node, built = FakeNode(), []
-        records = [_linked()]
-        registry, revision = _registry(records, node, built=built)
-        registry.view("n1")
-        records[0] = _linked(name="attic")
-        revision[0] += 1
-        registry.view("n1")
+        harness = _harness([_linked()], node, built=built)
+        harness.registry.view("n1")
+        harness.change(name="attic")
+        harness.registry.view("n1")
 
         assert [r["name"] for r in built] == ["gaming-pc", "attic"]
-
-
-class _Clock:
-    """Stands in for the executor's ``time``: ``sleep`` moves ``monotonic`` on, at once."""
-
-    now = 1000.0
-
-    def monotonic(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += max(0.0, seconds)
 
 
 class TestExecutorGiveUp:
@@ -191,7 +172,7 @@ class TestExecutorGiveUp:
     def test_silence(self, tmp_path, monkeypatch, gone_after_s, kept):
         media = tmp_path / "a.mkv"
         media.write_bytes(b"x")
-        monkeypatch.setattr(executor, "time", _Clock())
+        monkeypatch.setattr(executor, "time", FakeClock())
         monkeypatch.setattr(executor, "_pending_deletes", {})
         silence = [unreachable() for _ in range(20)]
         client = ScriptedClient([running(), *silence, finished(protocol.STATUS_DONE, result={"ok": 1})])

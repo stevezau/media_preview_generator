@@ -16,7 +16,7 @@ from flask import jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge, TooManyRequests
 
 from ...nodes.link import wire
-from ...nodes.link.hub import LinkRefused, get_links
+from ...nodes.link.hub import get_links
 from ...nodes.settings import is_linked, node_record
 from ..auth import tokens_match
 from ..sign_in_limits import check_credentials
@@ -32,8 +32,8 @@ _CONTENT_TYPE_MAX = 200
 _NUMBER = re.compile(r"[0-9]{1,9}")
 
 
-def _malformed(what: str) -> LinkRefused:
-    return LinkRefused(wire.KIND_REQUEST, f"Not a request this app can read: {what}")
+def _malformed(what: str) -> wire.Refused:
+    return wire.Refused(wire.KIND_REQUEST, f"Not a request this app can read: {what}")
 
 
 def _require(ok: bool, what: str) -> None:
@@ -42,7 +42,7 @@ def _require(ok: bool, what: str) -> None:
 
 
 def _node_key_required(view: Callable) -> Callable:
-    """Run ``view(record, ...)`` for the linked node whose key was sent, and answer a ``LinkRefused`` it raises."""
+    """Run ``view(record, ...)`` for the linked node whose key was sent, and answer a ``wire.Refused`` it raises."""
 
     @wraps(view)
     def checked(*args: Any, **kwargs: Any) -> Any:
@@ -61,7 +61,7 @@ def _node_key_required(view: Callable) -> Callable:
             return refuse_node(wire.KIND_RATE_LIMITED, "Too many wrong keys from this address. Wait a minute")
         try:
             return view(record, *args, **kwargs)
-        except LinkRefused as exc:
+        except wire.Refused as exc:
             if exc.kind == wire.KIND_OTHER_MACHINE:
                 return refuse_node(exc.kind, wire.other_machine(str((record or {}).get("name"))))
             return refuse_node(exc.kind, str(exc))
@@ -76,7 +76,7 @@ def _body(limit: int) -> bytes:
     try:
         return request.get_data(cache=False)
     except RequestEntityTooLarge:
-        raise LinkRefused(wire.KIND_REQUEST, f"The request is over {limit} bytes") from None
+        raise wire.Refused(wire.KIND_REQUEST, f"The request is over {limit} bytes") from None
 
 
 def _process(value: object) -> str:
@@ -94,7 +94,7 @@ def _json_from_node() -> dict:
         raise _malformed("the body isn't a JSON object")
     _require(type(data.get("link")) is int, "link")
     if data["link"] != wire.LINK_VERSION:
-        raise LinkRefused(
+        raise wire.Refused(
             wire.KIND_LINK_VERSION, "This node and this app are different versions. Update both to the same one"
         )
     return data

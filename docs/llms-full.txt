@@ -1726,15 +1726,15 @@ quick setup.
 
 ### Running a worker node
 
-[Set up a worker node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-worker-node) has the steps. About the command **Add node** gives you:
+[Set up a worker node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-worker-node) has the steps. More about the command **Add node** gives you:
 
 - It mounts your **Media folder** at `/media`, read-only. **Add node** then looks for each library's folder there and
   fills in the mappings. Correct any it couldn't find.
 - **Docker, NVIDIA** passes the GPU with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby Vision tone mapping needs
   the second). **Docker, Intel or AMD** passes `--device /dev/dri:/dev/dri`. Without `/dev/dri` on the machine the
   container doesn't start ("error gathering device information").
-- Over plain `http`, a machine that takes over the app's address could give the node work. Give the app a fixed address,
-  or use `https`.
+- Over plain `http`, another machine that answers at the app's address can send the node work. Give the app a fixed
+  address, or use `https`.
 - If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
   the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
 - For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
