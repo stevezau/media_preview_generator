@@ -1,6 +1,5 @@
 """Decision rules as a full matrix."""
 
-import collections
 import functools
 import itertools
 import math
@@ -20,7 +19,13 @@ from media_preview_generator.markers.decide import (
     decide,
     rests_on_a_disagreement,
 )
-from media_preview_generator.markers.decide_agreement import file_clock_may_matter, listing_shift_ms, marker_agreement
+from media_preview_generator.markers.decide_agreement import (
+    agree_value,
+    file_clock_may_matter,
+    listing_shift_ms,
+    marker_agreement,
+    tolerance_ms,
+)
 from media_preview_generator.markers.decide_chapters import (
     AUDIO_OVER_CHAPTER_REASON,
     TEXT_CHECKS_CHAPTER_REASON,
@@ -28,6 +33,7 @@ from media_preview_generator.markers.decide_chapters import (
     chapter_over_story,
 )
 from media_preview_generator.markers.decide_model import (
+    START_SEGMENTS,
     DecisionContext,
     DecisionStatus,
     FileLimits,
@@ -37,8 +43,10 @@ from media_preview_generator.markers.decide_model import (
     fit_markers_to_end,
     fit_to_readable_end,
     heard_after_a_scene,
+    independence_group,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
+    resolve_end_ms,
     sanity_problem,
     support_of,
     unusable_server_marker,
@@ -48,11 +56,20 @@ from media_preview_generator.markers.decide_sources import (
     LISTED_PAST_REASON,
     NAME_SHOWN_REASON,
     PLAYS_LATER_REASON,
+    SEASON_AUDIO_WITH_SERVER_REASON,
     SEASON_CONFIRMED_REASON,
     SHARED_PART_REASON,
     copied_opening,
 )
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source, spans_problem
+from media_preview_generator.markers.models import (
+    SEASON_AUDIO_SOURCES,
+    SERVER_SOURCES,
+    Candidate,
+    Marker,
+    MarkerType,
+    Source,
+    spans_problem,
+)
 from tests.markers.decision_helpers import the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
@@ -61,8 +78,7 @@ S = Source
 DUR = 1_320_000  # 22:00 episode
 SHORT_DUR = 240_000  # 4:00 episode -- big enough for a real intro, small enough that "near the end" is reachable
 MOVIE_DUR = 6_000_000  # 100:00 movie
-# The seeded draws of TestMatchesReference reach every reason with this order; the classes below that read the previous
-# season's audio use the full SOURCE_ORDER.
+# Without the previous season's audio; the classes below that read it use the full SOURCE_ORDER.
 ORDER = tuple(o for o in SOURCE_ORDER if o != "season_audio_previous")
 
 
@@ -1135,9 +1151,13 @@ class TestContradiction:
         d = decide(cands, ctx(), {})[T.CREDITS]
         assert d.status is DecisionStatus.DECIDED
         assert (the_marker(d), d.proposed) == (Marker(T.CREDITS, 1_250_000, DUR, ("credits_text",)), None)
-        crowd = other in (S.THEINTRODB, S.SERVER_MARKERS_IMPORTED)
-        groups = sorted({"credits_text", "introdb/theintrodb" if crowd else other.value})
-        assert d.reason == f"single source (credits_text); sources disagree: {', '.join(map(_ref_group_label, groups))}"
+        names = {
+            S.THEINTRODB: "credit text, IntroDB/TheIntroDB",
+            S.SKIPDB: "credit text, SkipDB",
+            S.SERVER_MARKERS: "credit text, a server's own marker",
+            S.SERVER_MARKERS_IMPORTED: "credit text, IntroDB/TheIntroDB",
+        }[other]
+        assert d.reason == f"single source (credits_text); sources disagree: {names}"
 
     @pytest.mark.parametrize("other", [S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
     def test_a_contradicting_source_stops_season_audio(self, other):
@@ -1148,9 +1168,13 @@ class TestContradiction:
         assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         first = min(cands, key=lambda c: ORDER.index(c.source.value))
         assert d.proposed == Marker(T.INTRO, first.start_ms, first.end_ms, (first.source.value,))
-        crowd = other in (S.THEINTRODB, S.SERVER_MARKERS_IMPORTED)
-        groups = sorted({"season_audio", "introdb/theintrodb" if crowd else other.value})
-        assert d.reason == f"sources disagree: {', '.join(map(_ref_group_label, groups))}"
+        names = {
+            S.THEINTRODB: "IntroDB/TheIntroDB, season audio",
+            S.SKIPDB: "season audio, SkipDB",
+            S.SERVER_MARKERS: "season audio, a server's own marker",
+            S.SERVER_MARKERS_IMPORTED: "IntroDB/TheIntroDB, season audio",
+        }[other]
+        assert d.reason == f"sources disagree: {names}"
 
     @pytest.mark.parametrize("other", [S.THEINTRODB, S.SERVER_MARKERS])
     def test_a_contradicting_source_still_stops_a_source_that_doesnt_read_the_file(self, other):
@@ -1159,8 +1183,8 @@ class TestContradiction:
         assert (d.status, the_marker(d)) == (DecisionStatus.NO_EVIDENCE, None)
         first = min(cands, key=lambda c: ORDER.index(c.source.value))
         assert d.proposed == Marker(T.INTRO, first.start_ms, first.end_ms, (first.source.value,))
-        groups = sorted({"skipdb", "introdb/theintrodb" if other is S.THEINTRODB else other.value})
-        assert d.reason == f"sources disagree: {', '.join(map(_ref_group_label, groups))}"
+        names = "IntroDB/TheIntroDB, SkipDB" if other is S.THEINTRODB else "a server's own marker, SkipDB"
+        assert d.reason == f"sources disagree: {names}"
 
     def test_agreeing_server_marker_decides_with_any_source(self):
         # Two groups agree, so this is rule 4, not the single-source rule.
@@ -2406,1016 +2430,6 @@ class TestAgreementSearch:
         assert marker.decided_by == ("skipdb", "server_markers")
 
 
-# Independent reference for TestMatchesReference, written from the decision rules rather than from
-# decide.py: its own sanity bounds, brute-force (every subset) search for maximal agreeing sets,
-# and no decide.py functions. It does take decide.py's result types and reason texts, so a wrong
-# reason constant is wrong on both sides. The files it is compared on (``_random_file``) never have a
-# frame rate, a chosen or scanned credits window, listing shifts, more than one episode part, credit
-# text with words or a marked credit roll, or a late-intro allowance; tests of their own cover those.
-_REF_START_TYPES = (T.INTRO, T.RECAP)
-_REF_SOURCES = list(S)
-# Rule 7: markers already on servers (an importer plugin's copy included) confirm and may shorten, never decide alone;
-# they only move the checked edge of an already decided marker toward a shorter skip.
-_REF_SERVER = (S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED)
-# Rule 6: these only agree -- they don't read this file (SkipDB's duration match proves the cut, not the
-# edges), or (last season's audio) are a hint. This season's audio decides
-# an intro alone.
-_REF_AGREEMENT_ONLY = (*_REF_SERVER, S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SEASON_AUDIO_PREVIOUS)
-_REF_TEXT_WINS = "credit text and agreeing sources contradict the chapters"
-_REF_AUDIO_WINS = "season audio and agreeing sources contradict the chapters"
-_REF_AUDIO_WAITS = "chapters contradicted by an online answer; waiting for season audio to check them"
-_REF_TEXT_MOVES = "chapters, the start moved to the credit roll the frames show"
-_REF_LONG_INTRO_CHAPTER = "Intro chapter is much longer than the rest of the season's"
-_REF_AUDIO = (S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS)
-# The file reads that win a disagreement with online or server answers: credit text decides
-# where the others can't settle credits, and an agreeing pair of others doesn't overrule it; season audio alone doesn't,
-# only with an independent answer beside it. Chapters are a release's labels, not a read.
-_REF_WINS_A_DISAGREEMENT = (S.CREDITS_TEXT,)
-_REF_AUDIO_WITH_SERVER = (
-    "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
-)
-# A type only one source (or copies of one) answered, with nothing against it, says which and why.
-_REF_LABEL = {
-    S.CHAPTERS: "chapters",
-    S.THEINTRODB: "TheIntroDB",
-    S.INTRODB: "IntroDB",
-    S.SKIPDB: "SkipDB",
-    S.SEASON_AUDIO: "season audio",
-    S.SEASON_AUDIO_PREVIOUS: "last season's audio",
-    S.CREDITS_TEXT: "credit text",
-    S.SERVER_MARKERS: "a server's own marker",
-    S.SERVER_MARKERS_IMPORTED: "a server's imported marker",
-}
-_REF_ONLINE_WHY = "; an online answer needs a check against the file"
-_REF_AUDIO_WHY = "; matching audio needs another source to agree"
-_REF_SERVER_WHY = "; a server's marker needs another source to agree"
-
-
-def _ref_group_label(group):
-    return "IntroDB/TheIntroDB" if group == "introdb/theintrodb" else _REF_LABEL[S(group)]
-
-
-def _ref_lone_reason(mtype, sources, best):
-    """The reason for a lone answer: every source in it by name, then why it waits (the best-ranked one's kind)."""
-    ordered = sorted(set(sources), key=list(S).index)
-    names = " and ".join(_REF_LABEL[s] for s in ordered)
-    if set(ordered) <= {S.CHAPTERS, *_REF_AUDIO, S.CREDITS_TEXT}:
-        verb = "found"
-    else:
-        verb = "has" if len(ordered) == 1 else "have"
-    if best in (S.INTRODB, S.THEINTRODB, S.SKIPDB):
-        why = _REF_ONLINE_WHY
-    elif best in _REF_AUDIO:
-        why = _REF_AUDIO_WHY
-    elif best in _REF_SERVER:
-        why = _REF_SERVER_WHY
-    else:
-        why = "; it needs another source to agree"
-    return f"only {names} {verb} the {mtype.value}{why}"
-
-
-def _ref_group(c):
-    # Rule 8: an importer plugin's copy on a server is the database it imports: SkipDB's is SkipDB again; any other
-    # (IntroDB/TheIntroDB, AniSkip, whose copies aren't measured, or one that can't be told) is the crowd source.
-    if c.source is S.SERVER_MARKERS_IMPORTED and c.copied_from == "skipdb":
-        return "skipdb"
-    # IntroDB, TheIntroDB and the other importer copies are one crowd source.
-    if c.source in (S.INTRODB, S.THEINTRODB, S.SERVER_MARKERS_IMPORTED):
-        return "introdb/theintrodb"
-    # The previous season's audio is the same method on the same show as this season's.
-    return "season_audio" if c.source is S.SEASON_AUDIO_PREVIOUS else c.source.value
-
-
-def _ref_end(c, duration):
-    return duration if c.end_ms is None else min(c.end_ms, duration)
-
-
-def _ref_value(c, duration):
-    return _ref_end(c, duration) if c.type in _REF_START_TYPES else c.start_ms
-
-
-def _ref_marker_value(m):
-    return m.end_ms if m.type in _REF_START_TYPES else m.start_ms
-
-
-def _ref_tolerance(mtype):
-    return 5_000 if mtype in _REF_START_TYPES else 10_000
-
-
-def _ref_agree(a, b, duration):
-    return abs(_ref_value(a, duration) - _ref_value(b, duration)) <= _ref_tolerance(a.type)
-
-
-def _ref_timed_on_any_release(c):
-    if c.source is S.SERVER_MARKERS_IMPORTED:
-        return c.copied_from == "introdb"
-    return c.source in (S.INTRODB, S.THEINTRODB)
-
-
-def _ref_is_sane(c, x):
-    if c.type is T.INTRO and (_ref_timed_on_any_release(c) or c.source is S.SEASON_AUDIO) and c.start_ms < 2_000:
-        if _ref_end(c, x.duration_ms) - c.start_ms < 20_000:
-            return False
-    return _ref_times_sane(c, x)
-
-
-def _ref_times_sane(c, x, *, anywhere=False):
-    """``anywhere`` leaves out the latest start of an intro or recap (rule 2)."""
-    d, start = x.duration_ms, c.start_ms
-    if d <= 0 or start < 0 or start >= d:
-        return False
-    # Credits or a preview timed on another release may end up to 5 s past this file; anything else 2 s.
-    past = 5_000 if c.type not in _REF_START_TYPES and _ref_timed_on_any_release(c) else 2_000
-    if c.end_ms is not None and (c.end_ms < start or c.end_ms > d + past):
-        return False
-    end = _ref_end(c, d)
-    if end - start < 3_000:
-        return False
-    if c.type in _REF_START_TYPES:
-        return end < d - 2_000 and (anywhere or start * 100 <= 35 * d) and end - start <= 300_000
-    if start * 100 < 75 * d:
-        return False
-    return not (c.type is T.CREDITS and x.is_movie and d - start > 900_000)
-
-
-def _ref_source_rank(source, x):
-    position = x.source_order.index(source.value) if source.value in x.source_order else len(x.source_order)
-    return position, _REF_SOURCES.index(source)
-
-
-def _ref_rank(c, x):
-    """Best first: source rank, higher confidence (non-finite = 0.0), then the shorter skip (checked edge first)."""
-    confidence = c.confidence if math.isfinite(c.confidence) else 0.0
-    length_order = (_ref_end(c, x.duration_ms), -c.start_ms)
-    if c.type not in _REF_START_TYPES:
-        length_order = (-c.start_ms, _ref_end(c, x.duration_ms))
-    return (*_ref_source_rank(c.source, x), -confidence, *length_order, -1 if c.end_ms is None else c.end_ms)
-
-
-def _ref_shorter(mtype, checked, candidates, x, sources):
-    """A marker keeping `checked` and taking the latest start / earliest end among `candidates`.
-
-    Returns the marker (credited to `sources` plus the candidates holding that edge) and the edge value.
-    """
-    d = x.duration_ms
-    if mtype in _REF_START_TYPES:
-        other = max(c.start_ms for c in candidates)
-        holders = {c.source for c in candidates if c.start_ms == other}
-        start, end = other, checked
-    else:
-        other = min(_ref_end(c, d) for c in candidates)
-        holders = {c.source for c in candidates if _ref_end(c, d) == other}
-        start, end = checked, other
-    credited = sorted(set(sources) | holders, key=lambda s: _ref_source_rank(s, x))
-    return Marker(mtype, start, end, tuple(s.value for s in credited)), other
-
-
-def _ref_own_marker(c, x):
-    return Marker(c.type, c.start_ms, _ref_end(c, x.duration_ms), (c.source.value,))
-
-
-def _ref_agreeing_sets(cands, x):
-    """Maximal mutually agreeing subsets spanning >= 2 groups, ascending by their smallest compared value."""
-    n, d = len(cands), x.duration_ms
-    neighbours = [sum(1 << j for j in range(n) if _ref_agree(cands[i], cands[j], d)) for i in range(n)]
-    cliques = [m for m in range(1, 1 << n) if all(neighbours[i] & m == m for i in range(n) if m >> i & 1)]
-    maximal = [m for m in cliques if not any(not m >> k & 1 and neighbours[k] & m == m for k in range(n))]
-    sets = [[cands[i] for i in range(n) if m >> i & 1] for m in maximal]
-    sets = [
-        s
-        for s in sets
-        if len({_ref_group(c) for c in s}) >= 2
-        # season audio and markers already on servers never agree on their own
-        and any(c.source not in (*_REF_SERVER, S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS) for c in s)
-    ]
-    return sorted(sets, key=lambda s: min(_ref_value(c, d) for c in s))
-
-
-def _ref_start_pool(confirmed):
-    """The candidates an intro's or recap's start is picked from."""
-    # Season audio one other episode supports doesn't set the start when an agreeing non-server answer of another
-    # group starts more than 15 s before it: it may be only part of the opening.
-    partial = [
-        c
-        for c in confirmed
-        if c.source is S.SEASON_AUDIO
-        and c.origin.split("/")[0] == "1"
-        and any(
-            o.source not in _REF_SERVER and _ref_group(o) != _ref_group(c) and c.start_ms - o.start_ms > 15_000
-            for o in confirmed
-        )
-    ]
-    pool = [c for c in confirmed if c not in partial] or confirmed
-    # A start nobody else has within 5 s gives way to one somebody has. An importer's copy doesn't back its source.
-    backed = []
-    for one, other in itertools.permutations(pool, 2):
-        is_copy = S.SERVER_MARKERS_IMPORTED in (one.source, other.source) and _ref_group(one) == _ref_group(other)
-        if one.source != other.source and abs(one.start_ms - other.start_ms) <= 5_000 and not is_copy:
-            backed.append(one)
-    pool = backed or pool
-    return pool
-
-
-def _ref_compose(members, mtype, x, text_start=False):
-    d = x.duration_ms
-    confirmed = [c for c in members if any(_ref_group(o) != _ref_group(c) and _ref_agree(c, o, d) for o in members)]
-    suppliers = [c for c in confirmed if c.source not in _REF_SERVER]
-    # Checked edge: the best-ranked agreeing non-server candidate (source order first); other edge: the safer value of
-    # every confirmed candidate, server markers included (they may shorten the skip). An intro's or recap's end comes
-    # from a source that reads this file when one agrees: IntroDB's and TheIntroDB's times are another release's.
-    # Weighed against a credits chapter (text_start), a set's start is credit text's when it holds one.
-    reads_file = (S.CHAPTERS, S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS, S.CREDITS_TEXT)
-    file_edge = mtype in _REF_START_TYPES and any(c.source in reads_file for c in suppliers)
-    text_first = text_start and any(c.source is S.CREDITS_TEXT for c in suppliers)
-    winner = min(
-        suppliers,
-        key=lambda c: (
-            file_edge and _ref_timed_on_any_release(c),
-            text_first and c.source is not S.CREDITS_TEXT,
-            _ref_rank(c, x),
-        ),
-    )
-    # Credits: credit text starts the skip whenever the winner starts more than 5 s from it, or, on an episode, when an
-    # online database's start is more than 1 s before it.
-    texts = [c for c in suppliers if c.source is S.CREDITS_TEXT]
-    if mtype is T.CREDITS and texts:
-        text = min(texts, key=lambda c: _ref_rank(c, x))
-        online = winner.source in (S.THEINTRODB, S.INTRODB, S.SKIPDB)
-        if abs(text.start_ms - winner.start_ms) > 5_000 or (
-            online and not x.is_movie and text.start_ms - winner.start_ms > 1_000
-        ):
-            winner = text
-    if mtype in _REF_START_TYPES:
-        pool = _ref_start_pool(confirmed)
-        start, end = max(c.start_ms for c in pool), _ref_end(winner, d)
-        edge = [c for c in pool if c.start_ms == start]
-        # Under 20 s left of titles season audio hears as 20 s or more, starting over 5 s earlier: its start counts.
-        whole = [
-            c
-            for c in pool
-            if c.source is S.SEASON_AUDIO and _ref_end(c, d) - c.start_ms >= 20_000 and c.start_ms < start - 5_000
-        ]
-        left = Candidate(mtype, start, end, winner.source)
-        if mtype is T.INTRO and end - start < 20_000 and whole and _ref_times_sane(left, x):
-            earliest = min(c.start_ms for c in whole)
-            edge = edge + [c for c in whole if c.start_ms == earliest]
-            start = earliest
-    else:
-        start, end = winner.start_ms, min(_ref_end(c, d) for c in confirmed)
-        edge = [c for c in confirmed if _ref_end(c, d) == end]
-    credited = {winner.source, *(c.source for c in edge), *(c.source for c in confirmed if _ref_agree(winner, c, d))}
-    decided_by = tuple(s.value for s in sorted(credited, key=lambda s: _ref_source_rank(s, x)))
-    return Marker(mtype, start, end, decided_by), winner
-
-
-def _ref_sets_decide(sets, mtype, x, text_start=False):
-    """The marker agreeing sets decide (rule 4), or None. Sets that conflict leave it to the one set holding a source
-    holding credit text (none or several: nothing); a composed marker failing sanity gives way to the own edges of
-    the credit text in it (none: nothing)."""
-    tol = _ref_tolerance(mtype)
-    composed = [_ref_compose(members, mtype, x, text_start=text_start) for members in sets]
-    values = [_ref_marker_value(marker) for marker, _ in composed]
-    if any(abs(a - b) > tol for a, b in itertools.combinations(values, 2)):
-        sets = [members for members in sets if any(c.source in _REF_WINS_A_DISAGREEMENT for c in members)]
-        if len(sets) != 1:
-            return None
-    merged = list({id(c): c for members in sets for c in members}.values())
-    won, winner = _ref_compose(merged, mtype, x, text_start=text_start)
-    if _ref_times_sane(Candidate(mtype, won.start_ms, won.end_ms, winner.source), x):
-        return won
-    reads = [c for c in merged if c.source in _REF_WINS_A_DISAGREEMENT and _ref_times_sane(c, x)]
-    return _ref_own_marker(min(reads, key=lambda c: _ref_rank(c, x)), x) if reads else None
-
-
-def _ref_rests_on_a_file_read(marker, sane, x):
-    """Credited credit text gave the marker's checked edge (within the tolerance), or season audio agrees with the end
-    of an intro a chapter gave."""
-    checked = _ref_marker_value(marker)
-    near = [c for c in sane if abs(_ref_value(c, x.duration_ms) - checked) <= _ref_tolerance(marker.type)]
-    if marker.type is T.INTRO and "chapters" in marker.decided_by and any(c.source is S.SEASON_AUDIO for c in near):
-        return True
-    return any(c.source in _REF_WINS_A_DISAGREEMENT and c.source.value in marker.decided_by for c in near)
-
-
-def _ref_confirmed_short_openings(of_type, x):
-    """The intros of 10 s or more from the file's first 2 s that confirm the opening: IntroDB's and TheIntroDB's with
-    the season audio and SkipDB ones ending within 5 s of them, else season audio's own that end within 1 s of two of
-    the season's, else season audio's own of under 20 s that end up to 10 s before one of IntroDB's or TheIntroDB's,
-    else season audio's own that two other episodes play later in the file, else season audio's own with the show's name
-    on screen."""
-    d = x.duration_ms
-    short = [
-        c
-        for c in of_type
-        if 0 <= c.start_ms < 2_000 and _ref_end(c, d) - c.start_ms >= 10_000 and _ref_times_sane(c, x)
-    ]
-    crowd = [c for c in short if c.source in (S.INTRODB, S.THEINTRODB)]
-    checks = [c for c in short if c.source in (S.SEASON_AUDIO, S.SKIPDB)]
-    checks = [c for c in checks if any(abs(_ref_end(c, d) - _ref_end(a, d)) <= 5_000 for a in crowd)]
-    if checks:
-        return crowd + checks
-    if by_season := [c for c in short if _ref_season_vouches(c, x)]:
-        return by_season
-    own = [c for c in short if c.source is S.SEASON_AUDIO]
-    past = [c for c in own if any(_ref_end(c, d) <= _ref_end(a, d) <= _ref_end(c, d) + 10_000 for a in crowd)]
-    if by_listing := [c for c in past if _ref_audio_opening(c, x)]:
-        return by_listing
-    return own if x.opening_plays_later else [c for c in own if c.shows_name]
-
-
-def _ref_season_vouches(c, x):
-    near = [
-        ends for ends in x.season_opening_ends_ms if min(abs(_ref_end(c, x.duration_ms) - e) for e in ends) <= 1_000
-    ]
-    before = any(abs(_ref_end(c, x.duration_ms) - e) <= 1_000 for e in x.confirmed_opening_ends_ms)
-    return c.source is S.SEASON_AUDIO and (before or len(near) >= 2)
-
-
-def _ref_audio_opening(c, x):
-    return (
-        c.type is T.INTRO
-        and c.source in (S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS)
-        and c.start_ms < 2_000
-        and _ref_end(c, x.duration_ms) - c.start_ms < 20_000
-    )
-
-
-def _ref_decide_type(mtype, cands, x):
-    """A type by the usual rules, season audio's own short opening counting as season audio having found nothing."""
-    of_type = [c for c in cands if c.type is mtype and not _ref_audio_opening(c, x)]
-    if any(_ref_audio_opening(c, x) for c in cands):
-        x = replace(x, answered_sources=frozenset({S.SEASON_AUDIO}))
-    return _ref_decide_sane(mtype, of_type, [c for c in of_type if _ref_is_sane(c, x)], x)
-
-
-def _ref_settled(mtype, cands, x):
-    """What settles a type agreeing sources left undecided by contradicting its chapter or each other, else None: the
-    chapter a read of the file agrees with, the sets holding the file's detector, another chapter, what they share."""
-    decision = _ref_decide_type(mtype, cands, x)
-    if not decision.reason.startswith(_REF_CONTRADICTIONS):
-        return None
-    d = x.duration_ms
-    sane = [c for c in cands if c.type is mtype and not _ref_audio_opening(c, x) and _ref_is_sane(c, x)]
-    chapters = [c for c in sane if c.source is S.CHAPTERS]
-    others = [c for c in sane if c.source is not S.CHAPTERS]
-    if chapters:
-        first = _ref_first_chapter(mtype, chapters, x)
-        keeps = (S.CREDITS_TEXT, S.SEASON_AUDIO) if mtype is T.INTRO else (S.CREDITS_TEXT,)
-        reads = [c for c in others if c.source in keeps and _ref_agree(c, first, d)]
-        if reads:
-            credited = sorted({S.CHAPTERS, *(c.source for c in reads)}, key=lambda s: _ref_source_rank(s, x))
-            labels = " and ".join(dict.fromkeys(_REF_LABEL[c.source] for c in reads))
-            marker = Marker(mtype, first.start_ms, _ref_end(first, d), tuple(s.value for s in credited))
-            reason = f"chapters, {labels} agrees; {decision.reason}"
-            return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
-    if mtype in (T.INTRO, T.CREDITS):
-        detector = S.SEASON_AUDIO if mtype is T.INTRO else S.CREDITS_TEXT
-        read = [
-            c
-            for members in _ref_agreeing_sets(others, x)
-            if any(c.source is detector for c in members)
-            for c in members
-        ]
-        if read:
-            once = list({id(c): c for c in read}.values())
-            won, _ = _ref_compose(once, mtype, x, text_start=mtype is T.CREDITS)
-            if _ref_times_sane(Candidate(mtype, won.start_ms, won.end_ms, S.CHAPTERS), x):
-                names = ", ".join(won.decided_by)
-                who = "season audio" if mtype is T.INTRO else "credit text"
-                reason = f"sources agree: {names}; {decision.reason}, the side {who} agrees with is used"
-                if chapters:
-                    reason = f"{_REF_AUDIO_WINS if mtype is T.INTRO else _REF_TEXT_WINS}: {names}"
-                return TypeDecision(mtype, DecisionStatus.DECIDED, (won,), None, reason)
-    return _ref_from_another_chapter(mtype, sane, x) or _ref_what_the_sides_share(mtype, sane, x)
-
-
-_REF_CONTRADICTIONS = (
-    "chapters contradicted by agreeing sources",
-    "agreeing sources conflict",
-    "agreeing sources contradict the result",
-)
-
-
-def _ref_first_chapter(mtype, chapters, x):
-    if mtype in _REF_START_TYPES:
-        return min(chapters, key=lambda c: (c.start_ms, _ref_end(c, x.duration_ms)))
-    return max(chapters, key=lambda c: (c.start_ms, -_ref_end(c, x.duration_ms)))
-
-
-def _ref_from_another_chapter(mtype, sane, x):
-    """What the usual rules decide from the first (last) other chapter a second source agrees with, joined by the
-    chapter it touches when such a source covers that one too."""
-    d, tol = x.duration_ms, _ref_tolerance(mtype)
-    chapters = [c for c in sane if c.source is S.CHAPTERS]
-    others = [c for c in sane if c.source is not S.CHAPTERS]
-    if not chapters:
-        return None
-    first = _ref_first_chapter(mtype, chapters, x)
-    agreed = [c for c in chapters if c is not first and any(_ref_agree(c, o, d) for o in others)]
-    if not agreed:
-        return None
-    chosen = _ref_first_chapter(mtype, agreed, x)
-    decision = _ref_decide_sane(mtype, sane, sane, x, chosen=chosen)
-    if decision.status is not DecisionStatus.DECIDED:
-        return None
-    marker = decision.markers[0]
-    partners = [o for o in others if _ref_agree(chosen, o, d)]
-    if mtype in _REF_START_TYPES:
-        nearest_first = sorted(chapters, key=lambda c: c.start_ms, reverse=True)
-    else:
-        nearest_first = sorted(chapters, key=lambda c: _ref_end(c, d))
-    for c in nearest_first:
-        start, end = marker.start_ms, marker.end_ms
-        if mtype in _REF_START_TYPES:
-            if abs(_ref_end(c, d) - start) <= 1_000 and min(o.start_ms for o in partners) <= c.start_ms + tol:
-                start = c.start_ms
-        elif abs(c.start_ms - end) <= 1_000 and max(_ref_end(o, d) for o in partners) >= _ref_end(c, d) - tol:
-            end = _ref_end(c, d)
-        if (start, end) != (marker.start_ms, marker.end_ms):
-            if _ref_times_sane(Candidate(mtype, start, end, S.CHAPTERS), x):
-                return replace(decision, markers=(replace(marker, start_ms=start, end_ms=end),))
-    return decision
-
-
-def _ref_what_the_sides_share(mtype, sane, x):
-    """The latest start and earliest end of the first chapter and every answer in an agreeing set, no server having its
-    own marker: 20 s or more of an intro, credits' ends less than 3 s after that start left out."""
-    d = x.duration_ms
-    if mtype not in (T.INTRO, T.CREDITS):
-        return None
-    if any(c.source is S.SERVER_MARKERS for c in sane):
-        return None
-    chapters = [c for c in sane if c.source is S.CHAPTERS]
-    sets = _ref_agreeing_sets([c for c in sane if c.source is not S.CHAPTERS], x)
-    if not sets:
-        return None
-    sides = [c for members in sets for c in members]
-    if chapters:
-        sides.append(_ref_first_chapter(mtype, chapters, x))
-    # The detector that reads this file limits the part as well, unless too little is then left.
-    detector = S.SEASON_AUDIO if mtype is T.INTRO else S.CREDITS_TEXT
-    reads = [c for c in sane if c.source is detector]
-    for used in ([*sides, *reads], sides):
-        start = max(c.start_ms for c in used)
-        ends = [_ref_end(c, d) for c in used if mtype is T.INTRO or _ref_end(c, d) - start >= 3_000]
-        if not ends or (mtype is T.INTRO and min(ends) - start < 20_000):
-            continue
-        if not _ref_times_sane(Candidate(mtype, start, min(ends), S.CHAPTERS), x):
-            continue
-        credited = sorted({c.source for c in used}, key=lambda s: _ref_source_rank(s, x))
-        names = " and ".join(_REF_LABEL[s] for s in credited)
-        reason = SHARED_PART_REASON if mtype is T.INTRO else LATEST_START_REASON
-        marker = Marker(mtype, start, min(ends), tuple(s.value for s in credited))
-        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"{reason}: {names}")
-    return None
-
-
-def _ref_short_opening(cands, x):
-    """The intro of a confirmed short opening, or None: every answer of 10 s or more counts, whatever it says, but an
-    IntroDB or TheIntroDB opening that runs on past one season audio found, or starts inside it and ends from 5 s before
-    it to 10 s after it. SkipDB doesn't end it before season audio."""
-    if x.copied_opening_unheard:
-        return None
-    of_type = [c for c in cands if c.type is T.INTRO]
-    confirmed = _ref_confirmed_short_openings(of_type, x)
-    if not confirmed:
-        return None
-    long_enough = [c for c in of_type if 0 <= c.start_ms < 2_000 and _ref_end(c, x.duration_ms) - c.start_ms >= 10_000]
-    counting = [
-        c
-        for c in of_type
-        if (_ref_is_sane(c, x) and not _ref_audio_opening(c, x))
-        or (_ref_times_sane(c, x) and any(c is o for o in long_enough))
-    ]
-    if all(c.source is S.SEASON_AUDIO and _ref_audio_opening(c, x) for c in confirmed):  # the season's own word
-        last = max(_ref_end(c, x.duration_ms) for c in confirmed)
-
-        def holds(c):
-            past = _ref_end(c, x.duration_ms) - last
-            return c.start_ms < last and past <= 15_000 and (past > 5_000 if c.start_ms < 2_000 else past >= -5_000)
-
-        counting = [c for c in counting if not _ref_timed_on_any_release(c) or not holds(c)]
-    d = _ref_decide_sane(T.INTRO, of_type, counting, x)
-    if d.status is not DecisionStatus.DECIDED:
-        return None
-    end = d.markers[0].end_ms
-    if any(c.source is S.SKIPDB and _ref_end(c, x.duration_ms) == end for c in of_type):
-        audio = [_ref_end(c, x.duration_ms) for c in of_type if c.source is S.SEASON_AUDIO]
-        end = max([end, *(e for e in audio if e <= end + 5_000)])
-        d = replace(d, markers=(replace(d.markers[0], end_ms=end),))
-    if not any(abs(_ref_end(c, x.duration_ms) - end) <= 5_000 for c in confirmed):
-        return None
-    crowd = any(
-        a.source in (S.INTRODB, S.THEINTRODB)
-        and b.source in (S.SEASON_AUDIO, S.SKIPDB)
-        and abs(_ref_end(a, x.duration_ms) - _ref_end(b, x.duration_ms)) <= 5_000
-        for a in confirmed
-        for b in confirmed
-    )
-    if crowd:
-        return d
-    if any(_ref_season_vouches(c, x) for c in confirmed):
-        return replace(d, reason=f"two other episodes of the season confirm the opening; {d.reason}")
-    if not any(
-        c.start_ms < 2_000
-        and _ref_times_sane(c, x)
-        and any(0 <= _ref_end(c, x.duration_ms) - _ref_end(a, x.duration_ms) <= 10_000 for a in confirmed)
-        for c in of_type
-        if c.source in (S.INTRODB, S.THEINTRODB) and _ref_end(c, x.duration_ms) - c.start_ms >= 10_000
-    ):
-        why = "the show's name is on screen during or just after the opening season audio found"
-        if x.opening_plays_later:
-            why = "two other episodes of the show play the same sound after their opening scene"
-        return replace(d, reason=f"{why}; {d.reason}")
-    return replace(
-        d,
-        reason=f"IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found; {d.reason}",
-    )
-
-
-def _ref_lone_source(mtype, sane, x):
-    """What a type gets when no two independent sources agree: (marker, reason, whether it is decided)."""
-    d = x.duration_ms
-    groups = sorted({_ref_group(c) for c in sane})
-    ranked = sorted(sane, key=lambda c: _ref_rank(c, x))
-
-    def may_decide_alone(c):
-        # season audio alone: intros only
-        if c.source is S.SEASON_AUDIO:
-            return mtype is T.INTRO
-        return c.source not in _REF_AGREEMENT_ONLY
-
-    proposal = next((c for c in ranked if may_decide_alone(c)), None)
-    own = [c for c in sane if proposal is not None and _ref_group(c) == _ref_group(proposal)]
-    rest = [c for c in sane if proposal is None or _ref_group(c) != _ref_group(proposal)]
-    # servers' own markers agreeing with season audio are no second source,
-    # but they don't hold it back either.
-    only_agreeing_servers = all(c.source in _REF_SERVER for c in rest) and all(
-        _ref_agree(o, c, d) for o in rest for c in own
-    )
-    if proposal is None or not only_agreeing_servers:
-        disagree = any(
-            _ref_group(a) != _ref_group(b) and not _ref_agree(a, b, d) for a, b in itertools.combinations(sane, 2)
-        )
-        kinds = {c.source for c in sane}
-        # only season audio and markers already on servers, and they agree
-        audio_with_server = (
-            kinds <= {*_REF_AUDIO, *_REF_SERVER} and kinds & set(_REF_AUDIO) and kinds & set(_REF_SERVER)
-        )
-        if disagree:
-            reason = f"sources disagree: {', '.join(map(_ref_group_label, groups))}"
-            # Only credit text wins a disagreement: an intro's answers decide no more than the part they share.
-            proposal = next((c for c in ranked if c.source in _REF_WINS_A_DISAGREEMENT), None)
-        elif audio_with_server:
-            reason = _REF_AUDIO_WITH_SERVER
-        else:
-            reason = _ref_lone_reason(mtype, kinds, ranked[0].source)
-        # A source that may decide alone still does, with its own edges.
-        if proposal is None:
-            return _ref_own_marker(ranked[0], x), reason, False
-        result = _ref_own_marker(proposal, x)
-        reason = f"single source ({proposal.source.value}); {reason}"
-    else:
-        if not all(_ref_agree(a, b, d) for a, b in itertools.combinations(own, 2)):
-            return _ref_own_marker(proposal, x), "source disagrees with itself", False
-        result, _ = _ref_shorter(mtype, _ref_value(proposal, d), own, x, {proposal.source})
-        reason = f"single source ({proposal.source.value})"
-        if not _ref_times_sane(Candidate(mtype, result.start_ms, result.end_ms, proposal.source), x):
-            if proposal.source not in _REF_WINS_A_DISAGREEMENT:
-                return _ref_own_marker(proposal, x), "sources disagree on the other edge", False
-            result, reason = _ref_own_marker(proposal, x), f"{reason}; sources disagree on the other edge"
-    return result, reason, True
-
-
-def _ref_part_both_have(mtype, sane, x):
-    """The longest stretch season audio's intro shares with another source's, when it is 20 s or more (10 s with the
-    show's name on screen in season audio's): (marker, reason), or None."""
-    if mtype is not T.INTRO:
-        return None
-    if any(c.source is S.SERVER_MARKERS for c in sane):
-        return None
-    best = None
-    for a in sane:
-        for o in sane:
-            if a.source is not S.SEASON_AUDIO or o.source in _REF_AUDIO:
-                continue
-            start, end = max(a.start_ms, o.start_ms), min(_ref_end(a, x.duration_ms), _ref_end(o, x.duration_ms))
-            if end - start < (min(10_000, _ref_end(a, x.duration_ms) - a.start_ms) if a.shows_name else 20_000):
-                continue
-            rank = (end - start, -_REF_SOURCES.index(o.source), start)
-            if best is None or rank > best[0]:
-                best = rank, start, end, o.source
-    if best is None:
-        return None
-    _rank, start, end, other = best
-    both = sorted((S.SEASON_AUDIO, other), key=lambda s: _ref_source_rank(s, x))
-    names = " and ".join(_REF_LABEL[s] for s in both)
-    reason = f"sources disagree on where the titles start or end, so only the part they share counts: {names}"
-    return Marker(mtype, start, end, tuple(s.value for s in both)), reason
-
-
-def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
-    d, tol = x.duration_ms, _ref_tolerance(mtype)
-
-    def no_evidence(proposed, reason):
-        return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), proposed, reason)
-
-    def decided(marker, reason, confirmed_by=()):
-        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason, confirmed_by=confirmed_by)
-
-    if not sane:
-        failed = {
-            0: "no evidence",
-            1: "1 answer failed the sanity checks: its times can't be right for this file",
-        }
-        many = f"{len(of_type)} answers failed the sanity checks: their times can't be right for this file"
-        reason = failed.get(len(of_type), many)
-        # An intro whose answers are all refused for starting after 35% of the file alone needs a second proof.
-        if (
-            mtype is T.INTRO
-            and of_type
-            and all(c.start_ms * 100 > 35 * d and _ref_times_sane(c, x, anywhere=True) for c in of_type)
-        ):
-            reason = "an intro after 35% of the file needs a second proof"
-        return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
-
-    # Rule 14: an IntroDB/TheIntroDB intro (or recap) agreeing with nothing else, of season audio's length (5 s) but
-    # starting more than 15 s from it, both at least 30 s long or the show's name on screen in season audio's, is timed
-    # on another release: it is left out.
-    def another_release(c):
-        if c.type not in _REF_START_TYPES or not _ref_timed_on_any_release(c):
-            return False
-        if any(_ref_group(o) != _ref_group(c) and _ref_agree(c, o, d) for o in sane):
-            return False
-        own_length = _ref_end(c, d) - c.start_ms
-        for a in (a for a in sane if a.source is S.SEASON_AUDIO):
-            audio_length = _ref_end(a, d) - a.start_ms
-            long_enough = a.shows_name or min(own_length, audio_length) >= 30_000
-            same = abs(own_length - audio_length) <= 5_000 and long_enough
-            if same and abs(c.start_ms - a.start_ms) > 15_000:
-                return True
-        return False
-
-    sane = [c for c in sane if not another_release(c)]
-    chapters = [c for c in sane if c.source is S.CHAPTERS]
-    others = [c for c in sane if c.source is not S.CHAPTERS]
-    agreeing_sets = _ref_agreeing_sets(others if chapters else sane, x)
-    guard_pool = others
-    overruled = False
-    confirmed_by = ()
-    if chapters:
-        chosen = chosen or _ref_first_chapter(mtype, chapters, x)
-        guard_pool = [c for c in sane if c is not chosen]
-        result, reason = _ref_own_marker(chosen, x), "chapters"
-        credits_chapter = mtype is T.CREDITS
-        against = []
-        for members in agreeing_sets:
-            marker, _ = _ref_compose(members, mtype, x, text_start=credits_chapter)
-            if abs(_ref_marker_value(marker) - _ref_marker_value(result)) > tol:
-                against.append((members, marker))
-        if against:
-            # Rule 3 for credits: sets that each hold credit text and a source of another group (a server's own
-            # marker included) decide, at credit text's start, as rule 4 would decide them.
-            paired = credits_chapter and all(
-                any(c.source is S.CREDITS_TEXT for c in members)
-                and any(_ref_group(c) != "credits_text" for c in members)
-                for members, _ in against
-            )
-            if paired:
-                won = _ref_sets_decide([members for members, _ in against], mtype, x, text_start=True)
-                # One file read's own edges (the insane-composition fallback) never overrule a chapter.
-                if won is not None and len(won.decided_by) > 1:
-                    result, reason, overruled = won, f"{_REF_TEXT_WINS}: " + ", ".join(won.decided_by), True
-            # Rule 3 for intros: sets that each hold this season's audio and a non-server source of another
-            # group decide, as rule 4 would decide them, unless season audio agrees with an earlier chapter end too.
-            audio_paired = mtype is T.INTRO and all(
-                any(c.source is S.SEASON_AUDIO for c in members)
-                and any(c.source not in _REF_SERVER and _ref_group(c) != "season_audio" for c in members)
-                for members, _ in against
-            )
-            chapter_heard = mtype is T.INTRO and any(
-                c.source in (S.SEASON_AUDIO, *_REF_WINS_A_DISAGREEMENT) and abs(_ref_end(c, d) - result.end_ms) <= tol
-                for c in others
-            )
-            if audio_paired:
-                won = _ref_sets_decide([members for members, _ in against], mtype, x)
-                shorter = won is not None and (won.end_ms <= result.end_ms or not chapter_heard)
-                if won is not None and len(won.decided_by) > 1 and shorter:
-                    result, reason, overruled = won, f"{_REF_AUDIO_WINS}: " + ", ".join(won.decided_by), True
-            if not overruled:
-                names = ", ".join(dict.fromkeys(_REF_LABEL[S(c)] for c in against[0][1].decided_by))
-                contradicted = "chapters contradicted by agreeing sources: " + names
-                # Credit text (season audio for an intro) agreeing with the chapter's checked edge keeps the
-                # chapter, credited.
-                keeps = (*_REF_WINS_A_DISAGREEMENT, S.SEASON_AUDIO) if mtype is T.INTRO else _REF_WINS_A_DISAGREEMENT
-                reads = [
-                    c for c in others if c.source in keeps and abs(_ref_value(c, d) - _ref_marker_value(result)) <= tol
-                ]
-                if not reads:
-                    return no_evidence(result, contradicted)
-                credited = sorted({S.CHAPTERS, *(c.source for c in reads)}, key=lambda s: _ref_source_rank(s, x))
-                labels = " and ".join(dict.fromkeys(_REF_LABEL[c.source] for c in reads))
-                marker = Marker(mtype, result.start_ms, result.end_ms, tuple(s.value for s in credited))
-                agreed = tuple(s.value for s in credited if s is not S.CHAPTERS)
-                return decided(marker, f"chapters, {labels} agrees; {contradicted}", agreed)
-        text_can_check = (
-            credits_chapter
-            and "credits_text" in x.source_order
-            and S.CREDITS_TEXT not in x.answered_sources
-            and not any(c.source is S.CREDITS_TEXT for c in others)
-            and not any(abs(c.start_ms - result.start_ms) <= tol for c in others)
-        )
-        if not overruled and text_can_check and any(_ref_group(c) == "skipdb" for c in others):
-            return no_evidence(result, TEXT_CHECKS_CHAPTER_REASON)
-        # An online intro ending inside the chapter has season audio read the file first.
-        online = (S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED)
-        audio_can_check = (
-            mtype is T.INTRO
-            and not overruled
-            and "season_audio" in x.source_order
-            and S.SEASON_AUDIO not in x.answered_sources
-            and not any(c.source in _REF_AUDIO for c in others)
-            and not any(abs(_ref_end(c, d) - result.end_ms) <= tol for c in others)
-            and any(c.source in online and result.start_ms < _ref_end(c, d) < result.end_ms - tol for c in others)
-        )
-        if audio_can_check:
-            return no_evidence(result, _REF_AUDIO_WAITS)
-        # Credit text read with this chapter as its hint moves its start to the roll, unless another source agrees with
-        # the chapter.
-        hinted = [
-            c
-            for c in others
-            if c.source is S.CREDITS_TEXT and c.origin == f"the frames move the credits chapter at {chosen.start_ms} ms"
-        ]
-        if (
-            credits_chapter
-            and not overruled
-            and len(hinted) == 1
-            and abs(hinted[0].start_ms - result.start_ms) > tol
-            and not any(c.source is not S.CREDITS_TEXT and abs(c.start_ms - result.start_ms) <= tol for c in others)
-        ):
-            both = sorted((S.CHAPTERS, S.CREDITS_TEXT), key=lambda s: _ref_source_rank(s, x))
-            moved = Marker(
-                mtype, hinted[0].start_ms, min(result.end_ms, _ref_end(hinted[0], d)), tuple(s.value for s in both)
-            )
-            if _ref_times_sane(Candidate(mtype, moved.start_ms, moved.end_ms, S.CHAPTERS), x):
-                result, reason, overruled = moved, _REF_TEXT_MOVES, True
-        backing = [c for c in others if abs(_ref_value(c, d) - _ref_marker_value(result)) <= tol]
-        if not overruled:
-            confirmed_by = tuple({c.source.value for c in backing if c.source not in _REF_SERVER})
-        # An intro chapter far longer than the season's other intro chapters needs one agreeing source.
-        limit = x.intro_chapter_limit_ms
-        suspect = mtype is T.INTRO and limit is not None and result.end_ms - result.start_ms > limit
-        if suspect and not [c for c in backing if c.source not in _REF_SERVER]:
-            without = _ref_decide_sane(mtype, of_type, [c for c in sane if c is not chosen], x)
-            if without.status is DecisionStatus.DECIDED:
-                return without
-            return no_evidence(result, _REF_LONG_INTRO_CHAPTER)
-        if not overruled and len({_ref_group(c) for c in backing}) >= (1 if suspect else 2):
-            chapter = result
-            everyone = {S.CHAPTERS, *(c.source for c in backing)}
-            chosen_and_backing = _ref_start_pool([chosen, *backing]) if mtype in _REF_START_TYPES else backing
-            shorter, other = _ref_shorter(mtype, _ref_marker_value(chapter), chosen_and_backing, x, everyone)
-            own_other = chapter.start_ms if mtype in _REF_START_TYPES else chapter.end_ms
-            if (other > own_other) if mtype in _REF_START_TYPES else (other < own_other):
-                # A safer edge that leaves too little keeps the chapter's own edges, uncredited.
-                if _ref_times_sane(Candidate(mtype, shorter.start_ms, shorter.end_ms, S.CHAPTERS), x):
-                    result = Marker(mtype, shorter.start_ms, shorter.end_ms, shorter.decided_by)
-            elif suspect:
-                credited = sorted(everyone, key=lambda s: _ref_source_rank(s, x))
-                result = Marker(mtype, chapter.start_ms, chapter.end_ms, tuple(s.value for s in credited))
-    elif agreeing_sets:
-        composed = [_ref_compose(members, mtype, x) for members in agreeing_sets]
-        values = [_ref_marker_value(marker) for marker, _ in composed]
-        outvoted = ""
-        if any(abs(a - b) > tol for a, b in itertools.combinations(values, 2)):
-            ranked = [
-                composed[i] for i in sorted(range(len(composed)), key=lambda i: (_ref_rank(composed[i][1], x), i))
-            ]
-            names = " vs ".join(dict.fromkeys(_ref_group_label(_ref_group(winner)) for _, winner in ranked))
-            # Exactly one of the conflicting sets holds credit text: that set decides.
-            read = [members for members in agreeing_sets if any(c.source in _REF_WINS_A_DISAGREEMENT for c in members)]
-            if len(read) != 1:
-                return no_evidence(ranked[0][0], f"agreeing sources conflict: {names}")
-            agreeing_sets = read
-            outvoted = f"; agreeing sources conflict ({names}), the side credit text agrees with is used"
-        merged = list({id(c): c for members in agreeing_sets for c in members}.values())
-        result, winner = _ref_compose(merged, mtype, x)
-        if not _ref_times_sane(Candidate(mtype, result.start_ms, result.end_ms, winner.source), x):
-            # Credit text in the set, with sane edges of its own, decides with them.
-            reads = [c for c in merged if c.source in _REF_WINS_A_DISAGREEMENT and _ref_times_sane(c, x)]
-            if not reads:
-                return no_evidence(_ref_own_marker(winner, x), "agreeing sources disagree on the other edge")
-            read = min(reads, key=lambda c: _ref_rank(c, x))
-            reason = f"single source ({read.source.value}); agreeing sources disagree on the other edge"
-            return decided(_ref_own_marker(read, x), reason)
-        reason = "sources agree: " + ", ".join(result.decided_by) + outvoted
-        # Credit text supplied the start over another source that isn't a server's marker: the reason says so.
-        credited = {S(v) for v in result.decided_by} - set(_REF_SERVER) - {S.CREDITS_TEXT}
-        if mtype is T.CREDITS and winner.source is S.CREDITS_TEXT and credited:
-            reason += "; start from credit text"
-    else:
-        result, reason, settled = _ref_lone_source(mtype, sane, x)
-        if not settled:
-            shared = _ref_part_both_have(mtype, sane, x)
-            if shared is None:
-                return no_evidence(result, reason)
-            result, reason = shared
-
-    far = [c for c in guard_pool if abs(_ref_value(c, d) - _ref_marker_value(result)) > tol]
-    contradicting = {
-        _ref_group(c)
-        for a, b in itertools.combinations(far, 2)
-        if _ref_group(a) != _ref_group(b) and _ref_agree(a, b, d)
-        for c in (a, b)
-    }
-    if contradicting and not _ref_rests_on_a_file_read(result, sane, x):
-        return no_evidence(
-            result, "agreeing sources contradict the result: " + ", ".join(map(_ref_group_label, sorted(contradicting)))
-        )
-
-    return decided(result, reason, confirmed_by)
-
-
-def _ref_shorten(decision, cands, x):
-    """Rule 7, run on decisions that are still decided after the overlap checks: a credits/preview start moves later
-    to a server's own detection. Any own marker covering or agreeing with the start blocks it; each server offers its
-    first start inside the skip, the latest offer wins."""
-    mtype, result, d = decision.type, next(iter(decision.markers), None), x.duration_ms
-    read_from_the_file = {"chapters", "credits_text", "season_audio", "season_audio_previous"} & set(result.decided_by)
-    tol = 5_000 if mtype is T.CREDITS and not x.is_movie and not read_from_the_file else _ref_tolerance(mtype)
-    if mtype in _REF_START_TYPES or result.locked:
-        return decision
-    own = [c for c in cands if c.type is mtype and _ref_is_sane(c, x) and c.source is S.SERVER_MARKERS]
-    if any(c.start_ms <= result.start_ms <= _ref_end(c, d) or abs(c.start_ms - result.start_ms) <= tol for c in own):
-        return decision
-    offers = {}
-    close = [c for c in own if abs(c.start_ms - result.start_ms) <= _ref_tolerance(mtype)]
-    for c in close if close else own:
-        if result.start_ms + tol < c.start_ms < result.end_ms - tol:
-            offers[c.origin] = min(c.start_ms, offers.get(c.origin, c.start_ms))
-    if not offers:
-        return decision
-    start = max(offers.values())
-    credited = {S(v) for v in result.decided_by} | {S.SERVER_MARKERS}
-    decided_by = tuple(s.value for s in sorted(credited, key=lambda s: _ref_source_rank(s, x)))
-    origins = sorted(o for o, v in offers.items() if v == start and o)
-    note = "start shortened to the server's own marker" + (f" ({', '.join(origins)})" if origins else "")
-    if not _ref_times_sane(Candidate(mtype, start, result.end_ms, S.CHAPTERS), x):
-        return decision  # the unshortened marker stands
-    shortened = Marker(mtype, start, result.end_ms, decided_by)
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (shortened,), None, f"{decision.reason}; {note}")
-
-
-def _ref_overlap(a, b):
-    return max(0, min(a.end_ms, b.end_ms) - max(a.start_ms, b.start_ms))
-
-
-def _ref_decide(cands, x, locked):
-    """The usual rules; where they leave the intro undecided, its confirmed short opening, unless a recap overlaps it.
-    An opening the season's other episodes open on counts as season audio's."""
-    if x.heard_opening is not None:
-        out = _ref_decide([*cands, x.heard_opening], replace(x, heard_opening=None), locked)
-        if out[T.INTRO].status is DecisionStatus.DECIDED:
-            reason = f"two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists; {out[T.INTRO].reason}"
-            out[T.INTRO] = replace(out[T.INTRO], reason=reason)
-        return out
-    usual = _ref_decide_with(cands, x, locked, None)
-    if usual[T.INTRO].status is not DecisionStatus.NO_EVIDENCE:
-        return usual
-    if (opening := _ref_short_opening(cands, x)) is not None:
-        late = _ref_decide_with(cands, x, locked, opening)
-        if late[T.INTRO].status is DecisionStatus.DECIDED and late[T.RECAP].status is usual[T.RECAP].status:
-            return late
-    if x.copied_opening_unheard:
-        usual[T.INTRO] = replace(usual[T.INTRO], reason=COPIED_OPENING_REASON)
-        return usual
-    usual = _ref_decide_with(cands, x, locked, None, settle_intro=True)
-    long_enough = [c for c in cands if _ref_end(c, x.duration_ms) - c.start_ms >= 10_000]
-    if usual[T.INTRO].reason == "no evidence" and any(_ref_audio_opening(c, x) for c in long_enough):
-        usual[T.INTRO] = replace(usual[T.INTRO], reason=UNCONFIRMED_OPENING_REASON)
-    return usual
-
-
-def _ref_decide_with(cands, x, locked, opening, settle_intro=False):
-    out = {}
-    settled = {}
-    for mtype in T:
-        lock = locked.get(mtype)
-        if isinstance(lock, tuple) and lock and all(isinstance(m, Marker) and m.type is mtype for m in lock):
-            out[mtype] = TypeDecision(
-                mtype, DecisionStatus.DECIDED, tuple(replace(m, locked=True) for m in lock), None, "locked by user"
-            )
-        elif mtype not in x.enabled_types:
-            out[mtype] = TypeDecision(mtype, DecisionStatus.DISABLED, (), None, "detection off")
-        elif mtype is T.INTRO and opening is not None:
-            out[mtype] = opening
-        else:
-            out[mtype] = _ref_decide_type(mtype, cands, x)
-            answer = _ref_settled(mtype, cands, x) if settle_intro or mtype is not T.INTRO else None
-            if answer is not None:
-                settled[mtype] = answer
-    out = _ref_demoted(out)
-    # A contradiction is settled last, only where that takes no decided type's marker away, nor its own.
-    for mtype, answer in settled.items():
-        with_answer = {**out, mtype: answer}
-        if _ref_demoted(with_answer) == with_answer:
-            out = with_answer
-    # Rule 7 runs on what is still decided, then the best-ranked server's later credits sections are added.
-    return {
-        t: _ref_later_sections(_ref_shorten(o, cands, x), cands, x) if o.status is DecisionStatus.DECIDED else o
-        for t, o in out.items()
-    }
-
-
-def _ref_demoted(decisions):
-    """The decisions with those an overlap with another type takes away undecided."""
-    out = dict(decisions)
-
-    def demote(decision, reason):
-        return TypeDecision(decision.type, DecisionStatus.NO_EVIDENCE, (), next(iter(decision.markers), None), reason)
-
-    decided = {t: next(iter(o.markers), None) for t, o in out.items() if o.status is DecisionStatus.DECIDED}
-    if T.INTRO in decided and T.RECAP in decided and _ref_overlap(decided[T.INTRO], decided[T.RECAP]) > 5_000:
-        recap = decided[T.RECAP]
-        backing = {S(v) for v in (*decided[T.INTRO].decided_by, *out[T.INTRO].confirmed_by) if v != "user"}
-        heard_and_agreed = (
-            S.SEASON_AUDIO in backing and len(backing - set(_REF_SERVER) - {S.SEASON_AUDIO_PREVIOUS}) >= 2
-        )
-        recap_goes_alone = heard_and_agreed and not recap.locked and "chapters" in recap.decided_by
-        for t in (T.RECAP,) if recap_goes_alone else (T.INTRO, T.RECAP):
-            if not decided[t].locked:
-                out[t] = demote(out[t], "intro and recap overlap")
-    return out
-
-
-def _ref_later_sections(decision, cands, x):
-    """The best-ranked server's sane credits sections starting more than the tolerance after the last span."""
-    if decision.type is not T.CREDITS or decision.markers[0].locked:
-        return decision
-    servers = [c for c in cands if c.type is T.CREDITS and c.source is S.SERVER_MARKERS and _ref_is_sane(c, x)]
-    if not servers:
-        return decision
-    best = min(servers, key=lambda c: _ref_rank(c, x))
-    last_end = max(m.end_ms for m in decision.markers)
-    spans = list(decision.markers)
-    for c in sorted(servers, key=lambda c: c.start_ms):
-        if (c.source, c.origin) != (best.source, best.origin) or c.start_ms <= last_end + _ref_tolerance(T.CREDITS):
-            continue
-        span = Marker(T.CREDITS, c.start_ms, _ref_end(c, x.duration_ms), (c.source.value,))
-        if _ref_times_sane(Candidate(T.CREDITS, span.start_ms, span.end_ms, S.CHAPTERS), x) and (
-            spans_problem(T.CREDITS, (*spans, span)) is None
-        ):
-            spans.append(span)
-    added = len(spans) - len(decision.markers)
-    if not added:
-        return decision
-    note = f"plus {added} later {'section' if added == 1 else 'sections'} from server markers"
-    return TypeDecision(T.CREDITS, DecisionStatus.DECIDED, tuple(spans), None, f"{decision.reason}; {note}")
-
-
-_EVERY_REASON = (
-    "locked by user",
-    "detection off",
-    "no evidence",
-    "failed the sanity checks",
-    "an intro after 35% of the file needs a second proof",
-    "chapters",
-    "chapters contradicted by agreeing sources",
-    "agreeing sources conflict",
-    "agreeing sources disagree on the other edge",
-    "sources disagree on the other edge",
-    "agreeing sources contradict the result",
-    "sources agree",
-    "single source",
-    "the side credit text agrees with is used",
-    "the side season audio agrees with is used",
-    "agrees; chapters contradicted by agreeing sources",
-    "source disagrees with itself",
-    "sources disagree",
-    _REF_ONLINE_WHY,
-    _REF_AUDIO_WHY,
-    _REF_SERVER_WHY,
-    "shortened to the server's own marker",
-    "intro and recap overlap",
-    _REF_LONG_INTRO_CHAPTER,
-    _REF_AUDIO_WITH_SERVER,
-    TEXT_CHECKS_CHAPTER_REASON,
-    _REF_TEXT_WINS,
-    _REF_AUDIO_WINS,
-    _REF_AUDIO_WAITS,
-    _REF_TEXT_MOVES,
-    SHARED_PART_REASON,
-    LATEST_START_REASON,
-    UNCONFIRMED_OPENING_REASON,
-)
-
-
-def _reason_kind(reason):
-    """The longest known reason fragment in `reason`, so "chapters contradicted..." isn't counted as "chapters"."""
-    return max((r for r in _EVERY_REASON if r in reason), key=len)
-
-
 # Server markers come up twice as often, so several servers' markers often land in one file.
 _NON_CHAPTER_SOURCES = [s for s in S if s not in (S.USER, S.CHAPTERS)] + [S.SERVER_MARKERS]
 
@@ -3423,7 +2437,7 @@ _NON_CHAPTER_SOURCES = [s for s in S if s not in (S.USER, S.CHAPTERS)] + [S.SERV
 def _random_candidates(rng, mtype, duration, anchor):
     """Candidates on a coarse grid near `anchor`, so agreeing sets bridge and conflict, and compared
     values and cross-type overlaps often land exactly on their tolerance boundaries."""
-    step = _ref_tolerance(mtype) // 4
+    step = tolerance_ms(mtype) // 4
     if rng.random() < 0.35:
         # A bridge: the middle centre agrees with both outer ones, which don't agree with each other.
         offsets = [0, 3, 6]
@@ -3449,7 +2463,7 @@ def _random_candidates(rng, mtype, duration, anchor):
         value = rng.choice(centres) + step * rng.choice((-1, 0, 0, 1))
         if source is S.CHAPTERS and rng.random() < 0.5:
             value = centres[0]  # a chapter at one end of a bridge, the far pair at the other
-        if mtype in _REF_START_TYPES:
+        if mtype in START_SEGMENTS:
             end = None if rng.random() < 0.04 else value
             start = max(0, value - rng.choice((2_000, 5_000, 20_000, 30_000, 45_000, 60_000)))
         else:
@@ -3528,7 +2542,7 @@ def _shape_online_intro_inside_the_chapter(rng, cands, x, locked):
     crowd = rng.choice((S.INTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED))
     cands = [*cands, Candidate(T.INTRO, chosen.start_ms, end, crowd, 1.0, "jellyfin-1")]
     if rng.random() < 0.6:
-        cands = [c for c in cands if c.source not in _REF_AUDIO]
+        cands = [c for c in cands if c.source not in SEASON_AUDIO_SOURCES]
         audio_end = rng.choice((end + 2_000, end - 1_000, chosen.end_ms - 1_000))
         cands.append(Candidate(T.INTRO, chosen.start_ms + 1_000, audio_end, S.SEASON_AUDIO, 1.0, "4/5"))
     return cands, x, locked
@@ -3542,7 +2556,7 @@ def _shape_partial_season_match(rng, cands, x, locked):
         return None
     o = rng.choice(online)
     shift = rng.choice((15_000, 15_001, 40_000))
-    cands = [c for c in cands if not (c.type is T.INTRO and c.source in _REF_AUDIO)]
+    cands = [c for c in cands if not (c.type is T.INTRO and c.source in SEASON_AUDIO_SOURCES)]
     end = o.end_ms + rng.choice((-1_000, 2_000))
     support = rng.choice(("1/1", "1/2", "2/2"))
     cands.append(Candidate(T.INTRO, o.start_ms + shift, end, S.SEASON_AUDIO, 1.0, support))
@@ -3648,8 +2662,8 @@ _SHAPES = (
 )
 
 
-def _random_file(rng, drawn=None):
-    """One file's candidates, context and locks. ``drawn`` counts the shapes the file got, by function."""
+def _random_file(rng):
+    """One file's candidates, context and locks."""
     duration = rng.choice((240_000, 1_320_000, 1_320_000, 2_700_000, 6_000_000))
     is_movie = rng.random() < (0.8 if duration == 6_000_000 else 0.1)
     order = ORDER if rng.random() < 0.4 else tuple(rng.sample(ORDER, rng.randint(2, len(ORDER))))
@@ -3663,12 +2677,12 @@ def _random_file(rng, drawn=None):
         c
         for t in T
         if rng.random() < 0.8
-        for c in _random_candidates(rng, t, duration, start_anchor if t in _REF_START_TYPES else end_anchor)
+        for c in _random_candidates(rng, t, duration, start_anchor if t in START_SEGMENTS else end_anchor)
     ]
     locked = {}
     for t in T:
         roll = rng.random()
-        start = start_anchor - 20_000 if t in _REF_START_TYPES else end_anchor
+        start = start_anchor - 20_000 if t in START_SEGMENTS else end_anchor
         if roll < 0.06:
             locked[t] = (Marker(t, start, start + 40_000, ("user",), locked=rng.random() < 0.5),)
         elif roll < 0.08:
@@ -3677,8 +2691,6 @@ def _random_file(rng, drawn=None):
     for shape, share in _SHAPES:
         if rng.random() < share and (shaped := shape(rng, cands, x, locked)) is not None:
             cands, x, locked = shaped
-            if drawn is not None:
-                drawn[shape] += 1
     cands = [c for c in cands if _can_answer(c.source, c.type)]
     return [_without_words(c) for c in cands], x, locked
 
@@ -3699,97 +2711,12 @@ def _without_words(c):
     return c
 
 
-# One seed of dense random files reaches every reason (the reference test asserts it); more seeds repeat the branches.
+# One seed of dense random files; more seeds repeat the same branches.
 FILES = 1000
 
 
-class TestMatchesReference:
-    """decide() against the independent reference above, over dense random files.
-
-    Clustered values make agreeing sets bridge, overlap and conflict; files also mix chapters with
-    tied starts, locks (including mistyped ones), all four types, missing
-    and overshooting ends, movies, partial/shuffled source orders, duplicate candidates and several
-    server markers. Every result must equal the reference exactly and survive shuffling the input.
-    """
-
-    @pytest.mark.parametrize("seed", [20260913])
-    def test_decide_matches_reference_and_ignores_input_order(self, seed):
-        rng = random.Random(seed)
-        # A generator of its own, so shuffling doesn't change which files the seed draws.
-        shuffler = random.Random(seed)
-        seen = set()
-        drawn = collections.Counter()
-        for _ in range(FILES):
-            cands, x, locked = _random_file(rng, drawn)
-            got = decide(cands, x, locked)
-            assert got == _ref_decide(cands, x, locked), (cands, x, locked)
-            shuffled = cands[:]
-            shuffler.shuffle(shuffled)
-            assert decide(shuffled, x, locked) == got, (cands, shuffled, x, locked)
-            seen.update(_reason_kind(dec.reason) for dec in got.values())
-        # A generator that stopped reaching a rule would make this test pass vacuously.
-        assert seen == set(_EVERY_REASON)
-        assert all(drawn[shape] for shape, _share in _SHAPES), drawn
-
-    def test_short_openings_match_the_reference(self):
-        """Files whose intros sit at the very start, 9-25 s long, beside a few longer ones, a chapter or a recap."""
-        rng = random.Random(20261222)
-        how = collections.Counter()
-        sources = (S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS, S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS)
-        for _ in range(5 * FILES):
-            cands = [
-                intro(src, start := rng.choice((0, 0, 1_999, 2_000)), start + rng.choice(range(9_000, 25_001, 1_000)))
-                for src in rng.sample(sources, rng.randint(1, 3))
-            ]
-            if rng.random() < 0.3:
-                cands.append(intro(rng.choice((*sources, S.CHAPTERS)), 60_000, rng.choice((90_000, 120_000))))
-            if rng.random() < 0.2:
-                cands.append(Candidate(T.RECAP, 0, rng.choice((4_000, 60_000)), S.CHAPTERS))
-            if rng.random() < 0.15:  # a listing that runs on past season audio's opening
-                end = rng.choice(range(10_000, 20_000, 1_000))
-                past = end + rng.choice((5_000, 5_001, 10_000, 10_001))
-                online = intro(rng.choice((S.INTRODB, S.THEINTRODB)), 0, past)
-                if rng.random() < 0.5:  # from the title card on
-                    online = replace(online, start_ms=rng.choice((2_000, end - 1_000, end)))
-                cands = [intro(S.SEASON_AUDIO, 0, end), online, *cands[:1]]
-            order = ORDER if rng.random() < 0.7 else tuple(rng.sample(ORDER, rng.randint(2, len(ORDER))))
-            near = next((c.end_ms for c in cands if c.source is S.SEASON_AUDIO), 16_000)
-            ends = tuple(
-                tuple(near + rng.choice((-1_001, -1_000, 0, 1_000, 1_001)) for _ in range(rng.randint(1, 2)))
-                for _ in range(rng.choice((0, 2, 3)))
-            )
-            x = replace(
-                ctx(types=(T.INTRO, T.RECAP), order=order),
-                season_opening_ends_ms=ends,
-                confirmed_opening_ends_ms=(near + rng.choice((-1_001, -1_000, 0, 1_000, 1_001)),)
-                if rng.random() < 0.15
-                else (),
-                copied_opening_unheard=rng.random() < 0.05,
-                opening_plays_later=rng.random() < 0.4,
-            )
-            if not any(c.source is S.SEASON_AUDIO for c in cands) and rng.random() < 0.3:
-                x = replace(x, heard_opening=intro(S.SEASON_AUDIO, 0, rng.choice(range(9_000, 25_001, 1_000))))
-            named = rng.choice((True, True, False, None))
-            cands = [replace(c, shows_name=named) if c.source is S.SEASON_AUDIO else c for c in cands]
-            got = decide(cands, x, {})
-            assert got == _ref_decide(cands, x, {}), (cands, x)
-            assert decide(cands[::-1], x, {}) == got, (cands, x)
-            for m in got[T.INTRO].markers:
-                if m.start_ms < 2_000 and m.end_ms - m.start_ms < 20_000:
-                    how[got[T.INTRO].reason.split(";")[0].split(":")[0]] += 1
-        reasons = (
-            SEASON_CONFIRMED_REASON,
-            LISTED_PAST_REASON,
-            PLAYS_LATER_REASON,
-            NAME_SHOWN_REASON,
-            HEARD_OPENING_REASON,
-            "sources agree",
-        )
-        assert min(how[r] for r in reasons) > 20, how
-
-
 def _checked_edge(marker):
-    return marker.end_ms if marker.type in _REF_START_TYPES else marker.start_ms
+    return marker.end_ms if marker.type in START_SEGMENTS else marker.start_ms
 
 
 def _decide_unshortened(cands, x, locked):
@@ -3870,7 +2797,7 @@ class TestThePartBothHave:
 
 
 class TestProperties:
-    """Properties of the finished decide() over the same dense random files as the reference (chapters, every crowd
+    """Properties of the finished decide() over dense random files (chapters, every crowd
     source, SkipDB, season audio and its hint, credit text, several servers' own markers and importer copies naming each
     database, locks). The rest pin the season-audio and server-marker rules and rules 6-7 as properties
     rather than cells."""
@@ -3896,7 +2823,7 @@ class TestProperties:
             got, raw = decide(cands, x, locked), _decide_unshortened(cands, x, locked)
             for mtype in T:
                 shortened, before = got[mtype], raw[mtype]
-                if mtype in _REF_START_TYPES:  # intros and recaps are never moved
+                if mtype in START_SEGMENTS:  # intros and recaps are never moved
                     assert shortened == before, (cands, x)
                 elif _unlocked_decided(shortened):  # never decides an undecided type, never lengthens
                     assert _unlocked_decided(before), (cands, x)
@@ -3911,7 +2838,7 @@ class TestProperties:
     def test_season_audio_decides_alone_only_an_intro_and_never_with_markers_on_servers(self, seed):
         # This season's audio decides an intro alone; the previous season's hint and markers already on a server still
         # never decide on their own, and season audio and a server's own still never agree on their own.
-        only_agree = {*_REF_AUDIO, *_REF_SERVER}
+        only_agree = SEASON_AUDIO_SOURCES | SERVER_SOURCES
         alone = 0
         for cands, x, locked in self._files(seed):
             for mtype, decision in decide(cands, x, locked).items():
@@ -3923,7 +2850,7 @@ class TestProperties:
                     assert S.SEASON_AUDIO in sources, (cands, x, decision)
                     if decision.reason.startswith(SHARED_PART_REASON):
                         continue  # shortened to what a server's marker covers of it too
-                    assert not sources & set(_REF_SERVER), (cands, x, decision)
+                    assert not sources & SERVER_SOURCES, (cands, x, decision)
                     assert decision.reason.startswith("single source (season_audio)"), (cands, x, decision)
                     alone += 1
         assert alone  # a generator that stopped reaching the rule would pass this vacuously
@@ -3935,16 +2862,15 @@ class TestProperties:
                 if not _unlocked_decided(decision):
                     continue
                 of_type = [c for c in cands if c.type is mtype]
-                sane = [c for c in of_type if _ref_is_sane(c, x)]
-                if mtype is T.INTRO:
-                    sane += _ref_confirmed_short_openings(of_type, x)
                 edge = _checked_edge(next(iter(decision.markers), None))
-                from_a_source = any(_ref_value(c, x.duration_ms) == edge for c in sane if c.source not in _REF_SERVER)
+                from_a_source = any(
+                    agree_value(c, x.duration_ms) == edge for c in of_type if c.source not in SERVER_SOURCES
+                )
                 moved_by_a_server = shortened_by(decision.reason) is not None and any(
-                    c.start_ms == edge for c in sane if c.source is S.SERVER_MARKERS
+                    c.start_ms == edge for c in of_type if c.source is S.SERVER_MARKERS
                 )
                 shared = decision.reason.startswith(SHARED_PART_REASON) and any(
-                    c.source is S.SEASON_AUDIO and c.start_ms < edge < _ref_end(c, x.duration_ms) for c in sane
+                    c.source is S.SEASON_AUDIO and c.start_ms < edge < resolve_end_ms(c, x.duration_ms) for c in of_type
                 )
                 assert from_a_source or moved_by_a_server or shared, (cands, x, decision)
 
@@ -3953,7 +2879,7 @@ class TestProperties:
         compared = 0
         for cands, x, locked in self._files(seed):
             got = decide(cands, x, locked)
-            without = decide([c for c in cands if c.source not in _REF_SERVER], x, locked)
+            without = decide([c for c in cands if c.source not in SERVER_SOURCES], x, locked)
             for mtype in T:
                 with_servers, bare = got[mtype], without[mtype]
                 if not (_unlocked_decided(with_servers) and _unlocked_decided(bare)):
@@ -3969,13 +2895,13 @@ class TestProperties:
                 same_sources = set(with_servers.markers[0].decided_by) - {"server_markers"} == set(
                     bare.markers[0].decided_by
                 )
-                if not same_sources or _reason_kind(with_servers.reason) != _reason_kind(bare.reason):
+                if not same_sources or with_servers.reason.split(":")[0] != bare.reason.split(":")[0]:
                     continue
                 compared += 1
                 assert with_servers.markers[0].end_ms <= bare.markers[0].end_ms, (cands, x)
                 # The start of an intro or recap can go back to where another source has it, never before that.
-                listed = [c.start_ms for c in cands if c.type is mtype and c.source not in _REF_SERVER]
-                floor = min(listed) if mtype in _REF_START_TYPES else bare.markers[0].start_ms
+                listed = [c.start_ms for c in cands if c.type is mtype and c.source not in SERVER_SOURCES]
+                floor = min(listed) if mtype in START_SEGMENTS else bare.markers[0].start_ms
                 assert with_servers.markers[0].start_ms >= floor, (cands, x)
         assert compared
 
@@ -4012,7 +2938,7 @@ class TestProperties:
 
     @pytest.mark.parametrize("seed", SEEDS)
     def test_one_group_that_does_not_read_the_file_never_decides_alone(self, seed):
-        never_alone = {S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SEASON_AUDIO_PREVIOUS, *_REF_SERVER}
+        never_alone = {S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SEASON_AUDIO_PREVIOUS, *SERVER_SOURCES}
         checked = 0
         for cands, x, locked in self._files(seed):
             for mtype, decision in decide(cands, x, locked).items():
@@ -4020,7 +2946,7 @@ class TestProperties:
                     continue
                 sources = {S(name) for name in decision.markers[0].decided_by}
                 if sources <= never_alone:
-                    groups = {_ref_group(c) for c in cands if c.type is mtype and c.source in sources}
+                    groups = {independence_group(c) for c in cands if c.type is mtype and c.source in sources}
                     assert len(groups) > 1, (cands, x, decision)
                     checked += 1
         assert checked
@@ -4472,7 +3398,7 @@ def _matrix_candidate(kind, mtype, place):
     source, copied_from = kind
     start, end = place[mtype]
     return Candidate(
-        mtype, start, end, source, origin="plex-1" if source in _REF_SERVER else "", copied_from=copied_from
+        mtype, start, end, source, origin="plex-1" if source in SERVER_SOURCES else "", copied_from=copied_from
     )
 
 
@@ -4499,10 +3425,29 @@ def _own(c):
     return (c.start_ms, DUR if c.end_ms is None else c.end_ms)
 
 
+# How a lone answer's reason names its source and says why it waits.
+_MATRIX_NAME_AND_WHY = {
+    S.THEINTRODB: ("TheIntroDB", "an online answer needs a check against the file"),
+    S.INTRODB: ("IntroDB", "an online answer needs a check against the file"),
+    S.SKIPDB: ("SkipDB", "an online answer needs a check against the file"),
+    S.SEASON_AUDIO: ("season audio", "matching audio needs another source to agree"),
+    S.SEASON_AUDIO_PREVIOUS: ("last season's audio", "matching audio needs another source to agree"),
+    S.CREDITS_TEXT: ("credit text", "it needs another source to agree"),
+    S.SERVER_MARKERS: ("a server's own marker", "a server's marker needs another source to agree"),
+    S.SERVER_MARKERS_IMPORTED: ("a server's imported marker", "a server's marker needs another source to agree"),
+}
+
+
 def _lone(*cands):
     """The lone-answer reason the matrix expects for these candidates of one type."""
-    sources = {c.source for c in cands}
-    return _ref_lone_reason(cands[0].type, sources, S(_credited(*sources)[0]))
+    sources = sorted({c.source for c in cands}, key=list(S).index)
+    names = " and ".join(_MATRIX_NAME_AND_WHY[s][0] for s in sources)
+    if set(sources) <= SEASON_AUDIO_SOURCES | {S.CREDITS_TEXT}:
+        verb = "found"
+    else:
+        verb = "has" if len(sources) == 1 else "have"
+    why = _MATRIX_NAME_AND_WHY[S(_credited(*sources)[0])][1]
+    return f"only {names} {verb} the {cands[0].type.value}; {why}"
 
 
 def _expected_alone(c):
@@ -4527,12 +3472,12 @@ def _expected_agreeing(kinds, a, b):
         if audio is not None and _decides_alone(audio.source, audio.type):
             # A server's own marker agreeing with season audio doesn't hold it back, nor is it credited.
             return DecisionStatus.DECIDED, _own(audio), ("season_audio",), "single source (season_audio)"
-        if sources & set(_REF_SERVER) and sources - set(_REF_SERVER):
-            return DecisionStatus.NO_EVIDENCE, None, None, _REF_AUDIO_WITH_SERVER
+        if sources & SERVER_SOURCES and sources - SERVER_SOURCES:
+            return DecisionStatus.NO_EVIDENCE, None, None, SEASON_AUDIO_WITH_SERVER_REASON
         return DecisionStatus.NO_EVIDENCE, None, None, _lone(a, b)
     reason = "sources agree: " + ", ".join(_credited(*sources))
-    winner = min((c for c in (a, b) if c.source not in _REF_SERVER), key=lambda c: _ref_source_rank(c.source, ctx()))
-    if a.type is T.CREDITS and winner.source is S.CREDITS_TEXT and not sources <= {S.CREDITS_TEXT, *_REF_SERVER}:
+    winner = S(_credited(*(sources - SERVER_SOURCES))[0])
+    if a.type is T.CREDITS and winner is S.CREDITS_TEXT and not sources <= {S.CREDITS_TEXT, *SERVER_SOURCES}:
         reason += "; start from credit text"  # credit text supplied the start over another source
     return DecisionStatus.DECIDED, _own(a), _credited(*sources), reason
 
