@@ -255,7 +255,7 @@ already written. For other problems, see the [chapter Setup Health checks](guide
 
 When FFmpeg fails on a GPU (an unsupported codec, a hardware error, a crash or a stall), the file goes to another of your
 GPUs, then to the CPU. A read or disk failure stays on its worker. The job log gives the reason, and the worker card shows
-**CPU fallback**.
+**On CPU**.
 
 When one GPU falls back on 5 files in a row, the bell shows **GPU keeps failing: files are running on the CPU** with the
 last reason. It clears once that GPU finishes a file. If much of your library never decodes on the GPU, add a CPU worker
@@ -478,8 +478,8 @@ it. The node keeps running: stop and delete its container (`docker compose down`
 
 A Plex database node's `/config` holds the undo record of its loudness writes (`loudness-writes.jsonl`; on Windows in
 `%LOCALAPPDATA%\MediaPreviewGenerator\node`, on macOS in `~/Library/Application Support/MediaPreviewGenerator/node`).
-Keep it, or [undo](plex-loudness-normalization.md#undoing-it) those writes first. The Windows `uninstall.ps1` and macOS
-`uninstall.sh` keep the record.
+Keep it, or [undo](plex-loudness-normalization.md#undoing-it) those writes first. On Windows remove the
+node with its `uninstall.ps1`, and on macOS with its `uninstall.sh`. Both keep the record.
 
 ### Plex on another machine
 
@@ -754,8 +754,8 @@ these is true:
 - Two independent sources agree: intro ends within 5 seconds, or credits starts within 10 seconds. IntroDB and TheIntroDB
   count as one. The source higher in your order usually supplies the times.
 - One source that reads your file has it: on-screen credit text (credits) or matching audio across a season (intros). A
-  very short opening at the very start of the file (10 to 20 seconds) also needs the show's name on screen, an online
-  database or the show's other episodes to confirm it.
+  short opening at the very start of the file (10 to 20 seconds) also needs the show's name on screen, IntroDB,
+  TheIntroDB or the show's other episodes to confirm it. A shorter one gets no intro.
 
 IntroDB, TheIntroDB or SkipDB alone never publish credits. An intro listed by one of them alone needs your files to confirm
 it (see [season audio](#season-audio)). A marker is also left out when it can't be right: an intro that runs to the end of
@@ -763,8 +763,8 @@ the file, credits before the last quarter (unless your [window](#where-to-look-f
 starting after 35% of the file without two separate proofs.
 
 When sources that agree contradict each other or a chapter, and neither season audio nor credit text settles it, only the
-part they share is used (the latest start for credits).
-If a server already has its own marker of that type, nothing is written and the server keeps it.
+part they share is used (the latest start for credits). In that case a server that already has its own marker of that type
+keeps it, and nothing is written.
 
 A marker you lock is never replaced by detection ([Adjusting, adding and locking markers](#adjusting-adding-and-locking-markers)).
 
@@ -790,9 +790,10 @@ count as one). It finds intros up to 2 minutes long; chapters and online databas
 confirms an intro that only an online database lists.
 
 - A new season's first episode is compared with a few episodes of the previous season. The Inspector shows **Previous season
-  audio**, which never publishes on its own.
-- An episode can get its intro on a later job, once other episodes have been checked. **Publish** in the
-  [Season view](#season-view) checks a whole season.
+  audio**, which never publishes on its own. A season with one episode and no earlier season gets no intro from season
+  audio.
+- An episode can get its intro on a later job, once other episodes have been checked. Once one
+  episode has a marker, **Publish** in the [Season view](#season-view) checks the other episodes it lists again.
 - An intro still playing 15 minutes into the file is left out unless it is listed.
 - Saved fingerprints take up to about 28 KB per episode.
 
@@ -807,7 +808,7 @@ window again. Locked markers don't change.
 #### TheIntroDB
 
 The key is masked (`****`) and never logged. Settings shows "N of today's lookups used". When the daily limit runs out,
-files checked without TheIntroDB are tried again by the next Intro & Credits job after it resets. A show TheIntroDB has no
+files checked without TheIntroDB are tried again by the next Intro & Credits job that includes them after it resets. A show TheIntroDB has no
 entry for is left alone for 7 days after 3 of its episodes come back empty. **Re-detect** always asks. For a show in DVD,
 absolute or another non-default episode order, it is asked only when your server has the episode's TheTVDB id.
 
@@ -826,9 +827,11 @@ Under **What to send**, pick one:
 
 Times from other sources (TheIntroDB, IntroDB.app, SkipDB, a server's markers, credit text, season audio) are never sent,
 including times you set that match them. TheIntroDB takes sections of at least 5 seconds: intros up to 5 minutes, recaps
-up to 20, credits and previews up to 30. Specials and multi-episode files are never sent.
+up to 20, credits and previews up to 30. Specials, multi-episode files and episodes your server has no TheTVDB id for are
+never sent.
 
-Sending happens at the end of each Intro & Credits job, once per section: later changes aren't sent. The Inspector shows
+Sending happens at the end of each Intro & Credits job, once per section: later changes aren't sent. Turning sharing on
+also shares files checked earlier, when a job next includes them. The Inspector shows
 what happened to each file, and Settings reads "N sent today · N waiting · N already on TheIntroDB".
 
 #### Checking again
@@ -976,7 +979,8 @@ is checked. Jellyfin and Emby versions each get their own.
 
 Plex's own detection, or a server rescanning a replaced file, can drop this app's markers. So before a job reports a file
 **Up to date**, it reads back what the server shows and writes the markers again if they're gone or different. **Markers
-written** means the job changed what the server shows.
+written** means the job changed what the server shows. If a server can't be read, the file stays **Up to date** and the job
+ends with a "Couldn't check what N file(s) show" warning.
 
 When a webhook job publishes to a replaced file, a **Verify: …** job checks it again later (at least 10 minutes), because
 servers often rescan. There is none when the retry count under **Settings → Processing options → Retry policy** is 0.
@@ -992,7 +996,7 @@ processing is paused. Run it now from **Automation → Schedules** (the **Check 
 `POST /api/markers/reconcile`. It runs at Low priority, one at a time, up to 500 files per job; the rest follow on a later
 one.
 
-A publish that failed is tried again after 1, 2, 4, 8 and 16 days.
+A publish that failed is tried again after 1, 2, 4, 8 and 16 days, then by the next job that includes the file.
 
 ### Webhook follow-ups
 

@@ -46,7 +46,7 @@ Then open `http://YOUR_IP:8080`, sign in with the access token saved in `auth.js
 ### Check the GPU is used
 
 1. **Settings → Workers** lists every GPU the container found, and **Settings → Processing options → GPU device tuning** shows each with its name and type. If yours is missing, the container can't see it. Check the `--device` or `--gpus` flag, then the [troubleshooting table](guides.md#troubleshooting).
-2. Start a job and watch the **Workers** panel on the Dashboard. A yellow **CPU fallback** badge means no GPU could do that file, so the CPU did. The job log says why ([CPU fallback](guides.md#automatic-gpu--cpu-fallback)).
+2. Start a job and watch the **Workers** panel on the Dashboard. A yellow **On CPU** badge means no GPU could do that file, so the CPU did. The job log says why ([CPU fallback](guides.md#automatic-gpu--cpu-fallback)).
 3. On the host, `nvidia-smi` lists the processes using an NVIDIA GPU, and `intel_gpu_top` (from `intel-gpu-tools`) shows Intel video engine load.
 
 Before a full library, use **Process a file or folder** on the Dashboard to process one movie or episode. Open its **Job details** to see each server's result (**Open logs and files** shows the saved result or error for each file), then scrub the same video in Plex. For a separate GPU machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.

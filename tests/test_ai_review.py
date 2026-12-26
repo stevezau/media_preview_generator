@@ -468,7 +468,7 @@ class TestPrompt:
         text = (out / "prompt.txt").read_text()
         assert f"pull request #7, base dev@{base}, head {head}" in text
         assert "only Read, Grep and Glob" in text
-        assert "# Architecture review" in text
+        assert "the change fits the design the repo has" in text
         assert "tools:" not in text
         assert f"{PKG}/config/x.py" in (out / "diff.patch").read_text()
         assert (out / "files.txt").read_text().split() == [f"{PKG}/config/x.py"]
