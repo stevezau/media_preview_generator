@@ -57,7 +57,7 @@ OURS_SHOWN_DETAIL = "This server shows our markers now; what an older version re
 # each running the whole check (lock probe, Plex's HTTP connect with its retries, schema and library scans).
 PLEX_PASS_UNKNOWN_TTL_S = 5.0
 # Answers read from the saved settings alone: cheap, and wrong the moment the user saves, so never reused.
-_SETTINGS_ANSWERS = frozenset({Capability.DISABLED, Capability.NEEDS_CONFIRMATION})
+SETTINGS_ANSWERS = frozenset({Capability.DISABLED, Capability.NEEDS_CONFIRMATION})
 
 
 def no_phase(_text: str) -> None:
@@ -453,7 +453,7 @@ def capability_within(
             # A database busy just now, or a Plex database node a check or the Nodes page may clear seconds from now,
             # says nothing about the job's next file, which asks again.
             ctx._capabilities.pop(cfg.id, None)
-        elif report.state not in _SETTINGS_ANSWERS:
+        elif report.state not in SETTINGS_ANSWERS:
             ctx._capabilities[cfg.id] = (time.monotonic(), report)
         return report
     finally:

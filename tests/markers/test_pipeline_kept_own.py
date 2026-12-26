@@ -18,9 +18,9 @@ import pytest
 
 from media_preview_generator.markers import pipeline, pipeline_facts, pipeline_publish, pipeline_server_markers
 from media_preview_generator.markers.decide import DecisionStatus
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from media_preview_generator.markers.models import STALE_SERVER_MARKERS_DETAIL, Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
-from media_preview_generator.markers.pipeline import LocalDetectorSpec
+from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
 from media_preview_generator.markers.publishers.base import (
     Capability,
     CapabilityReport,
@@ -394,7 +394,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         [plex_credits] = [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"]
         assert (plex_credits.type, plex_credits.stale) == (T.CREDITS, True)
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == pipeline.STALE_SERVER_MARKERS_DETAIL
+        assert row.detail == STALE_SERVER_MARKERS_DETAIL
 
     @pytest.mark.parametrize(("stale", "read_again"), [(frozenset({T.CREDITS}), True), (frozenset(), False)])
     def test_a_stale_answer_is_read_again_while_the_file_still_needs_evidence(self, store, movie, stale, read_again):
@@ -422,14 +422,14 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         _job(store, reg, movie, detectors, {"plex-1": plex})
         rec = store.get_file(movie)
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == pipeline.STALENESS_UNKNOWN_DETAIL
+        assert row.detail == pipeline_facts.STALENESS_UNKNOWN_DETAIL
         detectors.credits.assert_not_called()
 
         plex.types_not_made_for_file.return_value = frozenset({T.CREDITS})
         _job(store, reg, movie, detectors, {"plex-1": plex})
 
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == pipeline.STALE_SERVER_MARKERS_DETAIL
+        assert row.detail == STALE_SERVER_MARKERS_DETAIL
         assert detectors.credits.call_count == 1
 
     def test_a_server_that_cant_use_its_database_isnt_asked_again(self, store, movie):
@@ -521,7 +521,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         # Another file's publish holds the server's capability check (it may wait minutes for a busy database) until
         # the read has given up: within STALE_READ_WAIT_S, or within a wait slice of the job's cancel, and Plex
         # "couldn't tell". The holder lets go after 5 s by itself, so a read that waits it out fails below, not hangs.
-        monkeypatch.setattr(pipeline, "STALE_READ_WAIT_S", 30.0 if cancel else 0.3)
+        monkeypatch.setattr(pipeline_server_markers, "STALE_READ_WAIT_S", 30.0 if cancel else 0.3)
         reg = _plex(movie)
         plex = ready_publisher()
         ctx = _ctx(store, reg, settings_raw=_settings(), clients=_clients(), detectors=_Detectors().specs)
@@ -539,7 +539,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         cancelled = [False]
         flip = threading.Timer(0.3, lambda: cancelled.__setitem__(0, cancel))
         brief = []
-        check = pipeline._cached_capability
+        check = pipeline_facts.capability_within
 
         def timed(*args, **kwargs):
             report = check(*args, **kwargs)
@@ -548,7 +548,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
                 let_go.set()  # the other file's publish ends, so the rest of the run can take the check
             return report
 
-        monkeypatch.setattr(pipeline, "_cached_capability", timed)
+        monkeypatch.setattr(pipeline_server_markers, "capability_within", timed)
         flip.start()
         try:
             _run(ctx, movie, {"plex-1": plex}, cancel_check=lambda: cancelled[0])
@@ -595,7 +595,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         assert ("server_markers" in _decision(store, media, T.INTRO).reason) is counts
         if not counts:
             [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-            assert row.detail == pipeline.OURS_SHOWN_DETAIL
+            assert row.detail == pipeline_facts.OURS_SHOWN_DETAIL
         # Kept or emptied, the answer counts as today's reader's, so it isn't due on every run from now on.
         assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1") == READER_VERSION + 1
         assert reg.get("plex-1").get_markers.call_count == reads  # ours are there: never read back
@@ -605,14 +605,14 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         # marker away wherever Plex can never tell (an agent older than the answer), a real marker thrown away again.
         reg, detectors, plex, rec = _published_with_plexs_intro(store, media, stale=None)
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == pipeline.STALENESS_UNKNOWN_DETAIL
+        assert row.detail == pipeline_facts.STALENESS_UNKNOWN_DETAIL
         for module in (pipeline_facts, pipeline_server_markers):
             monkeypatch.setattr(module, "READER_VERSION", READER_VERSION + 1)
 
         _job(store, reg, media, detectors, {"plex-1": plex}, introdb=True)
 
         assert [r.detail for r in store.evidence_rows(rec.id) if r.origin == "plex-1"] == [
-            pipeline.STALENESS_UNKNOWN_DETAIL
+            pipeline_facts.STALENESS_UNKNOWN_DETAIL
         ]
         assert _decision(store, media, T.INTRO).reason == "sources agree: introdb, server_markers"
 
@@ -631,7 +631,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
 
         assert [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"] == before
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert row.detail == pipeline.STALE_SERVER_MARKERS_DETAIL
+        assert row.detail == STALE_SERVER_MARKERS_DETAIL
         assert "server_markers" not in _decision(store, media, T.INTRO).reason
 
     def _older_answer_beside_an_item_that_may_show_ours(self, store, media, item_state, version):
@@ -685,7 +685,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         assert [c for c in store.get_evidence(rec.id) if c.origin == "plex-1"] == (before if counts else [])
         if not counts:
             [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-            assert row.detail == pipeline.OURS_ON_ITEM_DETAIL
+            assert row.detail == pipeline_server_markers.OURS_ON_ITEM_DETAIL
         # "Keep Plex's" asks Plex what it shows on every run; the evidence read of the item is what stays skipped.
         assert reg.get("plex-1").get_markers.call_count - reads <= 1
         assert ("server_markers" in _decision(store, media, T.INTRO).reason) is counts
@@ -737,7 +737,7 @@ class TestPlexsMarkerMadeForAnEarlierFile:
         [row] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
         assert (row.type, row.detail, store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1")) == (
             None,
-            pipeline.OURS_ON_ITEM_DETAIL,
+            pipeline_server_markers.OURS_ON_ITEM_DETAIL,
             READER_VERSION,
         )
 
@@ -1275,7 +1275,7 @@ class TestRealPlexDatabase:
             reg = _plex(path, rows=(PLEX_SERVED_CREDITS,))
             with monkeypatch.context() as m:
                 if not kept_status:  # this cell as it ran before the kept status: undecided, nothing found
-                    m.setattr(pipeline, "_kept_by_every_destination", lambda *a, **k: frozenset())
+                    m.setattr(pipeline, "kept_by_every_destination", lambda *a, **k: frozenset())
                 out = _job(store, reg, path, _Detectors(), {"plex-1": publisher}, probe=probe, hints={"plex-1": "7"})
             item = store.get_item_publish_state("plex-1", "7")
             taggings = sorted(_rows(db, "SELECT [index], text, time_offset, end_time_offset, extra_data FROM taggings"))

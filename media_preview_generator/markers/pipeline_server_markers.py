@@ -12,7 +12,7 @@ from .job_log import RunNotes
 from .models import SERVER_SOURCES, MarkerType, Source
 from .pipeline_context import PipelineContext
 from .pipeline_facts import (
-    _SETTINGS_ANSWERS,
+    SETTINGS_ANSWERS,
     STALENESS_UNKNOWN_DETAIL,
     UNUSABLE_SERVER_MARKERS_DETAIL,
     Owning,
@@ -205,7 +205,7 @@ def plex_types_not_made_for_file(
                 report = capability_within(ctx, cfg, publisher, wait_s=STALE_READ_WAIT_S)
                 if report is None:
                     return None
-                if report.state in _SETTINGS_ANSWERS:
+                if report.state in SETTINGS_ANSWERS:
                     return frozenset()
                 if not report.ready:
                     return None

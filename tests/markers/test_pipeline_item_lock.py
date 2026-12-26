@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import pipeline_publish
 from media_preview_generator.markers.models import Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, ServerStatus
 from media_preview_generator.markers.publishers.base import (
@@ -46,7 +46,7 @@ def _held_item(sid):
     held, done = threading.Event(), threading.Event()
 
     def hold() -> None:
-        with pipeline._ITEM_LOCKS.hold((sid, f"item-{sid}")):
+        with pipeline_publish._ITEM_LOCKS.hold((sid, f"item-{sid}")):
             held.set()
             done.wait(HELD_S)
 
@@ -68,10 +68,10 @@ def _known(store, media):
 
 def _publish_now(monkeypatch, store, registry, publishers, media):
     settings = load_global(validate_global({"sources": [{"id": "chapters", "enabled": True}]}, None)[0])
-    monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
-    monkeypatch.setattr(pipeline, "get_global_settings", lambda: settings)
+    monkeypatch.setattr(pipeline_publish, "get_marker_store", lambda: store)
+    monkeypatch.setattr(pipeline_publish, "get_global_settings", lambda: settings)
     with patched_publisher_for(side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
-        return pipeline.publish_now(media, registry=registry, live_config=registry.get_config)
+        return pipeline_publish.publish_now(media, registry=registry, live_config=registry.get_config)
 
 
 class TestItemLockWait:
@@ -81,7 +81,7 @@ class TestItemLockWait:
         ids=["plex", "jellyfin", "emby"],
     )
     def test_the_inspectors_publish_gives_up_on_a_held_item(self, store, media, monkeypatch, server_type, reason_code):
-        monkeypatch.setattr(pipeline, "PUBLISH_NOW_DB_WAIT_S", 0.2)
+        monkeypatch.setattr(pipeline_publish, "PUBLISH_NOW_DB_WAIT_S", 0.2)
         rec = _known(store, media)
         sid = f"{server_type.value}-1"
         pub = ready_publisher()
@@ -93,10 +93,10 @@ class TestItemLockWait:
         assert rows[0].get("reason_code") == reason_code
         pub.write.assert_not_called()
         assert store.get_publish_basis(rec.id, sid) is None
-        assert pipeline._ITEM_LOCKS._locks == {}
+        assert pipeline_publish._ITEM_LOCKS._locks == {}
 
     def test_a_workers_brief_wait_gives_up_on_a_busy_plex_item_and_the_job_retries_it(self, store, media, monkeypatch):
-        monkeypatch.setattr(pipeline, "WORKER_BUSY_TIMEOUT_S", 0.2)
+        monkeypatch.setattr(pipeline_publish, "WORKER_BUSY_TIMEOUT_S", 0.2)
         ctx = _ctx(store, _registry(media, ServerType.PLEX))
         ctx.busy_writes_retried = True
         pub = ready_publisher()
@@ -122,9 +122,9 @@ class TestItemLockWait:
         ctx = _ctx(store, _registry(media, server_type))
         with _held_item(sid):
             out, _ = _run(ctx, media, {sid: pub}, probe=_probe(CHAPTERS_BOTH), cancel_check=cancelled.is_set)
-            assert pipeline._ITEM_LOCKS._locks[(sid, f"item-{sid}")][1] == 1  # given up while still held
+            assert pipeline_publish._ITEM_LOCKS._locks[(sid, f"item-{sid}")][1] == 1  # given up while still held
         row = _rows(out)[sid]
-        assert (row["status"], row["message"]) == (ServerStatus.FAILED.value, pipeline.ITEM_WAIT_CANCELLED)
+        assert (row["status"], row["message"]) == (ServerStatus.FAILED.value, pipeline_publish.ITEM_WAIT_CANCELLED)
         pub.write.assert_not_called()
 
 
@@ -171,11 +171,11 @@ def test_items_sharing_a_file_are_never_published_at_the_same_time(store, media,
     holding.join(5)
     other.join(5)
     assert not reached
-    assert pipeline._ITEM_LOCKS._locks == {}
+    assert pipeline_publish._ITEM_LOCKS._locks == {}
 
 
 def _hold_the_item(sid, item_id, overlapped, release):
     """What another publish of ``item_id`` does first: take its lock."""
-    with pipeline._ITEM_LOCKS.hold((sid, item_id)):
+    with pipeline_publish._ITEM_LOCKS.hold((sid, item_id)):
         if not release.is_set():
             overlapped.set()

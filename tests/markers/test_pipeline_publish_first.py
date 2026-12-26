@@ -320,7 +320,7 @@ def test_a_file_another_job_holds_at_the_worker_stage_ends_published_and_counts_
     def held_by_another_job(*args, **kwargs):
         yield False
 
-    monkeypatch.setattr(pipeline, "_file_run_lock", held_by_another_job)
+    monkeypatch.setattr(pipeline, "file_run_lock", held_by_another_job)
 
     out, _ = _run(ctx, media, publisher, stage="process")
 

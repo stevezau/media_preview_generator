@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter
-from media_preview_generator.markers import decide, intro_passes, pipeline
+from media_preview_generator.markers import decide, intro_passes, pipeline, pipeline_item, pipeline_log
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
@@ -23,7 +23,7 @@ from media_preview_generator.markers.decide import (
 from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FILE_BUSY, FileOutcome, ServerStatus
-from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
+from media_preview_generator.markers.pipeline_context import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.waiting import wait_for
@@ -243,7 +243,7 @@ class TestStoredAnswers:
         rec = store.get_file(media)
         if named not in store.get_evidence(rec.id):  # the others decided it first; a changed season asks it too
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [named], version=1)
-        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        decided = intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
         assert [(m.start_ms, m.end_ms) for m in decided.markers] == [intro]
 
     @pytest.mark.parametrize("due", [False, True], ids=["answer-current", "answer-due"])
@@ -458,7 +458,7 @@ class TestWhatTheWorkerHandsTheDetector:
         holding, release, cancelled, let_go = (threading.Event() for _ in range(4))
 
         def other_job():
-            with pipeline._PATH_LOCKS.hold(media):
+            with pipeline_item.PATH_LOCKS.hold(media):
                 holding.set()
                 release.wait(10)
                 let_go.set()
@@ -475,7 +475,7 @@ class TestWhatTheWorkerHandsTheDetector:
             holder.join(5)
         assert (out.outcome_key, out.message) == (FileOutcome.FAILED.value, "cancelled by user")
         detector.assert_not_called()
-        assert media not in pipeline._PATH_LOCKS._locks
+        assert media not in pipeline_item.PATH_LOCKS._locks
 
 
 class TestForcedRefresh:
@@ -627,7 +627,7 @@ class TestAnotherJobsRunOfTheFile:
             return out, thread
 
         def waiting_now() -> bool:
-            entry = pipeline._PATH_LOCKS._locks.get(media)
+            entry = pipeline_item.PATH_LOCKS._locks.get(media)
             return entry is not None and entry[1] >= 2  # the holder and the waiter
 
         with (
@@ -687,7 +687,7 @@ class TestAnotherJobsRunOfTheFile:
     ):
         # The waiter asks at every slice of its wait: one line says why it waits on, not one per slice.
         monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_NO_RETRY_S", 0.5)
-        monkeypatch.setattr(pipeline, "_PATH_LOCK_SLICE_S", 0.05)
+        monkeypatch.setattr(pipeline_item, "_PATH_LOCK_SLICE_S", 0.05)
         broken_check = MagicMock(side_effect=RuntimeError("tracker gone"))
         scene.hold(freeze_check=broken_check)
         out, thread = scene.wait_for_it(self._waiter(store, scene, retries=False))
@@ -784,7 +784,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         ctx = _ctx(
             store, reg, settings_raw=self.SETTINGS, clients=_clients(introdb=LookupResult("ok", (self.INTRODB,)))
         )  # no local detectors in this job
-        with patch.object(pipeline, "decide", wraps=decide.decide) as decided:
+        with patch.object(intro_passes, "decide", wraps=decide.decide) as decided:
             _run(ctx, media, _pubs(), probe=_probe(self.CHAPTERS))
         dctx = decided.call_args.args[1]
         assert "season_audio" in dctx.source_order
@@ -921,7 +921,7 @@ class TestContradictionsAreSettledLast:
 
     def _intro(self, store, media, answers, heard=None):
         ctx, rec = self._answered(store, media, answers, heard)
-        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        decided = intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
         return [(m.start_ms, m.end_ms) for m in decided.markers], decided.reason
 
     @pytest.mark.parametrize(
@@ -957,14 +957,14 @@ class TestContradictionsAreSettledLast:
     ):
         named = Candidate(T.INTRO, *titles, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
         ctx, rec = self._answered(store, media, answers, named)
-        decide_by, steps = pipeline._decide_by, []
+        decide_by, steps = intro_passes._decide_by, []
 
         def recording(ctx, rec, types, evidence, intro_chapter_limit, **how):
             steps.append((named in evidence, len(evidence), how.get("heard_to_ms"), how.get("settle_intro", False)))
             return decide_by(ctx, rec, types, evidence, intro_chapter_limit, **how)
 
-        monkeypatch.setattr(pipeline, "_decide_by", recording)
-        pipeline._decide(ctx, rec, frozenset({T.INTRO}))
+        monkeypatch.setattr(intro_passes, "_decide_by", recording)
+        intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))
         assert len(steps) == len(set(steps)), steps
         without_the_titles = [heard_to for has_titles, _count, heard_to, _settle in steps if not has_titles]
         # Titles that open the file are weighed first against where the season hears a listed opening end, then without.
@@ -1004,7 +1004,7 @@ class TestContradictionsAreSettledLast:
         titles = Candidate(T.INTRO, 157_000, 237_800, Source.SEASON_AUDIO, 0.9, "9/10")
         ctx, rec = self._answered(store, media, {**listings, Source.SERVER_MARKERS: [server]}, titles)
 
-        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        decided = intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
 
         assert [(m.start_ms, m.end_ms) for m in decided.markers] == expected, decided.reason
 
@@ -1077,7 +1077,7 @@ class TestContradictionsAreSettledLast:
             )
         ctx, rec = self._answered(store, media, self.CHAPTER)
         store.replace_evidence(rec.id, Source.SEASON_AUDIO, [])  # no version: not answered for this file yet
-        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        decided = intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
         assert [(m.start_ms, m.end_ms) for m in decided.markers] == [(120_000, 150_000)]
         assert SHARED_PART_REASON in decided.reason
 
@@ -1099,7 +1099,7 @@ class TestContradictionsAreSettledLast:
 @pytest.mark.parametrize("node_wording", ["trying again on the next job", "trying again on the next run"])
 def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the_file(node_wording):
     """Plex database nodes 1.2.1 and older still say "next run"; the row must promise the retry this job queues."""
-    from media_preview_generator.markers.pipeline import _busy_wording
+    from media_preview_generator.markers.pipeline_publish import _busy_wording
     from media_preview_generator.markers.publishers.base import RETRY_SOON
 
     ctx = SimpleNamespace(promise_busy_retry=lambda _path: True)
@@ -1109,7 +1109,7 @@ def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the
 
 def test_a_node_name_that_cant_be_read_is_left_out_of_the_line_and_the_reason_logged(loguru_caplog):
     with patch("media_preview_generator.nodes.executor.placement_label", side_effect=RuntimeError("no placement")):
-        assert pipeline._node_label("NVIDIA", "cuda:0") == ""
+        assert pipeline_log.node_label("NVIDIA", "cuda:0") == ""
     (record,) = [r for r in loguru_caplog.records if r.getMessage().startswith("Couldn't name the node")]
     assert (record.levelname, record.getMessage()) == (
         "DEBUG",
