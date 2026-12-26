@@ -1751,7 +1751,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | GET | `/api/system/version` | `current_version`, `latest_version` (may be `null`), `update_available`, `install_type`, `label`, `state` (`update`, `current`, `unreleased`, `unknown`). |
 | GET | `/api/system/browse` | Sub-folders of `?path=` (default `/`). `?include_files=1` adds videos, `?show_hidden=1` dot entries. System folders are refused (`403`). |
 | GET | `/api/system/notifications` | `notifications`. |
-| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `400` for an unknown id. |
+| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `media_mount_unhealthy` also comes back when a folder has a new problem. `400` for an unknown id. |
 | POST | `/api/system/notifications/{id}/dismiss-permanent` | For good. `400` for an unknown id or a card that only dismisses until restart: `media_mount_unhealthy`, `library_health_check_failed`, `results_versions`, `gpu_keeps_failing_<device>`, `credits_on_cpu_<device>`, `node:<id>:<kind>`. |
 | POST | `/api/system/notifications/reset-dismissed` | Bring dismissed ones back. |
 | GET | `/api/system/whats-new` | `{has_new, entries}`: release notes since you last looked. |

@@ -43,7 +43,45 @@ class TestUnhealthyMediaMountsNotification:
         assert notif is not None
         assert notif["id"] == MEDIA_MOUNT_UNHEALTHY_ID
         assert notif["severity"] == "warning"
-        assert str(empty) in notif["body_html"]
+        assert notif["title"] == "Can't read a media folder"
+        assert notif["sections"][0]["text"].startswith(f"{empty} is empty inside the container.")
+
+    def test_folders_with_the_same_problem_share_a_line_that_shows_without_opening_details(self):
+        issues = [
+            {"path": "/a", "issue": "not_answering"},
+            {"path": "/<b>", "issue": "missing"},
+            {"path": "/c", "issue": "not_answering"},
+            {"path": "/d", "issue": "not_answering"},
+        ]
+        with (
+            patch(
+                "media_preview_generator.web.settings_manager.get_settings_manager",
+                return_value=_settings_with_servers([]),
+            ),
+            patch("media_preview_generator.config.media_mount_issues", return_value=issues),
+        ):
+            notif = _build_unhealthy_media_mounts_notification()
+
+        assert notif["title"] == "Can't read 4 media folders"
+        assert [section["text"] for section in notif["sections"]] == [
+            "/a, /c and /d aren't answering. Check the share or disk on the host.",
+            "/<b> doesn't exist inside the container. Check the volume mount and the path mapping on the Servers page.",
+            "Jobs for files there wait or fail until this is fixed.",
+        ]
+        assert notif["body_html"] == ""
+
+    def test_only_an_empty_folder_explains_a_share_mounted_after_the_container(self, tmp_path):
+        empty = tmp_path / "disk3"
+        empty.mkdir()
+        servers = [{"name": "Plex", "path_mappings": [_mapping(str(empty))]}]
+
+        with patch(
+            "media_preview_generator.web.settings_manager.get_settings_manager",
+            return_value=_settings_with_servers(servers),
+        ):
+            notif = _build_unhealthy_media_mounts_notification()
+
+        assert "slave" in notif["body_html"]
 
     def test_returns_none_when_all_mounts_healthy(self, tmp_path):
         good = tmp_path / "disk"
@@ -69,7 +107,7 @@ def _mount(tmp_path, state):
     """A media folder in one of the three states the health probe tells apart."""
     path = tmp_path / f"media_{state}"
     if state != "missing":
-        path.mkdir()
+        path.mkdir(exist_ok=True)
     if state == "healthy":
         (path / "TV Shows").mkdir()
     return str(path)
@@ -107,10 +145,21 @@ class TestMediaMountCardIsNeverDismissedForGood:
     def test_a_stored_permanent_dismissal_never_hides_the_card(self, tmp_path, state, stored, expected):
         assert self._active_ids(tmp_path, state, stored) == expected
 
-    def test_the_card_can_still_be_dismissed_until_the_next_restart(self, tmp_path):
+    def test_a_dismissed_card_stays_hidden_while_nothing_new_is_wrong(self, tmp_path):
+        assert self._active_ids(tmp_path, "empty", []) == [MEDIA_MOUNT_UNHEALTHY_ID]
         dismiss_session(MEDIA_MOUNT_UNHEALTHY_ID)
 
         assert self._active_ids(tmp_path, "empty", []) == []
+        assert self._active_ids(tmp_path, "empty", []) == []
+
+    @pytest.mark.parametrize("next_states", [["missing"], ["healthy", "empty"]], ids=["another-folder", "came-back"])
+    def test_a_new_problem_shows_the_dismissed_card_again(self, tmp_path, next_states):
+        self._active_ids(tmp_path, "empty", [])
+        dismiss_session(MEDIA_MOUNT_UNHEALTHY_ID)
+
+        shown = [self._active_ids(tmp_path, state, []) for state in next_states]
+
+        assert shown[-1] == [MEDIA_MOUNT_UNHEALTHY_ID]
 
     def test_the_card_tells_the_ui_not_to_offer_dismiss_permanently(self, tmp_path):
         (card,) = self._active(tmp_path, "empty", [])
