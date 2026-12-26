@@ -65,13 +65,10 @@ from ..web.jobs import get_job_manager
 from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
+from .follow_ups import WEBHOOK_JOIN_LOCK
 from .inputs import load_file_input
 from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, read_source, trusts_server_hash
 from .ledger import CompletionLedger, delete_ledger
-
-# Serialises a webhook's files joining a waiting loudness job with its runner sealing the files it runs.
-WEBHOOK_JOIN_LOCK = threading.Lock()
-
 
 # Jobs whose thread stopped for Pause all, until it has given up its in-flight claim.
 _stopped_for_pause: set[str] = set()

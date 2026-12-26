@@ -2,6 +2,7 @@
 
 import pytest
 
+from media_preview_generator.audio_jobs import follow_ups
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.audio_jobs.inputs import read_file_paths
 from media_preview_generator.jobs import orchestrator
@@ -16,6 +17,7 @@ from media_preview_generator.web import jobs
 def automatic(tmp_path, monkeypatch):
     manager = jobs.JobManager(config_dir=str(tmp_path))
     monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(follow_ups, "get_job_manager", lambda: manager)
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
     monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda *_: None)
@@ -30,6 +32,7 @@ def automatic(tmp_path, monkeypatch):
         libraries=[Library("movie", "Movies", ("/media/movies",), kind="movie")],
     )
     monkeypatch.setattr(triggers, "_server_configs", lambda: [cfg])
+    monkeypatch.setattr(follow_ups, "saved_server_configs", lambda _entries: [cfg])
     monkeypatch.setattr(triggers, "markers_enabled_anywhere", lambda: False)
     preview = manager.create_job(kind="previews", library_name="Movies", config={"source": "schedule"})
     return manager, preview, cfg
@@ -49,7 +52,9 @@ def test_loudness_does_not_wait_for_its_preview_or_marker_jobs(automatic):
     manager, preview, _ = automatic
     for name in ["a", "b"]:
         manager.create_job(kind="intro_credits", config={"file_paths": [f"/media/movies/{name}.mkv"]})
-    triggers.submit_loudness_follow_up(preview.id, ["/media/movies/a.mkv", "/media/movies/b.mkv"], "sonarr", None)
+    follow_ups.submit_audio_follow_up(
+        job.LOUDNESS_KIND, preview.id, ["/media/movies/a.mkv", "/media/movies/b.mkv"], "sonarr", None
+    )
     loudness = next(entry for entry in manager.get_all_jobs() if entry.kind == "loudness")
     assert loudness.config["follows_job_id"] == preview.id
 
@@ -107,7 +112,7 @@ def test_repeated_preview_dispatch_deduplicates_persisted_followups(automatic, m
     elif state == "cancelled":
         manager.cancel_job(first.id)
     reloaded = jobs.JobManager(config_dir=str(tmp_path))
-    for module in [triggers, audio_runner, jobs]:
+    for module in [triggers, follow_ups, audio_runner, jobs]:
         monkeypatch.setattr(module, "get_job_manager", lambda: reloaded)
     assert orchestrator._queue_loudness_follow_up(preview.id, items, "plex") == []
     assert [entry.id for entry in _loudness(reloaded)] == [first.id]
@@ -162,7 +167,7 @@ def test_large_enumeration_uses_one_persisted_job(automatic, monkeypatch, tmp_pa
     assert follow_up.library_name == "Plex loudness · Movies"
 
     reloaded = jobs.JobManager(config_dir=str(tmp_path))
-    for module in [triggers, audio_runner, jobs]:
+    for module in [triggers, follow_ups, audio_runner, jobs]:
         monkeypatch.setattr(module, "get_job_manager", lambda: reloaded)
     orchestrator._queue_loudness_follow_up(preview.id, items, "plex")
 

@@ -5,12 +5,14 @@ library never holds them up. The end-to-end journeys (each sender route, restart
 Previews off) are in tests/journeys/test_journey_webhook_jobs_per_feature.py.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from media_preview_generator.loudness.job import LOUDNESS_KIND
 from media_preview_generator.markers import triggers
 from media_preview_generator.processing.types import ProcessableItem
+from media_preview_generator.voice.job import VOICE_KIND
 from media_preview_generator.web import webhook_batching
 from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -139,15 +141,19 @@ def test_a_duplicate_vendor_webhook_creates_no_job():
     submit.assert_not_called()
 
 
+AUDIO_FOLLOW_UP = "media_preview_generator.markers.triggers.submit_audio_follow_up"
+
+
+def _audio_job_ids(kind, *_args, **_kwargs):
+    return ["ld-1"] if kind is LOUDNESS_KIND else ["va-1"]
+
+
 class TestSubmitWebhookJobs:
     def test_items_carry_the_sender_of_each_file_and_every_job_gets_the_delay(self):
         hints = {"/a.mkv": {"jf-1": "abc"}}
         with (
             patch("media_preview_generator.markers.triggers.submit_follow_ups", return_value=["ic-1"]) as follow_ups,
-            patch(
-                "media_preview_generator.markers.triggers.submit_loudness_follow_up", return_value=["ld-1"]
-            ) as loudness,
-            patch("media_preview_generator.markers.triggers.submit_voice_follow_up", return_value=["va-1"]) as voice,
+            patch(AUDIO_FOLLOW_UP, side_effect=_audio_job_ids) as audio,
         ):
             queued = triggers.submit_webhook_jobs(
                 paths=["/a.mkv", "/b.mkv"], source="sonarr", pin="plex-1", item_id_hints=hints, delay_s=45
@@ -163,20 +169,20 @@ class TestSubmitWebhookJobs:
             pin="plex-1",
             delay_s=45,
         )
-        loudness.assert_called_once_with(None, ["/a.mkv", "/b.mkv"], "sonarr", "plex-1", delay_s=45)
-        voice.assert_called_once_with(None, ["/a.mkv", "/b.mkv"], "sonarr", "plex-1", delay_s=45)
+        assert audio.call_args_list == [
+            call(kind, None, ["/a.mkv", "/b.mkv"], "sonarr", "plex-1", delay_s=45)
+            for kind in (LOUDNESS_KIND, VOICE_KIND)
+        ]
 
     def test_an_intro_credits_failure_still_queues_loudness_and_voice_activity(self):
         with (
             patch("media_preview_generator.markers.triggers.submit_follow_ups", side_effect=RuntimeError("boom")),
-            patch(
-                "media_preview_generator.markers.triggers.submit_loudness_follow_up", return_value=["ld-1"]
-            ) as loudness,
-            patch("media_preview_generator.markers.triggers.submit_voice_follow_up", return_value=["va-1"]) as voice,
+            patch(AUDIO_FOLLOW_UP, side_effect=_audio_job_ids) as audio,
         ):
             assert triggers.submit_webhook_jobs(paths=["/a.mkv"], source="sonarr", pin=None) == ["ld-1", "va-1"]
-        loudness.assert_called_once_with(None, ["/a.mkv"], "sonarr", None, delay_s=0)
-        voice.assert_called_once_with(None, ["/a.mkv"], "sonarr", None, delay_s=0)
+        assert audio.call_args_list == [
+            call(kind, None, ["/a.mkv"], "sonarr", None, delay_s=0) for kind in (LOUDNESS_KIND, VOICE_KIND)
+        ]
 
 
 def _library_server(sid, *, previews, remote="/data/tv"):

@@ -12,15 +12,13 @@ from typing import Any, cast
 from loguru import logger
 
 from ..audio_jobs.follow_ups import (
-    audio_follow_up_files,
     files_name,
     follow_up_name,
     follow_up_priority,
     local_candidates,
-    queue_audio_paths,
     start_after_join,
+    submit_audio_follow_up,
 )
-from ..audio_jobs.kind import AudioJobKind
 from ..job_kinds import (
     JOB_KIND_INTRO_CREDITS,
     JOB_KIND_LABELS,
@@ -479,11 +477,12 @@ def submit_webhook_jobs(
         queued += submit_follow_ups(preview_job_id=None, items=items, source=source, pin=pin, delay_s=delay_s)
     except Exception:
         logger.exception("Couldn't create the Intro & Credits job for a {} webhook", source)
-    return (
-        queued
-        + submit_loudness_follow_up(None, paths, source, pin, delay_s=delay_s)
-        + submit_voice_follow_up(None, paths, source, pin, delay_s=delay_s)
-    )
+    from ..loudness.job import LOUDNESS_KIND
+    from ..voice.job import VOICE_KIND
+
+    for spec in (LOUDNESS_KIND, VOICE_KIND):
+        queued += submit_audio_follow_up(spec, None, paths, source, pin, delay_s=delay_s)
+    return queued
 
 
 def _reuse_or_create(
@@ -625,73 +624,3 @@ def submit_season_publish(episode: str) -> str:
                 file_paths=episodes,
             ),
         )
-
-
-def submit_loudness_follow_up(
-    preview_job_id: str | None,
-    paths: list[str],
-    source: str,
-    pin: str | None,
-    *,
-    delay_s: int = 0,
-) -> list[str]:
-    """Queue Plex loudness for a webhook's files, or for eligible files enumerated by a preview run.
-
-    See :func:`_submit_audio_follow_up`.
-    """
-    from ..loudness.job import LOUDNESS_KIND
-
-    return _submit_audio_follow_up(LOUDNESS_KIND, preview_job_id, paths, source, pin, delay_s=delay_s)
-
-
-def submit_voice_follow_up(
-    preview_job_id: str | None,
-    paths: list[str],
-    source: str,
-    pin: str | None,
-    *,
-    delay_s: int = 0,
-) -> list[str]:
-    """Queue Plex voice activity for a webhook's files, or for eligible files enumerated by a preview run.
-
-    See :func:`_submit_audio_follow_up`.
-    """
-    from ..voice.job import VOICE_KIND
-
-    return _submit_audio_follow_up(VOICE_KIND, preview_job_id, paths, source, pin, delay_s=delay_s)
-
-
-def _submit_audio_follow_up(
-    spec: AudioJobKind,
-    preview_job_id: str | None,
-    paths: list[str],
-    source: str,
-    pin: str | None,
-    *,
-    delay_s: int = 0,
-) -> list[str]:
-    """Queue a loudness or voice activity job for a webhook's files, or for eligible files a preview run listed.
-
-    Never raises: a failure here must not cost the files their Intro & Credits job.
-
-    Returns:
-        The id of the job queued, as a list; empty when nothing was queued.
-
-    The job starts as soon as a worker is free; it doesn't wait for the preview or Intro & Credits jobs. A file
-    Plex hasn't added yet comes back "Not in Plex yet" and is retried.
-    """
-    from ..audio_jobs.runner import WEBHOOK_JOIN_LOCK
-
-    try:
-        configs = _server_configs()
-        wanted = audio_follow_up_files(spec, configs, paths, pin)
-        if wanted is None:
-            return []
-        paths, pin = wanted
-        jm = get_job_manager()
-        with WEBHOOK_JOIN_LOCK:
-            return queue_audio_paths(jm, configs, preview_job_id, paths, source, pin, spec, delay_s=delay_s)
-    except Exception:
-        origin = f"preview job {preview_job_id[:8]}" if preview_job_id else f"a {source} webhook"
-        logger.exception("Couldn't create the {} job for {}", spec.label, origin)
-        return []
