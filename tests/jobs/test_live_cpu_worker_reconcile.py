@@ -943,7 +943,7 @@ class TestGpuListSurvivesARescan:
         with app.app_context():
             get_settings_manager().update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
 
-        with self._rescan_lands_after_the_warm_up("api_jobs"):
+        with self._rescan_lands_after_the_warm_up("api_workers"):
             resp = app.test_client().get("/api/jobs/workers", headers={"X-Auth-Token": TOKEN})
 
         assert resp.status_code == 200

@@ -1,37 +1,24 @@
-"""Job management and authentication API routes."""
+"""Job management API routes."""
 
 import math
 import os
-import re
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from flask import Response, jsonify, request, session
+from flask import Response, jsonify, request
 from loguru import logger
 
 from ...allowed_paths import MEDIA_ROOT, PATH_OUTSIDE_MEDIA_ROOT, user_path_within
-from ...gpu.cache import ensure_gpu_cache
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LABELS, JOB_KINDS, PRIORITY_NORMAL
 from ...job_sources import source_label, source_words
-from ...jobs import group_settings, scan_jobs, shared_pool
+from ...jobs import scan_jobs
 from ...jobs.lifecycle import RETRY_WITHOUT_FILES
 from ...jobs.scan_jobs import ScanJobRefused, text_list
 from ...jobs.start import start_job_async
-from ...markers.external_ids import EPISODE_CODE_RE
 from ...results_versions.registry import HEAD_WARNING_KEY, redo_scope
 from ...scan_filters import normalize_scan_filter_config
 from ...servers.ownership import library_index
 from ...servers.registry import saved_server_configs
-from ..auth import (
-    TokenNotSavedError,
-    api_token_required,
-    get_auth_method,
-    is_authenticated,
-    mask_token,
-    regenerate_token,
-    start_signed_in_session,
-    validate_token,
-)
+from ..auth import api_token_required
 from ..job_details import (
     chain_attempts,
     job_file_list,
@@ -45,19 +32,9 @@ from ..job_start import failed_unless_started
 from ..job_storage import chapter_artifact_statuses
 from ..jobs import get_job_manager
 from . import api
-from ._helpers import (
-    api_error,
-    limit_failed_sign_ins,
-    limiter,
-    note_failed_sign_in,
-    param_to_bool,
-    read_json_object,
-    read_priority,
-    refuse,
-    require_writable_config,
-)
+from ._helpers import api_error, param_to_bool, read_json_object, read_priority, require_writable_config
 from ._request import int_arg
-from ._shared_requests import check_servers_answer, requested_server
+from ._shared_requests import check_servers_answer, clear_manual_pause, requested_server
 
 if TYPE_CHECKING:
     from ..job_models import Job
@@ -89,136 +66,6 @@ def _start_scan_job(
 @api.errorhandler(ScanJobRefused)
 def _scan_job_refused(error: ScanJobRefused) -> tuple[Response, int]:
     return api_error(str(error), 400)
-
-
-def _parse_worker_request(data: dict) -> tuple[str, int]:
-    """``(worker_type, count)`` from a worker-scaling request body; a JSON 400 for one that can't be used."""
-    worker_type = str(data.get("worker_type", "CPU")).upper()
-    raw_count = data.get("count", 1)
-    try:
-        count = int(raw_count)
-    except (TypeError, ValueError, OverflowError):
-        refuse(f"count must be an integer (got {raw_count!r})")
-    if count <= 0:
-        refuse("count must be greater than 0")
-    if worker_type not in {"GPU", "CPU"}:
-        refuse("Invalid worker_type")
-    return worker_type, count
-
-
-@api.route("/auth/status")
-def auth_status():
-    """Check authentication status and auth method."""
-    return jsonify(
-        {
-            "authenticated": is_authenticated(),
-            "auth_method": get_auth_method(),
-        }
-    )
-
-
-@api.route("/auth/login", methods=["POST"])
-@limit_failed_sign_ins("10 per minute")
-def api_login():
-    """Sign in with the access token."""
-    data = read_json_object()
-    token = data.get("token", "")
-
-    if isinstance(token, str) and validate_token(token):
-        start_signed_in_session()
-        return jsonify({"success": True})
-
-    note_failed_sign_in()
-    return jsonify({"success": False, "error": "Invalid access token"}), 401
-
-
-@api.route("/auth/logout", methods=["POST"])
-def api_logout():
-    """API logout endpoint."""
-    session.clear()
-    return jsonify({"success": True})
-
-
-def _token_env_controlled_response() -> tuple[Response, int] | None:
-    """The 409 for changing a token that ``WEB_AUTH_TOKEN`` sets (the variable always wins); None otherwise."""
-    from ..auth import is_token_env_controlled
-
-    if not is_token_env_controlled():
-        return None
-    return jsonify(
-        {
-            "success": False,
-            "error": (
-                "The access token is currently set by the WEB_AUTH_TOKEN environment variable. "
-                "Remove that variable from your docker-compose / docker run command and restart "
-                "the container before setting a custom access token from the UI."
-            ),
-        }
-    ), 409
-
-
-@api.route("/token/regenerate", methods=["POST"])
-@api_token_required
-def api_regenerate_token():
-    """Replace the access token and answer with the new one, the only time it is shown.
-
-    The session is cleared, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token, 500
-    when the new one can't be saved (the old one stays, and so does the session).
-    """
-    refused = _token_env_controlled_response()
-    if refused is not None:
-        return refused
-    try:
-        new_token = regenerate_token()
-    except TokenNotSavedError as e:
-        return api_error(str(e), 500, success=False)
-    session.clear()
-    response = jsonify({"success": True, "token": new_token})
-    response.headers["Cache-Control"] = "no-store"
-    return response
-
-
-@api.route("/token/set", methods=["POST"])
-@api_token_required
-def api_set_token():
-    """Set a custom authentication token (post-setup).
-
-    Requires the existing valid token in ``X-Auth-Token`` (enforced by
-    ``@api_token_required``) so a passive observer can't take over the app
-    by hitting this endpoint. Body shape mirrors the setup endpoint:
-    ``{token, confirm_token}``. Validates length >=8 and rejects when
-    ``WEB_AUTH_TOKEN`` env var is set (env always wins; tell the user to
-    remove it first).
-
-    On success the session is cleared so all open browser tabs land on the
-    login page and have to re-enter the new token — same behaviour as
-    /api/token/regenerate.
-    """
-    from ..auth import set_auth_token
-
-    refused = _token_env_controlled_response()
-    if refused is not None:
-        return refused
-
-    data = read_json_object()
-    new_token = data.get("token") or ""
-    confirm_token = data.get("confirm_token") or ""
-
-    if not new_token:
-        return jsonify({"success": False, "error": "Access token is required."}), 400
-    # Compared without the spaces around them, which the saved token loses. Anything but text is left as it is,
-    # for set_auth_token to refuse.
-    if isinstance(new_token, str) and isinstance(confirm_token, str):
-        new_token, confirm_token = new_token.strip(), confirm_token.strip()
-    if new_token != confirm_token:
-        return jsonify({"success": False, "error": "Access tokens do not match."}), 400
-
-    result = set_auth_token(new_token)
-    if not result.get("success"):
-        return jsonify(result), 400
-
-    session.clear()
-    return jsonify({"success": True, "token": mask_token(new_token)})
 
 
 # ============================================================================
@@ -641,187 +488,6 @@ def create_manual_job() -> Any:
     return jsonify(job.to_dict()), 201
 
 
-_MEDIA_SEARCH_LIMIT = 25
-
-
-@api.route("/media/search")
-@api_token_required
-@limiter.limit("20 per minute")
-def media_search() -> Any:
-    """Search enabled media servers for shows, movies and episodes.
-
-    Powers the Manual Generation typeahead. Each hit carries its **local**
-    container path(s) — shows resolve to their folder(s) (which the dispatcher
-    later expands into episodes), movies/episodes to their file — so the user
-    never has to know the server-vs-container path translation that trips up
-    free-text entry.
-
-    Query params:
-        q: search string (min 2 chars).
-        server_id: optional — restrict the search to one server (mirrors the
-            Manual modal's "publish to which server" scope). Omitted/blank
-            searches every enabled server.
-
-    Returns JSON ``{"query", "results": [{kind, title, year, paths,
-    child_count, servers: [{id, name, type}]}]}`` where identical hits from
-    multiple servers are collapsed into one row whose ``servers`` lists each.
-    """
-    from ...path_mapping import apply_path_mappings
-    from ...servers import ServerRegistry
-    from ...servers.base import MediaSuggestion
-    from ..settings_manager import get_settings_manager
-
-    query = (request.args.get("q") or "").strip()
-    if len(query) < 2:
-        return jsonify({"query": query, "results": [], "error": "Query must be at least 2 characters"}), 400
-
-    scope_id = (request.args.get("server_id") or "").strip()
-
-    settings = get_settings_manager()
-    raw_servers = settings.get("media_servers") or []
-    if not isinstance(raw_servers, list):
-        raw_servers = []
-    registry = ServerRegistry.from_settings(raw_servers)
-
-    targets = []
-    for cfg in registry.configs():
-        if not cfg.enabled:
-            continue
-        if scope_id and cfg.id != scope_id:
-            continue
-        server = registry.get(cfg.id)
-        if server is not None:
-            targets.append((cfg, server))
-
-    # Collapse hits for the same logical item that several servers report.
-    # We merge by identity (kind + normalised title) rather than by exact path
-    # set, because vendors describe the same show's folders differently: Plex
-    # returns all disk folders in one row, Emby returns one merged folder, and
-    # Jellyfin emits a separate Series row per folder. Keying on paths would
-    # leave ~5 "Ben 10" rows across 3 servers (verified live, 3-server setup).
-    # The merged row's ``paths`` is the UNION of every server's folders and its
-    # ``servers`` lists each owner — so picking it once processes the whole show
-    # and publishes to whoever owns each file.
-    #
-    # Year is NOT part of the key: vendors disagree on it (Plex reports
-    # ProductionYear; Emby/Jellyfin frequently omit it → ``None``), so keying on
-    # year would re-split the same show into one row per vendor — the exact
-    # duplication this merge exists to kill. Instead each title bucket holds the
-    # rows seen so far and a hit merges into the first row with a *compatible*
-    # year (equal, or either side unknown); two genuinely different items that
-    # share a title (e.g. a 1994 vs 2019 remake, both years known and differing)
-    # still get their own rows.
-    #
-    # A clip is identified by its file: every phone has an IMG_0001, so equal titles say nothing.
-    buckets: dict[tuple[str, str], list[dict]] = {}
-    order: list[dict] = []
-
-    def _norm_title(title: str) -> str:
-        return re.sub(r"[^a-z0-9]+", "", (title or "").lower())
-
-    def _local_paths(suggestion: MediaSuggestion, mappings: list[dict]) -> list[str]:
-        # apply_path_mappings returns every plausible local candidate for a
-        # multi-mount remote; keep them all so a show whose folder maps to
-        # several local mounts isn't silently truncated to one.
-        locals_: list[str] = []
-        for remote in suggestion.remote_paths:
-            if not remote:
-                continue
-            for local in apply_path_mappings(remote, mappings) or [remote]:
-                if local not in locals_:
-                    locals_.append(local)
-        return locals_
-
-    # Fan the per-server searches out concurrently — each vendor's search API
-    # is a 2-3s network round-trip, so a sequential loop made a 3-server
-    # typeahead feel sluggish (~8s). ThreadPoolExecutor.map preserves input
-    # order, so the merge below stays deterministic regardless of which server
-    # responds first; a server that errors yields ``None`` and is skipped.
-    def _fetch(target: tuple) -> tuple:
-        cfg, server = target
-        try:
-            return cfg, server.search_suggestions(query, limit=_MEDIA_SEARCH_LIMIT)
-        except Exception as exc:
-            logger.warning(
-                "Media search on server {!r} failed ({}: {}). Other servers still return results; "
-                "verify this server's URL/credentials on the Servers page.",
-                cfg.name,
-                type(exc).__name__,
-                exc,
-            )
-            return cfg, None
-
-    if targets:
-        with ThreadPoolExecutor(max_workers=min(len(targets), 8)) as pool:
-            fetched = list(pool.map(_fetch, targets))
-    else:
-        fetched = []
-
-    for cfg, suggestions in fetched:
-        if suggestions is None:
-            continue
-        mappings = list(cfg.path_mappings or [])
-        server_tag = {"id": cfg.id, "name": cfg.name, "type": cfg.type.value}
-        for sug in suggestions:
-            paths = _local_paths(sug, mappings)
-            if not paths:
-                continue
-            identity = paths[0] if sug.kind == "clip" else _norm_title(sug.title)
-            bucket = buckets.setdefault((sug.kind, identity), [])
-            row = next(
-                (r for r in bucket if r["year"] is None or sug.year is None or r["year"] == sug.year),
-                None,
-            )
-            if row is None:
-                row = {
-                    "kind": sug.kind,
-                    "title": sug.title,
-                    "year": sug.year,
-                    "paths": list(paths),
-                    "child_count": sug.child_count,
-                    "servers": [server_tag],
-                }
-                bucket.append(row)
-                order.append(row)
-            else:
-                for p in paths:
-                    if p not in row["paths"]:
-                        row["paths"].append(p)
-                if not any(s["id"] == cfg.id for s in row["servers"]):
-                    row["servers"].append(server_tag)
-                # A vendor that reports year/episode-count fills in for one
-                # (e.g. Jellyfin) that omits ProductionYear / RecursiveItemCount.
-                if row["year"] is None and sug.year is not None:
-                    row["year"] = sug.year
-                if row["child_count"] is None and sug.child_count is not None:
-                    row["child_count"] = sug.child_count
-
-    results = list(order)
-
-    # Drop episode rows whose show is already a result, UNLESS the user typed an
-    # explicit S##E## (then they want that episode). Vendors disagree wildly on
-    # episode volume for a plain show-name query — Plex/Jellyfin return one or
-    # two, Emby's searchTerm returns every episode whose series name contains
-    # the query (~25 "Ben 10" rows, verified live). Picking the show already
-    # covers them, so the flood is pure noise under the show the user wants.
-    if not EPISODE_CODE_RE.search(query):
-        show_titles = {_norm_title(r["title"]) for r in results if r["kind"] == "show"}
-
-        def show_of(episode_title: str) -> str:
-            code = EPISODE_CODE_RE.search(episode_title)
-            return episode_title[: code.start()].strip() if code else episode_title
-
-        results = [
-            r for r in results if not (r["kind"] == "episode" and _norm_title(show_of(r["title"])) in show_titles)
-        ]
-
-    # Stable, predictable ordering: shows, then movies, clips and episodes, each
-    # preserving per-server rank order.
-    kind_rank = {"show": 0, "movie": 1, "clip": 2, "episode": 3}
-    results.sort(key=lambda r: kind_rank.get(r["kind"], 9))
-    return jsonify({"query": query, "results": results[:_MEDIA_SEARCH_LIMIT], "error": None})
-
-
 @api.route("/jobs/chapter-warnings/dismiss", methods=["POST"])
 @api_token_required
 def dismiss_chapter_warnings() -> Any:
@@ -1074,166 +740,6 @@ def set_job_priority(job_id):
     return jsonify(job.to_dict())
 
 
-@api.route("/processing/state", methods=["GET"])
-@api_token_required
-def get_processing_state():
-    """Return global processing pause state."""
-    from ..settings_manager import get_settings_manager
-
-    sm = get_settings_manager()
-    return jsonify({"paused": sm.processing_paused, "reasons": sm.processing_pause_reasons})
-
-
-@api.route("/processing/pause", methods=["POST"])
-@api_token_required
-def pause_processing():
-    """Add a manual global processing hold, independent of each job's holds."""
-    from ..settings_manager import get_settings_manager
-
-    sm = get_settings_manager()
-    job_manager = get_job_manager()
-    sm.processing_paused = True
-    job_manager.emit_processing_paused_changed(True)
-    return jsonify({"paused": True})
-
-
-@api.route("/processing/resume", methods=["POST"])
-@api_token_required
-@require_writable_config
-def resume_processing():
-    """Clear only the manual global hold and wake pending jobs when no global hold remains."""
-    reasons = _clear_manual_pause()
-    return jsonify({"paused": bool(reasons), "reasons": reasons})
-
-
-def _clear_manual_pause() -> list[str]:
-    """Clear Pause all and, when nothing else holds the queue, start every job that waited.
-
-    Admissions are prepared while the queue is still held, so the waiting jobs start in priority order.
-
-    Returns:
-        The reasons that still hold the queue (``quiet_hours`` for a Pause schedule); empty when it is running.
-    """
-    from ...jobs.admission import prepare_admissions
-    from ...jobs.start import start_pending_jobs
-    from ..settings_manager import get_settings_manager
-
-    sm = get_settings_manager()
-    job_manager = get_job_manager()
-    prepare_admissions(job_manager, job_manager.get_pending_jobs())
-    sm.processing_paused = False
-    job_manager.emit_processing_paused_changed(sm.processing_paused)
-    if not sm.processing_paused:
-        start_pending_jobs()
-    return sm.processing_pause_reasons
-
-
-def _scale_group_member_for_request(data: dict, worker_type: str, delta: int):
-    """Scale the one worker group member the request names by its resource (and ids, when several match)."""
-    from ...jobs.group_settings import ScaleRefused, live_member_rows, scale_saved_group
-    from ..settings_manager import get_settings_manager
-
-    settings = get_settings_manager()
-
-    def finishing(group_id: str, member_id: str) -> int:
-        row = live_member_rows(shared_pool.get_shared_worker_pool()).get((group_id, member_id))
-        return (row or {}).get("finishing", 0)
-
-    with settings.locked():
-        candidates = [
-            (group, member)
-            for group in settings.worker_groups
-            for member in group["members"]
-            if member["resource"] == worker_type.lower()
-        ]
-        requested_group = data.get("group_id")
-        requested_member = data.get("member_id")
-        if requested_group:
-            candidates = [(g, m) for g, m in candidates if g["id"] == requested_group]
-        if requested_member:
-            candidates = [(g, m) for g, m in candidates if m["id"] == requested_member]
-        if len(candidates) != 1:
-            return jsonify(
-                {
-                    "error": "Choose a named worker group to scale under Workers",
-                    "groups": sorted({g["id"] for g, _ in candidates}),
-                    "members": [{"group_id": g["id"], "member_id": m["id"]} for g, m in candidates],
-                }
-            ), 409
-        group, member = candidates[0]
-        group_id, member_id = group["id"], member["id"]
-        before = member["count"] if group["enabled"] else 0
-        prior_finishing = finishing(group_id, member_id)
-        try:
-            scale_saved_group(group_id, delta=delta, member_id=member_id if len(group["members"]) > 1 else None)
-        except ScaleRefused as exc:
-            return jsonify({"error": str(exc), **exc.extra}), exc.status
-        except ValueError as exc:
-            return jsonify({"error": str(exc)}), 400
-    warning = group_settings.reconcile_group_settings(settings)
-    response = {
-        "success": True,
-        "group_id": group_id,
-        "member_id": member_id,
-        "worker_type": worker_type,
-        "requested": abs(delta),
-    }
-    if delta > 0:
-        response["added"] = delta
-    else:
-        scheduled = min(before, -delta, max(0, finishing(group_id, member_id) - prior_finishing))
-        response.update(
-            {
-                "removed": min(before, -delta) - scheduled,
-                "scheduled_removal": scheduled,
-                "unavailable": max(0, -delta - before),
-            }
-        )
-    if warning:
-        response["warning"] = warning
-    return jsonify(response)
-
-
-@api.route("/workers/add", methods=["POST"])
-@api_token_required
-def add_workers_global():
-    """Add workers to the worker group member with this resource (not scoped to any job)."""
-    data = read_json_object(may_be_empty=True)
-    worker_type, count = _parse_worker_request(data)
-    return _scale_group_member_for_request(data, worker_type, count)
-
-
-@api.route("/workers/remove", methods=["POST"])
-@api_token_required
-def remove_workers_global():
-    """Remove workers from the worker group member with this resource (not scoped to any job)."""
-    data = read_json_object(may_be_empty=True)
-    worker_type, count = _parse_worker_request(data)
-    return _scale_group_member_for_request(data, worker_type, -count)
-
-
-def _require_running_job(job_id: str):
-    """Return a 400 response unless the job is running, else ``None``."""
-    job = get_job_manager().get_job(job_id)
-    if not job or job.status != JobStatus.RUNNING:
-        return jsonify({"error": "Job is not running"}), 400
-    return None
-
-
-@api.route("/jobs/<job_id>/workers/add", methods=["POST"])
-@api_token_required
-def add_job_workers(job_id):
-    """Alias of ``/workers/add`` for a running job; workers are not scoped to the job."""
-    return _require_running_job(job_id) or add_workers_global()
-
-
-@api.route("/jobs/<job_id>/workers/remove", methods=["POST"])
-@api_token_required
-def remove_job_workers(job_id):
-    """Alias of ``/workers/remove`` for a running job; workers are not scoped to the job."""
-    return _require_running_job(job_id) or remove_workers_global()
-
-
 @api.route("/jobs/<job_id>/logs", methods=["GET"])
 @api_token_required
 def get_job_logs(job_id):
@@ -1403,174 +909,6 @@ def get_job_file_list(job_id):
     return jsonify({"files": files, "total": total})
 
 
-@api.route("/jobs/workers", methods=["GET"])
-@api_token_required
-def get_worker_statuses():
-    """Get status of all workers.
-
-    User's mental model: workers are always-present slots that jobs
-    feed items into — the panel should ALWAYS show the configured
-    workers (idle when no job, transitioning to processing as the
-    dispatcher claims them). So the resolution order is:
-
-    1. ``_worker_statuses`` has live state (any dispatcher actively
-       emitting) — return that.
-    2. A job IS running but ``_worker_statuses`` is empty
-       (enumeration phase — the multi-server dispatcher builds slots
-       and emits only AFTER enumeration finishes, which can take
-       30-60s on a 118k-item Jellyfin library) — synthesise idle
-       workers from the saved config using the SAME 1-based ID
-       scheme the dispatcher will use. When the real force-emit
-       lands, same keys are updated in place; no DOM swap.
-    3. No job running — ask the dispatcher's pool (which itself falls
-       through to ``_build_idle_workers_from_config`` when no pool
-       exists).
-    """
-    try:
-        job_manager = get_job_manager()
-        workers = job_manager.get_worker_statuses()
-
-        if not workers:
-            if job_manager.get_running_jobs():
-                workers = _build_idle_workers_from_config()
-            else:
-                workers = _get_dispatcher_worker_statuses()
-
-        return jsonify({"workers": [w.to_dict() if hasattr(w, "to_dict") else w for w in workers]})
-    except Exception:
-        logger.exception(
-            "Could not load the worker statuses for the dashboard. "
-            "The 'Workers' panel will be empty until this is resolved: "
-            "actual job processing is unaffected. "
-            "The app log has the traceback."
-        )
-        return jsonify({"error": "Couldn't load worker statuses", "workers": []}), 500
-
-
-def _get_dispatcher_worker_statuses():
-    """Query the global dispatcher's pool for current worker statuses.
-
-    When a dispatcher exists, delegates to its ``build_worker_statuses()``
-    (which acquires the progress lock for thread safety).  When no pool
-    exists yet (before the first job), builds synthetic idle entries from
-    the saved config so the UI always shows the configured workers.
-
-    Returns:
-        List of worker status dicts, or empty list on error.
-
-    """
-    try:
-        from ...jobs.dispatcher import get_dispatcher
-
-        dispatcher = get_dispatcher()
-        if dispatcher is not None:
-            return dispatcher.build_worker_statuses()
-    except Exception:
-        logger.opt(exception=True).debug("Could not get dispatcher worker statuses")
-        return []
-
-    return _build_idle_workers_from_config()
-
-
-def _build_idle_workers_from_config():
-    """Build idle worker status dicts from the saved worker groups.
-
-    Used before any job has been submitted (no WorkerPool exists yet)
-    so the UI still shows the configured workers as idle.
-
-    Returns:
-        List of worker status dicts.
-
-    """
-    try:
-        from ..settings_manager import get_settings_manager
-
-        groups = get_settings_manager().worker_groups
-    except Exception:
-        logger.opt(exception=True).debug("Could not read worker counts from settings")
-        return []
-
-    gpus = {info.get("device"): info for info in ensure_gpu_cache() if info.get("status") != "failed"}
-
-    # Mirror the dispatcher's build_worker_statuses() idle-branch contract
-    # so the synthesised idle list (used before any pool exists) has the
-    # SAME key set as live dispatcher rows. Without this, a regression that
-    # drops a field from one path but not the other would silently flip
-    # the UI between rendering modes when the dispatcher takes over.
-    idle_entry = {
-        "status": "idle",
-        "job_id": None,
-        "current_file": "",
-        "current_title": "",
-        "progress_percent": 0,
-        "speed": "0.0x",
-        "remaining_time": 0.0,
-        "fallback_active": False,
-        "fallback_reason": None,
-        "fallback_title": "",
-        "fallback_until": None,
-        "ffmpeg_started": False,
-        "current_phase": "",
-        "chapter_progress": None,
-        "node": None,
-        "node_state": None,
-        "node_cause": None,
-    }
-
-    # The dispatcher's own naming helpers and numbering (per device type, this app's workers and each node's
-    # apart), so a row keeps its name when the live pool takes over.
-    from ...jobs.node_members import read_node_hardware
-    from ...jobs.worker_naming import (
-        cpu_worker_label,
-        friendly_device_label,
-        gpu_worker_label,
-        node_worker_label,
-    )
-    from ...worker_groups import group_is_available, group_resource_key, member_policies
-
-    statuses: list[dict] = []
-    policies = member_policies(groups)
-    nodes = read_node_hardware(policies)
-    type_seq: dict[tuple[str | None, str], int] = {}
-    for policy in policies:
-        if not policy["enabled"] or not group_is_available(policy):
-            continue
-        node = policy.get("node")
-        hardware = nodes.member(policy) if node else None
-        if hardware is not None and not hardware.available:
-            continue
-        if not node and policy["resource"] == "gpu" and policy["device"] not in gpus:
-            continue
-        for index in range(policy["count"]):
-            seq_key = (node, policy["resource"])
-            seq = type_seq[seq_key] = type_seq.get(seq_key, 0) + 1
-            if policy["resource"] == "gpu":
-                gpu = (hardware.gpu if hardware is not None else gpus.get(policy["device"])) or {}
-                label = gpu_worker_label(seq, friendly_device_label(gpu, policy["device"], gpu.get("type")))
-            else:
-                label = cpu_worker_label(seq)
-            entry = {
-                **idle_entry,
-                "worker_id": len(statuses) + 1,
-                "slot_number": index + 1,
-                "worker_type": policy["resource"].upper(),
-                "worker_name": label,
-                "group_id": policy["group_id"],
-                "member_id": policy["member_id"],
-                "group_name": policy["name"],
-                "group_resource": policy["resource"],
-                "retiring": False,
-            }
-            if hardware is not None:
-                entry["worker_name"] = node_worker_label(hardware.node_name, label)
-                entry["group_resource"] = group_resource_key(policy)
-                entry["node"] = nodes.node_ref(node)
-                entry["node_state"] = nodes.node_state(node)
-                entry["node_cause"] = nodes.node_cause(node)
-            statuses.append(entry)
-    return statuses
-
-
 @api.route("/jobs/<job_id>", methods=["DELETE"])
 @api_token_required
 def delete_job(job_id):
@@ -1630,7 +968,7 @@ def reprocess_job(job_id):
 
         held = []
         if markers_enabled_anywhere() and get_settings_manager().processing_paused:
-            held = _clear_manual_pause()
+            held = clear_manual_pause()
         queued = run_markers_reconcile(priority=job.priority)
         if held and queued.created:
             _note_rerun_held(queued.job_id)
@@ -1673,7 +1011,7 @@ def reprocess_job(job_id):
             start_job_async(new_job.id, new_job.config)
         return jsonify(new_job.to_dict()), 201
     # Re-run is the user asking for it to run, so it clears Pause all. That starts every waiting job, this one too.
-    held = _clear_manual_pause()
+    held = clear_manual_pause()
     body = new_job.to_dict()
     if held:
         _note_rerun_held(new_job.id)

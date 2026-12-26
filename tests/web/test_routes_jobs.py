@@ -612,7 +612,7 @@ class TestJobsAPI:
         present in only one path flickers on/off across that boundary.
         """
         from media_preview_generator.jobs.dispatcher import JobDispatcher, reset_dispatcher
-        from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
+        from media_preview_generator.web.routes.api_workers import _build_idle_workers_from_config
 
         _save_test_worker_group()
 

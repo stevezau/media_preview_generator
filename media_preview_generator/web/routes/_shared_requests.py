@@ -1,4 +1,4 @@
-"""What more than one route module reads from a request, looks up for it, or answers it with."""
+"""What more than one route module reads from a request, looks up for it, does for it, or answers it with."""
 
 from __future__ import annotations
 
@@ -216,6 +216,28 @@ def parse_scan_filters(data: dict) -> tuple[dict | None, Any]:
         return pick_filter_config(normalize_scan_filter_config(raw, full_scan=True)), None
     except ValueError as exc:
         return None, (jsonify({"error": str(exc)}), 400)
+
+
+def clear_manual_pause() -> list[str]:
+    """Clear Pause all and, when nothing else holds the queue, start every job that waited.
+
+    Admissions are prepared while the queue is still held, so the waiting jobs start in priority order.
+
+    Returns:
+        The reasons that still hold the queue (``quiet_hours`` for a Pause schedule); empty when it is running.
+    """
+    from ...jobs.admission import prepare_admissions
+    from ...jobs.start import start_pending_jobs
+    from ..settings_manager import get_settings_manager
+
+    sm = get_settings_manager()
+    job_manager = get_job_manager()
+    prepare_admissions(job_manager, job_manager.get_pending_jobs())
+    sm.processing_paused = False
+    job_manager.emit_processing_paused_changed(sm.processing_paused)
+    if not sm.processing_paused:
+        start_pending_jobs()
+    return sm.processing_pause_reasons
 
 
 def check_servers_answer(queued: ReconcileQueued) -> tuple[Response, int]:

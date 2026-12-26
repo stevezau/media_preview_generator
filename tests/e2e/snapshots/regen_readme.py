@@ -275,7 +275,7 @@ BUSY_CPU_LOUDNESS_SPECS: list[dict] = [
 
 
 # The one remote-node worker on the dashboard: a busy preview worker on the "gpu-box" node. Field values mirror
-# what ``/api/jobs/workers`` returns for a node member (``api_jobs.py``: ``node_worker_label``, ``node_ref``,
+# what ``/api/jobs/workers`` returns for a node member (``api_workers.py``: ``node_worker_label``, ``node_ref``,
 # ``group_resource_key``).
 FAKE_NODE_ID = "gpu-box"
 FAKE_NODE_GPU = {"device": "cuda:0", "name": "NVIDIA GeForce RTX 3060", "type": "nvidia", "status": "ok"}

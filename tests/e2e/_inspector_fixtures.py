@@ -1,7 +1,8 @@
 """Payloads and a mocked API for the Inspector's e2e tests.
 
 Every Inspector call is answered here through one ``page.route`` dispatcher, in the shapes the real routes return
-(``api_inspector``, ``api_markers.marker_item``, ``api_jobs.media_search``). Frames are small JPEGs drawn with Pillow:
+(``api_inspector``, ``api_markers.marker_item``, ``api_media_search.media_search``).
+Frames are small JPEGs drawn with Pillow:
 scenes in colour, an intro's title card, credits as white lines on black, so a screenshot reads like the design.
 Writes (save, unlock, re-detect, regenerate) are captured, appended before they are answered (see ``_mocks``).
 ``InspectorApi.answers`` swaps a route's answer (an error, a different save result), ``hold_writes`` keeps a write
@@ -546,7 +547,7 @@ def save_answer(path: str | None, rows: list[dict]) -> dict:
 
 
 def search_results() -> list[dict]:
-    """``GET /api/media/search?q=matrix`` plus a show, as ``api_jobs.media_search`` merges them."""
+    """``GET /api/media/search?q=matrix`` plus a show, as ``api_media_search.media_search`` merges them."""
     plex = [{"id": "plex-1", "name": "Plex", "type": "plex"}]
     both = plex + [{"id": "jf-1", "name": "Jellyfin", "type": "jellyfin"}]
     return [
