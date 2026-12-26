@@ -4,8 +4,10 @@ import pytest
 
 from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.decide import answer_outcomes, decide
-from media_preview_generator.markers.decide_model import DecisionContext
-from media_preview_generator.markers.decision_rules import RowState
+from media_preview_generator.markers.decide_chapters import chapter_over_story
+from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_sources import CHAPTER_OVER_STORY_REASON
+from media_preview_generator.markers.decision_rules import Note, RowState, Rule
 
 T, S = MarkerType, Source
 DUR = 1_320_000
@@ -115,3 +117,88 @@ def test_credits_name_the_edges_the_answer_shares_with_the_marker():
     assert decisions[T.CREDITS].markers[0].start_ms == 1_200_000
     assert found["chapters", 1_200_000]["edges"] == ["start", "end"]
     assert found["skipdb", 1_205_000]["kind"] == "agrees"
+
+
+def _given(mtype, *spans, by=("chapters",), **over):
+    """A hand-made decided answer: the outcomes are read off a decision, however the rules reached it."""
+    markers = tuple(Marker(mtype, start, end, by) for start, end in spans)
+    return TypeDecision(mtype, DecisionStatus.DECIDED, markers, None, "given", **over)
+
+
+def _read(answer, decision, *others, context=None, **over):
+    """The record of ``answer`` under ``decision``."""
+    records = answer_outcomes([answer, *others], context or ctx(), {decision.type: decision}, **over)[decision.type]
+    return records[0]
+
+
+class TestWhichSpanAndEdgesAnAnswerIsUsedFor:
+    @pytest.mark.parametrize(
+        ("gap", "edges"),
+        [(0, ["start", "end"]), (2_000, ["start", "end"]), (2_001, ["end"])],
+        ids=["same", "2s", "over"],
+    )
+    def test_an_edge_is_shared_within_2s(self, gap, edges):
+        found = _read(intro(S.CHAPTERS, 60_000 + gap, 90_000), _given(T.INTRO, (60_000, 90_000)))
+        assert (found["kind"], found["edges"]) == ("used", edges)
+
+    def test_an_answer_is_compared_with_the_nearest_section(self):
+        answer = Candidate(T.CREDITS, 1_200_000, 1_230_000, S.SKIPDB)
+        decision = _given(T.CREDITS, (1_000_000, 1_030_000), (1_200_000, 1_230_000))
+        found = _read(answer, decision)
+        assert (found["kind"], found["section"], found["gap_ms"]) == ("agrees", 1, 0)
+
+    @pytest.mark.parametrize(("others", "kind"), [(0, "used"), (1, "differs")], ids=["only answer", "one of two"])
+    def test_a_sources_answer_that_differs_counts_as_used_only_when_it_is_its_only_one(self, others, kind):
+        answer = intro(S.CHAPTERS, 200_000, 230_000)
+        second = [intro(S.CHAPTERS, 60_000, 90_000)] * others
+        assert _read(answer, _given(T.INTRO, (60_000, 90_000)), *second)["kind"] == kind
+
+    def test_an_agreeing_answer_of_a_contributing_source_is_used_when_it_has_two(self):
+        answer = intro(S.CHAPTERS, 60_000, 90_000)
+        found = _read(answer, _given(T.INTRO, (60_000, 90_000)), intro(S.CHAPTERS, 200_000, 230_000))
+        assert found["kind"] == "used"
+
+
+class TestAServersMarkerThatMovedTheStart:
+    def _decision(self):
+        return _given(T.CREDITS, (1_200_000, DUR), notes=frozenset({Note.SHORTENED}), shortening_servers=("plex",))
+
+    def test_it_is_used_for_the_start(self):
+        found = _read(Candidate(T.CREDITS, 1_100_000, None, S.SERVER_MARKERS, origin="plex"), self._decision())
+        assert (found["kind"], found["gap_ms"], found["section"], found["edges"]) == ("used", 0, 0, ["start"])
+
+    @pytest.mark.parametrize(
+        ("source", "origin"), [(S.SERVER_MARKERS, "jellyfin"), (S.SKIPDB, "plex")], ids=["other server", "not a marker"]
+    )
+    def test_no_other_answer_is(self, source, origin):
+        found = _read(Candidate(T.CREDITS, 1_100_000, None, source, origin=origin), self._decision())
+        assert found["kind"] == "differs"
+
+
+class TestAnswersSetAside:
+    def test_a_disabled_type_says_so_even_where_the_file_cant_be_read(self):
+        decision = TypeDecision(T.INTRO, DecisionStatus.DISABLED, (), None, "detection off")
+        found = _read(intro(S.SKIPDB, 10_000, 70_000), decision, readable_end_ms=5_000)
+        assert found["why"] == "detection off"
+
+    def test_an_undecided_type_still_weighed_a_source_that_is_unavailable_now(self):
+        decision = TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "given")
+        found = _read(intro(S.SEASON_AUDIO, 10_000, 70_000), decision, unavailable=frozenset({"season_audio"}))
+        assert found["why"] == "given"
+
+    def test_a_chapter_on_the_story_says_people_talk_over_it(self):
+        chapter = Candidate(T.CREDITS, 1_000_000, DUR, S.CHAPTERS)
+        text = chapter_over_story(1_000_000, DUR)
+        decision = _given(T.CREDITS, (1_200_000, DUR), by=("skipdb",))
+        records = answer_outcomes([chapter, text], ctx(), {T.CREDITS: decision})
+        assert records[T.CREDITS][0]["why"] == CHAPTER_OVER_STORY_REASON
+        # Only the chapter is: an online answer with the same start differs.
+        online = Candidate(T.CREDITS, 1_000_000, DUR, S.THEINTRODB)
+        assert _read(online, decision, text)["kind"] == "differs"
+
+    @pytest.mark.parametrize(
+        ("source", "kind"), [(S.THEINTRODB, "set_aside"), (S.CHAPTERS, "differs")], ids=["online", "file's own"]
+    )
+    def test_only_an_online_time_is_set_aside_by_the_titles_heard_over_it(self, source, kind):
+        decision = _given(T.INTRO, (300_000, 330_000), by=("season_audio",), rule=Rule.HEARD_OVER_LISTED)
+        assert _read(intro(source, 60_000, 90_000), decision)["kind"] == kind

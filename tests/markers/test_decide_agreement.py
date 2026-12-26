@@ -11,7 +11,9 @@ from media_preview_generator.markers.decide import (
     decide,
 )
 from media_preview_generator.markers.decide_agreement import (
+    edge_pool,
     marker_agreement,
+    sort_key,
 )
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
@@ -906,3 +908,29 @@ class TestAgreedIntroStart:
         decided = self._intro(*found, frame_rate=frame_rate)
         assert decided.status is DecisionStatus.DECIDED
         assert the_marker(decided).start_ms == pytest.approx(start_s * 1000, abs=100)
+
+
+@pytest.mark.parametrize(("second_start", "kept"), [(65_000, 2), (65_001, 3)], ids=["5-s-apart", "further"])
+def test_an_intro_start_is_backed_by_another_source_within_5_s(second_start, kept):
+    """With no start backed, every one stays in the running."""
+    answers = [
+        intro(S.INTRODB, 40_000, 90_000),
+        intro(S.SKIPDB, 60_000, 90_000),
+        intro(S.THEINTRODB, second_start, 90_000),
+    ]
+    assert edge_pool(T.INTRO, answers) == answers[-kept:]
+
+
+def test_the_previous_seasons_audio_does_not_make_this_seasons_a_partial_match():
+    """Both are one method, so an earlier start of last season's says nothing about this season's one-episode match."""
+    this_season = intro(S.SEASON_AUDIO, 60_000, 90_000, "1/1")
+    previous = intro(S.SEASON_AUDIO_PREVIOUS, 20_000, 90_000)
+    assert this_season in edge_pool(T.INTRO, [this_season, previous])
+
+
+def test_of_two_answers_alike_otherwise_the_one_without_an_end_ranks_first():
+    """So the pick between two servers never depends on the order their answers arrived in."""
+    open_ended = credits(S.SERVER_MARKERS, 1_200_000, None, "plex-a")
+    stated = credits(S.SERVER_MARKERS, 1_200_000, DUR, "plex-b")
+    for given in ([open_ended, stated], [stated, open_ended]):
+        assert sorted(given, key=sort_key(ctx())) == [open_ended, stated]

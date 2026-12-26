@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from media_preview_generator.marker_types import (
+    EOF_CLAMP_MS,
     Candidate,
     FileLimits,
     Marker,
@@ -24,10 +25,15 @@ from media_preview_generator.markers.decide_agreement import (
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
     DecisionStatus,
+    TypeDecision,
     credits_limits_ms,
     earliest_credits_start_ms,
+    episode_parts,
     fit_to_readable_end,
+    fits_anywhere,
     heard_after_a_scene,
+    overlap_ms,
+    part_edges_ms,
     sanity_problem,
     support_of,
 )
@@ -494,7 +500,17 @@ class TestSupportOfASeasonAudioAnswer:
 
     @pytest.mark.parametrize(
         ("label", "support"),
-        [("8/9", 8), ("1/1", 1), ("12/23", 12), ("", 0), ("3", 0), ("Title Sequence", 0), ("a/b", 0)],
+        [
+            ("8/9", 8),
+            ("1/1", 1),
+            ("12/23", 12),
+            ("", 0),
+            ("3", 0),
+            ("Title Sequence", 0),
+            ("a/b", 0),
+            ("/9", 0),
+            ("x/9", 0),
+        ],
     )
     def test_it_is_read_from_the_label_and_0_without_one(self, label, support):
         assert support_of(intro(S.SEASON_AUDIO, 60_000, 90_000, label)) == support
@@ -571,3 +587,94 @@ class TestFitMarkersToEnd:
         marker = Marker(T.CREDITS, 3_000_000, 3_361_000, ("credits_text",))
 
         assert fit_markers_to_end([marker], None) == [marker]
+
+
+class TestAServersMarkerThatCantBeForThisFile:
+    """A file of 100 s; anything shorter than 3 s is nothing to skip."""
+
+    @pytest.mark.parametrize(
+        ("start", "end", "usable"),
+        [
+            (0, 30_000, True),
+            (-1, 30_000, False),
+            (96_999, None, True),
+            (97_001, None, False),  # under 3 s left
+            (100_000, None, False),
+            (50_000, 100_000 + EOF_CLAMP_MS, True),
+            (50_000, 100_000 + EOF_CLAMP_MS + 1, False),
+            (50_000, 53_000, True),
+            (50_000, 52_999, False),
+        ],
+    )
+    def test_its_limits(self, start, end, usable):
+        limits = DecisionContext(100_000, False, frozenset({T.CREDITS}), ORDER)
+        assert (unusable_server_marker(credits(S.SERVER_MARKERS, start, end), limits) is None) is usable
+
+
+class TestWhereOneEpisodeOfSeveralEnds:
+    @pytest.mark.parametrize(("duration", "parts"), [(0, 2), (-1, 2), (1_400_000, 1), (1_400_000, 0)])
+    def test_an_unknown_length_or_a_single_episode_has_no_edge(self, duration, parts):
+        assert part_edges_ms(duration, parts) == []
+
+    def test_a_length_of_one_millisecond_still_has_its_edge(self):
+        assert len(part_edges_ms(1, 2)) == 1
+
+    @pytest.mark.parametrize(("name", "parts"), [("S01E01-E06", 6), ("S01E01-E07", 1)])
+    def test_a_file_holds_at_most_6_episodes(self, name, parts):
+        assert episode_parts(f"/tv/show/{name}.mkv") == parts
+
+
+class TestWhatTwoAnswersOverlapBy:
+    def _answer(self, mtype, *spans):
+        markers = tuple(Marker(mtype, a, b, ("chapters",)) for a, b in spans)
+        return TypeDecision(mtype, DecisionStatus.DECIDED, markers, None, "given")
+
+    def test_it_is_the_most_any_two_spans_share(self):
+        a = self._answer(T.INTRO, (0, 30_000), (100_000, 130_000))
+        b = self._answer(T.RECAP, (20_000, 40_000))
+        assert overlap_ms(a, b) == 10_000
+
+    def test_spans_apart_or_no_spans_share_nothing(self):
+        a = self._answer(T.INTRO, (0, 30_000))
+        assert overlap_ms(a, self._answer(T.RECAP, (30_000, 40_000))) == 0
+        assert overlap_ms(a, self._answer(T.RECAP)) == 0
+
+
+@pytest.mark.parametrize(
+    ("shows_name", "audio_start", "listed", "outweighs"),
+    [
+        (False, 60_000, (90_000, 120_000), True),
+        (False, 60_000, (30_000, 60_000), True),
+        (False, 60_000, (89_999, 120_000), False),
+        (False, 60_000, (30_000, 60_001), False),
+        (True, 60_000, (200_000, 230_000), False),
+        (False, 19_999, (200_000, 230_000), False),
+        (False, 20_000, (200_000, 230_000), True),
+    ],
+    ids=[
+        "listing-starts-where-the-titles-end",
+        "listing-ends-where-they-start",
+        "listing-holds-their-end",
+        "listing-holds-their-start",
+        "the-name-is-on-screen",
+        "no-scene-before-them",
+        "a-scene-before-them",
+    ],
+)
+def test_which_heard_titles_outweigh_a_listing(shows_name, audio_start, listed, outweighs):
+    """Only titles without the show's name, after a scene, that no listing holds a part of: touching is no part."""
+    audio = replace(intro(S.SEASON_AUDIO, audio_start, 90_000, "3/9"), shows_name=shows_name)
+    assert heard_after_a_scene(audio, [intro(S.INTRODB, *listed)], DUR) is outweighs
+
+
+def test_only_an_intro_may_start_anywhere_in_the_file():
+    anywhere = replace(ctx(types=(T.INTRO, T.RECAP)), intro_anywhere=True)
+    late_recap = Candidate(T.RECAP, 900_000, 930_000, S.SKIPDB)
+    assert sanity_problem(intro(S.SKIPDB, 900_000, 930_000), anywhere) is None
+    assert sanity_problem(late_recap, anywhere) == "recap starts after 35% of the file"
+
+
+def test_a_credits_answer_never_passes_for_a_late_intro_listing():
+    """Season audio's lookup hands every online answer to this check, credits included."""
+    assert fits_anywhere(intro(S.INTRODB, 900_000, 930_000), DUR)
+    assert not fits_anywhere(credits(S.INTRODB, 1_200_000), DUR)

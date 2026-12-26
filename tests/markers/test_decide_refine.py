@@ -10,6 +10,7 @@ from media_preview_generator.markers.decide import (
     decide,
     rests_on_a_disagreement,
 )
+from media_preview_generator.markers.decide_agreement import confirmed_early_credits, tolerance_ms
 from media_preview_generator.markers.decide_chapters import (
     TEXT_CHECKS_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
@@ -17,13 +18,15 @@ from media_preview_generator.markers.decide_chapters import (
 )
 from media_preview_generator.markers.decide_model import (
     DecisionStatus,
+    TypeDecision,
 )
 from media_preview_generator.markers.decide_refine import (
+    shorten_to_server_markers,
     shortened_by,
 )
-from media_preview_generator.markers.decision_rules import Rule
+from media_preview_generator.markers.decision_rules import Note, Rule
 from media_preview_generator.markers.store_rows import read_sentence
-from tests.markers.decision_helpers import DUR, MOVIE_DUR, S, T, credits, ctx, intro, the_marker
+from tests.markers.decision_helpers import DUR, MOVIE_DUR, S, T, credits, ctx, intro, spans, the_marker
 
 
 def _permutations(cands):
@@ -672,3 +675,165 @@ class TestAgreeingSourcesContradictAChapter:
         copy = Candidate(T.CREDITS, 1_135_000, 1_140_000, S.SERVER_MARKERS_IMPORTED, confidence=0.5)
         d = decide([*cands, copy, credits(S.CREDITS_TEXT, 1_145_000)], ctx(), {})[T.CREDITS]
         assert [(m.start_ms, m.end_ms) for m in d.markers] == [(1_145_000, DUR)]
+
+
+CREDITS_TOLERANCE_MS = tolerance_ms(T.CREDITS)
+
+
+def _start_at(start_ms, *, mtype=T.CREDITS, by=("skipdb",)):
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (Marker(mtype, start_ms, DUR, by),), None, "given")
+
+
+def _server(start_ms, end_ms=None, origin="plex"):
+    return credits(S.SERVER_MARKERS, start_ms, end_ms, origin)
+
+
+def _moved_to(decision, *cands, context=None):
+    """Where the servers' markers leave the start of ``decision``."""
+    return shorten_to_server_markers(decision, list(cands), context or ctx(is_movie=True)).markers[0].start_ms
+
+
+class TestWhenAServersMarkerMovesTheStart:
+    """A decided start of 1100 s in a movie; a second server starting at 1200 s would move it there."""
+
+    LATER = 1_200_000
+
+    def test_an_intro_is_never_moved(self):
+        decision = _start_at(60_000, mtype=T.INTRO)
+        assert (
+            shorten_to_server_markers(decision, [intro(S.SERVER_MARKERS, 70_000, 100_000, "plex")], ctx()) is decision
+        )
+
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            (1_050_000, 1_100_000),  # ends where the decided start is
+            (1_100_000, None),  # starts there
+            (1_100_000 + CREDITS_TOLERANCE_MS, None),  # starts the tolerance after it
+        ],
+        ids=["ends there", "starts there", "within the tolerance"],
+    )
+    def test_a_server_that_backs_the_start_keeps_it(self, start, end):
+        cands = [_server(start, end, "plex"), _server(self.LATER, origin="jellyfin")]
+        assert _moved_to(_start_at(1_100_000), *cands) == 1_100_000
+
+    def test_a_server_past_the_tolerance_moves_it(self):
+        start = 1_100_000 + CREDITS_TOLERANCE_MS + 1
+        assert _moved_to(_start_at(1_100_000), _server(start)) == start
+
+    def test_it_can_move_up_to_a_credit_words_section_but_not_past_one(self):
+        words = credits(S.CREDITS_TEXT, self.LATER, 1_250_000, "CAST")
+        assert _moved_to(_start_at(1_100_000), _server(self.LATER), words) == self.LATER
+        assert _moved_to(_start_at(1_100_000), _server(self.LATER + 1), words) == 1_100_000
+
+    @pytest.mark.parametrize(("origin", "named"), [("plex", ("plex",)), ("", ())], ids=["named", "no name"])
+    def test_the_servers_that_moved_it_are_named(self, origin, named):
+        d = shorten_to_server_markers(_start_at(1_100_000), [_server(self.LATER, origin=origin)], ctx(is_movie=True))
+        assert (Note.SHORTENED in d.notes, d.shortening_servers) == (True, named)
+
+    def test_an_episodes_online_start_prefers_a_server_still_within_the_usual_tolerance(self):
+        near = 1_100_000 + CREDITS_TOLERANCE_MS
+        cands = [_server(near, origin="plex"), _server(self.LATER, origin="jellyfin")]
+        assert _moved_to(_start_at(1_100_000), *cands, context=ctx()) == near
+
+
+class TestWhatIsKeptEarlyInAnEpisodesTail:
+    def test_a_pair_too_short_to_skip_is_not_kept(self):
+        short = replace(ctx(), credits_scan_window_ms=600_000)
+        cands = [credits(S.CREDITS_TEXT, 900_000, 901_000), credits(S.SKIPDB, 900_000, 901_000)]
+        assert confirmed_early_credits(cands, short) == []
+        long_enough = [credits(S.CREDITS_TEXT, 900_000, 960_000), credits(S.SKIPDB, 900_000, 960_000)]
+        assert confirmed_early_credits(long_enough, short) == long_enough
+
+
+def test_a_servers_later_start_never_moves_an_intro():
+    answers = [intro(S.CHAPTERS, 60_000, 90_000), intro(S.SERVER_MARKERS, 70_000, 90_000, "plex-1")]
+    marker = the_marker(decide(answers, ctx(), {})[T.INTRO])
+    assert (marker.start_ms, marker.end_ms) == (60_000, 90_000)
+
+
+@pytest.mark.parametrize("near_start", [1_204_000, 1_205_000], ids=["4-s-after", "5-s-after"])
+def test_a_server_starting_within_5_s_keeps_an_episodes_online_only_credits_start(near_start):
+    """One server says the credits are running there, so another server's later start moves nothing."""
+    answers = [
+        credits(S.INTRODB, 1_200_000),
+        credits(S.SKIPDB, 1_200_000),
+        credits(S.SERVER_MARKERS, near_start, None, "plex-1"),
+        credits(S.SERVER_MARKERS, 1_208_000, None, "plex-2"),
+    ]
+    assert the_marker(decide(answers, ctx(), {})[T.CREDITS]).start_ms == 1_200_000
+
+
+class TestChaptersThatTouchTheOneTakenInstead:
+    """Agreeing sources contradict the first intro or last credits chapter, and another chapter a read of the file
+    agrees with is used. A release can cut that opening or roll in two."""
+
+    @staticmethod
+    def _intro(first_end, audio_start, extra=()):
+        answers = [
+            intro(S.CHAPTERS, 30_000, first_end),
+            intro(S.CHAPTERS, 60_000, 90_000),
+            intro(S.SEASON_AUDIO, audio_start, 90_000),
+            # the contradicting pair, which also starts early enough to run through the first chapter
+            intro(S.INTRODB, 30_000, 150_000),
+            intro(S.SERVER_MARKERS, 30_000, 150_000, "plex-1"),
+            *extra,
+        ]
+        return spans(decide(answers, ctx(), {})[T.INTRO])
+
+    @pytest.mark.parametrize(
+        ("first_end", "audio_start", "expected"),
+        [
+            (60_000, 60_000, (60_000, 90_000)),
+            (60_000, 35_000, (30_000, 90_000)),
+            (60_000, 35_001, (60_000, 90_000)),
+            (59_000, 35_000, (30_000, 90_000)),
+            (58_999, 35_000, (60_000, 90_000)),
+        ],
+        ids=["no-agreeing-source-runs-through-it", "5-s-into-it", "further-in", "1-s-gap", "a-wider-gap"],
+    )
+    def test_the_one_before_an_intro_is_joined_where_an_agreeing_source_runs_through_it(
+        self, first_end, audio_start, expected
+    ):
+        assert self._intro(first_end, audio_start) == [expected]
+
+    def test_one_after_an_intro_is_never_joined(self):
+        assert self._intro(60_000, 60_000, extra=[intro(S.CHAPTERS, 90_000, 94_000)]) == [(60_000, 90_000)]
+
+    @staticmethod
+    def _credits(extra, text_start=1_100_000, text_end=None):
+        answers = [
+            credits(S.CHAPTERS, 1_250_000),
+            credits(S.CHAPTERS, 1_100_000, 1_150_000),
+            credits(S.CREDITS_TEXT, text_start, text_end),
+            credits(S.INTRODB, 1_180_000),
+            credits(S.SKIPDB, 1_180_000),
+            *extra,
+        ]
+        return spans(decide(answers, ctx(), {})[T.CREDITS])
+
+    def test_one_before_credits_is_never_joined(self):
+        before = credits(S.CHAPTERS, 1_085_000, 1_100_000)
+        assert self._credits([before], text_start=1_092_000) == [(1_100_000, 1_150_000)]
+
+    def test_of_two_after_credits_the_one_ending_first_is_joined(self):
+        after = [credits(S.CHAPTERS, 1_150_500, 1_175_000), credits(S.CHAPTERS, 1_150_000, 1_165_000)]
+        assert self._credits(after) == [(1_100_000, 1_165_000)]
+
+    @pytest.mark.parametrize(
+        ("text_end", "end"), [(1_160_000, 1_170_000), (1_159_999, 1_150_000)], ids=["10-s-short-of-it", "shorter"]
+    )
+    def test_one_after_credits_is_joined_where_an_agreeing_source_runs_to_its_end(self, text_end, end):
+        after = credits(S.CHAPTERS, 1_150_000, 1_170_000)
+        assert self._credits([after], text_end=text_end) == [(1_100_000, end)]
+
+    def test_a_source_agreeing_with_the_first_chapter_does_not_keep_the_search_at_it(self):
+        answers = [
+            intro(S.CHAPTERS, 10_000, 40_000),
+            intro(S.CHAPTERS, 60_000, 90_000),
+            intro(S.SKIPDB, 15_000, 40_000),
+            intro(S.SEASON_AUDIO, 60_000, 90_000),
+            intro(S.INTRODB, 120_000, 150_000),
+            intro(S.SERVER_MARKERS, 120_000, 150_000, "plex-1"),
+        ]
+        assert spans(decide(answers, ctx(), {})[T.INTRO]) == [(60_000, 90_000)]
