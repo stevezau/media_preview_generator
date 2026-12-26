@@ -7,9 +7,16 @@ from dataclasses import replace
 import pytest
 
 from media_preview_generator.markers.decide import decide
+from media_preview_generator.markers.decide_agreement import tolerance_ms
 from media_preview_generator.markers.decide_chapters import chapter_hint
-from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus
-from media_preview_generator.markers.decide_refine import SECTIONS_REASON, shortened_by
+from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_refine import (
+    SECTIONS_REASON,
+    credit_sections,
+    credit_text_sections,
+    server_sections_after,
+    shortened_by,
+)
 from media_preview_generator.markers.decide_sources import took_start_from_text
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.job_log import type_phrase
@@ -364,3 +371,118 @@ class TestServerSectionsAfter:
 
         assert spans(decision)[1:] == [(sec(6040.0), sec(6060.0))]
         assert decision.reason.endswith("; plus 1 later section from server markers")
+
+
+def _start_rules_gave(*spans, by=("chapters",), mtype=MarkerType.CREDITS, status=DecisionStatus.DECIDED, **over):
+    markers = tuple(Marker(mtype, start, end, by) for start, end in spans)
+    return TypeDecision(mtype, status, markers, None, "given", **over)
+
+
+def _text(start_s, end_s, words="CAST", roll=False):
+    return Candidate(T.CREDITS, sec(start_s), sec(end_s), S.CREDITS_TEXT, origin=words, credit_roll=roll)
+
+
+def _spans(decision):
+    return [(m.start_ms // 1000, m.end_ms // 1000, m.decided_by) for m in decision.markers]
+
+
+class TestWhereTheDecidedSpanGoesAmongTheSections:
+    """The reader's sections are 7400 to 7450 s and 7600 to 7650 s."""
+
+    SECTIONS = [_text(7400, 7450), _text(7600, 7650)]
+    TEXT = ("credits_text",)
+
+    def _place(self, start_s, end_s):
+        given = _start_rules_gave((sec(start_s), sec(end_s)))
+        return _spans(credit_sections(given, self.SECTIONS, ctx()))
+
+    def test_a_start_where_a_section_ends_is_not_in_it(self):
+        assert self._place(7450, 7500) == [(7400, 7450, self.TEXT), (7600, 7650, self.TEXT)]
+
+    def test_a_start_before_the_first_section_that_reaches_it_joins_it(self):
+        assert self._place(7300, 7420) == [(7300, 7420, ("chapters",)), (7600, 7650, self.TEXT)]
+
+    def test_a_span_ending_before_or_where_the_first_section_starts_stays_its_own(self):
+        for end in (7350, 7400):
+            assert self._place(7300, end) == [
+                (7300, end, ("chapters",)),
+                (7400, 7450, self.TEXT),
+                (7600, 7650, self.TEXT),
+            ]
+
+    def test_a_section_starting_exactly_the_tolerance_earlier_doesnt_move_the_start(self):
+        tol_s = tolerance_ms(T.CREDITS) // 1000
+        assert self._place(7400 + tol_s, 7450)[0] == (7400 + tol_s, 7450, ("chapters",))
+        assert self._place(7400 + tol_s + 1, 7450)[0] == (7400, 7450, ("chapters", "credits_text"))
+
+
+class TestWhenTheSectionsStageLeavesTheAnswer:
+    SECTIONS = [_text(7400, 7450), _text(7600, 7650)]
+
+    @pytest.mark.parametrize(
+        "given",
+        [
+            _start_rules_gave((60_000, 90_000), mtype=MarkerType.INTRO),
+            _start_rules_gave(status=DecisionStatus.NO_EVIDENCE),
+        ],
+        ids=["another type", "undecided"],
+    )
+    def test_only_decided_credits_take_sections(self, given):
+        assert credit_sections(given, self.SECTIONS, ctx()) is given
+
+    def test_a_section_too_short_to_skip_is_left_out(self):
+        given = _start_rules_gave((sec(7400), sec(7450)))
+        d = credit_sections(given, [*self.SECTIONS, _text(7700, 7701)], ctx())
+        assert [(a, b) for a, b, _ in _spans(d)] == [(7400, 7450), (7600, 7650)]
+
+    def test_nothing_changes_when_no_span_is_long_enough_to_skip(self):
+        given = _start_rules_gave((sec(7400), sec(7401)))
+        assert credit_sections(given, [_text(7500, 7501), _text(7600, 7601)], ctx()) is given
+
+    def test_more_sections_than_credits_can_have_change_nothing(self):
+        many = [_text(7400 + 60 * i, 7430 + 60 * i) for i in range(T.CREDITS.max_spans + 1)]
+        given = _start_rules_gave((sec(7400), sec(7430)))
+        assert credit_sections(given, many, ctx()) is given
+
+
+class TestWhichReadAnswersAreSections:
+    def test_a_lone_flagged_start_without_words_is_no_section(self):
+        assert credit_text_sections([_text(7400, 7450, words="", roll=True)], ctx()) == []
+
+    def test_an_empty_span_is_left_out(self):
+        assert credit_text_sections([_text(7400, 7400), _text(7500, 7550)], ctx()) == [_text(7500, 7550)]
+
+    @pytest.mark.parametrize(("second_start", "count"), [(7450, 2), (7449, 0)], ids=["touching", "overlapping"])
+    def test_sections_may_touch_but_not_overlap(self, second_start, count):
+        assert len(credit_text_sections([_text(7400, 7450), _text(second_start, 7500)], ctx())) == count
+
+    def test_an_overlap_between_any_two_neighbours_drops_them_all(self):
+        assert credit_text_sections([_text(7300, 7350), _text(7400, 7450), _text(7440, 7500)], ctx()) == []
+
+
+class TestWhenAServersLaterSectionsAreAdded:
+    LATER = [Candidate(T.CREDITS, sec(7600), sec(7650), S.SERVER_MARKERS, origin="plex")]
+
+    @pytest.mark.parametrize(
+        "given",
+        [
+            _start_rules_gave((60_000, 90_000), mtype=MarkerType.INTRO),
+            _start_rules_gave(status=DecisionStatus.NO_EVIDENCE),
+            _start_rules_gave((sec(7400), sec(7450))),
+        ],
+        ids=["another type", "undecided", "locked"],
+    )
+    def test_only_decided_unlocked_credits_take_them(self, given):
+        if given.status is DecisionStatus.DECIDED and given.type is T.CREDITS:
+            given = replace(given, markers=(replace(given.markers[0], locked=True),))
+        assert server_sections_after(given, self.LATER, ctx()) is given
+
+    def test_a_servers_intro_marker_is_not_a_credits_section(self):
+        given = _start_rules_gave((sec(7400), sec(7450)))
+        marker = Candidate(T.INTRO, sec(7600), sec(7650), S.SERVER_MARKERS, origin="plex")
+        assert server_sections_after(given, [marker], ctx()) is given
+
+    def test_a_later_section_too_short_to_skip_is_not_added(self):
+        given = _start_rules_gave((sec(7400), sec(7450)))
+        marker = Candidate(T.CREDITS, sec(7600), sec(1201), S.SERVER_MARKERS, origin="plex")
+        assert server_sections_after(given, [marker], ctx()) is given

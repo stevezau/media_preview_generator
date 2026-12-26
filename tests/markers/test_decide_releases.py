@@ -12,6 +12,7 @@ from media_preview_generator.markers.decide import (
 from media_preview_generator.markers.decide_agreement import (
     file_clock_may_matter,
     listing_shift_ms,
+    moved_listings,
 )
 from media_preview_generator.markers.decide_model import (
     DecisionContext,
@@ -554,3 +555,20 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         d = self._decide(cands, self.WW_S03E03)
         assert (d.status, the_marker(d), d.reason) == (DecisionStatus.NO_EVIDENCE, None, self.DISAGREE)
         assert d.proposed == Marker(T.INTRO, 243_000, 341_000, ("introdb",))
+
+
+class TestHowCloseAMovedListingMustBeHeard:
+    """The listing is at 83 to 98 s and moves 10 s, to 93 to 108 s."""
+
+    @pytest.mark.parametrize(("start_off", "end_off", "moves"), [
+        (3_000, 0, True), (3_001, 0, False), (0, 3_000, True), (0, 3_001, False), (-3_000, -3_000, True),
+    ])  # fmt: skip
+    def test_both_edges_must_be_heard_within_3s(self, start_off, end_off, moves):
+        heard = intro(S.SEASON_AUDIO, 93_000 + start_off, 108_000 + end_off)
+        listed = intro(S.THEINTRODB, 83_000, 98_000)
+        out = moved_listings([heard, listed], replace(ctx(), listing_shifts_ms={S.THEINTRODB: 10_000}))
+        assert (out is not None) is moves
+
+    def test_without_a_shift_for_its_source_nothing_moves(self):
+        heard = intro(S.SEASON_AUDIO, 83_000, 98_000)
+        assert moved_listings([heard, intro(S.THEINTRODB, 83_000, 98_000)], ctx()) is None

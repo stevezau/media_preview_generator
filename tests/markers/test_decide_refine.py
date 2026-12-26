@@ -9,6 +9,7 @@ from media_preview_generator.markers.decide import (
     decide,
     rests_on_a_disagreement,
 )
+from media_preview_generator.markers.decide_agreement import confirmed_early_credits, tolerance_ms
 from media_preview_generator.markers.decide_chapters import (
     TEXT_CHECKS_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
@@ -16,11 +17,13 @@ from media_preview_generator.markers.decide_chapters import (
 )
 from media_preview_generator.markers.decide_model import (
     DecisionStatus,
+    TypeDecision,
 )
 from media_preview_generator.markers.decide_refine import (
+    shorten_to_server_markers,
     shortened_by,
 )
-from media_preview_generator.markers.decision_rules import Rule
+from media_preview_generator.markers.decision_rules import Note, Rule
 from media_preview_generator.markers.models import (
     Candidate,
     Marker,
@@ -675,3 +678,72 @@ class TestAgreeingSourcesContradictAChapter:
         copy = Candidate(T.CREDITS, 1_135_000, 1_140_000, S.SERVER_MARKERS_IMPORTED, confidence=0.5)
         d = decide([*cands, copy, credits(S.CREDITS_TEXT, 1_145_000)], ctx(), {})[T.CREDITS]
         assert [(m.start_ms, m.end_ms) for m in d.markers] == [(1_145_000, DUR)]
+
+
+CREDITS_TOLERANCE_MS = tolerance_ms(T.CREDITS)
+
+
+def _start_at(start_ms, *, mtype=T.CREDITS, by=("skipdb",)):
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (Marker(mtype, start_ms, DUR, by),), None, "given")
+
+
+def _server(start_ms, end_ms=None, origin="plex"):
+    return credits(S.SERVER_MARKERS, start_ms, end_ms, origin)
+
+
+def _moved_to(decision, *cands, context=None):
+    """Where the servers' markers leave the start of ``decision``."""
+    return shorten_to_server_markers(decision, list(cands), context or ctx(is_movie=True)).markers[0].start_ms
+
+
+class TestWhenAServersMarkerMovesTheStart:
+    """A decided start of 1100 s in a movie; a second server starting at 1200 s would move it there."""
+
+    LATER = 1_200_000
+
+    def test_an_intro_is_never_moved(self):
+        decision = _start_at(60_000, mtype=T.INTRO)
+        assert (
+            shorten_to_server_markers(decision, [intro(S.SERVER_MARKERS, 70_000, 100_000, "plex")], ctx()) is decision
+        )
+
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            (1_050_000, 1_100_000),  # ends where the decided start is
+            (1_100_000, None),  # starts there
+            (1_100_000 + CREDITS_TOLERANCE_MS, None),  # starts the tolerance after it
+        ],
+        ids=["ends there", "starts there", "within the tolerance"],
+    )
+    def test_a_server_that_backs_the_start_keeps_it(self, start, end):
+        cands = [_server(start, end, "plex"), _server(self.LATER, origin="jellyfin")]
+        assert _moved_to(_start_at(1_100_000), *cands) == 1_100_000
+
+    def test_a_server_past_the_tolerance_moves_it(self):
+        start = 1_100_000 + CREDITS_TOLERANCE_MS + 1
+        assert _moved_to(_start_at(1_100_000), _server(start)) == start
+
+    def test_it_can_move_up_to_a_credit_words_section_but_not_past_one(self):
+        words = credits(S.CREDITS_TEXT, self.LATER, 1_250_000, "CAST")
+        assert _moved_to(_start_at(1_100_000), _server(self.LATER), words) == self.LATER
+        assert _moved_to(_start_at(1_100_000), _server(self.LATER + 1), words) == 1_100_000
+
+    @pytest.mark.parametrize(("origin", "named"), [("plex", ("plex",)), ("", ())], ids=["named", "no name"])
+    def test_the_servers_that_moved_it_are_named(self, origin, named):
+        d = shorten_to_server_markers(_start_at(1_100_000), [_server(self.LATER, origin=origin)], ctx(is_movie=True))
+        assert (Note.SHORTENED in d.notes, d.shortening_servers) == (True, named)
+
+    def test_an_episodes_online_start_prefers_a_server_still_within_the_usual_tolerance(self):
+        near = 1_100_000 + CREDITS_TOLERANCE_MS
+        cands = [_server(near, origin="plex"), _server(self.LATER, origin="jellyfin")]
+        assert _moved_to(_start_at(1_100_000), *cands, context=ctx()) == near
+
+
+class TestWhatIsKeptEarlyInAnEpisodesTail:
+    def test_a_pair_too_short_to_skip_is_not_kept(self):
+        short = replace(ctx(), credits_scan_window_ms=600_000)
+        cands = [credits(S.CREDITS_TEXT, 900_000, 901_000), credits(S.SKIPDB, 900_000, 901_000)]
+        assert confirmed_early_credits(cands, short) == []
+        long_enough = [credits(S.CREDITS_TEXT, 900_000, 960_000), credits(S.SKIPDB, 900_000, 960_000)]
+        assert confirmed_early_credits(long_enough, short) == long_enough

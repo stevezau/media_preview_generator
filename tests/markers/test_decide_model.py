@@ -15,14 +15,19 @@ from media_preview_generator.markers.decide_agreement import (
     file_clock_may_matter,
 )
 from media_preview_generator.markers.decide_model import (
+    EOF_CLAMP_MS,
     DecisionContext,
     DecisionStatus,
     FileLimits,
+    TypeDecision,
     credits_limits_ms,
     earliest_credits_start_ms,
+    episode_parts,
     fit_markers_to_end,
     fit_to_readable_end,
     heard_after_a_scene,
+    overlap_ms,
+    part_edges_ms,
     sanity_problem,
     support_of,
     unusable_server_marker,
@@ -571,3 +576,54 @@ class TestFitMarkersToEnd:
         marker = Marker(T.CREDITS, 3_000_000, 3_361_000, ("credits_text",))
 
         assert fit_markers_to_end([marker], None) == [marker]
+
+
+class TestAServersMarkerThatCantBeForThisFile:
+    """A file of 100 s; anything shorter than 3 s is nothing to skip."""
+
+    @pytest.mark.parametrize(
+        ("start", "end", "usable"),
+        [
+            (0, 30_000, True),
+            (-1, 30_000, False),
+            (96_999, None, True),
+            (97_001, None, False),  # under 3 s left
+            (100_000, None, False),
+            (50_000, 100_000 + EOF_CLAMP_MS, True),
+            (50_000, 100_000 + EOF_CLAMP_MS + 1, False),
+            (50_000, 53_000, True),
+            (50_000, 52_999, False),
+        ],
+    )
+    def test_its_limits(self, start, end, usable):
+        limits = DecisionContext(100_000, False, frozenset({T.CREDITS}), ORDER)
+        assert (unusable_server_marker(credits(S.SERVER_MARKERS, start, end), limits) is None) is usable
+
+
+class TestWhereOneEpisodeOfSeveralEnds:
+    @pytest.mark.parametrize(("duration", "parts"), [(0, 2), (-1, 2), (1_400_000, 1), (1_400_000, 0)])
+    def test_an_unknown_length_or_a_single_episode_has_no_edge(self, duration, parts):
+        assert part_edges_ms(duration, parts) == []
+
+    def test_a_length_of_one_millisecond_still_has_its_edge(self):
+        assert len(part_edges_ms(1, 2)) == 1
+
+    @pytest.mark.parametrize(("name", "parts"), [("S01E01-E06", 6), ("S01E01-E07", 1)])
+    def test_a_file_holds_at_most_6_episodes(self, name, parts):
+        assert episode_parts(f"/tv/show/{name}.mkv") == parts
+
+
+class TestWhatTwoAnswersOverlapBy:
+    def _answer(self, mtype, *spans):
+        markers = tuple(Marker(mtype, a, b, ("chapters",)) for a, b in spans)
+        return TypeDecision(mtype, DecisionStatus.DECIDED, markers, None, "given")
+
+    def test_it_is_the_most_any_two_spans_share(self):
+        a = self._answer(T.INTRO, (0, 30_000), (100_000, 130_000))
+        b = self._answer(T.RECAP, (20_000, 40_000))
+        assert overlap_ms(a, b) == 10_000
+
+    def test_spans_apart_or_no_spans_share_nothing(self):
+        a = self._answer(T.INTRO, (0, 30_000))
+        assert overlap_ms(a, self._answer(T.RECAP, (30_000, 40_000))) == 0
+        assert overlap_ms(a, self._answer(T.RECAP)) == 0
