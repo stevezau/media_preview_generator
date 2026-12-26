@@ -32,12 +32,12 @@ function describeSchedule(triggerType, triggerValue) {
 
     const [minute, hour, dom, month, dow] = parts;
     const isSimple = /^\d+$/.test(minute) && /^\d+$/.test(hour)
-        && dom === '*' && month === '*' && /^[\d,]+$/.test(dow);
+        && dom === '*' && month === '*' && (dow === '*' || /^[\d,]+$/.test(dow));
 
     if (isSimple) {
         const timeStr = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`;
         // Convert APScheduler day (0=Mon) to Unix cron day (0=Sun) for DAY_NAMES lookup
-        const dayNums = dow.split(',').map(d => (Number(d) + 1) % 7);
+        const dayNums = (dow === '*' ? '0,1,2,3,4,5,6' : dow).split(',').map(d => (Number(d) + 1) % 7);
         const allDays = dayNums.length === 7;
         const weekdays = dayNums.length === 5
             && [1,2,3,4,5].every(d => dayNums.includes(d));
@@ -87,7 +87,7 @@ function updateScheduleTeaser() {
     } else {
         summary += ', ' + disabledCount + ' disabled';
     }
-    const healthy = enabledCount === total;
+    const allOff = enabledCount === 0;
 
     let block;
     if (nextOne) {
@@ -115,8 +115,8 @@ function updateScheduleTeaser() {
 
     body.innerHTML =
         block +
-        '<div class="dash-sched-foot' + (healthy ? '' : ' is-warn') + '">' +
-        '<i class="bi ' + (healthy ? 'bi-check-circle-fill' : 'bi-exclamation-circle-fill') + '" aria-hidden="true"></i>' +
+        '<div class="dash-sched-foot' + (allOff ? ' is-warn' : '') + '">' +
+        '<i class="bi ' + (allOff ? 'bi-exclamation-circle-fill' : 'bi-calendar-check') + '" aria-hidden="true"></i>' +
         '<span>' + escapeHtml(summary) + '</span></div>';
 }
 
@@ -473,7 +473,6 @@ function updateScheduleList() {
         const rawPri = schedule.priority;
         const priIsDefault = rawPri === null || rawPri === undefined;
         const schedPriLabel = priIsDefault ? 'Default' : (PRIORITY_LABELS[rawPri] || 'Normal');
-        const schedPriBadge = priIsDefault ? 'bg-secondary' : (PRIORITY_BADGE_CLASS[rawPri] || 'bg-primary');
         const schedPriTitle = priIsDefault ? SCHEDULE_DEFAULT_PRIORITY_HINT : '';
         const kindChips = kinds.map(kind => {
             const spec = JOB_KINDS[kind];
@@ -503,7 +502,7 @@ function updateScheduleList() {
                 <td class="sched-name"><div class="sched-name-text"><span class="sched-title">${escapeHtml(schedule.name)}</span>${overlapBadge}${typeBadge}</div></td>
                 <td><span class="sched-main">${escapeHtml(scheduleLibraryLabel(schedule))}</span>${_serverBadge(schedule)}${filesLabel}</td>
                 <td><span class="sched-main">${escapeHtml(scheduleInWords(schedule.trigger_type, schedule.trigger_value))}</span>${stopBadge}</td>
-                <td><span class="badge ${schedPriBadge} priority-badge" title="${escapeHtml(schedPriTitle)}">${schedPriLabel}</span></td>
+                <td><span class="priority-badge" title="${escapeHtml(schedPriTitle)}">${schedPriLabel}</span></td>
                 <td>${nextRun}</td>
                 <td>${statusBadge}</td>
                 <td class="text-nowrap">
@@ -516,7 +515,7 @@ function updateScheduleList() {
                         </button>
                         <button type="button" class="ibtn" onclick="toggleSchedule('${sid}', ${!schedule.enabled})"
                                 title="${toggleLabel}" aria-label="${toggleLabel} schedule">
-                            <i class="bi bi-${schedule.enabled ? 'pause' : 'play'}" aria-hidden="true"></i>
+                            <i class="bi bi-toggle-${schedule.enabled ? 'on' : 'off'}" aria-hidden="true"></i>
                         </button>
                         <button type="button" class="ibtn danger" onclick="deleteSchedule('${sid}')" title="Delete" aria-label="Delete schedule">
                             <i class="bi bi-trash3" aria-hidden="true"></i>
@@ -796,7 +795,7 @@ function _builtinJobRow(job) {
     }
     // Both jobs queue their work at Low priority (Check servers: run_markers_reconcile's default).
     const lowPriority = 3;
-    const priorityBadge = '<span class="badge ' + PRIORITY_BADGE_CLASS[lowPriority] + ' priority-badge">' + PRIORITY_LABELS[lowPriority] + '</span>';
+    const priorityBadge = '<span class="priority-badge">' + PRIORITY_LABELS[lowPriority] + '</span>';
 
     const jid = escapeHtml(job.id);
     const label = escapeHtml(job.name);
@@ -819,7 +818,7 @@ function _builtinJobRow(job) {
                     </button>
                     <button type="button" class="ibtn" onclick="toggleBuiltinJob('${jid}', ${!job.enabled})"
                             title="${toggleLabel}" aria-label="${toggleLabel} ${label}">
-                        <i class="bi bi-${job.enabled ? 'pause' : 'play'}" aria-hidden="true"></i>
+                        <i class="bi bi-toggle-${job.enabled ? 'on' : 'off'}" aria-hidden="true"></i>
                     </button>
                 </div>
             </td>

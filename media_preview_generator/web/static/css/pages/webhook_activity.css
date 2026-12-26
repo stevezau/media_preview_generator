@@ -36,7 +36,7 @@
 .wh-time { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .wh-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wh-title.has-files { cursor: pointer; }
-.wh-exp-slot { flex: none; width: 24px; height: 24px; }
+.wh-exp-slot { flex: none; width: 24px; height: 24px; display: grid; place-items: center; }
 .wh-name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .history-table td.wh-title-cell { min-width: 12rem; }
 .wh-detail { padding: 10px 14px 12px 60px !important; background: var(--inset); }
@@ -69,10 +69,6 @@
 .wh-foot label { margin: 0; }
 .wh-foot select { width: auto; height: 32px; padding-top: 0; padding-bottom: 0; line-height: 30px; }
 .wh-info { font-variant-numeric: tabular-nums; }
-.wh-page .pagination { --bs-pagination-color: var(--muted); --bs-pagination-bg: transparent; --bs-pagination-border-color: var(--line);
-    --bs-pagination-hover-bg: var(--inset); --bs-pagination-hover-color: var(--bs-body-color); --bs-pagination-hover-border-color: var(--line);
-    --bs-pagination-active-bg: var(--accent); --bs-pagination-active-border-color: var(--accent); --bs-pagination-active-color: var(--accent-ink);
-    --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: var(--focus-ring); font-variant-numeric: tabular-nums; }
 
 @media (pointer: coarse) {
     .wh-page .ibtn, .wh-fbtn, .wh-btn, .wh-danger, .wh-search input { min-height: 44px; min-width: 44px; }
@@ -90,16 +86,16 @@
     .wh-foot .wh-show { display: none; }
 }
 
-/* Below 576px each webhook becomes a two-line block: time, source, server and status on line 1, the title on line 2. */
+/* Below 576px each webhook becomes a short block: time, source and status on line 1, the title on line 2, its server under it. */
 @media (max-width: 575.98px) {
     .history-table, .history-table tbody { display: block; }
     .history-table thead { display: none; }
-    .history-table tr.wh-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    .history-table tr.wh-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
     .history-table tr.wh-row > td { padding: 0; border: 0; font-size: 12px; }
     .history-table tr.wh-row > td.wh-time { grid-column: 1; grid-row: 1; color: var(--muted); }
     .history-table tr.wh-row > td.wh-src { grid-column: 2; grid-row: 1; }
-    .history-table tr.wh-row > td.wh-srv { grid-column: 3; grid-row: 1; min-width: 0; }
-    .history-table tr.wh-row > td.wh-status { grid-column: 4; grid-row: 1; justify-self: end; }
+    .history-table tr.wh-row > td.wh-srv { grid-column: 1 / -1; grid-row: 3; min-width: 0; padding-left: 32px; }
+    .history-table tr.wh-row > td.wh-status { grid-column: 3; grid-row: 1; justify-self: end; }
     .history-table tr.wh-row > td.wh-title-cell { grid-column: 1 / -1; grid-row: 2; min-width: 0; font-size: 15px; font-weight: 600; }
     .history-table tr.history-files-detail { display: block; background: var(--inset); }
     .history-table tr.history-files-detail > td { display: block; border: 0; }

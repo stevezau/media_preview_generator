@@ -209,7 +209,7 @@ def _fake_library_rows(server_id: str | None = None) -> list[dict]:
             rows.append(
                 {
                     "id": lib["id"],
-                    "name": lib["title"],
+                    "name": lib["name"],
                     "type": lib["type"],
                     "server_id": s["id"],
                     "server_name": s["name"],

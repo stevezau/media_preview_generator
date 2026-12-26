@@ -11,7 +11,7 @@
   alt: "The Automation page's *arr apps card with Sonarr, Radarr and Sportarr tabs, a Publish to which server? choice and the Sonarr webhook URL"
   path: /automation
   width: 1070
-  height: 578
+  height: 579
 - title: Your GPU makes the previews
   body: >-
     FFmpeg reads the file once on the GPU and tone-maps HDR, however many servers hold it. If one GPU
@@ -20,7 +20,7 @@
   alt: "Workers panel as a table: busy GPU and CPU workers with percent, speed and ETA, idle workers folded into one line, and a worker group on the gpu-box node"
   path: /
   width: 1280
-  height: 831
+  height: 822
 - title: Each server gets its previews
   body: >-
     The app finds each Plex, Emby and Jellyfin library that holds the file, writes that server's own

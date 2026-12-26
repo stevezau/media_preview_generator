@@ -14,7 +14,7 @@ from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Browser, Locator, Page, expect
 
 from ._helpers import DESKTOP, PHONE, _box, _expect_landed
 from ._navbar import FONTS, open_under_navbar
@@ -609,3 +609,26 @@ class TestLayout:
             assert box["y"] + box["height"] <= viewport["height"]
             assert _box(nav_page, "nav.navbar")["height"] == 57
             assert nav_page.evaluate("() => document.documentElement.scrollWidth") == width
+
+
+@pytest.mark.e2e
+class TestPhoneMenuRows:
+    def test_every_row_starts_at_the_left_and_fills_the_menu_on_a_touch_screen(
+        self, browser: Browser, app_url: str, session_cookie: dict
+    ) -> None:
+        context = browser.new_context(viewport=PHONE, has_touch=True, is_mobile=True)
+        context.add_cookies([session_cookie])
+        page = context.new_page()
+        page.goto(f"{app_url}/")
+        page.locator(".navbar-toggler").click()
+        expect(page.locator("#navbarNav")).to_have_class(re.compile(r"\bshow\b"))
+        page.wait_for_function("!document.querySelector('#navbarNav').classList.contains('showing')")
+        rows = page.locator("#navbarNav .nav-item > .nav-link:visible").evaluate_all(
+            "els => els.slice(0, -1).map(e => [Math.round(e.getBoundingClientRect().width),"
+            " Math.round(e.querySelector('.bi').getBoundingClientRect().left)])"
+        )
+        menu_width = page.locator("#navbarNav").evaluate("e => e.clientWidth")
+        context.close()
+        assert len(rows) >= 8, rows
+        assert min(width for width, _ in rows) >= 0.9 * menu_width, (rows, menu_width)
+        assert max(left for _, left in rows) - min(left for _, left in rows) <= 4, rows

@@ -59,7 +59,7 @@
 .dashboard-layout .jobs-table th:nth-child(5) { width: 104px; }
 .dashboard-layout .jobs-table th:nth-child(6) { width: 14%; }
 .dashboard-layout .jobs-table th:nth-child(7) { width: 100px; }
-.dashboard-layout .jobs-table th:nth-child(8) { width: 124px; }
+.dashboard-layout .jobs-table th:nth-child(8) { width: 164px; }
 .dashboard-layout .jobs-table tbody .job-row > td { padding: 11px 14px; vertical-align: middle; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 /* The tint is on the row, so it also fills the gaps between the areas of a stacked row. */
 .dashboard-layout .jobs-table tbody .job-row { transition: background-color .14s ease-out; }
@@ -114,11 +114,13 @@
 /* Priority: borderless; a tint appears only on hover, focus or while the menu is open */
 .dashboard-layout .priority-btn, .dashboard-layout .priority-readonly { display: inline-flex; max-width: 100%; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-ctl); background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; box-shadow: none; white-space: nowrap; }
 .dashboard-layout .priority-readonly { padding-left: 0; }
+/* Out by its own padding, so the label starts where the column's title does. */
+.dashboard-layout .queue-priority .priority-btn { margin-left: -8px; }
 /* One width for High, Normal and Low, so changing a priority moves nothing. */
 .dashboard-layout .priority-btn { min-width: 76px; cursor: pointer; transition: background-color .16s ease-out; }
 .dashboard-layout .priority-btn:hover, .dashboard-layout .priority-btn:focus-visible, .dashboard-layout .priority-btn.show, .dashboard-layout .priority-btn[aria-expanded="true"] { background: var(--inset); }
 .dashboard-layout .priority-btn .caret { font-size: 10px; opacity: .7; }
-.dashboard-layout .priority-2 { color: var(--accent-text); }
+.dashboard-layout .priority-2 { color: var(--bs-body-color); }
 .dashboard-layout .priority-1 { color: var(--bad); }
 .dashboard-layout .priority-3 { color: var(--muted); }
 .dashboard-layout .priority-readonly.priority-2 { color: var(--muted); }
@@ -212,8 +214,6 @@
 .dashboard-layout .queue-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 18px; background: transparent; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .dashboard-layout .queue-foot.d-none { display: none !important; }
 .dashboard-layout .queue-foot .form-select { width: auto; height: 32px; padding-top: 0; padding-bottom: 0; border-radius: var(--radius-ctl); }
-.dashboard-layout .pagination { gap: 4px; --bs-pagination-bg: transparent; --bs-pagination-border-color: var(--line); --bs-pagination-color: var(--muted); --bs-pagination-hover-bg: var(--inset); --bs-pagination-hover-color: var(--bs-body-color); --bs-pagination-hover-border-color: var(--line-strong); --bs-pagination-active-bg: var(--accent); --bs-pagination-active-border-color: var(--accent); --bs-pagination-active-color: var(--accent-ink); --bs-pagination-disabled-bg: transparent; --bs-pagination-disabled-border-color: var(--line); --bs-pagination-focus-box-shadow: none; }
-.dashboard-layout .pagination .page-link { min-width: 32px; height: 32px; display: grid; place-items: center; padding: 0 8px; border-radius: var(--radius-ctl) !important; font-weight: 600; }
 
 /* ---- below 1100px the expander columns stack ---- */
 @media (max-width: 1100px) {
@@ -264,7 +264,7 @@
 /* 44px touch targets; the visual size is unchanged on pointer devices. */
 @media (pointer: coarse), (max-width: 575.98px) {
     .dashboard-layout .ibtn, .dashboard-layout .priority-btn,
-    .dashboard-layout .stepper button, .dashboard-layout .pagination .page-link { min-width: 44px; min-height: 44px; }
+    .dashboard-layout .stepper button { min-width: 44px; min-height: 44px; }
     .dashboard-layout .exp { width: 44px; margin-inline: -8px; }
     .dashboard-layout .queue-search input, .dashboard-layout .queue-filter select { height: 44px; }
 }

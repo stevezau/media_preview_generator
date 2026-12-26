@@ -41,9 +41,9 @@ FAKE_SERVERS: list[dict[str, Any]] = [
         "verify_ssl": False,
         "timeout": 30,
         "libraries": [
-            {"id": "1", "title": "Movies", "type": "movie", "enabled": True},
-            {"id": "2", "title": "TV Shows", "type": "show", "enabled": True},
-            {"id": "3", "title": "Kids", "type": "movie", "enabled": False},
+            {"id": "1", "name": "Movies", "type": "movie", "enabled": True},
+            {"id": "2", "name": "TV Shows", "type": "show", "enabled": True},
+            {"id": "3", "name": "Kids", "type": "movie", "enabled": False},
         ],
         "path_mappings": [
             {"local": "/media/movies", "remote": "/data/movies"},
@@ -63,8 +63,8 @@ FAKE_SERVERS: list[dict[str, Any]] = [
         "verify_ssl": True,
         "timeout": 30,
         "libraries": [
-            {"id": "a1", "title": "Movies", "type": "movie", "enabled": True},
-            {"id": "a2", "title": "Shows", "type": "show", "enabled": True},
+            {"id": "a1", "name": "Movies", "type": "movie", "enabled": True},
+            {"id": "a2", "name": "Shows", "type": "show", "enabled": True},
         ],
         "path_mappings": [],
         "exclude_paths": [],
@@ -81,7 +81,7 @@ FAKE_SERVERS: list[dict[str, Any]] = [
         "verify_ssl": True,
         "timeout": 30,
         "libraries": [
-            {"id": "b1", "title": "Films", "type": "movie", "enabled": True},
+            {"id": "b1", "name": "Films", "type": "movie", "enabled": True},
         ],
         "path_mappings": [],
         "exclude_paths": [],

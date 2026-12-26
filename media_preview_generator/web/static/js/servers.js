@@ -69,6 +69,19 @@
     }
 
     // ---------- list rendering -------------------------------------------------
+    // /servers#webhook-plex (or -emby, -jellyfin), linked from the Automation page: open that server's Webhook & Scanner
+    // tab, or Add server when there is none of that type yet. With several, the user picks which one.
+    function openLinkedWebhook(servers) {
+        const type = (/^#webhook-(plex|emby|jellyfin)$/.exec(window.location.hash) || [])[1];
+        if (!type) return;
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        const matches = servers.filter((sv) => (sv.type || '').toLowerCase() === type);
+        const name = type[0].toUpperCase() + type.slice(1);
+        if (matches.length === 1) openEditModal(matches[0].id, { openTab: 'webhook' });
+        else if (matches.length) showToast(`Choose a ${name} server`, 'Click Edit on it, then open Webhook & Scanner.', 'info');
+        else bootstrap.Modal.getOrCreateInstance('#addServerModal').show();
+    }
+
     async function loadServers() {
         const list = $('#serverList');
         list.className = 'srv-grid';
@@ -79,6 +92,7 @@
             return;
         }
         const servers = (r.data && r.data.servers) || [];
+        openLinkedWebhook(servers);
         if (servers.length === 0) {
             list.className = 'srv-grid';
             renderServerSummary([]);
@@ -99,7 +113,7 @@
         // classes and data attributes, so every handler below (and the probes) work on either.
         const asRows = servers.length <= ROW_LAYOUT_MAX;
         list.className = asRows ? 'srv-rows' : 'srv-grid';
-        list.innerHTML = servers.map(asRows ? serverRow : serverCard).join('') + (asRows ? addServerRow() : addServerTile());
+        list.innerHTML = servers.map(asRows ? serverRow : serverCard).join('');
         renderServerSummary(servers);
         $$('.delete-server-btn').forEach((btn) => {
             btn.addEventListener('click', (ev) => {
@@ -335,7 +349,7 @@
             glyph.className = 'server-readiness-glyph d-none';
         }
         if (info.state === 'ok') setNote('Setup is healthy', 'ok');
-        else setNote('Open to review and fix', '');
+        else setNote('Click to review and fix', '');
         glyph.title = info.tooltip || '';
         glyph.setAttribute('aria-label', info.tooltip || '');
         refreshServerSummary();
@@ -350,8 +364,8 @@
         const statusPillId = `server-status-${id}`;
         const enabledToggleId = `server-enabled-${id}`;
         const readinessGlyphId = `server-readiness-${id}`;
-        // Every card renders the same rows (header, host, issue slot, libraries, footer) so a row sits at the same
-        // height in every card; the issue slot is reserved even when empty.
+        // Every card renders the same parts, and each part is a row of the grid the cards share, so it sits at the same
+        // height in every card beside it.
         return `
             <article class="card srv-card${server.enabled ? '' : ' off'}" data-id="${id}">
                 <div class="srv-top">
@@ -375,17 +389,20 @@
                           role="button"
                           tabindex="0"></span>
                     <span class="pill bad wrap d-none" id="server-error-${id}"><i class="bi bi-x-circle-fill"></i><span></span></span>
+                    <span class="srv-health-note" id="server-health-note-${id}"></span>
                 </div>
                 <div class="srv-lib">
-                    <span class="srv-lib-num${enabledLibs < libCount ? ' warn' : ''}">${enabledLibs}</span>
+                    <span class="srv-lib-num">${enabledLibs}</span>
                     <span class="srv-lib-sub">of ${libCount} ${libCount === 1 ? 'library' : 'libraries'} enabled</span>
+                    <div class="srv-chips">${libraryChipsHtml(server.libraries || [])}</div>
                 </div>
+                <div class="srv-sends">${sendsChipsHtml(server)}</div>
                 <div class="srv-foot">
-                    <span class="srv-hint" id="server-checked-${id}"></span>
-                    <button type="button" class="ibtn edit-server-btn" data-id="${id}"
-                            aria-label="Edit ${name}" title="Edit">
-                        <i class="bi bi-pencil"></i>
+                    <button type="button" class="btn btn-sm btn-outline-secondary edit-server-btn" data-id="${id}"
+                            aria-label="Edit ${name}">
+                        <i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit
                     </button>
+                    <span class="srv-hint" id="server-checked-${id}"></span>
                     <button type="button" class="ibtn refresh-libraries-btn" data-id="${id}"
                             aria-label="Refresh libraries for ${name}" title="Refresh libraries">
                         <i class="bi bi-arrow-clockwise"></i>
@@ -430,9 +447,9 @@
         return libraries.length > 6 ? `${shown}<span class="srv-chip more">+${libraries.length - 6} more</span>` : shown;
     }
 
-    function libraryBarHtml(libraries, enabledLibs) {
+    function libraryBarHtml(libraries) {
         const segs = libraries.map((l) => `<i class="${l.enabled ? '' : 'x'}"></i>`).join('');
-        return `<div class="srv-segbar${enabledLibs < libraries.length ? ' bad' : ''}" aria-hidden="true">${segs}</div>`;
+        return `<div class="srv-segbar" aria-hidden="true">${segs}</div>`;
     }
 
     // Roomy layout for one or two servers. Same ids, classes and data attributes as serverCard (it is still a
@@ -461,10 +478,10 @@
                 <div class="srv-r-libs">
                     <span class="srv-k">Libraries</span>
                     <div class="srv-r-libhead">
-                        <span class="srv-lib-num${enabledLibs < libCount ? ' warn' : ''}">${enabledLibs}</span>
+                        <span class="srv-lib-num">${enabledLibs}</span>
                         <span class="srv-lib-sub">of ${libCount} ${libCount === 1 ? 'library' : 'libraries'} enabled</span>
                     </div>
-                    ${libraryBarHtml(libraries, enabledLibs)}
+                    ${libraryBarHtml(libraries)}
                     <div class="srv-chips">${libraryChipsHtml(libraries)}</div>
                 </div>
                 <div class="srv-r-health">
@@ -487,9 +504,9 @@
                         <label class="form-check-label visually-hidden" for="server-enabled-${id}">${server.enabled ? 'Enabled' : 'Disabled'}</label>
                     </div>
                     <div class="srv-r-btns">
-                        <button type="button" class="ibtn edit-server-btn" data-id="${id}"
-                                aria-label="Edit ${name}" title="Edit">
-                            <i class="bi bi-pencil"></i>
+                        <button type="button" class="btn btn-sm btn-outline-secondary edit-server-btn" data-id="${id}"
+                                aria-label="Edit ${name}">
+                            <i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit
                         </button>
                         <button type="button" class="ibtn refresh-libraries-btn" data-id="${id}"
                                 aria-label="Refresh libraries for ${name}" title="Refresh libraries">
@@ -504,29 +521,6 @@
                 <div class="srv-r-sends">${sendsChipsHtml(server)}</div>
             </article>
         `;
-    }
-
-    function addServerVendorLogos() {
-        return ['plex', 'emby', 'jellyfin'].map((v) => `<span class="srv-vlogo srv-vlogo-sm"><img src="/static/images/vendors/${v}.svg" alt="" width="16" height="16"></span>`).join('');
-    }
-
-    function addServerTile() {
-        return `
-            <button type="button" class="srv-addtile" data-bs-toggle="modal" data-bs-target="#addServerModal">
-                <span class="srv-plus"><i class="bi bi-plus-lg"></i></span>
-                <strong>Add server</strong>
-                <span>Connect another Plex, Emby or Jellyfin.</span>
-                <span class="srv-vs">${addServerVendorLogos()}</span>
-            </button>`;
-    }
-
-    function addServerRow() {
-        return `
-            <button type="button" class="srv-addrow" data-bs-toggle="modal" data-bs-target="#addServerModal">
-                <span class="srv-plus"><i class="bi bi-plus-lg"></i></span>
-                <span class="srv-addrow-text"><strong>Add another server</strong>Plex, Emby or Jellyfin. Frames are extracted once and reused across servers.</span>
-                <span class="srv-vs">${addServerVendorLogos()}</span>
-            </button>`;
     }
 
     // Summary strip above the list: counts come from the server list; the attention count follows the probes.
@@ -1802,6 +1796,7 @@
                 markers: 'edit-tab-processing',
                 loudness: 'edit-tab-processing',
                 voice: 'edit-tab-processing',
+                webhook: 'edit-tab-automation',
             };
             const paneId = tabMap[openTab] || 'edit-tab-general';
             const activeTab = document.querySelector(`#editServerModal [data-bs-target="#${paneId}"]`);

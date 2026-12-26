@@ -6,16 +6,13 @@
     /* --- Tab switching --------------------------------------------------- */
 
     function setHeading(which) {
-        var icon = document.getElementById('automationHeadingIcon');
-        var text = document.getElementById('automationHeadingText');
+        var text = document.getElementById('automationHeading');
         var subtitle = document.getElementById('automationSubtitle');
-        if (!icon || !text) return;
+        if (!text) return;
         if (which === 'schedules') {
-            icon.className = 'bi bi-calendar-event me-2';
             text.textContent = 'Schedules';
             if (subtitle) subtitle.textContent = 'Start jobs on a schedule, with an optional stop time. Set when workers are available in Settings.';
         } else {
-            icon.className = 'bi bi-broadcast me-2';
             text.textContent = 'Triggers';
             if (subtitle) subtitle.textContent = 'Start a job as soon as new media appears.';
         }

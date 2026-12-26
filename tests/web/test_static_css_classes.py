@@ -14,7 +14,6 @@ BUILT_FROM_PARTS = (
     "insp-dot-",
     "insp-t-",
     "is-",
-    "lh-logo-",
     "ov-nt-",
     "ov-vtag-",
 )

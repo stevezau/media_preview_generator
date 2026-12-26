@@ -104,7 +104,8 @@ absolute container paths, one per line.
 
 **Jobs** opens on **Unfinished**: pending and running jobs, including paused ones and retries. The search box finds jobs
 by title or ID, **Filters** narrows by server, library and job type, and the trash menu clears finished jobs. Tick jobs to
-cancel or delete several at once. Cancelling a job that is waiting to retry cancels its retries.
+cancel or delete several at once. Cancelling a job that is waiting to retry cancels its retries. Click a count on the
+**Job statistics** card to show those jobs.
 
 **View logs** opens **Job details**, with the log and a **Files** tab showing what happened to each file.
 

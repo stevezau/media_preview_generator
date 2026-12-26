@@ -544,10 +544,10 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
     function markCopied() {
-        copyBtn.innerHTML = '<i class="bi bi-check2"></i>';
+        copyBtn.innerHTML = '<i class="bi bi-check2 me-1" aria-hidden="true"></i>Copied';
         copyBtn.title = 'Copied';
         setTimeout(() => {
-            copyBtn.innerHTML = '<i class="bi bi-clipboard"></i>';
+            copyBtn.innerHTML = '<i class="bi bi-clipboard me-1" aria-hidden="true"></i>Copy';
             copyBtn.title = 'Copy visible logs to clipboard';
         }, 2000);
     }

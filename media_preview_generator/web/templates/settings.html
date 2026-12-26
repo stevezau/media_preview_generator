@@ -13,7 +13,7 @@
     <header class="page-header settings-header" id="settingsHeader">
         <div class="settings-header-row">
             <div class="settings-header-title">
-                <h1 class="page-title"><i class="bi bi-gear me-2"></i>Settings</h1>
+                <h1 class="page-title">Settings</h1>
                 <p class="page-subtitle mb-0">Changes save automatically, except worker groups (Apply) and the pause schedule (Save).</p>
             </div>
             <div class="page-actions">
@@ -428,13 +428,13 @@
                             <div class="markers-source-note">Free · exact when present</div>
                         </div>
                         <div class="markers-source-controls">
-                            <div class="form-check form-switch markers-switch">
-                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use chapters inside the file" checked>
-                            </div>
                             <span class="markers-source-arrows">
                                 <button type="button" class="btn btn-sm btn-link markers-source-up" aria-label="Move chapters inside the file up"><i class="bi bi-caret-up-fill"></i></button>
                                 <button type="button" class="btn btn-sm btn-link markers-source-down" aria-label="Move chapters inside the file down"><i class="bi bi-caret-down-fill"></i></button>
                             </span>
+                            <div class="form-check form-switch markers-switch">
+                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use chapters inside the file" checked>
+                            </div>
                         </div>
                     </li>
                     <li class="markers-source" data-id="theintrodb" data-has-key="0">
@@ -446,14 +446,14 @@
                             <div class="markers-source-note" id="markersTheIntroDbUsage">—</div>
                         </div>
                         <div class="markers-source-controls">
-                            <button type="button" class="ibtn markers-key-toggle" aria-expanded="false" aria-controls="markersTheIntroDbKeyRow" aria-label="TheIntroDB API key" title="API key"><i class="bi bi-key"></i></button>
-                            <div class="form-check form-switch markers-switch">
-                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use TheIntroDB">
-                            </div>
                             <span class="markers-source-arrows">
                                 <button type="button" class="btn btn-sm btn-link markers-source-up" aria-label="Move TheIntroDB up"><i class="bi bi-caret-up-fill"></i></button>
                                 <button type="button" class="btn btn-sm btn-link markers-source-down" aria-label="Move TheIntroDB down"><i class="bi bi-caret-down-fill"></i></button>
                             </span>
+                            <button type="button" class="ibtn markers-key-toggle" aria-expanded="false" aria-controls="markersTheIntroDbKeyRow" aria-label="TheIntroDB API key" title="API key"><i class="bi bi-key"></i></button>
+                            <div class="form-check form-switch markers-switch">
+                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use TheIntroDB">
+                            </div>
                         </div>
                         <div class="markers-key-row" id="markersTheIntroDbKeyRow" hidden>
                             <label for="markersTheIntroDbKey">API key (optional)</label>
@@ -493,13 +493,13 @@
                             <div class="markers-source-note">No key needed · TV only</div>
                         </div>
                         <div class="markers-source-controls">
-                            <div class="form-check form-switch markers-switch">
-                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use IntroDB.app" checked>
-                            </div>
                             <span class="markers-source-arrows">
                                 <button type="button" class="btn btn-sm btn-link markers-source-up" aria-label="Move IntroDB.app up"><i class="bi bi-caret-up-fill"></i></button>
                                 <button type="button" class="btn btn-sm btn-link markers-source-down" aria-label="Move IntroDB.app down"><i class="bi bi-caret-down-fill"></i></button>
                             </span>
+                            <div class="form-check form-switch markers-switch">
+                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use IntroDB.app" checked>
+                            </div>
                         </div>
                     </li>
                     <li class="markers-source" data-id="skipdb">
@@ -511,13 +511,13 @@
                             <div class="markers-source-note">Free lookups · matched to your file's length</div>
                         </div>
                         <div class="markers-source-controls">
-                            <div class="form-check form-switch markers-switch">
-                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use SkipDB" checked>
-                            </div>
                             <span class="markers-source-arrows">
                                 <button type="button" class="btn btn-sm btn-link markers-source-up" aria-label="Move SkipDB up"><i class="bi bi-caret-up-fill"></i></button>
                                 <button type="button" class="btn btn-sm btn-link markers-source-down" aria-label="Move SkipDB down"><i class="bi bi-caret-down-fill"></i></button>
                             </span>
+                            <div class="form-check form-switch markers-switch">
+                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use SkipDB" checked>
+                            </div>
                         </div>
                     </li>
                     <li class="markers-source" data-id="season_audio">
@@ -531,13 +531,13 @@
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
                         </div>
                         <div class="markers-source-controls">
-                            <div class="form-check form-switch markers-switch">
-                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use matching audio across a season" checked>
-                            </div>
                             <span class="markers-source-arrows">
                                 <button type="button" class="btn btn-sm btn-link markers-source-up" aria-label="Move matching audio across a season up"><i class="bi bi-caret-up-fill"></i></button>
                                 <button type="button" class="btn btn-sm btn-link markers-source-down" aria-label="Move matching audio across a season down"><i class="bi bi-caret-down-fill"></i></button>
                             </span>
+                            <div class="form-check form-switch markers-switch">
+                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use matching audio across a season" checked>
+                            </div>
                         </div>
                     </li>
                     <li class="markers-source" data-id="credits_text">
@@ -551,13 +551,13 @@
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
                         </div>
                         <div class="markers-source-controls">
-                            <div class="form-check form-switch markers-switch">
-                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use on-screen credit text" checked>
-                            </div>
                             <span class="markers-source-arrows">
                                 <button type="button" class="btn btn-sm btn-link markers-source-up" aria-label="Move on-screen credit text up"><i class="bi bi-caret-up-fill"></i></button>
                                 <button type="button" class="btn btn-sm btn-link markers-source-down" aria-label="Move on-screen credit text down"><i class="bi bi-caret-down-fill"></i></button>
                             </span>
+                            <div class="form-check form-switch markers-switch">
+                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use on-screen credit text" checked>
+                            </div>
                         </div>
                     </li>
                     <li class="markers-source" data-id="server_markers">
@@ -569,13 +569,13 @@
                             <div class="markers-source-note">Second opinion, never copied as-is</div>
                         </div>
                         <div class="markers-source-controls">
-                            <div class="form-check form-switch markers-switch">
-                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use markers already on your servers" checked>
-                            </div>
                             <span class="markers-source-arrows">
                                 <button type="button" class="btn btn-sm btn-link markers-source-up" aria-label="Move markers already on your servers up"><i class="bi bi-caret-up-fill"></i></button>
                                 <button type="button" class="btn btn-sm btn-link markers-source-down" aria-label="Move markers already on your servers down"><i class="bi bi-caret-down-fill"></i></button>
                             </span>
+                            <div class="form-check form-switch markers-switch">
+                                <input class="form-check-input markers-source-enabled" type="checkbox" role="switch" aria-label="Use markers already on your servers" checked>
+                            </div>
                         </div>
                     </li>
                 </ol>

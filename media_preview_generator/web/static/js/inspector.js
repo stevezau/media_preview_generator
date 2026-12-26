@@ -4075,12 +4075,6 @@
         };
         fitPlaceholder();
         phone.addEventListener('change', fitPlaceholder);
-        $('inspChipPath').addEventListener('click', function () {
-            const input = $('inspQuery');
-            if (!input.value.startsWith('/')) input.value = '/';
-            input.focus();
-        });
-        $('inspChipSearch').addEventListener('click', function () { $('inspQuery').focus(); });
         renderRecent();
         $('inspQuery').addEventListener('input', queryChanged);
         $('inspQuery').addEventListener('keydown', function (e) {

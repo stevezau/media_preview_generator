@@ -359,16 +359,12 @@ class TestAdjust:
 
 @pytest.mark.e2e
 class TestPageChrome:
-    def test_the_empty_search_offers_chips_and_remembers_recent_files(self, authed_page: Page, app_url: str) -> None:
+    def test_the_empty_search_remembers_recent_files(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
         authed_page.goto(f"{app_url}/inspector")
         empty = authed_page.locator("#inspEmpty")
         expect(empty).to_be_visible()
         expect(authed_page.locator("#inspRecent")).to_be_hidden()
-
-        authed_page.locator("#inspChipPath").click()
-        expect(authed_page.locator("#inspQuery")).to_have_value("/")
-        authed_page.locator("#inspQuery").fill("")
 
         fx.open_file(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspShowResults").click()
@@ -409,7 +405,7 @@ class TestPolish:
         fx.install(authed_page)
         authed_page.set_viewport_size({"width": 1440, "height": 900})
         authed_page.goto(f"{app_url}/inspector")
-        one_line = authed_page.locator(".insp-lead").evaluate(
+        one_line = authed_page.locator(".insp .page-subtitle").evaluate(
             "el => el.getBoundingClientRect().height < parseFloat(getComputedStyle(el).lineHeight) * 1.5"
         )
         assert one_line

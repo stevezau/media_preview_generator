@@ -145,7 +145,7 @@ class TestPageGutter:
             "/settings": ".settings-page .page-title",
             "/logs": ".log-heading .page-title",
             "/webhook-activity": ".wh-page .page-title",
-            "/inspector": ".insp-crumb",
+            "/inspector": ".insp .page-title",
         }
         lefts: dict[str, float] = {}
         for path, selector in first_element.items():

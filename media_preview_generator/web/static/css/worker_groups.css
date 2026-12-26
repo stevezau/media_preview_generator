@@ -244,7 +244,7 @@
 .mchip { display:inline-flex; align-items:center; gap:6px; height:28px; min-width:0; max-width:100%; padding:0 8px 0 6px; border-radius:var(--radius-ctl); background:var(--inset); font-size:13px; font-weight:600; }
 .mchip .dot { width:10px; height:10px; border-radius:3px; background:var(--c, var(--ok)); flex:none; }
 .mchip-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.mchip-x { color:var(--muted); font-variant-numeric:tabular-nums; }
+.mchip-x { flex:none; white-space:nowrap; color:var(--muted); font-variant-numeric:tabular-nums; }
 .mchip .cap { width:22px; height:22px; font-size:12px; border-radius:6px; }
 .mchip .caps { gap:3px; }
 .mchip.is-missing { outline:1px dashed var(--warn); outline-offset:-1px; }

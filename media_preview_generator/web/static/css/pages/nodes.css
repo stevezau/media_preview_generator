@@ -13,10 +13,7 @@
 /* ---------- list ------------------------------------------------------------------------------------------- */
 .nd-list { display: grid; gap: 12px; }
 .nd-state { text-align: center; padding: 32px 0; }
-.nd-row { display: grid; grid-template-columns: 40px minmax(180px, 1fr) minmax(220px, 1.4fr) minmax(220px, 1.3fr) auto; gap: 16px; align-items: center; padding: 14px 18px; border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: var(--radius-card); background: var(--bs-body-bg); }
-.nd-row[data-tone="ok"] { border-left-color: var(--ok); }
-.nd-row[data-tone="warn"] { border-left-color: var(--warn); }
-.nd-row[data-tone="bad"] { border-left-color: var(--bad); }
+.nd-row { display: grid; grid-template-columns: 40px minmax(180px, 1fr) minmax(220px, 1.4fr) minmax(220px, 1.3fr) auto; gap: 16px; align-items: center; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius-card); }
 .nd-row.off { opacity: .7; }
 .nd-ico { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); font-size: 18px; }
 .nd-id { min-width: 0; display: grid; gap: 3px; }
@@ -47,7 +44,7 @@
 
 /* ---------- dialogs ---------------------------------------------------------------------------------------- */
 .nd-modal .modal-content { border-radius: 16px; border: 1px solid var(--line-strong); overflow: hidden; }
-.nd-add-body { display: grid; gap: 18px; padding: 22px 24px; }
+.nd-add-body { display: grid; align-content: start; gap: 18px; padding: 22px 24px; }
 .nd-row3 { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 14px; align-items: start; }
 .nd-found { display: grid; gap: 10px; padding: 14px 16px; }
 .nd-found-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }

@@ -333,6 +333,13 @@ function libraryTypeLabel(lib) {
     return _libraryTypeLabels[lib.display_type] || _libraryTypeLabels[lib.type] || lib.display_type || lib.type;
 }
 
+// The type beside a library's name in the job dialogs, left out when it would only repeat the name.
+function _libraryTypeTag(lib) {
+    const label = libraryTypeLabel(lib);
+    const repeats = String(label || '').toLowerCase() === String(lib.name || '').toLowerCase();
+    return repeats ? '' : ` <span class="ov-lib-tag">${escapeHtml(label)}</span>`;
+}
+
 async function copyToClipboard(text, successMessage = 'Copied to clipboard', errorMessage = 'Select the text and copy it yourself.') {
     const stringValue = String(text ?? '');
 
@@ -1119,6 +1126,14 @@ function maybeAutoOpenScheduleEdit() {
 }
 
 
+// A count on the Job statistics card opens the job list on just those jobs.
+document.addEventListener('click', (event) => {
+    const tile = event.target.closest('[data-stat-filter]');
+    if (!tile) return;
+    clearJobFilters(tile.dataset.statFilter);
+    document.getElementById('jobStatusTabs')?.scrollIntoView({ block: 'center' });
+});
+
 async function loadJobStats() {
     // Job Statistics card lives only on the dashboard; bail when its
     // elements are absent so SocketIO reconnect from any other page
@@ -1134,6 +1149,9 @@ async function loadJobStats() {
         document.getElementById('statFailed').textContent = stats.failed || 0;
         document.getElementById('statCancelled').textContent = stats.cancelled || 0;
         document.getElementById('statTotal').textContent = stats.total || 0;
+        document.querySelectorAll('[data-stat-filter]').forEach((tile) => {
+            tile.classList.toggle('is-zero', tile.querySelector('.dash-stat-value').textContent === '0');
+        });
         renderJobOutcomeBar(stats);
         _jobStats = stats;
         renderStatusTabs();
@@ -1150,7 +1168,7 @@ function renderJobOutcomeBar(stats) {
     const segments = [
         ['completed', 'ok', Number(stats.completed) || 0],
         ['failed', 'bad', Number(stats.failed) || 0],
-        ['cancelled', 'warn', Number(stats.cancelled) || 0],
+        ['cancelled', 'off', Number(stats.cancelled) || 0],
         ['active', 'run', (Number(stats.running) || 0) + (Number(stats.pending) || 0)],
     ].filter(([, , count]) => count > 0);
     bar.hidden = total === 0 || segments.length === 0;
@@ -1402,7 +1420,6 @@ function toggleJobFiles(jobId) {
 }
 
 const PRIORITY_LABELS = {1: 'High', 2: 'Normal', 3: 'Low'};
-const PRIORITY_BADGE_CLASS = {1: 'bg-danger', 2: 'bg-primary', 3: 'bg-secondary'};
 const PRIORITY_ICONS = {1: 'bi-arrow-up', 2: 'bi-dash', 3: 'bi-arrow-down'};
 
 function _priorityLabelHtml(pri) {
@@ -3191,7 +3208,7 @@ function _renderJobLibraryList(libs, prefix = 'job') {
                        data-server-name="${escapeHtml(lib.server_name || '')}"
                        data-library-kind="${escapeHtml(lib.type || lib.kind || '')}" disabled>
                 <label class="form-check-label" for="${_libraryDomId(`${prefix}Lib`, lib)}">
-                    ${escapeHtml(lib.name)} <span class="ov-lib-tag">${escapeHtml(libraryTypeLabel(lib))}</span>
+                    ${escapeHtml(lib.name)}${_libraryTypeTag(lib)}
                 </label>
                 ${lib.scan_note ? `<div class="form-text text-warning-emphasis">${escapeHtml(lib.scan_note)}</div>` : ''}
             </div>

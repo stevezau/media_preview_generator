@@ -226,7 +226,7 @@
         const version = versionLine(node);
         const name = esc(node.name || node.id);
         return `
-            <article class="nd-row${node.enabled === false ? ' off' : ''}" id="node-${esc(node.id)}" data-id="${esc(node.id)}" data-state="${esc(node.state || '')}" data-tone="${esc(tone)}">
+            <article class="card nd-row${node.enabled === false ? ' off' : ''}" id="node-${esc(node.id)}" data-id="${esc(node.id)}" data-state="${esc(node.state || '')}">
                 <div class="nd-ico" aria-hidden="true"><i class="bi ${nodeIcon(node)}"></i></div>
                 <div class="nd-id">
                     <h2 class="nd-name" title="${name}">${name}</h2>
@@ -248,7 +248,7 @@
         const version = page.appVersion ? `v${page.appVersion}` : '';
         const mainTip = "The machine running this app. It keeps the queue and settings and runs its own workers. It can't be edited or removed here.";
         return `
-            <article class="nd-row nd-this-app" data-state="running" data-tone="ok">
+            <article class="card nd-row nd-this-app" data-state="running">
                 <div class="nd-ico" aria-hidden="true"><i class="bi bi-house-door"></i></div>
                 <div class="nd-id">
                     <h2 class="nd-name">This app <span class="pill role nd-main" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(mainTip)}">Main <i class="bi bi-info-circle" aria-hidden="true"></i></span></h2>
