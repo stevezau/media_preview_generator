@@ -16,9 +16,11 @@ from media_preview_generator.markers.decide import (
     DecisionContext,
     DecisionStatus,
     TypeDecision,
+    chapter_over_story,
     decide,
     late_intro,
     rests_on_an_intro_chapter,
+    with_late_intro,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from tests.markers.pipeline_helpers import SOURCE_ORDER
@@ -36,8 +38,8 @@ def intro(src, start, end, **kwargs):
     return Candidate(T.INTRO, start, end, src, **kwargs)
 
 
-def credits(src, start, end=None):
-    return Candidate(T.CREDITS, start, end, src)
+def credits(src, start, end=None, **kwargs):
+    return Candidate(T.CREDITS, start, end, src, **kwargs)
 
 
 def recap(src, start, end):
@@ -169,6 +171,29 @@ class TestCredits:
         assert self._with() is not None
 
 
+class TestARecapTheEarlyIntroTookDown:
+    """An Intro and a Recap chapter that overlap drop each other; a late intro then takes the Intro chapter's place."""
+
+    EARLY = [intro(S.CHAPTERS, 0, 40_000), recap(S.CHAPTERS, 30_000, 70_000)]
+    PAIR = [intro(S.INTRODB, *at(55)), intro(S.SKIPDB, at(55)[0] + 300, at(55)[1] + 300)]
+
+    def test_it_comes_back(self):
+        decisions = decide([*self.EARLY, *self.PAIR], ctx(), {})
+        assert decisions[T.RECAP].status is DecisionStatus.NO_EVIDENCE
+        found = late_intro([*self.EARLY, *self.PAIR], ctx(), decisions, None)
+        after = with_late_intro(decisions, found)
+        assert after[T.INTRO] == found
+        assert after[T.RECAP].status is DecisionStatus.DECIDED
+        assert [(m.start_ms, m.end_ms) for m in after[T.RECAP].markers] == [(30_000, 70_000)]
+
+    def test_a_recap_over_the_late_intro_stays_dropped(self):
+        start, end = at(55)
+        cands = [intro(S.CHAPTERS, 0, 40_000), recap(S.CHAPTERS, 30_000, end), *self.PAIR]
+        decisions = decide(cands, ctx(), {})
+        found = late_intro(cands, ctx(), decisions, None)
+        assert with_late_intro(decisions, found)[T.RECAP] == decisions[T.RECAP]
+
+
 class TestEarlyAnswers:
     PAIR = [intro(S.INTRODB, *at(55)), intro(S.SKIPDB, at(55)[0] + 300, at(55)[1] + 300)]
 
@@ -182,6 +207,20 @@ class TestEarlyAnswers:
     def test_a_chapter_alone_gives_way(self):
         found = late([*self.PAIR, intro(S.CHAPTERS, 100_000, 160_000)])
         assert found is not None and found.markers[0].start_ms > DUR * 0.35
+
+    @pytest.mark.parametrize(
+        ("agreeing", "stays"),
+        [((S.SEASON_AUDIO, S.SERVER_MARKERS, S.INTRODB), True), ((S.INTRODB,), True), ((S.SERVER_MARKERS,), False)],
+        ids=["everything-agrees", "one-database", "a-servers-marker"],
+    )
+    def test_a_chapter_the_others_agree_with_at_its_own_times_stays(self, agreeing, stays):
+        # Nothing moves an edge, so the marker is credited to the chapters alone; the agreement still confirms it.
+        cands = [intro(S.CHAPTERS, 100_000, 160_000), *(intro(src, 100_000, 160_000) for src in agreeing)]
+        heard = intro(S.SEASON_AUDIO, *at(55))
+        cands.append(intro(S.SKIPDB, *at(55)))
+        before = decide(cands, ctx(), {})[T.INTRO]
+        assert before.markers[0].decided_by == ("chapters",)
+        assert (late(cands, heard=heard) is None) is stays
 
     def test_a_short_opening_season_audio_alone_found_gives_way(self):
         cands = [*self.PAIR, intro(S.SEASON_AUDIO, 0, 12_000, shows_name=True)]
@@ -292,6 +331,21 @@ def test_a_stale_server_marker_is_no_second_proof_for_a_late_intro():
     stale = intro(S.SERVER_MARKERS, start, end, stale=True)
     assert late([intro(S.INTRODB, start + 500, end + 500), stale]) is None
     assert late([intro(S.INTRODB, start + 500, end + 500), replace(stale, stale=False)]) is not None
+
+
+@pytest.mark.parametrize("dropped", ["stale", "story"])
+def test_a_credits_answer_the_rules_drop_doesnt_refuse_a_late_intro(dropped):
+    # The credits are undecided, so the earliest sane credits answer would say where they start. One the rules drop
+    # says nothing: a server's marker made for an earlier file, or a chapter people talk over until it ends.
+    start, end = at(85)
+    if dropped == "stale":
+        extra = [credits(S.SERVER_MARKERS, start + 9_000, stale=True)]
+    else:
+        extra = [credits(S.CHAPTERS, start + 9_000), chapter_over_story(start + 9_000, DUR)]
+    pair = [intro(S.INTRODB, start, end), intro(S.SKIPDB, start + 500, end + 500)]
+    card = Candidate(T.INTRO, start + 1_000, end - 1_000, S.SEASON_AUDIO, shows_name=True)
+    assert late([*pair, *extra]) is not None
+    assert late([intro(S.THEINTRODB, start, end), *extra], named=card) is not None
 
 
 @pytest.mark.parametrize(

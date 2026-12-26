@@ -553,6 +553,8 @@ def test_multi_episode_forms(name):
         "Show S01E01-1984.mkv",
         "Show S01E01-5.1.mkv",
         "Show S01E05-02.mkv",
+        "Show - S09E14 - S09E14 [WEBRip-1080p].mkv",
+        "Show - S01E02 - Title-s01e02.mkv",
     ],
 )
 def test_single_episode_and_resolution_suffix_are_not_multi(name):

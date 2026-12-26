@@ -306,6 +306,19 @@ class TestServerSectionsAfter:
         assert shortened_by(decision.reason) == ("plex-1",)
         assert type_phrase(decision).endswith("start moved to the server's own marker)")
 
+    def test_an_importer_plugins_copy_adds_no_later_section(self):
+        # The copy is the database it imports, which nothing checked against this file: only a server's own markers
+        # say the credits come back.
+        candidates = [text(5500.0, 5700.0, "Directed by", roll=True)]
+        candidates += [
+            Candidate(T.CREDITS, sec(a), sec(b), S.SERVER_MARKERS_IMPORTED, origin="jf-1", copied_from="introdb")
+            for a, b in [(5500.0, 5700.0), (5800.0, 5950.0)]
+        ]
+
+        decision = decide(candidates, ctx(duration=6_000_000), {})[T.CREDITS]
+
+        assert spans(decision) == [(sec(5500.0), sec(5700.0))]
+
     def test_without_a_later_server_section_nothing_is_added(self):
         candidates = [text(7900.0, None, "Directed by", roll=True), credits(S.SERVER_MARKERS, 7902.0, None, "plex-1")]
 

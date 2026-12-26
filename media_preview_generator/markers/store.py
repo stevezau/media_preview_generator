@@ -55,8 +55,7 @@ from .outcomes import is_kept_own
 SCHEMA_VERSION = 4
 # The lookup key of the version row that marks a file whose stored length was measured again.
 DURATION_REMEASURED = "duration-remeasured"
-# The rule the stamp was made under. v1 stamps came from a rule that took the video's end for a truncated film's real
-# length (Iron Man 2 stored 51:10 of 2:05), so a v1-stamped file is measured once more under the current rule.
+# The value the stamp is written with: releases since 5.6.0 write 2.
 DURATION_REMEASURE_VERSION = 2
 _SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
 # A file Check servers took for a server isn't taken for it again sooner (it may not have run: gone from disk,
@@ -1674,7 +1673,7 @@ class MarkerStore:
                     (duration_ms, season_key, now, file_id),
                 )
             self._write_evidence(conn, file_id, Source.CHAPTERS, chapters, "", "", chapter_version, (), now)
-            if new_file:  # a stored row without a stamp is left to the pipeline's repair
+            if new_file:
                 conn.execute(
                     "INSERT OR REPLACE INTO evidence_versions (file_id, source, origin, version) VALUES (?,?,?,?)",
                     (file_id, Source.CHAPTERS.value, DURATION_REMEASURED, DURATION_REMEASURE_VERSION),
@@ -1826,8 +1825,8 @@ class MarkerStore:
             )
 
     def duration_remeasure_stamp(self, file_id: int) -> int | None:
-        """The rule (``DURATION_REMEASURE_VERSION``) the file's stored length was last measured again under; None when
-        it never was (a changed file starts unmarked)."""
+        """The stamp of the file's last measured-again length; None when it never was (a changed file starts
+        unmarked)."""
         return self.evidence_version(file_id, Source.CHAPTERS, DURATION_REMEASURED)
 
     def forget_length_answers(self, file_id: int) -> None:

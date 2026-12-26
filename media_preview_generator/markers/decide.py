@@ -78,6 +78,7 @@ from typing import NamedTuple, cast
 
 from loguru import logger
 
+from .external_ids import episode_numbers
 from .models import (
     ONLINE_SOURCES,
     SEASON_AUDIO_SOURCES,
@@ -148,6 +149,7 @@ EARLIEST_CHOSEN_CREDITS_PERCENT = 50
 # the same edge still agree (rule 4).
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
 INTRO_RECAP_OVERLAP_REASON = "intro and recap overlap"
+RECAP_BACK_REASON = "the intro it overlapped gave way to one later in the file"
 PREVIEW_CREDITS_MAX_OVERLAP_MS = 10_000
 # Streaming releases can label story "Intro" (one episode: 126 s against
 # the season's 3-11 s). With at least this many other episodes of the season carrying an intro chapter, one lasting
@@ -275,6 +277,9 @@ MIN_SEASON_OPENINGS = 2
 # An online listing can run on past season audio's opening, over the episode's own title card: up to this far it is the
 # same opening, and season audio's part of it is safe to skip. Listings that run on for longer hold logos and a scene.
 LISTED_PAST_OPENING_MS = 10_000
+# How far past a confirmed short opening a listing may run and still be the same opening (:func:`_holds_the_opening`):
+# one show's listing ran 13.7 s past, the channel's ident and card included.
+HOLDS_OPENING_MS = 15_000
 # Credits or a preview of IntroDB, TheIntroDB or an importer plugin's copy of them run to the end of the release their
 # users timed, which can run a few seconds past this file's end (one show: IntroDB 2.8-4.8 s past on 20 episodes;
 # two of those episodes start within 1 s of credit text). Up to this far past the end such an answer is clamped like any
@@ -293,6 +298,10 @@ PARTIAL_MATCH_EARLIER_START_MS = 15_000
 # The least two sources must share for that part to count as the intro, where they start or end it too far apart to
 # agree (:func:`_part_both_have`, :func:`_part_the_sides_share`): a shorter part can be a logo (the one wrong one in 67
 # shows was a 13 s logo). The same length as ``MIN_ONLINE_INTRO_AT_START_MS``, which asks whether one answer is a logo.
+# It is also the least an agreed intro is cut to where season audio hears longer titles (:func:`_compose_cluster`).
+# Three limits say how far a listing is from season audio: within ``INTRO_END_TOLERANCE_MS`` (5 s) on the end they
+# agree; further apart only the shared part counts, of this length; and an online intro of season audio's length more
+# than ``OTHER_RELEASE_MIN_SHIFT_MS`` (15 s) away is the same intro on another release's clock, so it is left out.
 MIN_SHARED_INTRO_MS = 20_000
 # Both must be at least this long: a short card matches a stretch of another length by chance (one episode,
 # a 16 s title card beside a 15 s season audio answer elsewhere). The show's name on screen in season audio's rules that
@@ -351,10 +360,12 @@ END_TITLE_BEFORE_CREDITS_MS = 120_000
 LATE_INTRO_PAST_CREDITS_MS = 5_000
 # An intro whose every answer is refused only for starting after 35% of the file, and nothing else proves it.
 LATE_NEEDS_PROOF_REASON = f"an intro after {LATEST_INTRO_START_PERCENT}% of the file needs a second proof"
-# Two answers of different groups whose starts and ends are both this close are one proof: one database copied the
-# other (Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene).
-# The limit sits in a clear gap: in a copy of one library's markers.db, 774 pairs were under 50 ms apart and 27 from 50
-# to 100 ms.
+# Two answers whose starts and ends are both this close are one answer copied, for a late intro and for a short opening
+# (:func:`_copied_times`; Watchmen S01E09: IntroDB, SkipDB and Plex's marker are the same wrong scene). The limit sits
+# in a clear gap: in a copy of one library's markers.db, 774 IntroDB and SkipDB intro pairs were under 50 ms apart and
+# 27 from 50 to 100 ms. An intro in the first ``LATEST_INTRO_START_PERCENT`` of the file that two databases agree on is
+# not asked: there such pairs agree with season audio, chapters and Plex's markers about as often as separate answers
+# do, and 302 published intros rested on one alone.
 COPIED_TIMES_MS = 60
 # How many other episodes must play titles after a scene to outweigh a listing when neither shows the show's name: a
 # name in script letters or drawn as a logo can't be read (The Cook of Castamar, ONE PIECE).
@@ -454,8 +465,6 @@ class DecisionContext:
     answered_sources: frozenset[Source] = frozenset()
 
 
-# A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
-_EPISODE_NUMBERS = re.compile(r"[Ss]\d{1,4}([Ee]\d{1,4}(?:\s*[._-]?\s*[Ee]\d{1,4})*)")
 MAX_EPISODE_PARTS = 6
 # Each episode in such a file ends with credits of its own, and the next may open on its staff card: a credits start
 # within this share of an episode's length either side of where it ends is placed like one at the file's end (the
@@ -464,22 +473,13 @@ PART_EDGE_FRACTION = 0.05
 
 
 def episode_parts(path: str) -> int:
-    """How many episodes a file holds by its name: 2 for "S01E04-E05", "S01E04 - E05" or "S01E04E05", 3 for
-    "S01E04-E06"; 1 for one episode, a name that says nothing, or more than ``MAX_EPISODE_PARTS``."""
-    found = _EPISODE_NUMBERS.search(os.path.basename(path))
-    if not found:
-        return 1
-    numbers = [int(n) for n in re.findall(r"\d+", found.group(1))]
-    if len(numbers) < 2:
-        return 1
-    # "E04-E06" is a range; "E04E05" lists each episode.
-    ranged = len(numbers) == 2 and numbers[1] > numbers[0] and "-" in found.group(1)
+    """How many episodes a file holds by its name (``external_ids.episode_numbers``): 2 for "S01E04-E05" or
+    "S01E04E05", 3 for "S01E04-E06"; 1 for one episode, a name that says nothing, numbers that leave a gap, or more
+    than ``MAX_EPISODE_PARTS``."""
+    numbers = episode_numbers(os.path.basename(path))
     listed = all(b == a + 1 for a, b in zip(numbers, numbers[1:], strict=False))
-    if not ranged and not listed:
-        return 1
-    parts = numbers[1] - numbers[0] + 1 if ranged else len(numbers)
     # More episodes than one file plausibly holds is a name that says nothing reliable.
-    return parts if 2 <= parts <= MAX_EPISODE_PARTS else 1
+    return len(numbers) if listed and 2 <= len(numbers) <= MAX_EPISODE_PARTS else 1
 
 
 def part_edges_ms(duration_ms: int, parts: int) -> list[tuple[int, int]]:
@@ -497,7 +497,9 @@ class TypeDecision:
     """Decision for one marker type.
 
     ``markers`` is the type's answer, in start order: empty unless DECIDED. ``told_by_others`` says it is an intro taken
-    from other episodes' intros, which tells no further episode (``audio.season.known_titles``).
+    from other episodes' intros, which tells no further episode (``audio.season.known_titles``). ``confirmed_by`` names
+    the sources other than servers' markers that agree with an intro or credits chapter, whether or not they moved an
+    edge of it (``decided_by`` names them only when they did); it isn't stored.
     """
 
     type: MarkerType
@@ -506,6 +508,7 @@ class TypeDecision:
     proposed: Marker | None
     reason: str
     told_by_others: bool = False
+    confirmed_by: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def is_locked(self) -> bool:
@@ -644,11 +647,17 @@ def listed_opening_ends_ms(candidates: Iterable[Candidate], duration_ms: int) ->
     return tuple(resolve_end_ms(c, duration_ms) for c in _agreeing_with_a_listed_opening(found, duration_ms) or listed)
 
 
+def _copied_times(first: Candidate, second: Candidate, duration_ms: int) -> bool:
+    """Whether two answers have one answer's times (``COPIED_TIMES_MS``)."""
+    ends_apart = resolve_end_ms(first, duration_ms) - resolve_end_ms(second, duration_ms)
+    return abs(first.start_ms - second.start_ms) <= COPIED_TIMES_MS and abs(ends_apart) <= COPIED_TIMES_MS
+
+
 def copied_opening(candidates: Iterable[Candidate], duration_ms: int) -> tuple[int, int] | None:
-    """The short opening SkipDB lists with the very same times as IntroDB or TheIntroDB, season audio finding none.
+    """The short opening SkipDB lists with the same times as IntroDB or TheIntroDB, season audio finding none.
 
     People who time an opening on their own differ by some tenths of a second, so one database copied the other and the
-    two are one answer.
+    two are one answer (:func:`_copied_times`).
 
     Args:
         candidates: The file's stored answers.
@@ -660,8 +669,10 @@ def copied_opening(candidates: Iterable[Candidate], duration_ms: int) -> tuple[i
     found = [c for c in openings(candidates, duration_ms) if is_short_opening(c, duration_ms)]
     if any(c.source is Source.SEASON_AUDIO for c in found):
         return None
-    listed = {(c.start_ms, c.end_ms) for c in found if c.source in _TIMED_ON_ANY_RELEASE}
-    same = (c for c in found if c.source is Source.SKIPDB and (c.start_ms, c.end_ms) in listed)
+    listed = [c for c in found if c.source in _TIMED_ON_ANY_RELEASE]
+    same = (
+        c for c in found if c.source is Source.SKIPDB and any(_copied_times(c, other, duration_ms) for other in listed)
+    )
     return next(((c.start_ms, resolve_end_ms(c, duration_ms)) for c in same), None)
 
 
@@ -688,9 +699,8 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     play it after their opening scene (``DecisionContext.opening_plays_later``), or the show's name on screen during it
     (``Candidate.shows_name``). Every other answer of at least 10 s still counts,
     so one that disagrees leaves the type undecided as it would anywhere else. The exception is an opening they list
-    here that runs on past season audio's: it holds the whole of it. So is one they list from inside it to a few seconds
-    past it: people start at the title card, after a channel's logo (A Real Bug's Life). A copy (:func:`copied_opening`)
-    that sounds like no other episode of the season confirms nothing.
+    here that holds the whole of it and a little more (:func:`_holds_the_opening`, A Real Bug's Life). A copy
+    (:func:`copied_opening`) that sounds like no other episode of the season confirms nothing.
 
     Args:
         of_type: Every intro candidate of the file.
@@ -724,16 +734,8 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     pool = _without_another_releases_intro([*sane, *(c for c in found if all(c is not s for s in sane))], ctx)
     if why and all(is_short_opening(c, ctx.duration_ms) for c in confirmed):
         ends_ms = max(resolve_end_ms(c, ctx.duration_ms) for c in confirmed)
-        listed = [c for c in openings(pool, ctx.duration_ms) if c.source in _TIMED_ON_ANY_RELEASE]
-        longer = [c for c in listed if resolve_end_ms(c, ctx.duration_ms) > ends_ms + INTRO_END_TOLERANCE_MS]
-        from_inside = [
-            c
-            for c in pool
-            if timed_on_any_release(c)
-            and ONLINE_LOGO_BEFORE_MS <= c.start_ms < ends_ms
-            and -INTRO_END_TOLERANCE_MS <= resolve_end_ms(c, ctx.duration_ms) - ends_ms <= LISTED_PAST_OPENING_MS
-        ]
-        pool = [c for c in pool if all(c is not o for o in (*longer, *from_inside))]
+        holding = [c for c in pool if _holds_the_opening(c, ends_ms, ctx.duration_ms)]
+        pool = [c for c in pool if all(c is not o for o in holding)]
     decision = _decide_type(MarkerType.INTRO, of_type, pool, ctx)
     if decision.status is not DecisionStatus.DECIDED:
         return None
@@ -741,6 +743,16 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     if not any(abs(resolve_end_ms(c, ctx.duration_ms) - marker.end_ms) <= INTRO_END_TOLERANCE_MS for c in confirmed):
         return None
     return replace(decision, markers=(marker,), reason=f"{why}; {decision.reason}" if why else decision.reason)
+
+
+def _holds_the_opening(listing: Candidate, ends_ms: int, duration_ms: int) -> bool:
+    """Whether an IntroDB or TheIntroDB answer is the short opening ending at ``ends_ms`` with a little more: it starts
+    before that end and runs on no more than ``HOLDS_OPENING_MS`` past it. From the file's first seconds it has to run
+    on past the end tolerance (one that agrees counts as it is); from later on, at the title card after a channel's
+    logo, it may also end that much sooner."""
+    past_ms = resolve_end_ms(listing, duration_ms) - ends_ms
+    least_ms = INTRO_END_TOLERANCE_MS + 1 if listing.start_ms < ONLINE_LOGO_BEFORE_MS else -INTRO_END_TOLERANCE_MS
+    return timed_on_any_release(listing) and listing.start_ms < ends_ms and least_ms <= past_ms <= HOLDS_OPENING_MS
 
 
 def _listed_past(audio: Candidate, found: list[Candidate], duration_ms: int) -> bool:
@@ -1208,6 +1220,15 @@ def _backed_starts(suppliers: list[Candidate]) -> list[Candidate]:
     return [c for c in suppliers if any(backs(o, c) for o in suppliers)] or suppliers
 
 
+def _edge_pool(mtype: MarkerType, confirmed: list[Candidate]) -> list[Candidate]:
+    """The candidates of ``confirmed`` whose unchecked edge may be taken. An intro's or recap's start comes from none
+    that may be only part of the opening (:func:`_partial_season_match`) and, where one is, from one another source
+    backs (:func:`_backed_starts`); credits and previews take any."""
+    if mtype not in _START_SEGMENTS:
+        return confirmed
+    return _backed_starts([c for c in confirmed if not _partial_season_match(c, confirmed)] or confirmed)
+
+
 def _edges(mtype: MarkerType, checked: int, other: int) -> tuple[int, int]:
     """(start_ms, end_ms) from the checked edge and the unchecked edge."""
     return (other, checked) if mtype in _START_SEGMENTS else (checked, other)
@@ -1250,6 +1271,10 @@ def _compose_cluster(
     except with ``text_start`` (a cluster weighed against a credits chapter, rule 3): a confirming credit text answer
     then supplies the start, which it reads from this file's frames. A confirming credit text answer also supplies the
     start when the source-order winner's is too far from it (:func:`_text_starts_over`).
+
+    An intro left under ``MIN_SHARED_INTRO_MS`` by another answer's late start, where season audio heard titles at
+    least that long from more than ``INTRO_END_TOLERANCE_MS`` earlier, takes season audio's start: the few seconds
+    left aren't the titles.
     """
     confirmed = [c for c in cluster if any(_group(o) != _group(c) and _agree(c, o, ctx.duration_ms) for o in cluster)]
     confirmed_non_server = [c for c in confirmed if c.source not in SERVER_SOURCES]
@@ -1264,13 +1289,23 @@ def _compose_cluster(
         text = min((c for c in confirmed_non_server if c.source is Source.CREDITS_TEXT), key=rank, default=None)
         if text is not None and _text_starts_over(text, winner, ctx):
             winner = text
-    edge_pool = confirmed
-    if mtype in _START_SEGMENTS:
-        edge_pool = _backed_starts([c for c in confirmed if not _partial_season_match(c, confirmed)] or confirmed)
-    other_edge, edge_suppliers = _safer_other_edge(mtype, edge_pool, ctx)
+    other_edge, edge_suppliers = _safer_other_edge(mtype, _edge_pool(mtype, confirmed), ctx)
     agreeing_with_winner = [c for c in confirmed if _agree(winner, c, ctx.duration_ms)]
     sources = {c.source for c in [winner, *edge_suppliers, *agreeing_with_winner]}
-    return _composed_marker(mtype, _agree_value(winner, ctx.duration_ms), other_edge, sources, ctx), winner
+    marker = _composed_marker(mtype, _agree_value(winner, ctx.duration_ms), other_edge, sources, ctx)
+    short = marker.end_ms - marker.start_ms < MIN_SHARED_INTRO_MS
+    if mtype is MarkerType.INTRO and short and _marker_is_sane(marker, ctx):
+        earlier = [
+            c
+            for c in _edge_pool(mtype, confirmed)
+            if c.source is Source.SEASON_AUDIO
+            and resolve_end_ms(c, ctx.duration_ms) - c.start_ms >= MIN_SHARED_INTRO_MS
+            and c.start_ms < marker.start_ms - INTRO_END_TOLERANCE_MS
+        ]
+        if earlier:
+            start_ms = min(c.start_ms for c in earlier)
+            marker = _composed_marker(mtype, marker.end_ms, start_ms, sources | {Source.SEASON_AUDIO}, ctx)
+    return marker, winner
 
 
 def _text_starts_over(text: Candidate, winner: Candidate, ctx: DecisionContext) -> bool:
@@ -1372,13 +1407,14 @@ def _decide_from_chapters(
     """Accept the first intro/recap or last credits/preview chapter unless agreeing sources contradict it.
 
     When >= 2 independent non-chapter groups agree with the chapter's checked edge, and the safer
-    unchecked edge across those agreeing candidates (server markers included: they may shorten the
-    skip) is safer than the chapter's own, it replaces the chapter's; decided_by then adds every
+    unchecked edge across the chapter and those agreeing candidates (:func:`_edge_pool`; server markers included: they
+    may shorten the skip) is safer than the chapter's own, it replaces the chapter's; decided_by then adds every
     agreeing source. A replacement that fails sanity leaves the chapter's own edges.
 
     An intro chapter longer than the season's limit (``ctx.intro_chapter_limit_ms``) needs one agreeing group instead
     of none, and not markers already on a server (a chapter they alone confirm still counts as chapters alone, rule
-    7); the agreeing candidates then shorten the skip the same way and are always credited.
+    7); the agreeing candidates then shorten the skip the same way and are always credited. Without one, the other
+    answers decide on their own where they can (:func:`_decide_type`).
 
     Agreeing clusters that contradict the chapter leave the type undecided, unless the detector that reads this file
     settles it (:func:`_reads_that_agree`: credit text, season audio for an intro). Agreeing with the chapter, it keeps
@@ -1431,7 +1467,7 @@ def _decide_from_chapters(
     if suspect and all(c.source in SERVER_SOURCES for c in agreeing):
         return _no_evidence(mtype, chapter_marker, LONG_INTRO_CHAPTER_REASON)
     if len({_group(c) for c in agreeing}) >= (1 if suspect else 2):
-        other_edge, _ = _safer_other_edge(mtype, agreeing, ctx)
+        other_edge, _ = _safer_other_edge(mtype, _edge_pool(mtype, [chosen, *agreeing]), ctx)
         if mtype in _START_SEGMENTS:
             safer = other_edge > chapter_marker.start_ms
         else:
@@ -1443,7 +1479,9 @@ def _decide_from_chapters(
                 marker = chapter_marker  # the chapter stands as it is; the agreeing sources' edge isn't taken
         elif suspect:  # an intro: the chapter keeps its own start
             marker = _composed_marker(mtype, chapter_value, chapter_marker.start_ms, sources, ctx)
-    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "chapters")
+    confirming = {c.source for c in agreeing} - SERVER_SOURCES
+    confirmed_by = tuple(s.value for s in sorted(confirming, key=_source_sort_key(ctx)))
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "chapters", confirmed_by=confirmed_by)
 
 
 def _chapter_a_read_confirms(chapter: Candidate, reads: Sequence[Candidate], ctx: DecisionContext) -> TypeDecision:
@@ -1452,7 +1490,9 @@ def _chapter_a_read_confirms(chapter: Candidate, reads: Sequence[Candidate], ctx
     decided_by = tuple(s.value for s in sorted(sources, key=_source_sort_key(ctx)))
     marker = replace(_own_marker(chapter, ctx), decided_by=decided_by)
     labels = " and ".join(dict.fromkeys(_SOURCE_LABELS[c.source] for c in reads))
-    return TypeDecision(chapter.type, DecisionStatus.DECIDED, (marker,), None, f"chapters, {labels} agrees")
+    reason = f"chapters, {labels} agrees"
+    confirmed_by = tuple(source for source in decided_by if source != chapter.source.value)
+    return TypeDecision(chapter.type, DecisionStatus.DECIDED, (marker,), None, reason, confirmed_by=confirmed_by)
 
 
 def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: DecisionContext) -> TypeDecision | None:
@@ -1679,10 +1719,10 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
     ends = [(c, resolve_end_ms(c, ctx.duration_ms)) for c in others]
     if any(abs(end - chapter.end_ms) <= tol for _c, end in ends):
         return False
-    return any(_is_online(c) and chapter.start_ms < end < chapter.end_ms - tol for c, end in ends)
+    return any(is_online(c) and chapter.start_ms < end < chapter.end_ms - tol for c, end in ends)
 
 
-def _is_online(candidate: Candidate) -> bool:
+def is_online(candidate: Candidate) -> bool:
     """An answer of IntroDB, TheIntroDB or SkipDB, or an importer plugin's copy of one."""
     return candidate.source in ONLINE_SOURCES or candidate.source is Source.SERVER_MARKERS_IMPORTED
 
@@ -2099,6 +2139,12 @@ def _decide_type(
         # chapter that SkipDB agrees with); only the chosen chapter itself is left out.
         chosen = _chosen_chapter(chapters, ctx.duration_ms)
         guard_pool = [c for c in sane if c is not chosen]
+        if decision.reason == LONG_INTRO_CHAPTER_REASON:
+            # A chapter the season says is too long blocks nothing that decides without it, as a credits chapter over
+            # story doesn't.
+            without = _decide_type(mtype, of_type, guard_pool, ctx)
+            if without.status is DecisionStatus.DECIDED:
+                return without
     elif cliques := _agreeing_cliques(sane, mtype, ctx):
         decision = _decide_from_cliques(mtype, cliques, ctx)
     else:
@@ -2477,7 +2523,9 @@ def _server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: D
     """The credits answer with the best-ranked server's credits sections that start after its last span.
 
     A server that splits the credits (Plex, Jellyfin) marks the credits that come back after a scene: the end cards
-    after a post-credits scene, the rest of a roll a scene cut in two. Measured on the sections truth set, 8 of 9 such
+    after a post-credits scene, the rest of a roll a scene cut in two. An importer plugin's copy adds none, as it
+    shortens none (:func:`_shorten_to_server_markers`): it is a database's row nothing checked against this file, and
+    credit text reads the words inside every server section anyway. Measured on the sections truth set, 8 of 9 such
     sections after the app's last span were credits. They are added as spans, each credited to that server; any that
     would break :func:`spans_problem` (more than the type's ``max_spans``) is left out.
 
@@ -2493,7 +2541,7 @@ def _server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: D
         return decision
     if decision.is_locked:
         return decision
-    servers = [c for c in sane if c.type is MarkerType.CREDITS and c.source in SERVER_SOURCES]
+    servers = [c for c in sane if c.type is MarkerType.CREDITS and c.source is Source.SERVER_MARKERS]
     if not servers:
         return decision
     best = min(servers, key=_sort_key(ctx))
@@ -2657,6 +2705,20 @@ def _demote(decision: TypeDecision, reason: str) -> TypeDecision:
     return _no_evidence(decision.type, decision.markers[0] if decision.markers else None, reason)
 
 
+def _recap_gives_way(intro: TypeDecision, recap: TypeDecision) -> bool:
+    """Whether a recap that overlaps an intro is the one to drop, not both (rule 9): the recap is labelled by a chapter,
+    and the intro is one season audio heard in this file with a second independent source agreeing. A release's chapter
+    labels can name the title sequence "Recap" (Smoke S01, Severance S02E10)."""
+    marker = _decided_marker(recap)
+    if recap.is_locked or Source.CHAPTERS.value not in marker.decided_by:
+        return False
+    backing = {
+        Source(source) for source in (*_decided_marker(intro).decided_by, *intro.confirmed_by) if source != "user"
+    }
+    groups = {_INDEPENDENCE_GROUP.get(source, source.value) for source in backing - SERVER_SOURCES}
+    return Source.SEASON_AUDIO in backing and len(groups) >= 2
+
+
 def _demote_overlapping_intro_and_recap(out: dict[MarkerType, TypeDecision]) -> None:
     """The cross-type overlap check (rule 9), run once every per-type decision is already made.
 
@@ -2668,14 +2730,7 @@ def _demote_overlapping_intro_and_recap(out: dict[MarkerType, TypeDecision]) -> 
         and recap_d.status is DecisionStatus.DECIDED
         and _overlap_ms(intro_d, recap_d) > INTRO_RECAP_MAX_OVERLAP_MS
     ):
-        # Season audio found the file's "Intro" chapter off the titles, so its "Recap" chapter over them is off too:
-        # the intro stays (Smoke S01, Severance S02E10: the "Recap" chapter covers the title sequence).
-        chapters_are_off = (
-            season_audio_overruled_chapter(intro_d.reason)
-            and not recap_d.is_locked
-            and Source.CHAPTERS.value in _decided_marker(recap_d).decided_by
-        )
-        if not intro_d.is_locked and not chapters_are_off:
+        if not intro_d.is_locked and not _recap_gives_way(intro_d, recap_d):
             out[MarkerType.INTRO] = _demote(intro_d, INTRO_RECAP_OVERLAP_REASON)
         if not recap_d.is_locked:
             out[MarkerType.RECAP] = _demote(recap_d, INTRO_RECAP_OVERLAP_REASON)
@@ -2771,7 +2826,7 @@ def decide(
     # A server's own marker made for an earlier file at this path (``Candidate.stale``: Plex keeps an item's markers
     # when its file is replaced) counts for nothing, as an unusable server answer: it confirms, decides and shortens
     # nothing. Every rule below reads ``candidates``, so dropping it here covers them all; :func:`late_intro` takes its
-    # own list from the caller.
+    # own list from the caller and drops them there.
     candidates = [c for c in candidates if not c.stale]
     if ctx.listing_shifts_ms:
         as_listed = replace(ctx, listing_shifts_ms={})
@@ -2806,7 +2861,9 @@ def decide(
     opening = _decide_short_opening([c for c in candidates if c.type is MarkerType.INTRO], ctx)
     if opening is not None:
         with_opening = _decide_types(candidates, ctx, locked, opening)
-        if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED:  # no recap overlaps it
+        # A short opening takes no recap's place: the logos it can be lie in front of a recap.
+        takes_none = with_opening[MarkerType.RECAP].status is out[MarkerType.RECAP].status
+        if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED and takes_none:
             return with_opening
     if ctx.copied_opening_unheard:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=COPIED_OPENING_REASON)
@@ -2916,9 +2973,10 @@ def late_intro(
     if not _gives_way_to_a_late_intro(decisions[MarkerType.INTRO], ctx):
         return None
     anywhere = replace(ctx, intro_anywhere=True)
-    of_type = [
-        c for c in candidates if c.type is MarkerType.INTRO and c.source not in SEASON_AUDIO_SOURCES and not c.stale
-    ]
+    candidates = [c for c in candidates if not c.stale]
+    credits_answers = [c for c in candidates if c.type is MarkerType.CREDITS]
+    credits_answers = _without_story_chapters(credits_answers, credits_answers)
+    of_type = [c for c in candidates if c.type is MarkerType.INTRO and c.source not in SEASON_AUDIO_SOURCES]
     pool = _on_file_clock(of_type, anywhere)
     late = [c for c in pool if starts_late(c.start_ms, ctx.duration_ms)]
     by_sound = _heard_late_intro(late, heard, ctx)
@@ -2929,23 +2987,45 @@ def late_intro(
     if found is None:
         return None
     marker = _decided_marker(found)
-    credits_at = _credits_start_ms(candidates if by_sound is None else [], ctx, decisions, marker.start_ms)
+    credits_at = _credits_start_ms(credits_answers if by_sound is None else [], ctx, decisions, marker.start_ms)
     if credits_at is not None and marker.end_ms - credits_at > past_credits_ms:
         return None
     recap = decisions[MarkerType.RECAP]
-    if recap.status is DecisionStatus.DECIDED and _overlap_ms(found, recap) > INTRO_RECAP_MAX_OVERLAP_MS:
+    if (
+        recap.status is DecisionStatus.DECIDED
+        and _overlap_ms(found, recap) > INTRO_RECAP_MAX_OVERLAP_MS
+        and not _recap_gives_way(found, recap)
+    ):
         return None
     return found
 
 
+def with_late_intro(decisions: Mapping[MarkerType, TypeDecision], late: TypeDecision) -> dict[MarkerType, TypeDecision]:
+    """``decisions`` with the intro replaced by ``late`` (:func:`late_intro`). A recap dropped for overlapping the intro
+    that gave way comes back where it lies clear of the late one; a decided one the late intro outweighs
+    (:func:`_recap_gives_way`) is dropped."""
+    out = {**decisions, MarkerType.INTRO: late}
+    recap = decisions[MarkerType.RECAP]
+    if recap.status is DecisionStatus.DECIDED and _overlap_ms(late, recap) > INTRO_RECAP_MAX_OVERLAP_MS:
+        out[MarkerType.RECAP] = _demote(recap, INTRO_RECAP_OVERLAP_REASON)
+    if recap.reason != INTRO_RECAP_OVERLAP_REASON or recap.proposed is None:
+        return out
+    back = TypeDecision(MarkerType.RECAP, DecisionStatus.DECIDED, (recap.proposed,), None, RECAP_BACK_REASON)
+    if _overlap_ms(late, back) <= INTRO_RECAP_MAX_OVERLAP_MS:
+        out[MarkerType.RECAP] = back
+    return out
+
+
 def rests_on_an_intro_chapter(decision: TypeDecision) -> bool:
     """Whether an intro was decided by the file's intro chapter alone: it can be the opening scene, so it gives way to a
-    late intro (:func:`late_intro`). Not the user's lock, nor one a server's marker confirmed."""
+    late intro (:func:`late_intro`). Not the user's lock, nor one another source agrees with (``confirmed_by``; a
+    server's marker confirms nothing here)."""
     return (
         decision.type is MarkerType.INTRO
         and decision.status is DecisionStatus.DECIDED
         and not decision.is_locked
         and set(_decided_marker(decision).decided_by) == {Source.CHAPTERS.value}
+        and not decision.confirmed_by
     )
 
 
@@ -2989,17 +3069,11 @@ def _heard_late_intro(
 def _paired_late_intro(pool: list[Candidate], late: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
     """The intro two separate sources agree on, one of them after 35% of the file. Nothing when two such groups of
     agreeing answers conflict."""
-    d = ctx.duration_ms
-
-    def copied(a: Candidate, b: Candidate) -> bool:
-        ends_apart = resolve_end_ms(a, d) - resolve_end_ms(b, d)
-        return abs(a.start_ms - b.start_ms) <= COPIED_TIMES_MS and abs(ends_apart) <= COPIED_TIMES_MS
-
     cliques = [
         clique
         for clique in _agreeing_cliques(pool, MarkerType.INTRO, ctx)
         if any(any(c is other for other in late) for c in clique)
-        and any(_group(a) != _group(b) and not copied(a, b) for a, b in combinations(clique, 2))
+        and any(_group(a) != _group(b) and not _copied_times(a, b, ctx.duration_ms) for a, b in combinations(clique, 2))
     ]
     if not cliques:
         return None

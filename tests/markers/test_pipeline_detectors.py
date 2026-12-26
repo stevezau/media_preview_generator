@@ -20,6 +20,7 @@ from media_preview_generator.markers.decide import (
     SHARED_PART_REASON,
     DecisionStatus,
 )
+from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FILE_BUSY, FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
@@ -910,7 +911,9 @@ class TestContradictionsAreSettledLast:
         rec = store.get_file(media)
         for source, spans in answers.items():
             candidates = [c if isinstance(c, Candidate) else Candidate(T.INTRO, *c, source) for c in spans]
-            store.replace_evidence(rec.id, source, candidates)
+            copied = source is Source.SERVER_MARKERS_IMPORTED  # the database is read back from the row's detail
+            detail = imported_detail("IntroDB Importer") if copied else ""
+            store.replace_evidence(rec.id, source, candidates, detail=detail)
         if heard:
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [heard], version=1)
         return ctx, rec
@@ -965,6 +968,57 @@ class TestContradictionsAreSettledLast:
         without_the_titles = [heard_to for has_titles, _count, heard_to, _settle in steps if not has_titles]
         # Titles that open the file are weighed first against where the season hears a listed opening end, then without.
         assert without_the_titles == ([(), None] if opens_the_file else [None])
+
+    @pytest.mark.parametrize("listed", ["a-copy-alone", "a-listing-and-its-copy"])
+    def test_an_importers_copy_of_a_listing_is_left_out_like_the_listing(self, store, media, monkeypatch, listed):
+        # Season audio's titles open the file with the show's name on screen; the listing lies elsewhere.
+        named = Candidate(T.INTRO, 60_000, 100_000, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
+        copy = Candidate(
+            T.INTRO, 200_000, 240_000, Source.SERVER_MARKERS_IMPORTED, origin="jf-1", copied_from="introdb"
+        )
+        answers = {Source.SERVER_MARKERS_IMPORTED: [copy]}
+        if listed == "a-listing-and-its-copy":
+            answers[Source.INTRODB] = [(200_000, 240_000)]
+        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: None)
+
+        intro, reason = self._intro(store, media, answers, named)
+
+        assert intro == [(60_000, 100_000)], reason
+
+    @pytest.mark.parametrize(
+        ("listings", "server", "expected"),
+        [
+            ({Source.SKIPDB: [(155_000, 231_700)]}, (152_000, 237_700), [(157_000, 237_800)]),
+            ({Source.SKIPDB: [(155_000, 231_700)]}, (152_000, 260_000), []),  # the server has other titles
+            (
+                {Source.SKIPDB: [(155_000, 231_700)], Source.INTRODB: [(100_000, 180_000)]},
+                (152_000, 237_700),
+                [],
+            ),  # two databases answer
+        ],
+        ids=["one-near-miss", "server-elsewhere", "two-databases"],
+    )
+    def test_one_listing_doesnt_count_against_titles_a_server_has_too(self, store, media, listings, server, expected):
+        titles = Candidate(T.INTRO, 157_000, 237_800, Source.SEASON_AUDIO, 0.9, "9/10")
+        ctx, rec = self._answered(store, media, {**listings, Source.SERVER_MARKERS: [server]}, titles)
+
+        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+
+        assert [(m.start_ms, m.end_ms) for m in decided.markers] == expected, decided.reason
+
+    def test_a_listing_and_its_copy_dont_contradict_the_shows_own_intros_together(self, store, media, monkeypatch):
+        titles = Candidate(T.INTRO, 60_000, 100_000, Source.SEASON_AUDIO, 1.0, "2/2")
+        copy = Candidate(
+            T.INTRO, 200_000, 240_000, Source.SERVER_MARKERS_IMPORTED, origin="jf-1", copied_from="introdb"
+        )
+        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: titles)
+        answers = {Source.INTRODB: [(200_000, 240_000)], Source.SERVER_MARKERS_IMPORTED: [copy]}
+
+        intro, reason = self._intro(store, media, answers)
+
+        assert intro == [(60_000, 100_000)], reason
 
     @pytest.mark.parametrize("told_by", ["listed_titles", "known_titles"])
     def test_titles_the_shows_other_episodes_tell_come_first(self, store, media, monkeypatch, told_by):

@@ -48,7 +48,7 @@ from media_preview_generator.markers.decide import (
     support_of,
     unusable_server_marker,
 )
-from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source, spans_problem
 from tests.markers.decision_helpers import the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
@@ -603,6 +603,21 @@ class TestAgreement:
         d = decide(cands, ctx(order=order), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
         assert the_marker(d).decided_by == ("theintrodb", "season_audio")
+
+    @pytest.mark.parametrize(
+        ("audio", "listing", "span"),
+        [
+            ((60_000, 100_000), (96_000, 105_000), (60_000, 100_000)),  # 4 s left of 40 s titles
+            ((76_900, 99_600), (92_250, 99_100), (76_900, 99_600)),  # Skeleton Crew S01E04
+            ((60_000, 100_000), (70_000, 101_000), (70_000, 100_000)),  # what is left is 20 s or more
+            ((60_000, 78_000), (68_000, 78_000), (68_000, 78_000)),  # season audio's titles are short themselves
+            ((81_000, 100_000), (87_000, 105_000), (87_000, 100_000)),  # a title card both give as short
+        ],
+        ids=["remnant", "skeleton-crew", "long-enough", "both-short", "under-20s-titles"],
+    )
+    def test_a_remnant_of_titles_season_audio_hears_whole_isnt_published(self, audio, listing, span):
+        d = decide([intro(S.SEASON_AUDIO, *audio), intro(S.INTRODB, *listing)], ctx(types=(T.INTRO,)), {})[T.INTRO]
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == span
 
     def test_agreeing_clusters_compose_checked_and_safer_edges(self):
         # start (unchecked) comes from SkipDB, the later of the two starts; end (checked)
@@ -1913,6 +1928,11 @@ class TestShortOpeningAtTheFileStart:
         assert d.markers == (Marker(T.INTRO, 0, 16_500, ("season_audio",)),)
         assert d.reason.startswith(SEASON_CONFIRMED_REASON)
 
+    def test_an_importers_copy_of_a_listing_that_runs_on_doesnt_outweigh_the_season(self):
+        copy = replace(intro(S.SERVER_MARKERS_IMPORTED, 0, 30_200, "jf-1"), copied_from="introdb")
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 16_500), copy, season_ends=((17_200,),) * 2)
+        assert d.markers == (Marker(T.INTRO, 0, 16_500, ("season_audio",)),)
+
     @pytest.mark.parametrize(
         ("cands", "season_ends"),
         [
@@ -1999,11 +2019,22 @@ class TestShortOpeningAtTheFileStart:
             ((9_000, 17_000), True),
             ((2_000, 9_000), True),
             ((2_000, 8_999), False),
-            ((9_000, 24_000), True),
-            ((9_000, 24_001), False),
+            ((9_000, 29_000), True),
+            ((9_000, 29_001), False),
             ((14_000, 24_000), False),
+            ((1_000, 29_000), True),
+            ((1_000, 29_001), False),
         ],
-        ids=["runs-on", "5s-sooner", "ends-well-before", "10s-past", "holds-a-scene", "after-it"],
+        ids=[
+            "runs-on",
+            "5s-sooner",
+            "ends-well-before",
+            "15s-past",
+            "holds-a-scene",
+            "after-it",
+            "from-the-start",
+            "from-the-start-holds-a-scene",
+        ],
     )
     def test_a_listing_from_the_title_card_on_is_the_same_opening(self, source, listed, same):
         """A Real Bug's Life: the channel's logo, then the card with the show's name, where people start the intro.
@@ -2044,8 +2075,9 @@ class TestShortOpeningAtTheFileStart:
         [
             ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_000)), (0, 18_000)),
             ((intro(S.THEINTRODB, 500, 18_000), intro(S.SKIPDB, 500, 18_000)), (500, 18_000)),
-            ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_001)), None),
-            ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 1, 18_000)), None),
+            ((intro(S.INTRODB, 0, 18_042), intro(S.SKIPDB, 60, 18_000)), (60, 18_000)),  # rounded on the way
+            ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_061)), None),
+            ((intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 61, 18_000)), None),
             ((intro(S.INTRODB, 0, 18_000), intro(S.THEINTRODB, 0, 18_000)), None),
             ((intro(S.INTRODB, 0, 9_000), intro(S.SKIPDB, 0, 9_000)), None),
             ((intro(S.INTRODB, 0, 20_000), intro(S.SKIPDB, 0, 20_000)), None),
@@ -2055,8 +2087,9 @@ class TestShortOpeningAtTheFileStart:
         ids=[
             "introdb",
             "theintrodb",
-            "end-1ms-off",
-            "start-1ms-off",
+            "60ms-off",
+            "end-61ms-off",
+            "start-61ms-off",
             "no-skipdb",
             "under-10s",
             "20s",
@@ -2124,6 +2157,14 @@ class TestShortOpeningAtTheFileStart:
         assert the_marker(alone).end_ms == 340_000
         with_opening = decide([*cands, intro(S.SEASON_AUDIO, 0, 15_000)], x, {})[T.INTRO]
         assert (with_opening.status, with_opening.markers) == (alone.status, alone.markers)
+
+    def test_a_short_opening_takes_no_recaps_place(self):
+        # You S04E07: logos and the title card open the file, and the recap chapter starts among them.
+        x = ctx(types=(T.INTRO, T.RECAP))
+        recap = Candidate(T.RECAP, 4_500, 52_500, S.CHAPTERS)
+        out = decide([recap, intro(S.INTRODB, 0, 16_600), intro(S.SEASON_AUDIO, 0, 16_300, "9/9")], x, {})
+        assert out[T.RECAP].markers == (Marker(T.RECAP, 4_500, 52_500, ("chapters",)),)
+        assert out[T.INTRO].status is DecisionStatus.NO_EVIDENCE
 
     def test_a_recap_over_a_confirmed_opening_stays(self):
         x = ctx(types=(T.INTRO, T.RECAP))
@@ -2235,6 +2276,27 @@ class TestCrossTypeOverlap:
         if intro_status is DecisionStatus.DECIDED:
             assert out[T.INTRO].markers == (Marker(T.INTRO, 10_526, 89_165, ("introdb", "season_audio")),)
             assert out[T.RECAP].reason == "intro and recap overlap"
+
+    @pytest.mark.parametrize(
+        ("intro_sources", "intro_status"),
+        [
+            ((S.SEASON_AUDIO, S.INTRODB), DecisionStatus.DECIDED),
+            ((S.INTRODB, S.SKIPDB), DecisionStatus.NO_EVIDENCE),
+        ],
+        ids=["season-audio-and-a-database", "databases-only"],
+    )
+    def test_a_recap_chapter_gives_way_to_an_intro_heard_here_without_any_intro_chapter(
+        self, intro_sources, intro_status
+    ):
+        first, second = intro_sources
+        cands = [
+            intro(first, 10_500, 89_200, "8/9" if first is S.SEASON_AUDIO else ""),
+            intro(second, 10_500, 90_400),
+            Candidate(T.RECAP, 12_900, 111_400, S.CHAPTERS),
+        ]
+        out = decide(cands, ctx(types=(T.INTRO, T.RECAP)), {})
+        assert out[T.INTRO].status is intro_status
+        assert out[T.RECAP].status is DecisionStatus.NO_EVIDENCE
 
     def test_locked_marker_is_never_demoted_by_overlap(self):
         locked = {T.INTRO: (Marker(T.INTRO, 0, 40_000, ("user",), locked=True),)}
@@ -2525,6 +2587,31 @@ def _ref_agreeing_sets(cands, x):
     return sorted(sets, key=lambda s: min(_ref_value(c, d) for c in s))
 
 
+def _ref_start_pool(confirmed):
+    """The candidates an intro's or recap's start is picked from."""
+    # Season audio one other episode supports doesn't set the start when an agreeing non-server answer of another
+    # group starts more than 15 s before it: it may be only part of the opening.
+    partial = [
+        c
+        for c in confirmed
+        if c.source is S.SEASON_AUDIO
+        and c.origin.split("/")[0] == "1"
+        and any(
+            o.source not in _REF_SERVER and _ref_group(o) != _ref_group(c) and c.start_ms - o.start_ms > 15_000
+            for o in confirmed
+        )
+    ]
+    pool = [c for c in confirmed if c not in partial] or confirmed
+    # A start nobody else has within 5 s gives way to one somebody has. An importer's copy doesn't back its source.
+    backed = []
+    for one, other in itertools.permutations(pool, 2):
+        is_copy = S.SERVER_MARKERS_IMPORTED in (one.source, other.source) and _ref_group(one) == _ref_group(other)
+        if one.source != other.source and abs(one.start_ms - other.start_ms) <= 5_000 and not is_copy:
+            backed.append(one)
+    pool = backed or pool
+    return pool
+
+
 def _ref_compose(members, mtype, x, text_start=False):
     d = x.duration_ms
     confirmed = [c for c in members if any(_ref_group(o) != _ref_group(c) and _ref_agree(c, o, d) for o in members)]
@@ -2555,28 +2642,20 @@ def _ref_compose(members, mtype, x, text_start=False):
         ):
             winner = text
     if mtype in _REF_START_TYPES:
-        # Season audio one other episode supports doesn't set the start when an agreeing non-server answer of another
-        # group starts more than 15 s before it: it may be only part of the opening.
-        partial = [
-            c
-            for c in confirmed
-            if c.source is S.SEASON_AUDIO
-            and c.origin.split("/")[0] == "1"
-            and any(
-                o.source not in _REF_SERVER and _ref_group(o) != _ref_group(c) and c.start_ms - o.start_ms > 15_000
-                for o in confirmed
-            )
-        ]
-        pool = [c for c in confirmed if c not in partial] or confirmed
-        # A start nobody else has within 5 s gives way to one somebody has. An importer's copy doesn't back its source.
-        backed = []
-        for one, other in itertools.permutations(pool, 2):
-            is_copy = S.SERVER_MARKERS_IMPORTED in (one.source, other.source) and _ref_group(one) == _ref_group(other)
-            if one.source != other.source and abs(one.start_ms - other.start_ms) <= 5_000 and not is_copy:
-                backed.append(one)
-        pool = backed or pool
+        pool = _ref_start_pool(confirmed)
         start, end = max(c.start_ms for c in pool), _ref_end(winner, d)
         edge = [c for c in pool if c.start_ms == start]
+        # Under 20 s left of titles season audio hears as 20 s or more, starting over 5 s earlier: its start counts.
+        whole = [
+            c
+            for c in pool
+            if c.source is S.SEASON_AUDIO and _ref_end(c, d) - c.start_ms >= 20_000 and c.start_ms < start - 5_000
+        ]
+        left = Candidate(mtype, start, end, winner.source)
+        if mtype is T.INTRO and end - start < 20_000 and whole and _ref_times_sane(left, x):
+            earliest = min(c.start_ms for c in whole)
+            edge = edge + [c for c in whole if c.start_ms == earliest]
+            start = earliest
     else:
         start, end = winner.start_ms, min(_ref_end(c, d) for c in confirmed)
         edge = [c for c in confirmed if _ref_end(c, d) == end]
@@ -2807,15 +2886,11 @@ def _ref_short_opening(cands, x):
     if all(c.source is S.SEASON_AUDIO and _ref_audio_opening(c, x) for c in confirmed):  # the season's own word
         last = max(_ref_end(c, x.duration_ms) for c in confirmed)
 
-        def from_inside(c):
-            return c.start_ms < last and last - 5_000 <= _ref_end(c, x.duration_ms) <= last + 10_000
+        def holds(c):
+            past = _ref_end(c, x.duration_ms) - last
+            return c.start_ms < last and past <= 15_000 and (past > 5_000 if c.start_ms < 2_000 else past >= -5_000)
 
-        counting = [
-            c
-            for c in counting
-            if c.source not in (S.INTRODB, S.THEINTRODB)
-            or (_ref_end(c, x.duration_ms) <= last + 5_000 if c.start_ms < 2_000 else not from_inside(c))
-        ]
+        counting = [c for c in counting if not _ref_timed_on_any_release(c) or not holds(c)]
     d = _ref_decide_sane(T.INTRO, of_type, counting, x)
     if d.status is not DecisionStatus.DECIDED:
         return None
@@ -2941,8 +3016,8 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
     def no_evidence(proposed, reason):
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), proposed, reason)
 
-    def decided(marker, reason):
-        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
+    def decided(marker, reason, confirmed_by=()):
+        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason, confirmed_by=confirmed_by)
 
     if not sane:
         failed = {
@@ -2983,6 +3058,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
     agreeing_sets = _ref_agreeing_sets(others if chapters else sane, x)
     guard_pool = others
     overruled = False
+    confirmed_by = ()
     if chapters:
         chosen = chosen or _ref_first_chapter(mtype, chapters, x)
         guard_pool = [c for c in sane if c is not chosen]
@@ -3036,7 +3112,8 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
                 credited = sorted({S.CHAPTERS, *(c.source for c in reads)}, key=lambda s: _ref_source_rank(s, x))
                 labels = " and ".join(dict.fromkeys(_REF_LABEL[c.source] for c in reads))
                 marker = Marker(mtype, result.start_ms, result.end_ms, tuple(s.value for s in credited))
-                return decided(marker, f"chapters, {labels} agrees; {contradicted}")
+                agreed = tuple(s.value for s in credited if s is not S.CHAPTERS)
+                return decided(marker, f"chapters, {labels} agrees; {contradicted}", agreed)
         text_can_check = (
             credits_chapter
             and "credits_text" in x.source_order
@@ -3080,15 +3157,21 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
             if _ref_times_sane(Candidate(mtype, moved.start_ms, moved.end_ms, S.CHAPTERS), x):
                 result, reason, overruled = moved, _REF_TEXT_MOVES, True
         backing = [c for c in others if abs(_ref_value(c, d) - _ref_marker_value(result)) <= tol]
+        if not overruled:
+            confirmed_by = tuple({c.source.value for c in backing if c.source not in _REF_SERVER})
         # An intro chapter far longer than the season's other intro chapters needs one agreeing source.
         limit = x.intro_chapter_limit_ms
         suspect = mtype is T.INTRO and limit is not None and result.end_ms - result.start_ms > limit
         if suspect and not [c for c in backing if c.source not in _REF_SERVER]:
+            without = _ref_decide_sane(mtype, of_type, [c for c in sane if c is not chosen], x)
+            if without.status is DecisionStatus.DECIDED:
+                return without
             return no_evidence(result, _REF_LONG_INTRO_CHAPTER)
         if not overruled and len({_ref_group(c) for c in backing}) >= (1 if suspect else 2):
             chapter = result
             everyone = {S.CHAPTERS, *(c.source for c in backing)}
-            shorter, other = _ref_shorter(mtype, _ref_marker_value(chapter), backing, x, everyone)
+            chosen_and_backing = _ref_start_pool([chosen, *backing]) if mtype in _REF_START_TYPES else backing
+            shorter, other = _ref_shorter(mtype, _ref_marker_value(chapter), chosen_and_backing, x, everyone)
             own_other = chapter.start_ms if mtype in _REF_START_TYPES else chapter.end_ms
             if (other > own_other) if mtype in _REF_START_TYPES else (other < own_other):
                 # A safer edge that leaves too little keeps the chapter's own edges, uncredited.
@@ -3147,7 +3230,7 @@ def _ref_decide_sane(mtype, of_type, sane, x, chosen=None):
             result, "agreeing sources contradict the result: " + ", ".join(map(_ref_group_label, sorted(contradicting)))
         )
 
-    return decided(result, reason)
+    return decided(result, reason, confirmed_by)
 
 
 def _ref_shorten(decision, cands, x):
@@ -3198,7 +3281,7 @@ def _ref_decide(cands, x, locked):
         return usual
     if (opening := _ref_short_opening(cands, x)) is not None:
         late = _ref_decide_with(cands, x, locked, opening)
-        if late[T.INTRO].status is DecisionStatus.DECIDED:
+        if late[T.INTRO].status is DecisionStatus.DECIDED and late[T.RECAP].status is usual[T.RECAP].status:
             return late
     if x.copied_opening_unheard:
         usual[T.INTRO] = replace(usual[T.INTRO], reason=COPIED_OPENING_REASON)
@@ -3250,9 +3333,12 @@ def _ref_demoted(decisions):
 
     decided = {t: next(iter(o.markers), None) for t, o in out.items() if o.status is DecisionStatus.DECIDED}
     if T.INTRO in decided and T.RECAP in decided and _ref_overlap(decided[T.INTRO], decided[T.RECAP]) > 5_000:
-        overrules_its_chapter = "season audio and agreeing sources contradict" in out[T.INTRO].reason
         recap = decided[T.RECAP]
-        recap_goes_alone = overrules_its_chapter and not recap.locked and "chapters" in recap.decided_by
+        backing = {S(v) for v in (*decided[T.INTRO].decided_by, *out[T.INTRO].confirmed_by) if v != "user"}
+        heard_and_agreed = (
+            S.SEASON_AUDIO in backing and len(backing - set(_REF_SERVER) - {S.SEASON_AUDIO_PREVIOUS}) >= 2
+        )
+        recap_goes_alone = heard_and_agreed and not recap.locked and "chapters" in recap.decided_by
         for t in (T.RECAP,) if recap_goes_alone else (T.INTRO, T.RECAP):
             if not decided[t].locked:
                 out[t] = demote(out[t], "intro and recap overlap")
@@ -3263,7 +3349,7 @@ def _ref_later_sections(decision, cands, x):
     """The best-ranked server's sane credits sections starting more than the tolerance after the last span."""
     if decision.type is not T.CREDITS or decision.markers[0].locked:
         return decision
-    servers = [c for c in cands if c.type is T.CREDITS and c.source in SERVER_SOURCES and _ref_is_sane(c, x)]
+    servers = [c for c in cands if c.type is T.CREDITS and c.source is S.SERVER_MARKERS and _ref_is_sane(c, x)]
     if not servers:
         return decision
     best = min(servers, key=lambda c: _ref_rank(c, x))
@@ -4095,6 +4181,22 @@ class TestSeasonIntroChapterLimit:
             self.REASON,
         )
         assert d[T.INTRO].proposed == Marker(T.INTRO, 30_000, 30_000 + length, ("chapters",))
+
+    @pytest.mark.parametrize(
+        ("others", "span"),
+        [
+            ([intro(S.SEASON_AUDIO, 60_000, 100_000, "8/9")], (60_000, 100_000)),
+            ([intro(S.SEASON_AUDIO, 60_000, 100_000, "8/9"), intro(S.INTRODB, 62_000, 110_000)], (62_000, 100_000)),
+            ([intro(S.SKIPDB, 60_000, 100_000)], None),  # one database never decides alone
+        ],
+        ids=["season-audio", "season-audio-and-a-database", "a-database-alone"],
+    )
+    def test_a_flagged_chapter_doesnt_block_what_decides_without_it(self, others, span):
+        d = decide([intro(S.CHAPTERS, 0, 126_000), *others], _limited(40_000), {})[T.INTRO]
+        if span is None:
+            assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+        else:
+            assert (the_marker(d).start_ms, the_marker(d).end_ms) == span
 
     def test_a_chapter_exactly_at_the_limit_is_not_flagged(self):
         d = decide([intro(S.CHAPTERS, 30_000, 74_000)], _limited(44_000), {})[T.INTRO]
@@ -5868,6 +5970,33 @@ class TestAPartialSeasonMatchDoesntSetTheStart:
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert the_marker(d).start_ms == 63_406  # SkipDB starts only 3.4 s earlier; the server's marker never counts
+
+
+class TestAChapterThatAgreesDoesntLoosenTheStart:
+    """The chapter is one of the answers the start is picked from, under the same two rules (rule 4)."""
+
+    CHAPTER = {(64_000, 160_000): (60_000, 160_000), (5_000, 112_000): (5_000, 112_000)}
+
+    @pytest.mark.parametrize(
+        ("cands", "span"),
+        [
+            (
+                [
+                    intro(S.INTRODB, 93_000, 161_000),
+                    intro(S.SKIPDB, 60_000, 160_000),
+                    intro(S.SEASON_AUDIO, 64_000, 159_000, "8/9"),
+                ],
+                (64_000, 160_000),
+            ),
+            ([intro(S.INTRODB, 5_000, 112_000), intro(S.SEASON_AUDIO, 63_000, 112_000, "1/2")], (5_000, 112_000)),
+        ],
+        ids=["a-start-one-source-has", "a-part-two-episodes-share"],
+    )
+    def test_an_agreeing_chapter_never_makes_the_start_later(self, cands, span):
+        chapter = intro(S.CHAPTERS, *self.CHAPTER[span])
+        d = decide([chapter, *cands], ctx(), {})[T.INTRO]
+        assert d.status is DecisionStatus.DECIDED
+        assert (the_marker(d).start_ms, the_marker(d).end_ms) == span
 
 
 class TestSupportOfASeasonAudioAnswer:

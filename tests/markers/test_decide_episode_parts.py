@@ -28,6 +28,17 @@ from media_preview_generator.markers.models import Candidate, MarkerType, Source
         ("Show - S01E03-E10.mkv", 1),
         ("Show - S01E01E05.mkv", 1),
         ("Show - S01E01E02E03.mkv", 3),
+        ("Show - S01E01-02.mkv", 2),
+        ("Show - S01E01-02-03.mkv", 3),
+        ("Show - S01E01-03.mkv", 3),
+        ("Show - S01E01.S01E02.mkv", 2),
+        ("Show - S01E01-S01E02.mkv", 2),
+        ("Show - S01E01 & E02.mkv", 2),
+        ("Show - S01E01+E02.mkv", 2),
+        ("Show - S01E01xE02.mkv", 2),
+        ("Show - S01E05-02.mkv", 1),
+        ("Show - S01E04 - S01E04 [WEBDL-1080p].mkv", 1),
+        ("Show - S01E01-5.1.mkv", 1),
     ],
 )
 def test_episodes_a_file_holds_by_its_name(name: str, parts: int) -> None:

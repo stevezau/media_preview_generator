@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, cast
 
@@ -106,6 +106,7 @@ from .decide import (
     file_clock_may_matter,
     fit_to_readable_end,
     heard_after_a_scene,
+    is_online,
     is_short_opening,
     keep_published,
     kept_before_rule_change,
@@ -117,6 +118,7 @@ from .decide import (
     rests_on_an_intro_chapter,
     season_audio_overruled_chapter,
     unusable_server_marker,
+    with_late_intro,
     without_audio_openings,
 )
 from .external_ids import ServerIdentity, ids_from_path, is_extra, merge_ids, server_identity, show_folder
@@ -234,7 +236,6 @@ from .sources.server_markers import (
 from .sources.skipdb import SkipDbClient
 from .sources.theintrodb import TheIntroDbClient, episode_address
 from .store import (
-    DURATION_REMEASURE_VERSION,
     DecisionRow,
     EvidenceRow,
     FileRecord,
@@ -265,10 +266,6 @@ EMPTY_SERVER_MARKERS_RETRY = timedelta(days=1)
 RECHECK_AFTER = tuple(timedelta(days=days) for days in (1, 2, 4, 8, 16))
 # A file replaced while it is analysed is detected again from scratch; one that keeps changing is being written.
 MAX_ATTEMPTS = 3
-# When the first re-measure rule (which took a video's end for a truncated film's length on every probe) reached users
-# (dev merge e25c742d). A file probed from then on and never stamped may hold such a length
-# (``duration_remeasure_stamp``).
-OLD_RULE_SHIPPED_AT = datetime(2026, 12, 12, 23, 24, 38, tzinfo=UTC)
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.
 SEASON_CACHE_TTL_S = 60.0
@@ -905,14 +902,6 @@ def _run_by_another_job(item: ProcessableItem, ctx: PipelineContext, *, retried:
     return ItemOutcome(FileOutcome.WAITING.value, message, rows)
 
 
-def _probed_while_old_rule_ran(store: MarkerStore, file_id: int) -> bool:
-    """Whether the file's last probe (when its chapters were stored) was at or after ``OLD_RULE_SHIPPED_AT``."""
-    probed = store.evidence_fetched_at(file_id, Source.CHAPTERS)
-    if probed is None:
-        return False
-    return (probed if probed.tzinfo else probed.replace(tzinfo=UTC)) >= OLD_RULE_SHIPPED_AT
-
-
 def _forget_run(ctx: PipelineContext, path: str) -> None:
     """Drop what the job kept about a file's run between its stages, once the file has its outcome."""
     ctx._refreshed.pop(path, None)
@@ -1540,7 +1529,7 @@ def _with_a_late_intro(
         named = late_titles_named(ctx, rec, fitted, only_decided=unavailable)
         heard = late_titles_decided(ctx, rec) if unavailable else listed_titles(ctx, rec, fitted, late=True)
     late = late_intro(fitted, dctx, decisions, heard, named)
-    return decisions if late is None else {**decisions, MarkerType.INTRO: late}
+    return decisions if late is None else with_late_intro(decisions, late)
 
 
 def _file_context(
@@ -1679,29 +1668,44 @@ def _decide_over_other_listings(
 ) -> dict[MarkerType, TypeDecision] | None:
     """:func:`_decide` without the intros listed online, where season audio heard the titles elsewhere: people also list
     the recap or a scene, and no two sources agree on one here. The titles show the show's name; or neither they nor
-    what is listed do, or a server has the same titles, and enough other episodes play them after a scene. None for a
-    short opening (a promo names the show too), where an answer that isn't online contradicts them, or with an intro
-    chapter: one that doesn't decide is contradicted by listings that agree."""
+    what is listed do, or a server has the same titles, and enough other episodes play them after a scene; or a server
+    has the same titles and only one database answers, with times that overlap them (one timed on another release can
+    miss by a few seconds). None for a short opening (a promo names the show too), where an answer that isn't online
+    contradicts them, or with an intro chapter: one that doesn't decide is contradicted by listings that agree."""
     order = _decision_order(ctx.settings)
     enabled = [c for c in evidence if c.source.value in order]
     duration_ms = rec.duration_ms or 0
-    online = [c for c in enabled if c.type is MarkerType.INTRO and c.source in ONLINE_SOURCES]
+    online = [c for c in enabled if c.type is MarkerType.INTRO and is_online(c)]
     if not online:
         return None  # nothing to leave out: the answers here already left the intro undecided
     on_a_server = _heard_where_a_server_has_it(enabled, duration_ms)
+    alone = _one_database(online)
     if any(c.type is MarkerType.INTRO and c.source is Source.CHAPTERS for c in enabled) or not any(
         c.source is Source.SEASON_AUDIO
         and not is_short_opening(c, duration_ms)
-        and (c.shows_name or heard_after_a_scene(c, online, duration_ms, on_a_server=c in on_a_server))
+        and (
+            c.shows_name
+            or heard_after_a_scene(c, online, duration_ms, on_a_server=c in on_a_server)
+            or (alone and c in on_a_server and all(_overlap(c, o, duration_ms) for o in online))
+        )
         for c in enabled
     ):
         return None
-    heard = [c for c in enabled if c.type is not MarkerType.INTRO or c.source not in ONLINE_SOURCES]
+    heard = [c for c in enabled if c.type is not MarkerType.INTRO or not is_online(c)]
     decisions = _decide_by(ctx, rec, types, heard, intro_chapter_limit)
     intro = decisions[MarkerType.INTRO]
     if intro.status is not DecisionStatus.DECIDED:
         return None
     return {**decisions, MarkerType.INTRO: replace(intro, reason=f"{HEARD_OVER_LISTED_REASON}; {intro.reason}")}
+
+
+def _one_database(listings: list[Candidate]) -> bool:
+    """Whether one database alone gave these listings; an importer plugin's copy is one answer with it."""
+    return len({c.copied_from if c.source is Source.SERVER_MARKERS_IMPORTED else c.source.value for c in listings}) == 1
+
+
+def _overlap(first: Candidate, second: Candidate, duration_ms: int) -> bool:
+    return first.start_ms < resolve_end_ms(second, duration_ms) and second.start_ms < resolve_end_ms(first, duration_ms)
 
 
 def _heard_where_a_server_has_it(evidence: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
@@ -1741,9 +1745,9 @@ def _decide_by_other_episodes(
     others = [c for c in evidence if c.source.value in enabled and c.source not in SEASON_AUDIO_SOURCES]
     duration_ms = rec.duration_ms or 0
     heard = _heard_where_a_server_has_it((c for c in evidence if c.source.value in enabled), duration_ms)
-    listed = {c.source for c in others if c.type is MarkerType.INTRO}
+    listings = [c for c in others if c.type is MarkerType.INTRO]
     without_listing = [c for c in others if c.type is not MarkerType.INTRO]
-    alone = len(listed) == 1 and listed <= ONLINE_SOURCES
+    alone = _one_database(listings) and all(is_online(c) for c in listings)
     over_a_listing = (others, without_listing) if alone else (others,)
     for told_by, tell, against, from_their_intros in (
         (LISTED_TITLES_REASON, lambda: listed_titles(ctx, rec, others), (others,), False),
@@ -4163,20 +4167,12 @@ class _FileRun:
         stale_rules = (
             unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
         )
-        # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): one over 12 h
-        # (an older build took a subtitle track's garbage length as the file's), or one measured again by the first
-        # rule, which replaced a truncated film's real length with its video's end. Whatever the answer, it isn't
-        # asked again.
-        remeasure_stamp = ctx.store.duration_remeasure_stamp(unchanged_rec.id) if unchanged else None
-        # Measured by the first rule (a v1 stamp), or probed while it ran and never stamped: its length may be a
-        # video's end under a truncated film's real one, and the credit text answer made against it is wrong. Repaired
-        # once, with the answer forgotten when the length comes back different.
-        repairing = unchanged and (
-            (remeasure_stamp is not None and remeasure_stamp < DURATION_REMEASURE_VERSION)
-            or (remeasure_stamp is None and _probed_while_old_rule_ran(ctx.store, unchanged_rec.id))
-        )
-        needs_remeasure = unchanged and (
-            repairing or (remeasure_stamp is None and (unchanged_rec.duration_ms or 0) > IMPLAUSIBLE_LENGTH_MS)
+        # A stored length over 12 h is measured once more (one ffprobe, no decode): an older build took a subtitle
+        # track's garbage length as the file's. Whatever the answer, it isn't asked again.
+        needs_remeasure = (
+            unchanged
+            and (unchanged_rec.duration_ms or 0) > IMPLAUSIBLE_LENGTH_MS
+            and ctx.store.duration_remeasure_stamp(unchanged_rec.id) is None
         )
         must_probe = refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules
         if must_probe or needs_remeasure:
@@ -4191,8 +4187,7 @@ class _FileRun:
                 logger.debug("Couldn't measure {} again; its stored length stands: {}", os.path.basename(path), exc)
                 # A stalled or timed-out ffprobe (a stuck mount) never looked at the length, so it isn't stamped.
                 looked = not isinstance(exc, ProbeStalledError | ProbeTimeoutError)
-                if needs_remeasure and not repairing and looked:
-                    # A v1-stamped file keeps its wrong length and answers until a probe works: asked again next run.
+                if needs_remeasure and looked:
                     ctx.store.mark_duration_remeasured(unchanged_rec.id)
         if self._cancelled():
             return self._cancelled_outcome()

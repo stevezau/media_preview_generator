@@ -66,7 +66,7 @@ from tests.markers.fakes import (
     ready_publisher_for,
     server_config,
 )
-from tests.markers.older_build_rows import forget_frame_rates, forget_item_state, probed_at, stamp_v1, unstamp
+from tests.markers.older_build_rows import forget_frame_rates, forget_item_state, unstamp
 from tests.markers.pipeline_helpers import (
     CHAPTERS_BOTH,
     CHAPTERS_OPENING,
@@ -6553,7 +6553,6 @@ class TestLongStoredDuration:
         rec = store.get_file(media)
         credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
-        stamp_v1(store, rec.id)
 
         run(probe=dataclasses.replace(_probe(duration=4_297_767_936), end_read_unanswered=True))
 
@@ -6598,21 +6597,18 @@ class TestLongStoredDuration:
 
         assert (again.call_count, third.call_count) == (1, 0)
 
-    def test_a_length_the_old_rule_healed_is_measured_again_and_its_credit_text_answer_dropped(self, store, media):
-        # Iron Man 2: the first rule took the video's end (51:10) for a truncated film's length and stamped it v1.
+    def test_a_measured_length_that_differs_drops_the_credit_text_answer(self, store, media):
         run = self._runs(store, media)
-        run(probe=_probe(duration=3_070_859))
+        run(probe=_probe(duration=4_297_767_936))
         rec = store.get_file(media)
         credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
         set_detector_run(store, rec.id, Source.CREDITS_TEXT, "look-back")
-        stamp_v1(store, rec.id)
-        assert not duration_remeasured(store, rec.id)
+        unstamp(store, rec.id)
 
         _, again = run(probe=_probe(duration=7_497_792))
-        _, third = run(probe=_probe(duration=7_497_792))
 
-        assert (again.call_count, third.call_count) == (1, 0)
+        assert again.call_count == 1
         fixed = store.get_file(media)
         assert fixed.duration_ms == 7_497_792
         assert duration_remeasured(store, fixed.id)
@@ -6620,19 +6616,27 @@ class TestLongStoredDuration:
         assert store.evidence_version(fixed.id, Source.CREDITS_TEXT) is None
         assert store.get_detector_run(fixed.id, Source.CREDITS_TEXT) is None
 
-    def test_a_failed_remeasure_of_a_v1_stamped_file_is_tried_again_next_run(self, store, media):
+    def test_a_stop_after_the_answer_is_forgotten_and_before_the_length_is_stored_still_repairs(self, store, media):
         run = self._runs(store, media)
-        run(probe=_probe(duration=3_070_859))
+        run(probe=_probe(duration=4_297_767_936))
         rec = store.get_file(media)
-        stamp_v1(store, rec.id)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        unstamp(store, rec.id)
+        with (
+            patch.object(store, "upsert_file", side_effect=RuntimeError("killed")),
+            pytest.raises(RuntimeError),
+        ):
+            run(probe=_probe(duration=7_497_792))
+        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert store.get_file(media).duration_ms == 4_297_767_936
+        assert not duration_remeasured(store, rec.id)
 
-        out, first = run(probe_effect=ProbeError("ffprobe timed out"))
-        _, second = run(probe=_probe(duration=7_497_792))
-        _, third = run(probe=_probe(duration=7_497_792))
+        _, again = run(probe=_probe(duration=7_497_792))
 
-        assert out.outcome_key != FileOutcome.FAILED.value
-        assert (first.call_count, second.call_count, third.call_count) == (1, 1, 0)
+        assert again.call_count == 1
         assert store.get_file(media).duration_ms == 7_497_792
+        assert duration_remeasured(store, rec.id)
 
     def test_a_long_length_that_stays_keeps_the_credit_text_answer(self, store, media):
         run = self._runs(store, media)
@@ -6647,70 +6651,7 @@ class TestLongStoredDuration:
         assert again.call_count == 1
         assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
 
-    def test_a_v1_file_whose_length_is_unchanged_keeps_the_credit_text_answer(self, store, media):
-        run = self._runs(store, media)
-        run(probe=_probe(duration=DUR))
-        rec = store.get_file(media)
-        credits = Candidate(T.CREDITS, 1_000_000, None, Source.CREDITS_TEXT)
-        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
-        stamp_v1(store, rec.id)
-
-        run(probe=_probe(duration=DUR))
-
-        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
-        assert duration_remeasured(store, rec.id)
-
-    def test_a_stop_after_the_answer_is_forgotten_and_before_the_length_is_stored_still_repairs(self, store, media):
-        run = self._runs(store, media)
-        run(probe=_probe(duration=3_070_859))
-        rec = store.get_file(media)
-        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
-        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
-        stamp_v1(store, rec.id)
-        with (
-            patch.object(store, "upsert_file", side_effect=RuntimeError("killed")),
-            pytest.raises(RuntimeError),
-        ):
-            run(probe=_probe(duration=7_497_792))
-        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
-        assert store.get_file(media).duration_ms == 3_070_859
-        assert not duration_remeasured(store, rec.id)
-
-        _, again = run(probe=_probe(duration=7_497_792))
-
-        assert again.call_count == 1
-        assert store.get_file(media).duration_ms == 7_497_792
-        assert duration_remeasured(store, rec.id)
-
-    def test_a_file_probed_while_the_old_rule_ran_is_repaired_once(self, store, media):
-        run = self._runs(store, media)
-        run(probe=_probe(duration=3_070_859))
-        rec = store.get_file(media)
-        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
-        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
-        unstamp(store, rec.id)
-        probed_at(store, rec.id, "2026-12-13T01:00:00+00:00")
-
-        _, again = run(probe=_probe(duration=7_497_792))
-        _, third = run(probe=_probe(duration=7_497_792))
-
-        assert (again.call_count, third.call_count) == (1, 0)
-        assert store.get_file(media).duration_ms == 7_497_792
-        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
-
-    def test_a_file_stored_before_the_old_rule_shipped_is_left_alone(self, store, media):
-        run = self._runs(store, media)
-        run(probe=_probe(duration=DUR))
-        rec = store.get_file(media)
-        unstamp(store, rec.id)
-        probed_at(store, rec.id, "2026-12-12T23:24:37+00:00")
-
-        _, again = run(probe=_probe(duration=1))
-
-        assert again.call_count == 0
-        assert store.get_file(media).duration_ms == DUR
-
-    def test_a_file_probed_by_the_current_rule_is_not_probed_again(self, store, media):
+    def test_a_stored_file_of_normal_length_is_not_probed_again(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=DUR))
         assert duration_remeasured(store, store.get_file(media).id)
