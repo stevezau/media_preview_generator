@@ -22,6 +22,7 @@ from media_preview_generator.markers.decide_model import (
 from media_preview_generator.markers.decide_sources import (
     SHARED_PART_REASON,
 )
+from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.models import (
     Candidate,
     Marker,
@@ -572,3 +573,39 @@ class TestHowCloseAMovedListingMustBeHeard:
     def test_without_a_shift_for_its_source_nothing_moves(self):
         heard = intro(S.SEASON_AUDIO, 83_000, 98_000)
         assert moved_listings([heard, intro(S.THEINTRODB, 83_000, 98_000)], ctx()) is None
+
+
+class TestMovedListingsAgainstAContradiction:
+    """A listing moved by the season, where agreeing sources contradict each other."""
+
+    # Two sources agree on an intro the season's sound doesn't have.
+    ELSEWHERE = [intro(S.SKIPDB, 200_000, 260_000), intro(S.INTRODB, 200_000, 260_000)]
+    HEARD = intro(S.SEASON_AUDIO, 93_000, 140_000)
+    LISTED = intro(S.THEINTRODB, 83_000, 130_000)
+
+    @staticmethod
+    def _decide(cands, **kwargs):
+        moved = replace(ctx(), listing_shifts_ms={S.THEINTRODB: 10_000})
+        return decide(cands, moved, {}, **kwargs)[T.INTRO]
+
+    def test_the_times_as_listed_decide_before_a_contradiction_is_settled_from_the_moved_ones(self):
+        d = self._decide([self.HEARD, self.LISTED, *self.ELSEWHERE])
+        assert (d.status, d.rule) != (DecisionStatus.DECIDED, Rule.LISTING_MOVED)
+        assert the_marker(d).start_ms == 200_000
+
+    def test_a_contradiction_is_settled_from_the_moved_times_before_the_listed_ones(self):
+        overlapping = [*self.ELSEWHERE, intro(S.INTRODB, 200_000, 290_000, "b")]
+        overlapping.append(intro(S.SKIPDB, 200_000, 290_000, "b"))
+        d = self._decide([self.HEARD, self.LISTED, *overlapping])
+        assert (d.rule, the_marker(d).start_ms) == (Rule.LISTING_MOVED, 93_000)
+
+    def test_no_contradiction_is_settled_from_the_moved_times_when_none_is_asked_for(self):
+        listed_conflict = [*self.ELSEWHERE, intro(S.INTRODB, 300_000, 360_000, "b")]
+        listed_conflict.append(intro(S.SERVER_MARKERS, 300_000, 360_000))
+        d = self._decide([self.HEARD, self.LISTED, *listed_conflict], settle_intro=False)
+        assert d.status is DecisionStatus.NO_EVIDENCE
+
+    def test_moved_times_that_decide_nothing_leave_the_answer_as_listed(self):
+        context = replace(ctx(), listing_shifts_ms={S.THEINTRODB: -10_000}, copied_opening_unheard=True)
+        cands = [intro(S.SEASON_AUDIO, 1_000, 16_000), intro(S.THEINTRODB, 11_000, 26_000)]
+        assert decide(cands, context, {})[T.INTRO].rule is Rule.COPIED_OPENING
