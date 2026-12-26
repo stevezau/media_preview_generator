@@ -12,7 +12,7 @@ import platform
 import time
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from flask import Blueprint, Flask, jsonify, request, send_file
 from loguru import logger
@@ -24,6 +24,9 @@ from .. import protocol
 from ..link.wire import PLEX_DB_NODE, clean_app_url
 from ..protocol import OpFn
 from . import access, identity, nodelog, tasks
+
+if TYPE_CHECKING:
+    from .link import LinkRunner
 
 # The app's largest requests are tens of KB (a Test access batch with its mapping rows, a film's chapter rows).
 # waitress (``wsgi``) and Flask both refuse a larger body before anything is parsed.
@@ -53,7 +56,7 @@ class NodeServerState:
     tasks: tasks.TaskTable
     worker_info: Any = None
     plex_db: Any = None  # plex_db.PlexDbRole, imported only when the role is on
-    link: Any = None  # link.LinkRunner, on a node that calls the app
+    link: LinkRunner | None = None  # on a node that calls the app
     asked_at: float | None = None  # when the app last sent a request with the key (time.monotonic)
 
     def note_asked(self) -> None:

@@ -51,24 +51,23 @@ class JobControlMixin(JobLogsMixin):
                 )
             return statuses
 
-    def files_on_node(self, node_id: str) -> list[dict[str, Any]]:
-        """``[{"title", "kind", "percent"}]`` for each file a worker on the node holds, in slot order."""
-        rows = [
-            w
-            for w in self.get_worker_statuses()
-            if (w.node or {}).get("id") == node_id and w.status == "processing" and w.current_file
-        ]
-        return [
-            {
-                # A file with no title of its own carries its path there.
-                "title": w.current_title
-                if w.current_title and w.current_title != w.current_file
-                else os.path.basename(w.current_file),
-                "kind": w.job_kind or "",
-                "percent": float(w.progress_percent or 0),
-            }
-            for w in sorted(rows, key=lambda w: w.worker_id)
-        ]
+    def files_by_node(self) -> dict[str, list[dict[str, Any]]]:
+        """Node id -> ``[{"title", "kind", "percent"}]`` for each file a worker there holds, in slot order."""
+        files: dict[str, list[dict[str, Any]]] = {}
+        for w in sorted(self.get_worker_statuses(), key=lambda w: w.worker_id):
+            node_id = (w.node or {}).get("id")
+            if not node_id or w.status != "processing" or not w.current_file:
+                continue
+            # A file with no title of its own carries its path there.
+            titled = w.current_title and w.current_title != w.current_file
+            files.setdefault(node_id, []).append(
+                {
+                    "title": w.current_title if titled else os.path.basename(w.current_file),
+                    "kind": w.job_kind or "",
+                    "percent": float(w.progress_percent or 0),
+                }
+            )
+        return files
 
     def clear_worker_statuses(self) -> None:
         """Clear all worker statuses."""

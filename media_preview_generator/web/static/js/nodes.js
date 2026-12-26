@@ -1346,7 +1346,7 @@
         const cpu = node.cpu || {};
         // A paused node's reason only repeats its chip: say what that means and how to undo it instead.
         const why = node.state === 'disabled'
-            ? '<span class="text-muted">No new files go to it and it isn\'t checked. To use it again, click <b>Resume</b> on its card.</span>'
+            ? '<span class="text-muted">No new files go to it. To use it again, click <b>Resume</b> on its card.</span>'
             : (node.reason ? `<span class="text-muted">${esc(node.reason)}</span>` : '');
         const rows = [kv('State', `${pill(tone, text)}${why}`)];
         rows.push(kv('Roles', roleChips(node) || '<span class="text-muted">none reported yet</span>'));

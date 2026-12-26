@@ -148,6 +148,9 @@ class PublishMixin(StoreBase):
         The version doesn't stop two versions that show different times from rewriting the item in turn; the Plex
         publisher keeps the previous times when every version agrees with them.
 
+        An item whose last write didn't land leaves ``published_items``, whatever it showed before: what the server
+        still shows isn't what was decided since. ``failed_items_due`` has Check servers send it again.
+
         Args:
             server_id: The server.
             item_id: The server's item id.

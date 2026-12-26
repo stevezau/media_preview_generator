@@ -102,8 +102,9 @@ def _edit_tag(record: dict) -> str:
     return hashlib.sha256(json.dumps(edited, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
-    """``NODE_ROW`` for one stored node and its live details (None before the registry has it)."""
+def _node_row(record: dict, details: NodeDetails | None, running: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """``NODE_ROW`` for one stored node, its live details (None before the registry has it) and the files each node's
+    workers hold."""
     view = details.view if details else None
     cpu = details.cpu if details else {}
     return {
@@ -127,7 +128,7 @@ def _node_row(record: dict, details: NodeDetails | None) -> dict[str, Any]:
         "used_by": _used_by(record["id"]),
         "to_fix": _to_fix(record, details),
         "edit_tag": _edit_tag(record),
-        "running": get_job_manager().files_on_node(record["id"]),
+        "running": running.get(record["id"], []),
     }
 
 
@@ -161,7 +162,7 @@ def _row_for(node_id: str) -> dict[str, Any] | None:
     record = find_node(get_settings_manager().nodes, node_id)
     if record is None:
         return None
-    return _node_row(record, get_registry().details(node_id))
+    return _node_row(record, get_registry().details(node_id), get_job_manager().files_by_node())
 
 
 def _not_found() -> tuple[Any, int]:
@@ -357,8 +358,11 @@ def _this_app() -> dict[str, Any]:
 
 def _list_body() -> dict[str, Any]:
     registry = get_registry()
+    running = get_job_manager().files_by_node()
     rows = [
-        _node_row(record, registry.details(record["id"])) for record in get_settings_manager().nodes if record.get("id")
+        _node_row(record, registry.details(record["id"]), running)
+        for record in get_settings_manager().nodes
+        if record.get("id")
     ]
     return {"nodes": rows, "this_app": _this_app(), "app_version": app_version()}
 

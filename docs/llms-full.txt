@@ -1756,8 +1756,8 @@ On the node's **Media** tab, each row pairs a folder this app uses with the fold
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
 **Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
-files it can't see within 10 minutes stop new work to it, with **Access problem** until **Test access** passes (the app
-also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
+files it can't see within 10 minutes stop new work to it: the card shows **Access problem** until **Test access** passes
+(the app also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
 ### Pausing a node
 
@@ -1766,7 +1766,8 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 The card lists the files the node is working on, with how far each one is.
 
 A paused Plex database node gets no work either: this app doesn't read or write Plex's database through it until you
-resume it. Jobs that need the database wait and try their files again later.
+resume it. Jobs that need the database try their files again a few times. Files still left after that wait for the next
+job that covers them.
 
 ### Moving a node to connect to the app
 
