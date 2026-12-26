@@ -16,7 +16,6 @@ import requests
 
 from media_preview_generator import plex_client, utils
 from media_preview_generator.plex_client import (
-    VIDEO_EXTENSIONS,
     expand_directory_to_media_files,
     mismatch_covered_by_mappings,
     plex_server,
@@ -918,9 +917,6 @@ class TestExpandDirectoryToMediaFiles:
 
         assert len(result) == len(utils.VIDEO_EXTENSIONS)
         assert {".m2ts", ".mpg", ".mpeg"} <= utils.VIDEO_EXTENSIONS
-
-    def test_a_season_scan_still_leaves_out_the_three_unmeasured_types(self):
-        assert VIDEO_EXTENSIONS == {".mkv", ".mp4", ".avi", ".m4v", ".ts", ".wmv", ".mov", ".flv", ".webm"}
 
     @pytest.mark.parametrize("target", [".", ".."], ids=["to-itself", "to-its-parent"])
     def test_a_link_back_into_the_walk_lists_each_video_once(self, tmp_path, target):

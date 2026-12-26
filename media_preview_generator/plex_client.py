@@ -556,12 +556,6 @@ def trigger_plex_partial_scan(
     return scanned
 
 
-# The files a season's folder scan takes for episodes (markers/audio/season.py). It leaves out three of
-# utils.VIDEO_EXTENSIONS, the app's one list: counting them changes which intros and credits are found, so that has to
-# be measured first.
-VIDEO_EXTENSIONS = utils.VIDEO_EXTENSIONS - {".m2ts", ".mpg", ".mpeg"}
-
-
 def _log_unreadable_folder(error: OSError) -> None:
     logger.warning(
         "Couldn't read the folder {!r} ({}), so its files are left out. Check the folder's permissions.",

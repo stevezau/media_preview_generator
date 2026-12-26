@@ -2703,6 +2703,8 @@ Season audio compares an episode with the other episodes of its season.
   at least 6 seconds counts as the intro if two other episodes of the show start it in their first 75 seconds, and the
   show's name is on screen during it with no other text. Only the two stretches that the most episodes play are checked
   for the name.
+- An intro that other episodes confirmed or told is compared with them again the next time the episode is checked. It
+  stays as it was when fewer than two of them can be compared, or a disk of the season can't be read.
 - An intro found by the show's name on screen is used only when the other sources don't settle on one. When they do,
   theirs stays as it is.
 - When only an online database lists an intro, your files can confirm it in two ways:
@@ -2756,9 +2758,9 @@ Season audio compares an episode with the other episodes of its season.
   matches them at the season's speed and publishes the intro in the file's own time.
 - An episode that can't be fingerprinted (damaged audio, a stalled network read) is left out of the other episodes'
   matching for a day while the file stays unchanged. Its own check and **Re-detect** still try it.
-- A new season's first episode has nothing to compare with yet. If its folder is named like a season (`Season 2` next to
-  `Season 1`), it is compared with up to 4 fingerprinted episodes of the previous season. The Inspector shows this as
-  **Previous season audio**.
+- A new season's first episode has nothing to compare with yet, so it is compared with up to 4 fingerprinted episodes of
+  the previous season. Their folder is named like a season (`Season 1` next to `Season 2`), or the show keeps all its
+  episodes in one folder and their names carry the season number. The Inspector shows this as **Previous season audio**.
 - Saved fingerprints take up to about 28 KB per episode. The app clears the fingerprints of files that are gone while their
   folder is still there. A file whose folder is missing (an unmounted library) keeps its fingerprint until it has been
   missing for 30 days.

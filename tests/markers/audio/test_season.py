@@ -35,6 +35,7 @@ from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.executor import FileNotVisibleError, Placement, placed_on
 from media_preview_generator.nodes.registry import set_registry
 from media_preview_generator.servers.base import ServerType
+from media_preview_generator.utils import VIDEO_EXTENSIONS
 from tests.markers.audio.helpers import (
     DUR,
     EARLY_OFFSETS,
@@ -107,6 +108,14 @@ class TestGroup:
         assert season.season_group(s02e01).episodes == (s02e01,)
         assert season.season_group(a102).episodes == (a101, a102)  # files without a season number are their own group
 
+    def test_episodes_in_every_video_type_are_members(self, tmp_path):
+        folder = tmp_path / "media" / "tv" / "Show {tvdb-1}"
+        folder.mkdir(parents=True)
+        paths = [str(folder / f"Show - S01E{e:02d}{ext}") for e, ext in enumerate(sorted(VIDEO_EXTENSIONS), 1)]
+        for path in paths:
+            Path(path).write_bytes(b"x")
+        assert season.season_group(paths[0]).episodes == tuple(paths)
+
     @pytest.mark.parametrize(
         ("episode", "first", "last"),
         [(150, 130, 169), (1, 1, 40), (300, 261, 300), (21, 1, 40)],
@@ -141,6 +150,24 @@ class TestGroup:
         (prev / "Show - S01E01.mkv").write_bytes(b"x")
         (cur / "Show - S02E01.mkv").write_bytes(b"x")
         assert season.previous_season_files(str(cur / "Show - S02E01.mkv")) == (str(prev / "Show - S01E01.mkv"),)
+
+    def test_a_show_kept_without_season_folders_takes_the_season_from_the_name(self, tmp_path):
+        folder = tmp_path / "media" / "anime" / "Show {tvdb-1}"
+        folder.mkdir(parents=True)
+        names = ("Show - S01E01.mkv", "Show - S02E01.mkv", "Show - S03E01.mkv", "Show - 101.mkv")
+        first, second, third, unnumbered = (str(folder / n) for n in names)
+        for path in (first, second, third, unnumbered):
+            Path(path).write_bytes(b"x")
+        assert season.previous_season_files(second) == (first,)
+        assert season.previous_season_files(third) == (second,)
+        assert season.previous_season_files(first) == season.previous_season_files(unnumbered) == ()
+
+    def test_a_file_of_another_season_in_the_previous_seasons_folder_is_left_out(self, show, tmp_path):
+        (s1e1,) = show(1, 1)
+        (s2e1,) = show(2, 1)
+        stray = Path(s1e1).parent / "Show - S03E01.mkv"
+        stray.write_bytes(b"x")
+        assert season.previous_season_files(s2e1) == (s1e1,)
 
     def test_specials_have_no_previous_season(self, tmp_path):
         folder = tmp_path / "media" / "tv" / "Show {tvdb-1}" / "Specials"
@@ -2193,14 +2220,14 @@ class TestDegenerateInput:
         assert any(r.a_end_s - r.a_start_s <= matcher.MAX_INTRO_S for r in runs)
 
     @pytest.mark.parametrize(("b_count", "proven"), [(68, True), (69, False)])
-    def test_the_proof_allows_at_most_the_shorter_length_minus_1063_other_points(self, b_count, proven):
-        a = _sparse(1_200, SIL, every=14, count=69)
-        b = _sparse(1_200, SIL, every=14, count=b_count, start=5)
+    def test_the_proof_allows_at_most_the_shorter_length_minus_2517_other_points(self, b_count, proven):
+        a = _sparse(2_654, SIL, every=14, count=69)
+        b = _sparse(2_654, SIL, every=14, count=b_count, start=5)
         assert season.holds_no_intro(a, b) is proven
 
     @pytest.mark.parametrize(("b_stretch", "proven"), [(13, True), (14, False)])
     def test_the_proof_needs_every_28_points_to_hold_an_exact_match(self, b_stretch, proven):
-        a, b = _silent(1_500), _silent(1_500)
+        a, b = _silent(2_954), _silent(2_954)
         a[400:414] = noise(1, 14)
         b[900 : 900 + b_stretch] = noise(2, b_stretch)
         assert season.holds_no_intro(a, b) is proven
@@ -2212,7 +2239,7 @@ class TestDegenerateInput:
             value = SIL if case % 2 else int(rng.integers(0, 2**32))
             pair = []
             for side in range(2):
-                size = int(rng.integers(1_064, 1_400))
+                size = int(rng.integers(2_518, 2_854))
                 body = np.full(size, value, dtype="<u4")
                 for _ in range(int(rng.integers(0, 10))):
                     at, length = int(rng.integers(0, size)), int(rng.integers(1, 14))

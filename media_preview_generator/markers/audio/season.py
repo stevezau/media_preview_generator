@@ -37,8 +37,8 @@ from loguru import logger
 from ...ffprobe import ProbeError, ProbeStalledError, probe_media
 from ...filesystem import disk_identity
 from ...freeze import Freeze
-from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
+from ...utils import VIDEO_EXTENSIONS
 from ..carry_over import is_carried_over
 from ..credits import frames
 from ..credits.credit_words import title_keys
@@ -212,7 +212,9 @@ MAX_NAMED_START_S = 30.0
 # How long before a piece's sound starts its title card may already be up.
 PIECE_NAME_BEFORE_S = 1.0
 # A presenter can leave so little of the titles' start that no episode shares both that and their end the same distance
-# apart. Then some episodes tell the start, by a stretch this long, and others the end, this near the same time.
+# apart. Then some episodes tell the start, by a stretch this long, and others the end, this near the same time. Only 10
+# of 3,655 episodes of a 5,789-episode corpus got pieces this way: any start length from 1.0 to 2.0 s gave the same
+# ones, 2 s of end shift lost 2 of them, and 4 or 6 s found 2 or 4 more (the name on screen still has to tell).
 PIECE_START_MIN_RUN_S = 1.25
 PIECE_MAX_END_SHIFT_S = 3.0
 # A presenter can talk over all but the first moments of them, card included. Then the card must be up this near where
@@ -239,7 +241,10 @@ DENSE_CORE_GAP_PTS = 4
 # one starting at 2-30 s that is at least 30 s long (an ident or a music bed that long wasn't seen; its end
 # picture is still checked), and one starting after 30 s, past the cold open, that is at least 10 s long and found by
 # at least 2 other episodes. The limits were set after seeing what they leave out: an 8.8 s music bed after 30 s
-# (Accused S04E06) and a recap only one other episode shares (The Fall, season 3).
+# (Accused S04E06) and a recap only one other episode shares (The Fall, season 3). On 5,789 episodes moving a limit
+# trades as many wrong intros as right ones, checked against the other sources: 30 s anywhere from 20 to 40 changes at
+# most one answer; 9 and 8 s in place of 10 gain 16 and 70 (of those checkable, 5 right and 6 wrong at 8 s), 12 s loses
+# 26; 1 supporting episode gains 30 (2 right, 5 wrong) and 3 lose 21 (2 right).
 CORE_FREE_EARLY_MIN_S = 30.0
 CORE_FREE_LATER_MIN_S = 10.0
 CORE_FREE_LATER_MIN_SUPPORT = 2
@@ -335,8 +340,8 @@ SAME_SHIFT_MS = 2_000
 MAX_LISTED_OPENING_MS = 25_000
 # How much later counts as following a scene: how much later than in this file another episode plays an opening's
 # sound (:func:`opening_plays_later`), and how far into its own file an intro (:func:`_tells_others`) or a listing
-# (:func:`_where_most_agree`) starts. Shorter than ``decide.HEARD_AFTER_A_SCENE_MS`` (30 s), which a start has to pass
-# to outweigh a listing.
+# (:func:`_where_most_agree`) starts. Of season audio's stretches under 20 s, those starting at 20 to 30 s agree with
+# another source's intro for 16 of 18 that have one, those at 10 to 20 s for 1 of 5.
 MIN_OPENING_SCENE_S = 20.0
 # Between the season's signature and what an answer made with the show's other seasons says of them
 # (:func:`_with_other_seasons`): their signature while it waits for them, or that they completed it.
@@ -371,9 +376,9 @@ MAX_INLINE_PAIR_MATCHES = 2_000_000
 MAX_INLINE_NEW_PAIRS = MAX_GROUP_EPISODES
 # The matcher indexes values within ±2 of each other (matcher.VALUE_SHIFTS).
 _VALUE_SPREAD = max(VALUE_SHIFTS)
-# holds_no_intro's bounds: a run of 969 points lasts more than 120 s, and a run that starts and ends within a gap's
-# reach of an overlap's edges is at least the overlap minus 55 points long, so an overlap of 1024 points only holds
-# longer ones.
+# holds_no_intro's bounds: a run of ``_TOO_LONG_RUN_PTS`` points lasts longer than any intro, and a run that starts and
+# ends within a gap's reach of an overlap's edges is at least the overlap minus 55 points long, so an overlap of
+# ``_TOO_LONG_OVERLAP_PTS`` points only holds longer ones.
 _TOO_LONG_RUN_PTS = math.floor(MAX_INTRO_S / POINT_S) + 1
 _TOO_LONG_OVERLAP_PTS = _TOO_LONG_RUN_PTS + 2 * (GAP_PTS - 1) + 1
 # An episode's new season audio answer that moved less than this at both ends keeps the times stored with its last
@@ -713,6 +718,9 @@ def previous_season_files(
     """The first episodes (by episode number, then path; at most 4) of the season numbered one lower than this file's,
     in the same show's folders on every disk of the library (:func:`season_folders`).
 
+    The file's season is its folder's number, or in a show kept without season folders the one in its name. Only files
+    named with the season before it count.
+
     Args:
         canonical_path: Local path of one episode.
         configs: The servers' configs (none: the file's own show folder only).
@@ -720,19 +728,24 @@ def previous_season_files(
         listings: As for :func:`season_folders`.
 
     Returns:
-        Their paths; empty for specials, a first season, a folder that isn't named like a season, or a path not in
-        normal form.
+        Their paths; empty for specials, a first season, a file whose season can't be told, or a path not in normal
+        form.
     """
     folder = os.path.dirname(canonical_path)
-    number = season_folder_number(os.path.basename(folder))
+    folder_number = season_folder_number(os.path.basename(folder))
+    number = folder_number if folder_number is not None else _folder_video(canonical_path).season
     if number is None or number <= 1 or not os.path.isabs(folder) or os.path.normpath(folder) != folder:
         return ()
-    shows = _show_folders(os.path.dirname(folder), configs, unreadable, listings)
+    if folder_number is None:
+        previous_folders = _show_folders(folder, configs, unreadable, listings)
+    else:
+        shows = _show_folders(os.path.dirname(folder), configs, unreadable, listings)
+        previous_folders = _numbered_season_folders(shows, lambda n: n == number - 1, unreadable)
     videos = [
         video
-        for previous in _distinct(_numbered_season_folders(shows, lambda n: n == number - 1, unreadable))
+        for previous in _distinct(previous_folders)
         for video in folder_videos(previous, unreadable)
-        if video.season is not None
+        if video.season == number - 1
     ]
     videos.sort(key=lambda v: (v.episode is None, v.episode or 0, v.path))
     return tuple(v.path for v in videos[:MAX_PREVIOUS_SEASON_FILES])
@@ -780,7 +793,8 @@ def _longest_stretch(outside: np.ndarray, width: int) -> int:
 
 
 def holds_no_intro(a: np.ndarray, b: np.ndarray) -> bool:
-    """Whether the v3 matcher provably finds no run of 120 s or less between two openings (a pair it can skip).
+    """Whether the v3 matcher provably finds no run of ``MAX_INTRO_S`` or less between two openings (a pair it can
+    skip).
 
     True for two openings of one constant value with at most short interruptions (a silent or muted file): matching
     them costs up to 1.2 s and can only find runs longer than any intro, which ``file_hits`` drops.
@@ -789,10 +803,10 @@ def holds_no_intro(a: np.ndarray, b: np.ndarray) -> bool:
     points any 28 consecutive points of ``a`` hold plus the same for ``b``, and m the shorter length. With w <= 27,
     every 28 aligned positions hold one where both are v (an exact match), so at any shift the matches have no gap of
     28 points, where the matcher breaks a run, and form one run from within the first 28 to within the last 28 aligned
-    positions: at least the overlap minus 55 points. The 40 shifts closest to full overlap each overlap by at least
-    m - 39 points and so count at least m - 39 - K value matches, while a shift overlapping by 1023 points or fewer
-    counts at most 1023. With K <= m - 1063 the matcher's 40 best shifts all overlap by at least 1024 points, so every
-    run it finds is at least 969 points (just over 120 s) long.
+    positions: at least the overlap minus 55 points. Write T for ``_TOO_LONG_OVERLAP_PTS``. The 40 shifts closest to
+    full overlap each overlap by at least m - 39 points and so count at least m - 39 - K value matches, while a shift
+    overlapping by T - 1 points or fewer counts at most T - 1. With K <= m - 39 - T the matcher's 40 best shifts all
+    overlap by at least T points, so every run it finds is at least ``_TOO_LONG_RUN_PTS`` points long.
 
     Args:
         a: The first episode's points.
@@ -1732,6 +1746,15 @@ def _member_intro_chapter_ms(ctx: PipelineContext, view: _SeasonView, path: str)
         return length
 
 
+def _season_cant_say(ctx: PipelineContext, rec: FileRecord, compared: int, needed: int = MIN_SEASON_OPENINGS) -> bool:
+    """Whether an earlier answer that leans on other episodes stays without their word: the one rule for every such
+    answer. Fewer than ``needed`` of them can be compared now (their files or stored answers are gone), or a folder of
+    the season can't be read. With that many to ask, they are asked again. A forced run keeps none
+    (:func:`_intro_decided_for`).
+    """
+    return compared < needed or bool(_season_view(ctx, rec.canonical_path).unreadable)
+
+
 def season_intro_chapter_limit(ctx: PipelineContext, canonical_path: str) -> int | None:
     """The season step for chapters: the intro-chapter limit for this episode.
 
@@ -1764,8 +1787,8 @@ class SeasonOpenings(NamedTuple):
     Attributes:
         others: The ends of each other episode of the season group (:func:`season_group`) that has one, however many
             files the episode has (``DecisionContext.season_opening_ends_ms``).
-        confirmed_before: This file's own, when those episodes confirmed it before
-            (``DecisionContext.confirmed_opening_ends_ms``).
+        confirmed_before: This file's own, when other episodes confirmed it before and the season can't say now
+            (:func:`_season_cant_say`; ``DecisionContext.confirmed_opening_ends_ms``).
     """
 
     others: tuple[tuple[int, ...], ...] = ()
@@ -1780,7 +1803,7 @@ def season_opening_ends(
 
     Read only for a file whose season audio found an opening, the one answer they can confirm. An episode checked
     before its season's others were counts them the next time a job checks it. An opening they confirmed before stays
-    confirmed: they can be deleted since, or be on a disk that can't be read now.
+    confirmed while the season can't say (:func:`_season_cant_say`).
 
     Args:
         ctx: The job's context.
@@ -1789,7 +1812,7 @@ def season_opening_ends(
         enabled: The sources that count.
 
     Returns:
-        The other episodes' ends, or only this file's own when they confirmed it before (they aren't read again).
+        The other episodes' ends, or only this file's own when they confirmed it before and can't be asked now.
     """
     own = season_and_episode(rec.canonical_path)
     if rec.season_key is None or own is None or not rec.duration_ms:
@@ -1801,14 +1824,18 @@ def season_opening_ends(
     ]
     if not found:
         return SeasonOpenings()
-    if (before := _intro_decided_for(ctx, rec, SEASON_CONFIRMED_REASON)) is not None:
+    ends: dict[tuple[int, int], tuple[int, ...]] = {}
+    compared: set[tuple[int, int]] = set()
+    for episode, duration_ms, answers in _season_answers(ctx, rec, enabled):
+        if answers:
+            compared.add(episode)
+        if vouched := vouched_opening_ends_ms(answers, duration_ms):
+            ends[episode] = (*ends.get(episode, ()), *vouched)
+    before = _intro_decided_for(ctx, rec, SEASON_CONFIRMED_REASON)
+    if before is not None and _season_cant_say(ctx, rec, len(compared)):
         # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
         agreed = tuple(end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS)
         return SeasonOpenings(confirmed_before=agreed)
-    ends: dict[tuple[int, int], tuple[int, ...]] = {}
-    for episode, duration_ms, answers in _season_answers(ctx, rec, enabled):
-        if vouched := vouched_opening_ends_ms(answers, duration_ms):
-            ends[episode] = (*ends.get(episode, ()), *vouched)
     return SeasonOpenings(others=tuple(ends.values()))
 
 
@@ -1832,8 +1859,7 @@ def listing_shifts(
 
     Read only for a file whose season audio and listing have the same titles at different times. An episode checked
     before its season's others were counts them the next time a job checks it. A listing moved before stays moved while
-    season audio hears the titles at the same place: the others can be deleted since, or be on a disk that can't be read
-    now.
+    season audio hears the titles at the same place and the season can't say (:func:`_season_cant_say`).
 
     A channel's logo or a sponsor's card that every episode plays at one place comes as far before the listed titles in
     each. So an intro under ``MIN_FILE_START_LENGTH_S`` takes episodes that play it at another time than this one.
@@ -1846,7 +1872,7 @@ def listing_shifts(
 
     Returns:
         This file's own shift per source, where at least ``MIN_SEASON_OPENINGS`` other episodes have one within
-        ``SAME_SHIFT_MS`` of it, or did before.
+        ``SAME_SHIFT_MS`` of it, or did before and can't be asked now.
     """
     if rec.season_key is None or season_and_episode(rec.canonical_path) is None or not rec.duration_ms:
         return {}
@@ -1855,22 +1881,29 @@ def listing_shifts(
     if heard is None or not own:
         return {}
     end_ms = resolve_end_ms(heard, rec.duration_ms)
-    before = _intro_decided_for(ctx, rec, LISTING_MOVED_REASON)
-    if (
-        before is not None
-        and max(abs(heard.start_ms - before.start_ms), abs(end_ms - before.end_ms)) <= INTRO_END_TOLERANCE_MS
-    ):
-        return own
     can_be_a_logo = end_ms - heard.start_ms < MIN_FILE_START_LENGTH_S * 1000
     alike: dict[Source, set[tuple[int, int]]] = {source: set() for source in own}
+    compared: set[tuple[int, int]] = set()
     for episode, duration_ms, answers in _season_answers(ctx, rec, enabled):
         theirs, shifts = _shifts(answers, duration_ms)
-        if theirs is None or (can_be_a_logo and abs(theirs.start_ms - heard.start_ms) <= SAME_SHIFT_MS):
+        if theirs is None:
+            continue
+        compared.add(episode)
+        if can_be_a_logo and abs(theirs.start_ms - heard.start_ms) <= SAME_SHIFT_MS:
             continue
         for source, shift in shifts.items():
             if source in own and abs(shift - own[source]) <= SAME_SHIFT_MS:
                 alike[source].add(episode)
-    return {source: own[source] for source, episodes in alike.items() if len(episodes) >= MIN_SEASON_OPENINGS}
+    moved = {source: own[source] for source, episodes in alike.items() if len(episodes) >= MIN_SEASON_OPENINGS}
+    before = _intro_decided_for(ctx, rec, LISTING_MOVED_REASON)
+    if (
+        not moved
+        and before is not None
+        and max(abs(heard.start_ms - before.start_ms), abs(end_ms - before.end_ms)) <= INTRO_END_TOLERANCE_MS
+        and _season_cant_say(ctx, rec, len(compared))
+    ):
+        return own
+    return moved
 
 
 def _shifts(answers: Iterable[Candidate], duration_ms: int) -> tuple[Candidate | None, dict[Source, int]]:
@@ -1891,7 +1924,7 @@ def copied_opening_unheard(
     (``DecisionContext.copied_opening_unheard``): the episode opens on a scene.
 
     While that can't be told, what the last decision found stands: the other episodes can be deleted since, or be on a
-    disk that can't be read now.
+    disk that can't be read now. A forced run keeps nothing.
 
     Args:
         ctx: The job's context.
@@ -1906,10 +1939,10 @@ def copied_opening_unheard(
     if span is None or rec.season_key is None:
         return False
     heard = _opening_heard(ctx, rec, span)
-    if heard is None:
+    if heard is None and not ctx.force:
         before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
         return before is not None and before.reason == COPIED_OPENING_REASON
-    return not heard
+    return heard is False
 
 
 def _opening_heard(ctx: PipelineContext, rec: FileRecord, span: tuple[int, int]) -> bool | None:
@@ -1924,8 +1957,10 @@ def _opening_heard(ctx: PipelineContext, rec: FileRecord, span: tuple[int, int])
 
 
 def _enabled_evidence(ctx: PipelineContext, rec: FileRecord) -> list[Candidate]:
+    """A file's stored answers that count, as ``decide`` takes them: the enabled sources', without a server's markers
+    made for an earlier file at its path (``Candidate.stale``)."""
     enabled = ctx.settings.ordered_enabled_sources()
-    return [c for c in ctx.store.get_evidence(rec.id) if c.source.value in enabled]
+    return [c for c in ctx.store.get_evidence(rec.id) if c.source.value in enabled and not c.stale]
 
 
 def _intro_listings(rec: FileRecord, evidence: Iterable[Candidate]) -> list[Candidate]:
@@ -2131,7 +2166,8 @@ def listed_opening_heard(
     Season audio answers for a season on its own, so it wants half of it to share a stretch. With people listing the
     opening too, two episodes that share most of it are enough, wherever they play it: a release can open on a logo the
     others lack (Bob's Burgers S03E01: 6 s of Fox's), and titles can follow a scene. A listing copied from another
-    episode over a scene shares nothing with any. An opening they confirmed before stays confirmed.
+    episode over a scene shares nothing with any. An opening they confirmed before stays while the season can't say
+    (:func:`_season_cant_say`).
 
     Args:
         ctx: The job's context.
@@ -2147,17 +2183,23 @@ def listed_opening_heard(
     if not ends or rec.season_key is None:
         return None
     before = _intro_decided_for(ctx, rec, HEARD_OPENING_REASON)
-    if before is not None and any(
+    if before is not None and not any(
         -INTRO_END_TOLERANCE_MS <= end - before.end_ms <= LISTED_PAST_OPENING_MS for end in ends
     ):
-        return Candidate(MarkerType.INTRO, before.start_ms, before.end_ms, Source.SEASON_AUDIO)
+        before = None
     heard: dict[tuple[int, int], float] = {}
+    compared: set[tuple[int, int]] = set()
     for episode, runs in _shared(ctx, rec, (0, max(ends))):
+        compared.add(episode)
         if sum(r.a_end_s - r.a_start_s for r in runs) >= SAME_OPENING_SHARE * max(ends) / 1000:
             heard[episode] = max(heard.get(episode, 0.0), *(r.a_end_s for r in runs))
-    if len(heard) < MIN_SEASON_OPENINGS:
+    if len(heard) >= MIN_SEASON_OPENINGS:
+        end_ms = round(float(np.median(list(heard.values()))) * 1000)
+        if before is None or abs(end_ms - before.end_ms) >= KEEP_STORED_TIMES_MS:
+            return Candidate(MarkerType.INTRO, 0, end_ms, Source.SEASON_AUDIO)
+    elif before is None or not _season_cant_say(ctx, rec, len(compared)):
         return None
-    return Candidate(MarkerType.INTRO, 0, round(float(np.median(list(heard.values()))) * 1000), Source.SEASON_AUDIO)
+    return Candidate(MarkerType.INTRO, before.start_ms, before.end_ms, Source.SEASON_AUDIO)
 
 
 def _short_opening(rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]) -> tuple[int, int] | None:
@@ -2177,7 +2219,7 @@ def opening_plays_later(
     every episode of a season can open on the titles (Mayday's first two; most of the third play them after a scene).
 
     One isn't enough: a first episode can open on a promo or a recap, with the network's logo after it. An opening they
-    confirmed before stays confirmed.
+    confirmed before stays while the season can't say (:func:`_season_cant_say`).
 
     Args:
         ctx: The job's context.
@@ -2191,15 +2233,16 @@ def opening_plays_later(
     span = _short_opening(rec, evidence, enabled)
     if span is None or rec.season_key is None:
         return False
-    before = _intro_decided_for(ctx, rec, PLAYS_LATER_REASON)
-    if before is not None and abs(span[1] - before.end_ms) <= INTRO_END_TOLERANCE_MS:
-        return True
     least_s = SAME_OPENING_SHARE * (span[1] - span[0]) / 1000
 
+    compared: set[tuple[int, int]] = set()
+
     def playing_it_later(paths: Sequence[str] | None = None) -> set[tuple[int, int]]:
+        shared = _shared(ctx, rec, span, paths)
+        compared.update(episode for episode, _runs in shared)
         return {
             episode
-            for episode, runs in _shared(ctx, rec, span, paths)
+            for episode, runs in shared
             if any(
                 r.b_start_s - r.a_start_s >= MIN_OPENING_SCENE_S and r.a_end_s - r.a_start_s >= least_s for r in runs
             )
@@ -2211,7 +2254,14 @@ def opening_plays_later(
             break
         if playing_it_later(_sample(files)):
             later |= playing_it_later(files)
-    return len(later) >= MIN_SEASON_OPENINGS
+    if len(later) >= MIN_SEASON_OPENINGS:
+        return True
+    before = _intro_decided_for(ctx, rec, PLAYS_LATER_REASON)
+    return (
+        before is not None
+        and abs(span[1] - before.end_ms) <= INTRO_END_TOLERANCE_MS
+        and _season_cant_say(ctx, rec, len(compared))
+    )
 
 
 def _tells_others(marker: Marker, told_by_others: bool) -> bool:
@@ -2259,9 +2309,8 @@ def known_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
     theirs: this one plays the same sound in its first 10 minutes. Where only those episodes have their titles listed,
     in chapters, or at a place their season shares, nothing in this file tells them.
 
-    An intro told this way before stays when too few of the others are left to compare, or one of them still has it:
-    they can be deleted since, or be on a disk that can't be read now. It goes when theirs were corrected. A forced run
-    only counts what they tell now.
+    An intro told this way before stays while they can't say (:func:`_season_cant_say`), or one of them still has it.
+    It goes when theirs were corrected. A forced run only counts what they tell now.
 
     Args:
         ctx: The job's context.
@@ -2302,7 +2351,7 @@ def _told_by_others(
         if before is None or moved >= KEEP_STORED_TIMES_MS:
             return Candidate(MarkerType.INTRO, start_ms, end_ms, Source.SEASON_AUDIO, shows_name=True)
     elif before is None or (
-        compared >= MIN_SEASON_OPENINGS
+        not _season_cant_say(ctx, rec, compared)
         and all(abs(end_s * 1000 - before.end_ms) > INTRO_END_TOLERANCE_MS for _start_s, end_s in found)
     ):
         return None
@@ -2527,7 +2576,7 @@ def listed_titles(
     enough. At the start of the file they must be ``MIN_FILE_START_LENGTH_S`` long: people list logos and warnings
     there.
 
-    Titles confirmed so before stay when too few other episodes are left to compare.
+    Titles confirmed so before stay while the season can't say (:func:`_season_cant_say`).
 
     Titles listed past what the opening's fingerprint covers are compared where they are listed (:func:`listed_spots`),
     wider around the listing. Half of what is listed must still be shared; where it starts past the opening's
@@ -2582,7 +2631,7 @@ def listed_titles(
             at_the_edge = told is not None and min(told[0] - around[0], around[1] - told[1]) < AT_THE_EDGE_MS
             if at_the_edge and around != wider:
                 told = _where_most_agree(_shared(ctx, rec, wider, paths), span, own[0]) or told
-        if told is None and before is not None and len({episode for episode, _ in shared}) < MIN_SEASON_OPENINGS:
+        if told is None and before is not None and _season_cant_say(ctx, rec, len({episode for episode, _ in shared})):
             told = before.start_ms, before.end_ms
         if told is not None and not _told_like_a_logo(told):
             return Candidate(MarkerType.INTRO, *told, Source.SEASON_AUDIO, shows_name=True)
@@ -3700,8 +3749,8 @@ def _whole_opening(
     """The answer for an opening too short to count on its own: the whole titles once two other seasons agree on where
     they end (:func:`titles_end_s`), until then the opening.
 
-    An answer they completed before stands while fewer than two can be compared, unless a re-detect is forced: their
-    files can be deleted since, or be on a disk that can't be read now.
+    An answer they completed before stands while the other seasons can't say (:func:`_season_cant_say`), unless a
+    re-detect is forced.
 
     Args:
         ctx: The job's context.
@@ -3736,7 +3785,7 @@ def _whole_opening(
         end_s = float(np.median(agreeing))
         if len(agreeing) >= MIN_OTHER_SEASONS and end_s - opening.start_s >= MIN_FILE_START_LENGTH_S:
             return opening._replace(end_s=end_s), _COMPLETED
-    if compared < MIN_OTHER_SEASONS and not ctx.force and _completed_before(ctx, rec):
+    if not ctx.force and _season_cant_say(ctx, rec, compared, MIN_OTHER_SEASONS) and _completed_before(ctx, rec):
         for row in ctx.store.evidence_rows(rec.id):
             if row.source is Source.SEASON_AUDIO and row.end_ms is not None and row.end_ms > opening.end_s * 1000:
                 return opening._replace(end_s=row.end_ms / 1000), _COMPLETED
@@ -3913,18 +3962,15 @@ def _contradicted(ctx: PipelineContext, rec: FileRecord, heard: IntroSegment, fo
     """
     if found.source is not Source.SEASON_AUDIO or is_short_opening(found, rec.duration_ms or 0):
         return None
-    enabled, duration_ms, end_ms = ctx.settings.ordered_enabled_sources(), rec.duration_ms or 0, cast(int, found.end_ms)
+    duration_ms, end_ms = rec.duration_ms or 0, cast(int, found.end_ms)
     elsewhere = any(
         min(resolve_end_ms(c, duration_ms), end_ms) - max(c.start_ms, found.start_ms) <= ELSEWHERE_MAX_OVERLAP_MS
         for c in _listed_now(ctx, rec)
     )
     agrees = any(
         abs(resolve_end_ms(c, duration_ms) - end_ms) <= INTRO_END_TOLERANCE_MS
-        for c in ctx.store.get_evidence(rec.id)
-        if c.type is MarkerType.INTRO
-        and not c.stale
-        and c.source.value in enabled
-        and c.source not in SEASON_AUDIO_SOURCES
+        for c in _enabled_evidence(ctx, rec)
+        if c.type is MarkerType.INTRO and c.source not in SEASON_AUDIO_SOURCES
     )
     if agrees or not elsewhere:
         return None

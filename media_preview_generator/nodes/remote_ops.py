@@ -28,6 +28,7 @@ from .executor import NodeTaskCancelledError, NodeTaskError, run_on_node
 if TYPE_CHECKING:
     import numpy as np
 
+    from ..markers.audio.title_text import FramesRead
     from ..markers.credits.detector import CreditsTextResult
 
 # Builds the local exception from the node's message and the error's extra fields.
@@ -516,8 +517,9 @@ def read_opening(
     ffmpeg_threads: int | None = None,
     fallback_callback: Callable[[str], None] | None = None,
     progress_callback: Callable[..., None] | None = None,
-) -> list[list[str]]:
+) -> FramesRead:
     """``markers.audio.title_text.read_opening`` on the node, with the node's own text-detection pool."""
+    from ..markers.audio.title_text import FramesRead
     from ..markers.credits import frames
 
     relay = _Relay(
@@ -545,7 +547,10 @@ def read_opening(
         raise frames.FrameDecodeError(f"Couldn't read {os.path.basename(path)}: {exc}") from exc
     except NodeTaskError as exc:
         raise _rebuilt(exc, _frame_errors(), lambda: frames.DecodeCancelledError("cancelled")) from exc
-    return [[str(line) for line in lines] for lines in result["words"]]
+    words = [[str(line) for line in lines] for lines in result["words"]]
+    # A node from before the times were sent leaves the app to count the frames.
+    times = result.get("times")
+    return FramesRead(words, None if times is None else [float(at) for at in times])
 
 
 # --- credits.find ----------------------------------------------------------------------------------------------------

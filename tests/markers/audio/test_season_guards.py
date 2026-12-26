@@ -299,13 +299,13 @@ class TestSplitOpenings:
         if not joins:
             assert guarded[0] is not None and guarded[0].end_s - guarded[0].start_s < 40.0
 
-    @pytest.mark.parametrize(("first_s", "joins"), [(55.0, True), (60.0, False)], ids=["116s", "121s"])
-    def test_a_block_longer_than_120_s_is_not_joined(self, first_s, joins):
-        files, points = _season(*self._split(first_s, 57.0, gap_s=4.0), length_s=400.0)
+    @pytest.mark.parametrize(("first_s", "joins"), [(235.0, True), (240.0, False)], ids=["296s", "301s"])
+    def test_a_block_longer_than_any_intro_is_not_joined(self, first_s, joins):
+        files, points = _season(*self._split(first_s, 57.0, gap_s=4.0), length_s=700.0)
         _matcher, guarded = answers(files, points, Pictures())
         long_enough = [seg.end_s - seg.start_s for seg in guarded if seg is not None]
         assert len(long_enough) == EPISODES
-        assert all((length > 100.0) is joins for length in long_enough)
+        assert all((length > 280.0) is joins for length in long_enough)
 
     def test_a_block_starting_early_is_taken_when_its_later_anchor_passes_alone(self):
         # Star Trek: TNG S01E01 shape: the first piece starts at 0.7 s on a differing picture, so the block fails the

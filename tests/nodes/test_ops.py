@@ -409,12 +409,12 @@ class TestTitleText:
             seen.update(path=path, end_s=end_s, **kwargs)
             kwargs["progress_callback"](50.0, 2.0, 4.0, "1.0x", 2.0)
             kwargs["fallback_callback"]("read on the CPU")
-            return [[], ["Top Gear"]]
+            return title_text.FramesRead([[], ["Top Gear"]], [4.0, 4.5])
 
         monkeypatch.setattr(title_text, "read_opening", fake)
         answer = ops.intro_title_text(ctx, NODE_PATH, self.PARAMS)
 
-        assert json.loads(json.dumps(answer)) == {"words": [[], ["Top Gear"]]}
+        assert json.loads(json.dumps(answer)) == {"words": [[], ["Top Gear"]], "times": [4.0, 4.5]}
         assert (seen["path"], seen["start_s"], seen["end_s"], seen["ffmpeg"], seen["ffmpeg_threads"]) == (
             NODE_PATH, 3.5, 14.5, "/node/ffmpeg", 2
         )  # fmt: skip
