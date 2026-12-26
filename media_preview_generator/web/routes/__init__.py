@@ -39,6 +39,7 @@ from . import (  # noqa: E402
     api_loudness,  # noqa: F401
     api_markers,  # noqa: F401
     api_media_search,  # noqa: F401
+    api_node_link,  # noqa: F401
     api_node_pairing,  # noqa: F401
     api_nodes,  # noqa: F401
     api_plex,  # noqa: F401

@@ -106,6 +106,12 @@ class FakeNode:
         return self.log_answer
 
 
+def _use_clients(monkeypatch, make):
+    """Answer for every node by address: the ones being added (``api_nodes``) and the saved ones (``registry``)."""
+    monkeypatch.setattr(api_nodes, "make_client", make)
+    monkeypatch.setattr(reg, "make_client", make)
+
+
 @pytest.fixture
 def nodes(client, monkeypatch):
     client.application.config["WTF_CSRF_ENABLED"] = False
@@ -117,7 +123,7 @@ def nodes(client, monkeypatch):
     def fake(url: str) -> FakeNode:
         return fakes.setdefault(url, FakeNode())
 
-    monkeypatch.setattr(api_nodes, "make_client", lambda url, key: fake(url))
+    _use_clients(monkeypatch, lambda url, key: fake(url))
     monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: ("connected", "1.3.0"))
     monkeypatch.setattr(api_nodes, "app_version", lambda: APP_VERSION)
     reg.set_registry(
@@ -397,7 +403,7 @@ class TestListAndProbe:
     def test_probe_with_the_mask_uses_the_stored_key_and_isnt_its_own_twin(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         keys = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: keys.append(key) or nodes(url))
         resp = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "****", "id": node_id})
         assert resp.get_json()["info"]["already_added"] is None and keys == ["node-key"]
 
@@ -406,7 +412,7 @@ class TestListAndProbe:
     ):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://nuc:9494/", "key": "****", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).get_json()["ok"] is True
         assert asked == [("http://nuc:9494", "node-key")]
@@ -414,7 +420,7 @@ class TestListAndProbe:
     def test_probe_with_the_mask_at_another_address_never_sends_the_stored_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked, pinged = [], []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: asked.append((url, key)) or nodes(url))
         monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append((url, key)) or ("connected", ""))
         body = {"url": "http://attacker:9494", "key": "****", "id": node_id}
         resp = client.post("/api/nodes/probe", json=body)
@@ -425,7 +431,7 @@ class TestListAndProbe:
     def test_probe_of_another_address_with_a_typed_key_sends_that_key(self, client, nodes, monkeypatch):
         node_id = _add(client).get_json()["id"]
         asked = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: asked.append((url, key)) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: asked.append((url, key)) or nodes(url))
         body = {"url": "http://moved:9494", "key": "typed-key", "id": node_id}
         assert client.post("/api/nodes/probe", json=body).status_code == 200
         assert asked == [("http://moved:9494", "typed-key")]
@@ -455,7 +461,7 @@ class TestListAndProbe:
                 raise NodeProtocolError("another protocol", node=node)
 
         pinged = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: OtherProtocol())
+        _use_clients(monkeypatch, lambda url, key: OtherProtocol())
         monkeypatch.setattr(api_nodes, "legacy_ping", lambda url, key: pinged.append(url) or ("connected", "1"))
         body = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "k"}).get_json()
         assert body["ok"] is False and body["error"]["kind"] == "protocol"
@@ -1244,7 +1250,7 @@ class TestAuth:
     def test_an_unauthenticated_caller_is_refused(self, client, monkeypatch, setup_complete):
         client.application.config["WTF_CSRF_ENABLED"] = False
         monkeypatch.setattr(type(_sm()), "is_setup_complete", lambda self: setup_complete)
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: pytest.fail("a node was asked"))
+        _use_clients(monkeypatch, lambda url, key: pytest.fail("a node was asked"))
         body = {"id": "n1", "url": "http://attacker:9494", "key": "****"}
         # Read from the app, so a route added later is covered without being listed here.
         routes = [
@@ -1476,7 +1482,7 @@ class TestBadAddresses:
         _sm().reload()
 
         keys: list[object] = []
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: keys.append(key) or nodes(url))
+        _use_clients(monkeypatch, lambda url, key: keys.append(key) or nodes(url))
 
         assert client.get(f"/api/nodes/{node_id}/log").status_code == 200
         assert client.post(f"/api/nodes/{node_id}/test-access", json={}).status_code == 200

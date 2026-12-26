@@ -60,6 +60,8 @@ def finished(status: str, *, result: dict | None = None, error: dict | None = No
 class ScriptedClient:
     """Answers polls from a script: dicts, exceptions to raise, or callables of the client giving either."""
 
+    gone_after_s: float | None = None
+
     def __init__(self, script: list, *, artifact: bytes = b"", start_error: Exception | None = None) -> None:
         self.script = list(script)
         self.artifact = artifact
@@ -145,6 +147,8 @@ class LoopbackClient:
     finished state. The mapping is checked (it must be the identity the test registry gives for ``/``).
 
     Each task's temp folder is made under ``temp_root``: give it the test's ``tmp_path``, which is cleaned up."""
+
+    gone_after_s: float | None = None
 
     def __init__(
         self,

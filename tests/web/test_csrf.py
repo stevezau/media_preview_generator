@@ -177,8 +177,9 @@ class TestWebhookReceivers:
             endpoint for endpoint, view in app.view_functions.items() if getattr(view, "checks_own_credential", False)
         }
 
-        # A node's code isn't a wrong access token.
-        assert exempt == {*WEBHOOK_RECEIVERS, "api.pair_node"}
+        # A node's code or key isn't a wrong access token.
+        node_routes = {"api.pair_node", "api.node_link_next", "api.node_link_answer", "api.node_link_bye"}
+        assert exempt == {*WEBHOOK_RECEIVERS, *node_routes}
 
     def test_receiver_runs_whatever_sec_fetch_site_says(self, app):
         resp = app.test_client().post(
