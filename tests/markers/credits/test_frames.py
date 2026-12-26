@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 from pymediainfo import MediaInfo
 
-from media_preview_generator import utils
+from media_preview_generator import bounded_process, utils
 from media_preview_generator.ffprobe import (
     MediaProbe,
     ProbeError,
@@ -1915,6 +1915,22 @@ class TestNoThreadToBeHad:
         reader = MagicMock(**{"is_alive.return_value": True})
         frames._release(proc, reader, threading.Event(), "Movie.mkv")
         assert "Couldn't start a thread to collect ffmpeg for Movie.mkv" in loguru_caplog.text
+
+    def test_a_decode_that_wont_let_go_is_counted_until_its_reaper_collects_it(self, loguru_caplog):
+        proc = MagicMock(**{"poll.return_value": None})
+        let_go = threading.Event()
+        reader = MagicMock(**{"is_alive.return_value": True})
+        reader.join.side_effect = lambda timeout=None: None if timeout is not None else let_go.wait(10)
+        frames._release(proc, reader, threading.Event(), "Movie.mkv")
+        reapers = _reapers()
+        assert bounded_process.stuck_processes("credits-frames-reaper") == 1
+        assert "ffmpeg for Movie.mkv still holds its output after being stopped" in loguru_caplog.text
+        let_go.set()
+        for reaper in reapers:
+            reaper.join(timeout=10)
+        assert bounded_process.stuck_processes("credits-frames-reaper") == 0
+        proc.stdout.close.assert_called_once()
+        proc.wait.assert_called_once()
 
     @pytest.mark.parametrize(("exit_code", "signalled"), [(None, True), (0, False)], ids=["running", "collected"])
     def test_a_collected_process_is_never_signalled(self, monkeypatch, exit_code, signalled):

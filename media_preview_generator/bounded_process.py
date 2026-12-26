@@ -68,7 +68,14 @@ def kill_and_collect(
     return False
 
 
-def reap_in_background(proc: subprocess.Popen, *, what: str, reaper_name: str, collect: Callable[[], object]) -> None:
+def reap_in_background(
+    proc: subprocess.Popen,
+    *,
+    what: str,
+    reaper_name: str,
+    collect: Callable[[], object],
+    warning: str | None = None,
+) -> None:
     """Leave a killed process that still holds its output to a daemon thread, counted in
     ``stuck_processes(reaper_name)`` until ``collect`` returns.
 
@@ -77,8 +84,11 @@ def reap_in_background(proc: subprocess.Popen, *, what: str, reaper_name: str, c
         what: What it was doing, for the warning.
         reaper_name: The reaper thread's name.
         collect: Collects the process: ``proc.communicate``, or ``proc.wait`` when other threads read its pipes.
+        warning: What to say is wrong, when it isn't that ``what`` still holds its output.
     """
-    logger.warning("{} still holds its output after being stopped; leaving it to finish on its own", what)
+    logger.warning(
+        "{}; leaving it to finish on its own", warning or f"{what} still holds its output after being stopped"
+    )
     _count_stuck(reaper_name, 1)  # before the reaper starts, so its count-down can never come first
     try:
         threading.Thread(target=_reap, args=(collect, reaper_name), daemon=True, name=reaper_name).start()

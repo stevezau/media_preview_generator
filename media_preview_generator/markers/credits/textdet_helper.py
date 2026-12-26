@@ -54,6 +54,7 @@ from typing import Any, BinaryIO
 import numpy as np
 from loguru import logger
 
+from ...bounded_process import reap_in_background
 from ...gpu.enumeration import METAL_WEBGPU_VENDORS, VULKAN_WEBGPU_VENDORS
 from ...gpu.pci import drm_pci_bus_id
 from ...shutdown import is_shutting_down, on_shutdown
@@ -768,11 +769,13 @@ class _Helper:
             except subprocess.TimeoutExpired:
                 self.kill()  # the WebGPU plugin can hang at exit
         if self.proc.poll() is None or (writer is not None and writer.is_alive()):
-            logger.warning("A text detection helper didn't stop when killed; leaving it to finish on its own")
-            try:
-                threading.Thread(target=self._reap, daemon=True, name="textdet-helper-reaper").start()
-            except RuntimeError as exc:
-                logger.warning("Couldn't start a thread to collect a text detection helper: {}", exc)
+            reap_in_background(
+                self.proc,
+                what="a text detection helper",
+                reaper_name="textdet-helper-reaper",
+                collect=self._reap,
+                warning="A text detection helper didn't stop when killed",
+            )
             return
         self._close_pipes()
 
