@@ -11,7 +11,8 @@ A green run of these files is enough for a branch. GitHub runs the full suite on
 
 - Test files you changed.
 - For `media_preview_generator/<area>/<name>.py`: `tests/<area>/test_<name>.py`, `tests/<area>/test_<name>_*.py`, and the
-  same two names in `tests/`. The stop gate uses this mapping.
+  same two names in `tests/`. For a nested module the area is the whole path (`tests/markers/credits/`); the stop gate looks
+  only in the first folder (`tests/markers/`), so run those yourself.
 - Names that differ: `web/routes/api_<x>.py` -> `tests/web/test_routes_<x>.py`; `web/routes/pages.py` ->
   `tests/web/test_routes_pages.py`; `jobs/preview_*.py` -> `tests/journeys/test_journey_preview_retry*.py` and
   `test_journey_start_job_async_branches.py`.

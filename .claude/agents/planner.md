@@ -24,7 +24,7 @@ Interfaces: <new or changed signatures, exact names and types>
 Tests: <test file::test name: what it asserts>, written before the code
 Done when: <commands that must pass, and what can be observed>
 Out of scope: <what the implementer must not touch>
-Reviewers: <what `.claude/hooks/review_paths.py` will ask for>
+Reviewers: <from the path lists in `.claude/hooks/review_paths.py`>
 Open questions: <only what the owner must answer first>
 ```
 

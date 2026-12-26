@@ -37,7 +37,7 @@ python scripts/node_release_check.py --plugins --ref dev   # both plugins
 - "Node code changed": run it again with `--bump` (only `AGENT_VERSION` and the two image tags change) and open a PR to
   `dev`, `chore(nodes): Plex database node <NEW>`.
 - "AGENT_VERSION is X but the last node release is Y": it was bumped and never tagged. Release X now.
-- A plugin it names goes out with this release, at its newest tag's version plus one.
+- A plugin it reports as "changed since" goes out with this release, at its newest tag's version plus one.
 - When a node or plugin user will notice the change, add a line to the notes telling them to update.
 
 CI caches the image's system packages, and Dependabot doesn't raise them. On a branch with its own PR to `dev`

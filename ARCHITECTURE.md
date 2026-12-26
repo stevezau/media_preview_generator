@@ -51,8 +51,8 @@ Inside `media_preview_generator/`, start here:
 - `loudness/` and `voice/` don't import each other. What they share is in `audio_jobs/`.
 - `library_health/`, `inspector/`, `search/`: the data behind those pages.
 - `results_versions/`: which version of a feature made a result, and the offer to redo older ones.
-- `nodes/`: the app's side of nodes; `server/` is the program a node runs. A Plex database node loads some top-level
-  modules, such as `bounded_process.py`, so those import nothing else from the app.
+- `nodes/`: the app's side of nodes; `server/` is the program a node runs. A Plex database node installs only a few
+  packages, so the modules it loads may import no others (`tests/nodes/test_plex_db_node_imports.py`).
 - `config/` loads settings into `Config`; `upgrade.py` migrates them; `allowed_paths.py` holds the folders a path from a
   browser or webhook may be in; `job_kinds.py` is the contract for job types other than previews.
 
@@ -73,8 +73,8 @@ Inside `media_preview_generator/`, start here:
 - **Skip what is current.** The `.meta` note beside an Emby or Jellyfin preview records the source file's identity. Plex's
   path comes from the file's hash, so a changed file lands at a new path.
 - **An upgrade never redoes finished work by itself.** Redoing a large library can take nights, so when a release improves
-  a feature's results the app offers **Redo** or **Keep**. Raise the feature's version in `results_versions/registry.py`
-  only when its results change. A redo never replaces locked markers, or chapter images and loudness that Plex made.
+  a feature's results the app offers **Redo** or **Keep**. Raise the feature's version only when its
+  results change; `results_versions/registry.py` says where each one is. A redo never replaces locked markers, or chapter images and loudness that Plex made.
 - **A wrong skip is worse than a missing one.** Detection rules are general: nothing is tuned to one file, show or library.
 - **An intro is the title sequence**, with the theme montage before its card when that montage is the same in every
   episode. A recap, a cold open, a network ident and an episode title card are not part of it.

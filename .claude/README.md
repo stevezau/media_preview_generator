@@ -29,7 +29,8 @@ issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests
   fails ruff or its tests; the gate lets go after three tries.
 - `ai-review` in CI runs the reviewers `.claude/hooks/review_paths.py` picks, and must pass before a merge.
 - A pull request that changes a gate file fails `ai-review` until the owner has read it and overrides. Gate files are
-  what runs commands or steers agents (`GATE_FILES` in `scripts/ai_review.py`).
+  what runs commands or steers agents (`is_gate_file` in `scripts/ai_review.py`). A release pull request is exempt: its
+  changes passed the gate on `dev`.
 - Rulesets: `dev` and `main` take only pull requests with green required checks and can't be force-pushed or deleted.
   Only the owner creates or moves tags. A token with write access could still merge a green pull request. That publishes
   nothing: CI publishes images, plugins and the docs site only for the owner's own push.

@@ -47,7 +47,8 @@ One pytest at a time, at most 8 workers: other sessions share the host. A hook r
 - Route modules stay thin; logic goes in the packages. Every file, however it arrived, goes through
   `process_canonical_path()`.
 - Log with loguru. Call Plex through `retry_plex_call()`.
-- A change a user notices updates `docs/` too: settings and endpoints in `reference.md`, the rest in `guides.md`.
+- A change a user notices updates `docs/` too: settings and endpoints in `reference.md`, the rest in the topic's own page
+  or `guides.md`.
 - Comments say why, not what, and hold no history.
 - Write the test first. `git checkout <file>` to undo an experiment also wipes your uncommitted work.
 - Conventional Commits. Tags are `X.Y.Z` without a `v`, plus `plugin-*`, `emby-plugin-*` and `marker-agent-*`.

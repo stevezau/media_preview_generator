@@ -18,9 +18,9 @@ paths:
 
 # Writing for users
 
-Applies to every word a user reads: the files listed above, the app's templates and JS strings, release notes, and Python
-strings that reach a user (API errors, job logs, notifications, readiness cards, Library Health reasons, the container
-log). Code comments, docstrings, `.claude/` and commit messages are not covered.
+Applies to every word a user reads: `docs/`, the READMEs and the other Markdown and template files at the top of the repo,
+the compose files, the app's templates and JS strings, release notes, and Python strings that reach a user (API errors, job
+logs, notifications, readiness cards, Library Health reasons, the container log). Code comments, docstrings, `.claude/` and commit messages are not covered.
 
 The test for every sentence: does the reader need it to decide or do something? If not, cut it.
 
