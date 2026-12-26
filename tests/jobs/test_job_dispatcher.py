@@ -647,7 +647,7 @@ class TestInProgressFraction:
         dispatcher = make_dispatcher(pool)
 
         # Manually set up a worker to look busy at 50%
-        worker = pool._snapshot_workers()[0]
+        worker = pool.snapshot_workers()[0]
         worker.is_busy = True
         worker.current_job_id = "frac-job"
         worker.progress_percent = 50.0
@@ -756,7 +756,7 @@ class TestEmitWorkerUpdatesStateChangeBypass:
         callback_calls: list[list[dict]] = []
         tracker = self._make_tracker(dispatcher, callback=callback_calls.append)
 
-        workers = pool._snapshot_workers()
+        workers = pool.snapshot_workers()
         assert len(workers) == 2, "Test needs exactly 2 workers to flip one"
         w0, w1 = workers
         # Establish baseline state on the dispatcher snapshot so the
@@ -806,7 +806,7 @@ class TestEmitWorkerUpdatesStateChangeBypass:
         callback_calls: list[list[dict]] = []
         self._make_tracker(dispatcher, callback=callback_calls.append)
 
-        workers = pool._snapshot_workers()
+        workers = pool.snapshot_workers()
         # Prime: both idle.
         workers[0].is_busy = False
         workers[1].is_busy = False
@@ -842,7 +842,7 @@ class TestGetOrCreateDispatcher:
         from media_preview_generator.jobs import dispatcher as dispatcher_mod
 
         pool = MagicMock()
-        pool._snapshot_workers.return_value = []
+        pool.snapshot_workers.return_value = []
         existing = dispatcher_mod.get_dispatcher(pool)
         config, gpus = _make_config(), _make_gpu_list(2)
         with patch("media_preview_generator.jobs.group_runtime.refresh_worker_groups") as refresh:
@@ -861,7 +861,7 @@ class TestGetOrCreateDispatcher:
             built.append(kwargs)
             time.sleep(0.05)  # widen the window between "no dispatcher yet" and "dispatcher stored"
             pool = MagicMock()
-            pool._snapshot_workers.return_value = []
+            pool.snapshot_workers.return_value = []
             return pool
 
         results = []
@@ -1134,7 +1134,7 @@ class TestDispatcherProgressLogSkipsRepeats:
 
 def test_a_job_id_is_refused_while_its_tracker_is_live_and_accepted_once_it_is_done():
     pool = MagicMock()
-    pool._snapshot_workers.return_value = []
+    pool.snapshot_workers.return_value = []
     dispatcher = JobDispatcher(pool)
     with patch.object(dispatcher, "_ensure_dispatch_running"):
         first = dispatcher.submit_items(
@@ -1157,7 +1157,7 @@ def test_concurrent_first_submits_start_one_dispatch_loop():
     """Job threads submitting at once must not each start their own dispatch loop."""
     real_thread = threading.Thread
     pool = MagicMock()
-    pool._snapshot_workers.return_value = []
+    pool.snapshot_workers.return_value = []
     dispatcher = JobDispatcher(pool)
     started = []
 

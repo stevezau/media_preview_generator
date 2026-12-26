@@ -81,7 +81,7 @@ class TestWorker:
         """Test that assigning task to a worker mid-task raises.
 
         "Busy" with no current_task set (the pre-claimed state used by
-        _find_available_worker(claim=True)) is allowed — that's how the
+        find_available_worker(claim=True)) is allowed — that's how the
         atomic-claim path threads find/assign through the pool. Only an
         in-flight task should reject a second assign_task.
         """
@@ -97,7 +97,7 @@ class TestWorker:
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_worker_assign_task_accepts_pre_claimed_state(self, mock_process):
         """Pre-claim path: a worker with is_busy=True but current_task=None
-        (just reserved by _find_available_worker(claim=True)) must accept
+        (just reserved by find_available_worker(claim=True)) must accept
         the immediately-following assign_task without raising. Otherwise
         the atomic-claim race fix would self-trip its own busy check.
         """

@@ -274,7 +274,7 @@ class TestDispatcherPriority:
             return worker
 
         dispatcher.worker_pool._workers_lock = threading.RLock()
-        dispatcher.worker_pool._find_available_worker.side_effect = find_available_worker
+        dispatcher.worker_pool.find_available_worker.side_effect = find_available_worker
         dispatcher._assign_tasks()
         return [call.kwargs["job_id"] for call in worker.assign_task.call_args_list]
 

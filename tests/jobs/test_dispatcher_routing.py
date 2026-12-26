@@ -341,11 +341,11 @@ class TestFindWorker:
         pool = named_pool("cpu", "quadro", "intel")
         quadro, intel = pool.workers[1], pool.workers[2]
 
-        assert pool._find_available_worker(kind="previews", gpu_only=True) is quadro
-        assert pool._find_available_worker(kind="previews", gpu_only=True, exclude_gpus={f"gpu:{QUADRO}"}) is intel
+        assert pool.find_available_worker(kind="previews", gpu_only=True) is quadro
+        assert pool.find_available_worker(kind="previews", gpu_only=True, exclude_gpus={f"gpu:{QUADRO}"}) is intel
         quadro.is_busy = intel.is_busy = True
-        assert pool._find_available_worker(kind="previews", gpu_only=True) is None
-        assert pool._find_available_worker(kind="previews") is pool.workers[0]
+        assert pool.find_available_worker(kind="previews", gpu_only=True) is None
+        assert pool.find_available_worker(kind="previews") is pool.workers[0]
 
 
 class TestCheck:

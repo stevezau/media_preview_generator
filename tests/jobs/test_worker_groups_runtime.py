@@ -66,12 +66,12 @@ def test_closed_group_draining_uses_replacement_resource_budget(resource):
         worker.is_busy = True
     pool.reconcile_groups([one_device_group("new", 2, resource=resource)], GPU)
     assert all(w._pending_removal for w in old)
-    assert pool._find_available_worker(kind="previews", claim=True) is None
+    assert pool.find_available_worker(kind="previews", claim=True) is None
     old[0].is_busy = False
     pool._apply_deferred_removals()
-    fresh = pool._find_available_worker(kind="previews", claim=True)
+    fresh = pool.find_available_worker(kind="previews", claim=True)
     assert fresh.group_id == "new"
-    assert pool._find_available_worker(kind="previews", claim=True) is None
+    assert pool.find_available_worker(kind="previews", claim=True) is None
     assert sum(w.is_busy for w in pool.workers) == 2
 
 
@@ -82,9 +82,9 @@ def test_changed_resource_keeps_busy_slot_ownership():
     old.is_busy = True
     pool.reconcile_groups([one_device_group("work", resource="gpu")], GPU)
     assert old.group_resource == "cpu" and old._pending_removal
-    gpu = pool._find_available_worker(kind="previews", claim=True)
+    gpu = pool.find_available_worker(kind="previews", claim=True)
     assert gpu.group_resource == "gpu:cuda:0"
-    assert pool._find_available_worker(kind="loudness", claim=True) is None
+    assert pool.find_available_worker(kind="loudness", claim=True) is None
 
 
 def test_gpu_only_never_assigns_loudness_and_skips_incompatible_head():
@@ -251,12 +251,12 @@ def test_capability_and_policy_matrix(kind, resource):
     pool = WorkerPool(GPU)
     allowed = ["previews", "intro_credits", "loudness"]
     pool.reconcile_groups([one_device_group("one", resource=resource, kinds=allowed)], GPU)
-    worker = pool._find_available_worker(kind=kind, claim=True)
+    worker = pool.find_available_worker(kind=kind, claim=True)
     assert (worker is not None) == (kind != "loudness" or resource == "cpu")
     if worker:
         worker.is_busy = False
     pool.reconcile_groups([one_device_group("one", resource=resource, kinds=["intro_credits"])], GPU)
-    assert (pool._find_available_worker(kind=kind, claim=True) is not None) == (kind == "intro_credits")
+    assert (pool.find_available_worker(kind=kind, claim=True) is not None) == (kind == "intro_credits")
 
 
 def test_no_eligible_groups_do_not_begin_checking():
@@ -321,7 +321,7 @@ def test_weekly_closure_retires_exact_slots_and_reopen_reuses_busy(monkeypatch):
     late["availability"] = {"mode": "scheduled", "windows": [{"days": [0], "start": "23:00", "end": "07:00"}]}
     pool = WorkerPool([])
     pool.reconcile_groups([early, late], [])
-    before = pool._find_available_worker(kind="loudness", claim=True)
+    before = pool.find_available_worker(kind="loudness", claim=True)
     assert before.group_id == "early"
     clock[0] = datetime(2026, 10, 5, 23, 0, tzinfo=UTC)
     # Boundary eligibility is rechecked even before the periodic reconciler.
@@ -329,10 +329,10 @@ def test_weekly_closure_retires_exact_slots_and_reopen_reuses_busy(monkeypatch):
     pool.reconcile_groups([early, late], [])
     assert before._pending_removal
     assert pool.capacity_for("loudness")["open"] == 1
-    assert pool._find_available_worker(kind="loudness", claim=True) is None
+    assert pool.find_available_worker(kind="loudness", claim=True) is None
     before.is_busy = False
     pool._apply_deferred_removals()
-    assert pool._find_available_worker(kind="loudness", claim=True).group_id == "late"
+    assert pool.find_available_worker(kind="loudness", claim=True).group_id == "late"
 
 
 def test_checkpoint_write_failure_keeps_live_queues(tmp_path, monkeypatch):
@@ -727,7 +727,7 @@ def test_two_groups_share_one_gpu_budget_during_handover():
         worker.is_busy = True
     pool.reconcile_groups([member_group("b", gpu=2, cpu=0)], GPU)
     assert all(w._pending_removal for w in busy)
-    assert pool._find_available_worker(kind="previews", claim=True) is None
+    assert pool.find_available_worker(kind="previews", claim=True) is None
 
 
 def test_idle_gpu_worker_is_picked_before_idle_cpu_worker_whatever_the_group_order():
@@ -740,10 +740,10 @@ def test_idle_gpu_worker_is_picked_before_idle_cpu_worker_whatever_the_group_ord
     pool = WorkerPool(GPU)
     pool.reconcile_groups(groups, GPU)
 
-    picked = [pool._find_available_worker(kind="previews", claim=True).worker_type for _ in range(4)]
+    picked = [pool.find_available_worker(kind="previews", claim=True).worker_type for _ in range(4)]
 
     assert picked == ["GPU", "GPU", "CPU", "CPU"]
-    assert pool._find_available_worker(kind="previews", claim=True) is None
+    assert pool.find_available_worker(kind="previews", claim=True) is None
 
 
 def test_gpu_groups_keep_their_order_and_cpu_only_kinds_still_get_the_cpu():
@@ -753,10 +753,10 @@ def test_gpu_groups_keep_their_order_and_cpu_only_kinds_still_get_the_cpu():
         GPU,
     )
 
-    assert pool._find_available_worker(kind="loudness", claim=True).group_id == "cpu"
-    assert pool._find_available_worker(kind="previews", claim=True).group_id == "gpu-a"
-    assert pool._find_available_worker(kind="previews", claim=True).group_id == "gpu-b"
-    assert pool._find_available_worker(kind="previews", claim=True) is None
+    assert pool.find_available_worker(kind="loudness", claim=True).group_id == "cpu"
+    assert pool.find_available_worker(kind="previews", claim=True).group_id == "gpu-a"
+    assert pool.find_available_worker(kind="previews", claim=True).group_id == "gpu-b"
+    assert pool.find_available_worker(kind="previews", claim=True) is None
 
 
 def test_checkpoint_round_trips_an_original_title(tmp_path):

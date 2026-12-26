@@ -201,12 +201,12 @@ def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_pa
     try:
         job.run_loudness_job("j1")
         callback = run["dispatcher"].submit_items.call_args.kwargs["callbacks"]["worker_callback"]
-        worker = pool._snapshot_workers()[0]
+        worker = pool.snapshot_workers()[0]
         worker.is_busy = True
         worker.current_job_id = preview_job.id
         worker.media_file = "/media/preview.mkv"
         worker.current_task = worker.media_file
-        audio_worker = pool._snapshot_workers()[1]
+        audio_worker = pool.snapshot_workers()[1]
         audio_worker.is_busy = True
         audio_worker.current_job_id = audio_job.id
         audio_worker.media_file = "/media/audio.mkv"
@@ -240,7 +240,7 @@ def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_pa
         assert emitted[-1]["workers"][0]["job_kind"] is None
         assert emitted[-1]["workers"][0]["current_file"] == ""
     finally:
-        for worker in pool._snapshot_workers():
+        for worker in pool.snapshot_workers():
             worker.is_busy = False
         pool.shutdown()
         manager.close()

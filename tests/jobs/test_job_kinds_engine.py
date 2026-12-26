@@ -101,7 +101,7 @@ def test_terminal_check_outcome_never_uses_a_worker(make_dispatcher):
 def test_none_from_check_routes_item_to_worker_with_kwargs(make_dispatcher):
     pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
-    (worker,) = pool._snapshot_workers()
+    (worker,) = pool.snapshot_workers()
     seen = {}
 
     def cancel_cb():
@@ -367,7 +367,7 @@ def test_an_item_whose_worker_cannot_start_it_fails_on_its_row_and_frees_the_wor
 
     pool = counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[])
     dispatcher = make_dispatcher(pool)
-    (worker,) = pool._snapshot_workers()
+    (worker,) = pool.snapshot_workers()
     process = MagicMock()
     handlers = None
     if kind == "intro_credits":

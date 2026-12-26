@@ -64,7 +64,7 @@ def test_the_slow_path_tally_reaches_the_job_record_while_the_job_runs(tmp_path)
 def _node_only_pool():
     """A pool where no worker off the failing nodes runs the kind (a start counts), and no file is out of workers."""
     pool = MagicMock()
-    pool._snapshot_workers.return_value = []
+    pool.snapshot_workers.return_value = []
     pool.runs_kind_outside.return_value = False
     pool.can_run_outside.return_value = True
     return pool

@@ -468,7 +468,7 @@ class TestRun:
         dispatcher = JobDispatcher(pool)
         for method in ("update_worker_status", "prune_worker_statuses", "emit_worker_statuses"):
             monkeypatch.setattr(env.jm, method, getattr(manager, method))
-        preview, marker = pool._snapshot_workers()
+        preview, marker = pool.snapshot_workers()
         preview.is_busy = marker.is_busy = True
         preview.current_job_id = "preview-job"
         marker.current_job_id = "j1"

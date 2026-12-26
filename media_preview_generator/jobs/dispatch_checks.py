@@ -318,7 +318,7 @@ class CheckMixin(DispatcherState):
         pool = self.worker_pool
         on_gpu = {
             worker.worker_type == "GPU"
-            for worker in pool._snapshot_workers()
+            for worker in pool.snapshot_workers()
             if not worker._pending_removal and (worker.allowed_job_types is None or kind in worker.allowed_job_types)
         }
         return on_gpu == {True, False}
