@@ -31,7 +31,7 @@ from ...filesystem import disk_identity
 from ...freeze import Freeze
 from ...shutdown import is_shutting_down
 from ..credits import frames
-from ..decide import is_short_opening
+from ..decide_model import is_short_opening
 from ..models import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from ..progress import StepProgress, WorkerProgress
 from . import end_picture, season_files, title_pictures, title_text
@@ -114,8 +114,8 @@ from .season_titles import (
 )
 
 if TYPE_CHECKING:
-    from ..pipeline import DetectorAnswer, LocalDetectorSpec, PipelineContext
-    from ..store import FileRecord
+    from ..pipeline_context import DetectorAnswer, LocalDetectorSpec, PipelineContext
+    from ..store_rows import FileRecord
 
 # How long before the earliest of the season's other intros starts, and after the last ends, this episode's pictures
 # are read to look for them.
@@ -483,7 +483,7 @@ def _read_pictures(ctx: PipelineContext, rec: FileRecord, pictures: EndPictures)
 def _pictures_can_tell(ctx: PipelineContext, rec: FileRecord, found: Sequence[Candidate]) -> bool:
     """Whether an episode's pictures are worth reading: the season's other episodes have intros, and neither their
     sound (after 35% of the file too), the other sources nor what season audio found give it one."""
-    from ..pipeline import intro_settled
+    from ..intro_passes import intro_settled
 
     by_chapters = ctx.settings.source_enabled(Source.CHAPTERS.value)
     chapter_limit = season_intro_chapter_limit(ctx, rec.canonical_path) if by_chapters else None
@@ -637,7 +637,7 @@ def detect_season_audio(
             or timed out, or cancelled.
     """
     from ...nodes.executor import FileNotVisibleError, reading_other_file
-    from ..pipeline import DetectorAnswer, DetectorUnavailableError
+    from ..pipeline_context import DetectorAnswer, DetectorUnavailableError
 
     phase = phase_callback or (lambda _text: None)
     ffmpeg = chromaprint_ffmpeg(getattr(ctx.config, "ffmpeg_path", None))
@@ -907,7 +907,7 @@ def season_audio_spec(ffmpeg_path: str | None) -> LocalDetectorSpec | None:
     Returns:
         The detector spec, or None.
     """
-    from ..pipeline import LocalDetectorSpec
+    from ..pipeline_context import LocalDetectorSpec
 
     if chromaprint_ffmpeg(ffmpeg_path) is None:
         return None

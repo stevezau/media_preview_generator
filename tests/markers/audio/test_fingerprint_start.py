@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import pipeline_context
 from media_preview_generator.markers.audio import fingerprint, season
 from media_preview_generator.markers.models import FileIdentity, Source
 from media_preview_generator.markers.progress import StepProgress
@@ -109,7 +109,7 @@ class TestNothingIsRecordedAgainstTheFile:
         with (
             Audio(),
             patch.object(fingerprint, "compute_fingerprint", side_effect=compute),
-            pytest.raises(pipeline.DetectorUnavailableError, match="Cannot allocate memory") as raised,
+            pytest.raises(pipeline_context.DetectorUnavailableError, match="Cannot allocate memory") as raised,
         ):
             season.detect_season_audio(rec, ctx=ctx)
         assert raised.value.this_file is False

@@ -11,19 +11,16 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter
-from media_preview_generator.markers import decide, pipeline
+from media_preview_generator.markers import decide, decide_chapters, intro_passes, pipeline, pipeline_item, pipeline_log
 from media_preview_generator.markers.audio import season
-from media_preview_generator.markers.decide import (
-    AUDIO_OVER_CHAPTER_REASON,
-    DECIDE_RULES,
-    DECIDE_RULES_VERSION,
-    SHARED_PART_REASON,
-    DecisionStatus,
-)
+from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION
+from media_preview_generator.markers.decide_chapters import AUDIO_OVER_CHAPTER_REASON
+from media_preview_generator.markers.decide_model import DecisionStatus
+from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
 from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FILE_BUSY, FileOutcome, ServerStatus
-from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
+from media_preview_generator.markers.pipeline_context import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.waiting import wait_for
@@ -41,6 +38,7 @@ from tests.markers.pipeline_helpers import (
     _run,
     detector_answer,
     intro_sources,
+    patched_publisher_for,
 )
 from tests.markers.store_seeds import lock_marker
 
@@ -242,7 +240,7 @@ class TestStoredAnswers:
         rec = store.get_file(media)
         if named not in store.get_evidence(rec.id):  # the others decided it first; a changed season asks it too
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [named], version=1)
-        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        decided = intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
         assert [(m.start_ms, m.end_ms) for m in decided.markers] == [intro]
 
     @pytest.mark.parametrize("due", [False, True], ids=["answer-current", "answer-due"])
@@ -457,7 +455,7 @@ class TestWhatTheWorkerHandsTheDetector:
         holding, release, cancelled, let_go = (threading.Event() for _ in range(4))
 
         def other_job():
-            with pipeline._PATH_LOCKS.hold(media):
+            with pipeline_item.PATH_LOCKS.hold(media):
                 holding.set()
                 release.wait(10)
                 let_go.set()
@@ -474,7 +472,7 @@ class TestWhatTheWorkerHandsTheDetector:
             holder.join(5)
         assert (out.outcome_key, out.message) == (FileOutcome.FAILED.value, "cancelled by user")
         detector.assert_not_called()
-        assert media not in pipeline._PATH_LOCKS._locks
+        assert media not in pipeline_item.PATH_LOCKS._locks
 
 
 class TestForcedRefresh:
@@ -626,12 +624,12 @@ class TestAnotherJobsRunOfTheFile:
             return out, thread
 
         def waiting_now() -> bool:
-            entry = pipeline._PATH_LOCKS._locks.get(media)
+            entry = pipeline_item.PATH_LOCKS._locks.get(media)
             return entry is not None and entry[1] >= 2  # the holder and the waiter
 
         with (
             patch.object(pipeline, "probe_media", return_value=pipeline_helpers._probe()),
-            patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: ready_publisher()),
+            patched_publisher_for(side_effect=lambda server, cfg, **kw: ready_publisher()),
         ):
             yield SimpleNamespace(reg=reg, hold=hold, wait_for_it=wait_for_it, release=release, waiting_now=waiting_now)
             release.set()
@@ -686,7 +684,7 @@ class TestAnotherJobsRunOfTheFile:
     ):
         # The waiter asks at every slice of its wait: one line says why it waits on, not one per slice.
         monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_NO_RETRY_S", 0.5)
-        monkeypatch.setattr(pipeline, "_PATH_LOCK_SLICE_S", 0.05)
+        monkeypatch.setattr(pipeline_item, "_PATH_LOCK_SLICE_S", 0.05)
         broken_check = MagicMock(side_effect=RuntimeError("tracker gone"))
         scene.hold(freeze_check=broken_check)
         out, thread = scene.wait_for_it(self._waiter(store, scene, retries=False))
@@ -783,7 +781,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         ctx = _ctx(
             store, reg, settings_raw=self.SETTINGS, clients=_clients(introdb=LookupResult("ok", (self.INTRODB,)))
         )  # no local detectors in this job
-        with patch.object(pipeline, "decide", wraps=decide.decide) as decided:
+        with patch.object(intro_passes, "decide", wraps=decide.decide) as decided:
             _run(ctx, media, _pubs(), probe=_probe(self.CHAPTERS))
         dctx = decided.call_args.args[1]
         assert "season_audio" in dctx.source_order
@@ -858,7 +856,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         pubs = {"jellyfin-1": server}
         if published_before:
             with monkeypatch.context() as older:
-                older.setattr(decide, "_audio_over_chapter", lambda *args: None)
+                older.setattr(decide_chapters, "_audio_over_chapter", lambda *args: None)
                 _run(ctx, media, pubs, probe=_probe(chapters))
             before = store.get_markers(store.get_file(media).id)
             assert before == {T.RECAP: (Marker(T.RECAP, 12_889, 111_363, ("chapters",)),)}
@@ -920,7 +918,7 @@ class TestContradictionsAreSettledLast:
 
     def _intro(self, store, media, answers, heard=None):
         ctx, rec = self._answered(store, media, answers, heard)
-        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        decided = intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
         return [(m.start_ms, m.end_ms) for m in decided.markers], decided.reason
 
     @pytest.mark.parametrize(
@@ -956,14 +954,14 @@ class TestContradictionsAreSettledLast:
     ):
         named = Candidate(T.INTRO, *titles, Source.SEASON_AUDIO, 0.4, "2/5", shows_name=True)
         ctx, rec = self._answered(store, media, answers, named)
-        decide_by, steps = pipeline._decide_by, []
+        decide_by, steps = intro_passes._decide_by, []
 
         def recording(ctx, rec, types, evidence, intro_chapter_limit, **how):
             steps.append((named in evidence, len(evidence), how.get("heard_to_ms"), how.get("settle_intro", False)))
             return decide_by(ctx, rec, types, evidence, intro_chapter_limit, **how)
 
-        monkeypatch.setattr(pipeline, "_decide_by", recording)
-        pipeline._decide(ctx, rec, frozenset({T.INTRO}))
+        monkeypatch.setattr(intro_passes, "_decide_by", recording)
+        intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))
         assert len(steps) == len(set(steps)), steps
         without_the_titles = [heard_to for has_titles, _count, heard_to, _settle in steps if not has_titles]
         # Titles that open the file are weighed first against where the season hears a listed opening end, then without.
@@ -979,8 +977,8 @@ class TestContradictionsAreSettledLast:
         answers = {Source.SERVER_MARKERS_IMPORTED: [copy]}
         if listed == "a-listing-and-its-copy":
             answers[Source.INTRODB] = [(200_000, 240_000)]
-        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
-        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: None)
+        monkeypatch.setattr(intro_passes, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(intro_passes, "known_titles", lambda *_args: None)
 
         intro, reason = self._intro(store, media, answers, named)
 
@@ -1003,7 +1001,7 @@ class TestContradictionsAreSettledLast:
         titles = Candidate(T.INTRO, 157_000, 237_800, Source.SEASON_AUDIO, 0.9, "9/10")
         ctx, rec = self._answered(store, media, {**listings, Source.SERVER_MARKERS: [server]}, titles)
 
-        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        decided = intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
 
         assert [(m.start_ms, m.end_ms) for m in decided.markers] == expected, decided.reason
 
@@ -1012,8 +1010,8 @@ class TestContradictionsAreSettledLast:
         copy = Candidate(
             T.INTRO, 200_000, 240_000, Source.SERVER_MARKERS_IMPORTED, origin="jf-1", copied_from="introdb"
         )
-        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
-        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: titles)
+        monkeypatch.setattr(intro_passes, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(intro_passes, "known_titles", lambda *_args: titles)
         answers = {Source.INTRODB: [(200_000, 240_000)], Source.SERVER_MARKERS_IMPORTED: [copy]}
 
         intro, reason = self._intro(store, media, answers)
@@ -1024,7 +1022,7 @@ class TestContradictionsAreSettledLast:
     def test_titles_the_shows_other_episodes_tell_come_first(self, store, media, monkeypatch, told_by):
         titles = Candidate(T.INTRO, 120_000, 165_000, Source.SEASON_AUDIO, 1.0, "2/2")
         for tell in ("listed_titles", "known_titles"):
-            monkeypatch.setattr(pipeline, tell, lambda *_args, _found=titles if tell == told_by else None: _found)
+            monkeypatch.setattr(intro_passes, tell, lambda *_args, _found=titles if tell == told_by else None: _found)
         intro, reason = self._intro(store, media, self.CHAPTER)
         assert intro == [(120_000, 165_000)] and not decide.rests_on_a_disagreement(reason)
 
@@ -1041,7 +1039,7 @@ class TestContradictionsAreSettledLast:
         scene."""
         prologue = Candidate(T.INTRO, 0, 18_600, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
         for tell in ("listed_titles", "known_titles"):
-            monkeypatch.setattr(pipeline, tell, lambda *_args, _found=prologue if tell == told_by else None: _found)
+            monkeypatch.setattr(intro_passes, tell, lambda *_args, _found=prologue if tell == told_by else None: _found)
         answers = {Source.SKIPDB: [(0, 18_600)], Source.SERVER_MARKERS: [server]}
         titles = Candidate(T.INTRO, 320_000, 361_000, Source.SEASON_AUDIO, 0.9, "17/19")
         intro, reason = self._intro(store, media, answers, titles)
@@ -1056,8 +1054,8 @@ class TestContradictionsAreSettledLast:
         self, store, media, monkeypatch, heard, stale
     ):
         titles = Candidate(T.INTRO, 320_000, 361_000, Source.SEASON_AUDIO, 1.0, "2/2", shows_name=True)
-        monkeypatch.setattr(pipeline, "known_titles", lambda *_args: titles)
-        monkeypatch.setattr(pipeline, "listed_titles", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(intro_passes, "known_titles", lambda *_args: titles)
+        monkeypatch.setattr(intro_passes, "listed_titles", lambda *_args, **_kwargs: None)
         marker = Candidate(T.INTRO, *heard, Source.SERVER_MARKERS, stale=stale)
         answers = {Source.SKIPDB: [(320_000, 361_000)], Source.SERVER_MARKERS: [marker]}
         intro, reason = self._intro(
@@ -1072,18 +1070,18 @@ class TestContradictionsAreSettledLast:
         titles = Candidate(T.INTRO, 120_000, 165_000, Source.SEASON_AUDIO, 1.0, "2/2")
         for tell in ("listed_titles", "known_titles"):
             monkeypatch.setattr(
-                pipeline, tell, lambda *_args, _found=titles if tell == told_by else None, **_kw: _found
+                intro_passes, tell, lambda *_args, _found=titles if tell == told_by else None, **_kw: _found
             )
         ctx, rec = self._answered(store, media, self.CHAPTER)
         store.replace_evidence(rec.id, Source.SEASON_AUDIO, [])  # no version: not answered for this file yet
-        decided = pipeline._decide(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
+        decided = intro_passes.decide_from_stored(ctx, rec, frozenset({T.INTRO}))[T.INTRO]
         assert [(m.start_ms, m.end_ms) for m in decided.markers] == [(120_000, 150_000)]
         assert SHARED_PART_REASON in decided.reason
 
     def test_a_listed_opening_the_season_plays_does_not_settle_one(self, store, media, monkeypatch):
         """Alien: Earth S01E03: the listing holds the channel's logos and the start of the titles in the chapter."""
         opening = Candidate(T.INTRO, 0, 20_310, Source.SEASON_AUDIO, 1.0, "3/3", shows_name=True)
-        monkeypatch.setattr(pipeline, "listed_opening_heard", lambda *_args: opening)
+        monkeypatch.setattr(intro_passes, "listed_opening_heard", lambda *_args: opening)
         answers = {
             Source.CHAPTERS: [(16_000, 54_000)],
             Source.INTRODB: [(0, 21_000)],
@@ -1098,7 +1096,7 @@ class TestContradictionsAreSettledLast:
 @pytest.mark.parametrize("node_wording", ["trying again on the next job", "trying again on the next run"])
 def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the_file(node_wording):
     """Plex database nodes 1.2.1 and older still say "next run"; the row must promise the retry this job queues."""
-    from media_preview_generator.markers.pipeline import _busy_wording
+    from media_preview_generator.markers.pipeline_publish import _busy_wording
     from media_preview_generator.markers.publishers.base import RETRY_SOON
 
     ctx = SimpleNamespace(promise_busy_retry=lambda _path: True)
@@ -1108,7 +1106,7 @@ def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the
 
 def test_a_node_name_that_cant_be_read_is_left_out_of_the_line_and_the_reason_logged(loguru_caplog):
     with patch("media_preview_generator.nodes.executor.placement_label", side_effect=RuntimeError("no placement")):
-        assert pipeline._node_label("NVIDIA", "cuda:0") == ""
+        assert pipeline_log.node_label("NVIDIA", "cuda:0") == ""
     (record,) = [r for r in loguru_caplog.records if r.getMessage().startswith("Couldn't name the node")]
     assert (record.levelname, record.getMessage()) == (
         "DEBUG",

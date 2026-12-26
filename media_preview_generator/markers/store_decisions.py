@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 
-from .decide import DecisionStatus, TypeDecision
+from .decide_model import DecisionStatus, TypeDecision
 from .models import Marker, MarkerType, ordered_spans, spans_problem
 from .store_base import StoreBase, read_memoised
 from .store_rows import DecisionRow, decision_status

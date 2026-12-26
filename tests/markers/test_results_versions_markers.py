@@ -8,10 +8,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers import pipeline, triggers, versions
+from media_preview_generator.markers import (
+    intro_passes,
+    pipeline_currency,
+    pipeline_detectors,
+    pipeline_lookups,
+    triggers,
+    versions,
+)
 from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
-from media_preview_generator.markers.pipeline import LocalDetectorSpec
+from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
 from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
@@ -70,8 +77,8 @@ def _stored(store, path, version):
 def _pending(ctx, rec, *, refresh=False) -> bool:
     spec = ctx.local_detectors[0]
     types = frozenset({T.CREDITS})
-    decisions = pipeline._decide(ctx, rec, types, None)
-    return pipeline._detector_pending(ctx, rec, spec, decisions, types, refresh=refresh)
+    decisions = intro_passes.decide_from_stored(ctx, rec, types, None)
+    return pipeline_detectors.detector_pending(ctx, rec, spec, decisions, types, refresh=refresh)
 
 
 def test_normal_run_keeps_older_credit_text_answer(store, episode):
@@ -80,7 +87,7 @@ def test_normal_run_keeps_older_credit_text_answer(store, episode):
 
     assert store.get_decisions(rec.id)[T.CREDITS].status.value == "decided"
     assert _pending(ctx, rec) is False
-    assert pipeline._stale_evidence(ctx, rec, Source.CREDITS_TEXT) is False
+    assert pipeline_currency.stale_evidence(ctx, rec, Source.CREDITS_TEXT) is False
 
 
 def test_redo_older_reads_only_stale_answer(store, episode):
@@ -125,9 +132,9 @@ def test_locked_type_is_not_redone(store, episode):
 def test_cheap_rechecks_stay_automatic(store, episode):
     rec = _stored(store, episode, CURRENT)
     source = Source.THEINTRODB
-    store.replace_evidence(rec.id, source, [], version=pipeline.PARSER_VERSIONS[source] - 1)
+    store.replace_evidence(rec.id, source, [], version=pipeline_lookups.PARSER_VERSIONS[source] - 1)
 
-    assert pipeline._stale_evidence(_ctx_for(store, episode), rec, source) is True
+    assert pipeline_currency.stale_evidence(_ctx_for(store, episode), rec, source) is True
 
 
 def _file(store, path, source, version):
@@ -149,7 +156,7 @@ def test_a_stored_version_is_older_only_when_the_code_part_is(key, difference, o
 
 
 def test_count_files_with_older_answers(store, tmp_path):
-    from media_preview_generator.markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
+    from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
 
     _file(store, str(tmp_path / "a.mkv"), Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1)
     _file(store, str(tmp_path / "b.mkv"), Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1)
@@ -190,7 +197,7 @@ def _sources_without(*off: str) -> dict:
     ],
 )
 def test_the_settings_line_counts_what_a_redo_reads(app, store, media_root, monkeypatch, markers, server, count):
-    from media_preview_generator.markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
+    from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
     from media_preview_generator.results_versions import report
     from media_preview_generator.web.settings_manager import get_settings_manager
 

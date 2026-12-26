@@ -12,7 +12,7 @@ import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.markers import missing
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers.audio import season_members
 from media_preview_generator.markers.locks import FILE_RUN_LOCKS
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers.outcomes import FileOutcome
@@ -234,8 +234,8 @@ class TestSeasonMember:
         sibling = _episode(tmp_path)
         ctx = _ctx(store, _registry(sibling, ServerType.PLEX), settings_raw=NOTHING)
         unchecked = MediaProbe(duration_ms=4_297_767_936, chapters=(), end_read_unanswered=True)
-        with patch.object(season, "probe_media", return_value=unchecked):
-            rec = season._member_record(ctx, sibling, with_frame_rate=False)
+        with patch.object(season_members, "probe_media", return_value=unchecked):
+            rec = season_members.member_record(ctx, sibling, with_frame_rate=False)
         assert rec is None
         assert store.get_file(sibling) is None
 
@@ -246,7 +246,7 @@ class TestSeasonMember:
         before = store.get_file(sibling)
         new = _move(sibling, tmp_path)
         ctx = _ctx(store, _registry(new, ServerType.PLEX), settings_raw=NOTHING)
-        with patch.object(season, "probe_media") as probe:
-            rec = season._member_record(ctx, new, with_frame_rate=False)
+        with patch.object(season_members, "probe_media") as probe:
+            rec = season_members.member_record(ctx, new, with_frame_rate=False)
         assert rec.id == before.id and rec.canonical_path == new
         assert probe.call_count == 0

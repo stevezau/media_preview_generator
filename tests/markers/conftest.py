@@ -11,7 +11,7 @@ import pytest
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS
 from media_preview_generator.jobs import group_runtime
 from media_preview_generator.jobs.dispatcher import reset_dispatcher
-from media_preview_generator.markers import job_runner, pipeline, triggers
+from media_preview_generator.markers import job_runner, pipeline_log, pipeline_publish, pipeline_setup, triggers
 from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.inspect import clear_capability_cache
 from media_preview_generator.markers.models import FileIdentity
@@ -248,7 +248,7 @@ def unwritable_config(monkeypatch):
 def every_file_logged(monkeypatch):
     """Log a file that ends with nothing new to send like any other: for tests of a line's wording, which an
     unchanged file would otherwise never write."""
-    monkeypatch.setattr(pipeline, "_is_unchanged", lambda notes, rows, *, failed: False)
+    monkeypatch.setattr(pipeline_log, "_is_unchanged", lambda notes, rows, *, failed: False)
 
 
 @pytest.fixture
@@ -448,7 +448,7 @@ def published(monkeypatch):
             return self.rows
 
     recorder = Recorder()
-    monkeypatch.setattr(pipeline, "publish_now", recorder)
+    monkeypatch.setattr(pipeline_publish, "publish_now", recorder)
     return recorder
 
 
@@ -485,7 +485,7 @@ def _no_text_detection_check(monkeypatch, request):
         return
     from media_preview_generator.markers.credits.textdet_helper import TextDetState
 
-    monkeypatch.setattr(pipeline, "text_detection_state", lambda: TextDetState.ABSENT)
+    monkeypatch.setattr(pipeline_setup, "text_detection_state", lambda: TextDetState.ABSENT)
 
 
 @pytest.fixture

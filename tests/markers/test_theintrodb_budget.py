@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import pipeline_lookups
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.sources.theintrodb import series_key
@@ -26,7 +26,7 @@ from tests.markers.pipeline_helpers import (
 NO_DATA = LookupResult("no_data")
 TIDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="TheIntroDB budget_exhausted", reason=Refusal.BUDGET)
 SHOW = "Rick and Morty (2013) {tvdb-275274}"
-PAUSE = pipeline.SERIES_NO_ENTRY_PAUSE
+PAUSE = pipeline_lookups.SERIES_NO_ENTRY_PAUSE
 
 
 @pytest.fixture
@@ -197,7 +197,7 @@ class TestSeriesWithNoEntriesIsPaused:
     def test_a_paused_series_isnt_counted_as_a_budget_skip(self, store, episodes):
         ctx = self._run_all(store, episodes, FakeClient(NO_DATA))
 
-        assert pipeline.budget_exhausted_warnings(ctx) == []
+        assert pipeline_lookups.budget_exhausted_warnings(ctx) == []
 
     def test_an_answer_for_any_episode_keeps_the_series_asked(self, store, episodes):
         client = FakeClient(LookupResult("ok", (TIDB_INTRO,)))

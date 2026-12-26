@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from media_preview_generator.markers import models, store_decisions, store_schema
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.importers import imported_detail
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.store import MarkerStore, get_marker_store, reset_marker_store
@@ -327,7 +327,8 @@ class TestUserMarkers:
 
     def test_the_saved_reason_is_the_one_a_later_run_decides_with(self, store):
         """A save and the next detection run must agree word for word, or the Inspector's text flips after a run."""
-        from media_preview_generator.markers.decide import DecisionContext, decide
+        from media_preview_generator.markers.decide import decide
+        from media_preview_generator.markers.decide_model import DecisionContext
 
         locked = Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True)
         ctx = DecisionContext(1_320_000, False, frozenset({T.INTRO}), ("chapters",), None)
@@ -357,16 +358,16 @@ class TestUserMarkers:
     def test_after_unlock_the_next_run_decides_and_republishes_the_type(self, store):
         """The empty fingerprint is the mechanism: it makes the next run re-save the type (and, with the marker gone,
         publish whatever it finds -- or take the user's marker off the servers when it finds nothing)."""
-        from media_preview_generator.markers.pipeline import _decisions_changed
+        from media_preview_generator.markers.pipeline_currency import decisions_changed
 
         rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
         store.save_user_markers(rec.id, [Marker(T.INTRO, 1_000, 30_000, ("user",))], settings_fingerprint="fp")
-        assert not _decisions_changed(
+        assert not decisions_changed(
             store, rec.id, store.get_decisions(rec.id), {T.INTRO: _locked_decision()}, "fp"
         )  # a run changes nothing
         store.unlock_markers(rec.id, [T.INTRO])
         same = {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, store_decisions.UNLOCKED_PENDING)}
-        assert _decisions_changed(store, rec.id, store.get_decisions(rec.id), same, "fp")
+        assert decisions_changed(store, rec.id, store.get_decisions(rec.id), same, "fp")
 
     def test_unlock_leaves_an_unlocked_marker_and_its_decision_alone(self, store):
         """A mutant dropping ``AND locked=1`` from the DELETE would wipe a detected marker."""

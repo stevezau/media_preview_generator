@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import pipeline_lookups
 from media_preview_generator.markers.models import MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.sources.ratelimit import get_limiter
@@ -76,10 +76,10 @@ def test_the_file_that_draws_the_daily_limit_429_is_counted_as_checked_without_t
     session.get.return_value = _answer(429, {"code": code})
     client, rec = TheIntroDbClient(session=session), MagicMock(duration_ms=7_000_000, canonical_path="/m/a.mkv")
 
-    result = pipeline._lookup(client, Source.THEINTRODB, MOVIE, rec, _ctx(), None)
+    result = pipeline_lookups.lookup(client, Source.THEINTRODB, MOVIE, rec, _ctx(), None)
 
     assert result.detail == detail
-    assert (pipeline._job_wide_refusal(result) is not None) is counted
+    assert (pipeline_lookups.job_wide_refusal(result) is not None) is counted
     assert get_limiter("theintrodb").exhausted() is counted
 
 
@@ -94,4 +94,4 @@ def test_the_file_that_draws_the_daily_limit_429_is_counted_as_checked_without_t
 def test_the_job_log_says_a_limiter_refusal_in_words(detail, reason, line):
     result = LookupResult("unavailable", detail=detail, reason=reason)
 
-    assert pipeline._unstored_lookup(Source.THEINTRODB, result) == line
+    assert pipeline_lookups.unstored_lookup(Source.THEINTRODB, result) == line

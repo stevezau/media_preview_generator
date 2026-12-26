@@ -9,13 +9,8 @@ import pytest
 
 from media_preview_generator.markers import store as store_mod
 from media_preview_generator.markers import store_rows, store_schema
-from media_preview_generator.markers.decide import (
-    KNOWN_PICTURES_REASON,
-    KNOWN_TITLES_REASON,
-    LISTED_TITLES_REASON,
-    DecisionStatus,
-    TypeDecision,
-)
+from media_preview_generator.markers.decide import KNOWN_PICTURES_REASON, KNOWN_TITLES_REASON, LISTED_TITLES_REASON
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.store import MarkerStore
 

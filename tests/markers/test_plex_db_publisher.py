@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.markers.decide import FileLimits
+from media_preview_generator.markers.decide_model import FileLimits
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import (

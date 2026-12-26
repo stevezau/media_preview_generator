@@ -22,7 +22,7 @@ from .bridge import TICKS_PER_MS, BridgeMarkerPublisher, answer_body, file_size,
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig
     from ...servers.jellyfin import JellyfinServer
-    from ..decide import FileLimits
+    from ..decide_model import FileLimits
     from ..settings import ServerMarkersSettings
 
 SEGMENT_TYPES: dict[MarkerType, str] = {

@@ -17,7 +17,7 @@ from ...utils import log_swallowed
 from ..models import Marker, MarkerType
 
 if TYPE_CHECKING:
-    from ..decide import FileLimits
+    from ..decide_model import FileLimits
 
 # Why nothing is read or sent while the server's switch is off: the job row, the readiness card, the Inspector and the
 # publishers' capability all say this.
@@ -483,8 +483,9 @@ class MarkerPublisher(ABC):
             Servers that
                 can't tell our markers from their own (Plex) never touch those while the server is set to keep them;
                 others ignore it.
-            limits: The calling file's limits (``decide.FileLimits``). Plex never keeps its own markers of a type when
-                every one of them can't be right for the file (``decide.unusable_server_marker``); others ignore it.
+            limits: The calling file's limits (``decide_model.FileLimits``). Plex never keeps its own markers of a type
+                when every one of them can't be right for the file (``decide_model.unusable_server_marker``); others
+                ignore it.
 
         Returns:
             What the write did; ``PublishResult.ours`` are the markers that are ours on the item now.

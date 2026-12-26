@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.conftest import write_bif as _write_bif

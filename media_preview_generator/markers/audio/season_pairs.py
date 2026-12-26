@@ -13,7 +13,7 @@ import numpy as np
 from ..models import Source
 from ..progress import WorkerProgress
 from ..speed import playback_speed
-from ..store import EndPictureKey
+from ..store_rows import EndPictureKey
 from . import end_picture, title_pictures
 from .fingerprint import cached_fingerprint, points_of
 from .matcher import IntroCandidate, IntroSegment, Run
@@ -22,8 +22,8 @@ from .season_matching import season_pair_runs, slow_to_match
 from .season_members import fingerprint_failed_lately, identity_of, previous_season_points
 
 if TYPE_CHECKING:
-    from ..pipeline import PipelineContext
-    from ..store import FileRecord
+    from ..pipeline_context import PipelineContext
+    from ..store_rows import FileRecord
 
 # How much of a file is decoded at once for its pictures.
 _PICTURES_AT_ONCE_S = 60.0

@@ -415,7 +415,7 @@ def marker_item_remove_server_markers():
         503 when the config directory isn't writable.
     """
     from ...markers import inspect
-    from ...markers.pipeline import PUBLISH_NOW_DB_WAIT_S
+    from ...markers.pipeline_publish import PUBLISH_NOW_DB_WAIT_S
     from ...markers.publishers.factory import publisher_for
     from ...markers.store import get_marker_store
     from ...markers.triggers import submit_redetect
@@ -481,7 +481,7 @@ def _user_markers(raw: object, duration_ms: int) -> tuple[list[Any] | None, str]
     file, and ending after it starts. The 3 s minimum, the intro caps and the first-35 % / last-25 % windows exist to
     catch a source that is wrong, and a user marking a 2 s intro is not wrong — the editor warns, it doesn't refuse.
     """
-    from ...markers.decide import EOF_CLAMP_MS
+    from ...markers.decide_model import EOF_CLAMP_MS
     from ...markers.models import Marker, MarkerType, Source, spans_problem
 
     names = [t.value for t in MarkerType]
@@ -631,11 +631,11 @@ def marker_item_save():
         changed since; 503 when the config directory isn't writable.
     """
     from ...markers import share
-    from ...markers.pipeline import (
+    from ...markers.pipeline_facts import identity_changed
+    from ...markers.pipeline_publish import (
         PUBLISH_NOW_SERVER_TIMEOUT_S,
         FileChangedError,
         FileNotAnalysedError,
-        identity_changed,
         publish_now,
     )
     from ...markers.settings import get_global_settings

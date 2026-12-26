@@ -9,7 +9,8 @@ from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
-from ..decide import MIN_ONLINE_INTRO_AT_START_MS, MIN_SHORT_OPENING_MS, ONLINE_LOGO_BEFORE_MS
+from ..decide_model import MIN_ONLINE_INTRO_AT_START_MS, ONLINE_LOGO_BEFORE_MS
+from ..decide_sources import MIN_SHORT_OPENING_MS
 from . import POINT_S, end_picture, matcher
 from .matcher import (
     GAP_PTS,
@@ -40,12 +41,12 @@ from .season_files import season_and_episode
 # starting in the first 30 s must end on the same picture in the episodes it repeats in (end_picture); and every one
 # needs a dense core: in the median partner, 8 s where the two recordings match with gaps of at most 4 points (an ident
 # followed by a music bed, merged by the matcher's 3.5 s gap bridge, has none). The decision rules take an online
-# listing for a logo by the same limits (``decide.is_short_opening``).
+# listing for a logo by the same limits (``decide_model.is_short_opening``).
 FILE_START_S = ONLINE_LOGO_BEFORE_MS / 1000
 MIN_FILE_START_LENGTH_S = MIN_ONLINE_INTRO_AT_START_MS / 1000
 # Some shows do open the file on a title sequence that short (Futurama 16 s, Bob's Burgers 19 s, Peppa Pig 14 s), and
 # nothing in one episode's audio tells it from a logo. One of at least 10 s is answered when the walk finds nothing
-# else; the decision rules never publish it on this answer alone (``decide.without_audio_openings``).
+# else; the decision rules never publish it on this answer alone (``decide_sources.without_audio_openings``).
 MIN_SHORT_OPENING_S = MIN_SHORT_OPENING_MS / 1000
 MIN_DENSE_CORE_S = 8.0
 DENSE_CORE_GAP_PTS = 4

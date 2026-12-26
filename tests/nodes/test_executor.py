@@ -1473,13 +1473,13 @@ class TestLogsAndProgress:
             assert executor.placement_label(("NVIDIA", "cuda:7")) == "NAS/GPU"  # not in the node's list
 
     def test_the_markers_reading_line_names_the_node_it_reads_on(self):
-        from media_preview_generator.markers.pipeline import _node_label
+        from media_preview_generator.markers.pipeline_log import node_label
 
         _install(ScriptedClient([finished(protocol.STATUS_DONE)]))
-        assert _node_label("NVIDIA", "cuda:0") == ""  # this app's own worker: "on the GPU (...)" as before
+        assert node_label("NVIDIA", "cuda:0") == ""  # this app's own worker: "on the GPU (...)" as before
         with placed_on(PLACEMENT):
-            assert _node_label("NVIDIA", "cuda:0") == "NAS/GPU0"
-            assert _node_label(None, None) == "NAS/CPU"
+            assert node_label("NVIDIA", "cuda:0") == "NAS/GPU0"
+            assert node_label(None, None) == "NAS/CPU"
 
     def test_cpu_tasks_are_prefixed_cpu_and_unknown_levels_log_at_info(self, media):
         lines = []

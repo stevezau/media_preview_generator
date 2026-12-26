@@ -13,9 +13,9 @@ import numpy as np
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
-from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.audio import season
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers import intro_passes
+from media_preview_generator.markers.audio import POINT_S, season_files, season_members
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise, season_spec
@@ -59,8 +59,8 @@ def _points(titles: dict[int, tuple[float, float] | None], length_s: float = 18.
             at, skipped = plant
             whole = np.zeros(N_POINTS, dtype=np.uint32)
             Plant(TITLES, 0.0, length_s).into(whole, 0)
-            first, last = round(skipped / season.POINT_S), round(length_s / season.POINT_S)
-            start = round(at / season.POINT_S)
+            first, last = round(skipped / POINT_S), round(length_s / POINT_S)
+            start = round(at / POINT_S)
             body[start : start + last - first] = whole[first:last]
         return body
 
@@ -90,13 +90,13 @@ def _answers(store, path, **times: tuple[int, int]) -> None:
     rec = store.get_file(path)
     for source in (Source.INTRODB, Source.THEINTRODB, Source.SKIPDB, Source.SEASON_AUDIO, Source.SERVER_MARKERS):
         found = [Candidate(MarkerType.INTRO, *times[source.value], source)] if source.value in times else []
-        version = season.SEASON_AUDIO_ANSWER_VERSION if source is Source.SEASON_AUDIO else None
+        version = season_files.SEASON_AUDIO_ANSWER_VERSION if source is Source.SEASON_AUDIO else None
         store.replace_evidence(rec.id, source, found, version=version)
 
 
 def _decide(store, path, **context):
     ctx = _context(store, path, **context)
-    return pipeline._decide(ctx, store.get_file(path), frozenset({MarkerType.INTRO}))
+    return intro_passes.decide_from_stored(ctx, store.get_file(path), frozenset({MarkerType.INTRO}))
 
 
 def _intro(store, path, **context) -> list[tuple[int, int]]:
@@ -149,7 +149,7 @@ class _Chapters:
         return _chapter_probe(self.lengths[e], duration_ms=self.durations.get(e, DUR))
 
     def __enter__(self):
-        self._patch = patch.object(season, "probe_media", side_effect=self.probe)
+        self._patch = patch.object(season_members, "probe_media", side_effect=self.probe)
         self._patch.start()
         return self
 

@@ -54,12 +54,12 @@ The order they apply in, with the stages that have no number:
   a server's later ones (:func:`server_sections_after`).
 - An intro still undecided: a confirmed short opening (:func:`decide_short_opening`), and only then what settles its
   contradiction.
-- ``pipeline._decide_early`` calls :func:`decide` on different sets of the stored answers until one gives an intro:
+- ``intro_passes._decide_early`` calls :func:`decide` on different sets of the stored answers until one gives an intro:
   without the titles only the show's name tells, with them, with what the show's other episodes tell
-  (``pipeline._decide_by_other_episodes``), without the times listed online
-  (``pipeline._decide_over_other_listings``), and last with a contradicted intro settled.
-- ``pipeline._with_a_late_intro`` then asks for an intro after 35 % of the file (:func:`late_intro`), and the pipeline
-  applies rules 16 and 15.
+  (``intro_passes._decide_by_other_episodes``), without the times listed online
+  (``intro_passes._decide_over_other_listings``), and last with a contradicted intro settled.
+- ``intro_passes._with_a_late_intro`` then asks for an intro after 35 % of the file (:func:`late_intro`), and the
+  pipeline applies rules 16 and 15.
 
 Every result depends only on the set of candidates, never on the order they arrive in.
 """
@@ -166,17 +166,18 @@ UNCONFIRMED_OPENING_REASON = (
 # read back by ``audio.season`` as ``decide_sources.PLAYS_LATER_REASON`` is.
 HEARD_OPENING_REASON = "two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists"
 # Titles nothing in the file settles, told by other episodes that have them as their intro
-# (``audio.season.known_titles``, which reads it back: such an intro is no proof for the next episode, and stays when
-# the others are deleted).
+# (``audio.season_known.known_titles``, which reads it back: such an intro is no proof for the next episode, and stays
+# when the others are deleted).
 KNOWN_TITLES_REASON = "two other episodes of the show have the same sound as their intro"
-# The same, told by their pictures (``audio.season.pictured_titles``, which reads it back).
+# The same, told by their pictures (``audio.season_known.pictured_titles``, which reads it back).
 KNOWN_PICTURES_REASON = "another episode of the season has the same pictures as its intro"
-# Titles only online listings give, which other episodes play too (``audio.season.listed_titles``, which reads it back).
+# Titles only online listings give, which other episodes play too (``audio.season_listed.listed_titles``, which reads it
+# back).
 LISTED_TITLES_REASON = "two other episodes of the show play the sound of the titles listed online"
 # An intro season audio heard, where people list another part of the file.
 HEARD_OVER_LISTED_REASON = "season audio heard the titles elsewhere, so the times listed online don't count"
 # A late intro (:func:`late_intro`) that season audio heard where only the file's own intro chapter lists it; read back
-# with ``LISTED_TITLES_REASON`` (``audio.season.listed_titles``).
+# with ``LISTED_TITLES_REASON`` (``audio.season_listed.listed_titles``).
 LISTED_CHAPTER_REASON = "two other episodes of the show play the sound of this file's intro chapter"
 # A late intro two separate sources agree on; the sources follow.
 LATE_SOURCES_REASON = "two separate sources agree on an intro later in the file: "
@@ -194,7 +195,7 @@ LATE_INTRO_PAST_CREDITS_MS = 5_000
 # (``DecisionContext.listing_shifts_ms``). Read back by ``audio.season`` too.
 LISTING_MOVED_REASON = "the times listed online are off by the same amount here and in two other episodes of the season"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
-# read back by ``audio.season.copied_opening_unheard``.
+# read back by ``audio.season_openings.copied_opening_unheard``.
 COPIED_OPENING_REASON = (
     "SkipDB has exactly the same intro times as IntroDB or TheIntroDB, so one copied the other,"
     " and no other episode of the season has that sound"
@@ -497,10 +498,10 @@ def late_intro(
         candidates: The file's stored answers of the enabled sources.
         ctx: The file's context.
         decisions: The decisions the usual rules made.
-        heard: Season audio's answer for a listing after 35% of the file (``audio.season.listed_titles``); None when
-            the other episodes don't play it.
+        heard: Season audio's answer for a listing after 35% of the file (``audio.season_listed.listed_titles``); None
+            when the other episodes don't play it.
         named: Season audio's stored answer when the show's name is on screen at such a listing
-            (``audio.season.late_titles_named``).
+            (``audio.season_listed.late_titles_named``).
 
     Returns:
         The intro's decision, or None to keep the usual one.

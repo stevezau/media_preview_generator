@@ -20,7 +20,7 @@ import requests
 from urllib3.exceptions import ProtocolError
 from urllib3.response import HTTPResponse
 
-from media_preview_generator.markers.decide import FileLimits
+from media_preview_generator.markers.decide_model import FileLimits
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers import plex_remote
 from media_preview_generator.markers.publishers.base import (

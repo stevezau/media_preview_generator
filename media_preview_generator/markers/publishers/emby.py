@@ -20,7 +20,7 @@ import requests
 from loguru import logger
 
 from ...servers.path_mapping import apply_path_mappings
-from ..decide import EOF_CLAMP_MS
+from ..decide_model import EOF_CLAMP_MS
 from ..models import Marker, MarkerType
 from .base import Capability, ItemNotFoundError, PublishError, PublishResult, Shown, compare_shown
 from .bridge import MARKERS_FEATURE as MARKERS_FEATURE
@@ -36,7 +36,7 @@ from .bridge import (
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig
     from ...servers.emby import EmbyServer
-    from ..decide import FileLimits
+    from ..decide_model import FileLimits
     from ..settings import ServerMarkersSettings
 
 CREDITS_BEFORE_END_NOTE = "Emby skips to the end of the file"

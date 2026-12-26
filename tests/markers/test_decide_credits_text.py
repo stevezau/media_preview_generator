@@ -8,17 +8,15 @@ from itertools import permutations
 
 import pytest
 
-from media_preview_generator.markers.decide import (
-    CHAPTER_OVER_STORY_REASON,
+from media_preview_generator.markers.decide import decide, keep_published
+from media_preview_generator.markers.decide_chapters import (
     TEXT_MOVES_CHAPTER_REASON,
-    DecisionContext,
-    DecisionStatus,
     chapter_hint,
     chapter_over_story,
     credits_chapter_start_ms,
-    decide,
-    keep_published,
 )
+from media_preview_generator.markers.decide_model import DecisionContext, DecisionStatus
+from media_preview_generator.markers.decide_sources import CHAPTER_OVER_STORY_REASON
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from tests.markers.decision_helpers import the_marker
 from tests.markers.pipeline_helpers import SOURCE_ORDER

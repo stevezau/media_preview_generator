@@ -15,7 +15,7 @@ from typing import NamedTuple, cast
 
 import numpy as np
 
-from ..decide import MAX_INTRO_MS
+from ..decide_model import MAX_INTRO_MS
 from . import POINT_S
 
 # Which fingerprint points are alike, what a run and a cluster are, and which cluster wins. Measured together on 118

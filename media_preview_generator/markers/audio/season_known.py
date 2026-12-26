@@ -11,14 +11,14 @@ import numpy as np
 
 from ..credits.credit_words import title_keys
 from ..decide import (
-    INTRO_END_TOLERANCE_MS,
     KNOWN_PICTURES_REASON,
     KNOWN_TITLES_REASON,
     LATE_INTRO_NOTE,
     LISTED_CHAPTER_REASON,
     LISTED_TITLES_REASON,
-    MIN_SEASON_OPENINGS,
 )
+from ..decide_agreement import INTRO_END_TOLERANCE_MS
+from ..decide_sources import MIN_SEASON_OPENINGS
 from ..models import Candidate, Marker, MarkerType, Source
 from ..speed import play_alike, playback_speed
 from . import POINT_S, matcher, season_files, title_pictures
@@ -41,8 +41,8 @@ from .season_openings import KEEP_STORED_TIMES_MS, MIN_HEARD_RUN_S
 from .season_titles import LATER_TITLES_WITHIN_S, PIECE_END_TOLERANCE_S
 
 if TYPE_CHECKING:
-    from ..pipeline import PipelineContext
-    from ..store import FileRecord
+    from ..pipeline_context import PipelineContext
+    from ..store_rows import FileRecord
 
 # How much of another episode's intro must be heard for it to tell this one's titles (:func:`known_titles`): a presenter
 # can talk over the rest (Top Gear S13E03). Less is enough to within ``THEIR_END_TOLERANCE_S`` of their end where online

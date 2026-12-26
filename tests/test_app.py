@@ -839,7 +839,7 @@ class TestNoAutomaticMarkerJobsOnStart:
     def test_start_does_not_arm_a_timer_or_create_an_upgrade_or_recheck_job(self, tmp_path):
         import media_preview_generator.web.app as app_mod
         from media_preview_generator.markers import triggers
-        from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+        from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
         from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
         from media_preview_generator.markers.store import MarkerStore
         from media_preview_generator.web.settings_manager import get_settings_manager

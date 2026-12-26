@@ -22,7 +22,7 @@ from tests.helpers.waiting import wait_for
 from tests.markers.audio.helpers import SEASON_RAW, Audio
 from tests.markers.audio.season_helpers import _Chapters, _evidence, _intro_decision, _write, season_context
 from tests.markers.fakes import job_item, ready_publisher, server_entry
-from tests.markers.pipeline_helpers import _run
+from tests.markers.pipeline_helpers import _run, patched_publisher_for
 
 # Fixtures shared with the runner, trigger and detector tests.
 
@@ -387,8 +387,9 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
 
     def test_a_new_episode_leaves_its_sibling_until_the_next_scheduled_run(self, engine, tmp_path, monkeypatch):
         from media_preview_generator.markers import pipeline
-        from media_preview_generator.markers.decide import LONG_INTRO_CHAPTER_REASON, DecisionStatus
-        from media_preview_generator.markers.pipeline import PipelineContext
+        from media_preview_generator.markers.decide_chapters import LONG_INTRO_CHAPTER_REASON
+        from media_preview_generator.markers.decide_model import DecisionStatus
+        from media_preview_generator.markers.pipeline_context import PipelineContext
         from media_preview_generator.markers.settings import load_global, validate_global
         from tests.markers.fakes import FakeRegistry, server_config
 
@@ -432,7 +433,7 @@ class TestExplicitSeasonRefreshThroughTheRealEngine:
             with (
                 chapters,
                 patch.object(pipeline, "probe_media", side_effect=chapters.probe),
-                patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publisher),
+                patched_publisher_for(side_effect=lambda server, cfg, **kw: publisher),
             ):
                 for path in (e1, e2):
                     _write(path, 100)

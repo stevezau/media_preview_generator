@@ -500,7 +500,7 @@ class TestIntroCreditsSettings:
         )
 
     def test_how_it_decides_shows_four_steps(self, authed_page: Page, app_url: str) -> None:
-        from media_preview_generator.markers.decide import CREDITS_START_TOLERANCE_MS, INTRO_END_TOLERANCE_MS
+        from media_preview_generator.markers.decide_agreement import CREDITS_START_TOLERANCE_MS, INTRO_END_TOLERANCE_MS
 
         _open_settings(authed_page, app_url, _default_markers())
         section = authed_page.locator("#section-markers #markersHowItDecides")
@@ -537,7 +537,7 @@ class TestIntroCreditsSettings:
     def test_who_can_decide_alone_matches_the_decision_rules(self, authed_page: Page, app_url: str) -> None:
         # Checked against the decision rules over every source × marker type, not a copy of the strings: a list like
         # this drifted once (credit text left out). A new source fails here until it is mapped below.
-        from media_preview_generator.markers.decide import _may_decide_alone
+        from media_preview_generator.markers.decide_sources import _may_decide_alone
         from media_preview_generator.markers.models import Candidate, MarkerType, Source
 
         rows = {

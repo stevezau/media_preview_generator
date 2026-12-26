@@ -18,21 +18,31 @@ import pytest
 from loguru import logger
 
 from media_preview_generator.ffprobe import Chapter, ProbeError
-from media_preview_generator.markers import job_runner, pipeline, titles
-from media_preview_generator.markers.decide import (
+from media_preview_generator.markers import (
+    job_runner,
+    pipeline,
+    pipeline_facts,
+    pipeline_item,
+    pipeline_log,
+    pipeline_lookups,
+    titles,
+)
+from media_preview_generator.markers.decide import decide
+from media_preview_generator.markers.decide_chapters import (
     AUDIO_OVER_CHAPTER_REASON,
-    KEPT_BEFORE_RULE_CHANGE,
-    LATEST_START_REASON,
-    SHARED_PART_REASON,
     TEXT_MOVES_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
+    chapter_hint,
+    chapter_over_story,
+)
+from media_preview_generator.markers.decide_model import (
+    KEPT_BEFORE_RULE_CHANGE,
     DecisionContext,
     DecisionStatus,
     TypeDecision,
-    chapter_hint,
-    chapter_over_story,
-    decide,
 )
+from media_preview_generator.markers.decide_refine import LATEST_START_REASON
+from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
 from media_preview_generator.markers.job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -67,7 +77,7 @@ from media_preview_generator.markers.models import (
     Source,
 )
 from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus
-from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
+from media_preview_generator.markers.pipeline_context import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store_rows import EvidenceRow
@@ -87,6 +97,7 @@ from tests.markers.pipeline_helpers import (
     _registry,
     _run,
     detector_answer,
+    patched_publisher_for,
     store_file,
 )
 
@@ -947,7 +958,7 @@ class TestConcurrentWorkers:
         try:
             with (
                 patch.object(pipeline, "probe_media", return_value=_probe()),
-                patch.object(pipeline, "publisher_for", side_effect=_publisher_by_item(publishers, paths)),
+                patched_publisher_for(side_effect=_publisher_by_item(publishers, paths)),
             ):
                 threads = [
                     threading.Thread(target=worker, args=(path, f"CPU Worker {n}")) for n, path in enumerate(paths, 1)
@@ -1090,7 +1101,7 @@ class TestASourceOfferedAgain:
 
         rec = store_file(ctx.store, media)
         ctx.store.replace_evidence(
-            rec.id, Source.THEINTRODB, [TIDB_INTRO], version=pipeline.PARSER_VERSIONS[Source.THEINTRODB]
+            rec.id, Source.THEINTRODB, [TIDB_INTRO], version=pipeline_lookups.PARSER_VERSIONS[Source.THEINTRODB]
         )
         # Stored by a reader older than ``PLEX_CHECKED_SINCE``: due to be dropped, not read again this run, once the
         # server shows our markers (``_drop_older_reader_answer``).
@@ -1771,8 +1782,8 @@ class TestTitles:
     def _check(ctx, item, publisher=None):
         with (
             patch.object(pipeline, "probe_media", return_value=_probe((Chapter(1_295_324, None, "Credits"),))),
-            patch.object(pipeline, "publisher_for", return_value=publisher or ready_publisher()),
-            patch.object(pipeline, "look_up_title", wraps=titles.look_up) as lookups,
+            patched_publisher_for(return_value=publisher or ready_publisher()),
+            patch.object(pipeline_log, "look_up_title", wraps=titles.look_up) as lookups,
         ):
             return pipeline.check_item(item, ctx=ctx), lookups
 
@@ -1865,11 +1876,11 @@ class TestTitles:
         server = reg.get("plex-1")
         ctx = self._quiet_job(store, reg)
         item = ProcessableItem(canonical_path=movie, server_id="")
-        owning = pipeline._owning_servers(item, ctx)
-        owners = pipeline._publishing_owners(item, ctx, owning)
-        servers = pipeline._ItemServers(item, owning)
+        owning = pipeline_facts.owners_of_item(item, ctx)
+        owners = pipeline_facts.publishing_owners(item, ctx, owning)
+        servers = pipeline_item.ItemServers(item, owning)
 
-        title = pipeline._note_title(ctx, RunNotes(), item, MediaIds("movie"), servers, owners)
+        title = pipeline_log.note_title(ctx, RunNotes(), item, MediaIds("movie"), servers, owners)
 
         assert title == "Heat (1995)"
         server.resolve_remote_path_to_item_id.assert_not_called()
@@ -1936,23 +1947,23 @@ class TestTitleTellApart:
 
     def test_the_first_file_with_a_title_keeps_it_plain(self, store, movie):
         ctx = _job(store, movie, _plex(movie))
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [1080p].mkv") == "Heat (1995)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [1080p].mkv") == "Heat (1995)"
 
     def test_a_second_file_with_the_same_title_gets_its_own_resolution_tag(self, store, movie):
         ctx = _job(store, movie, _plex(movie))
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv") == "Heat (1995)"
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [1080p].mkv") == "Heat (1995) (1080p)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv") == "Heat (1995)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [1080p].mkv") == "Heat (1995) (1080p)"
 
     def test_a_second_file_with_no_tag_in_its_name_keeps_the_plain_title(self, store, movie):
         # No data at hand to tell them apart with: left as it is, same as the file it collides with.
         ctx = _job(store, movie, _plex(movie))
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv") == "Heat (1995)"
-        assert pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) copy.mkv") == "Heat (1995)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv") == "Heat (1995)"
+        assert pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) copy.mkv") == "Heat (1995)"
 
     def test_a_different_title_is_never_held_back_by_anothers_count(self, store, movie):
         ctx = _job(store, movie, _plex(movie))
-        pipeline._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv")
-        assert pipeline._claim_title(ctx, "Se7en (1995)", "/movies/Se7en (1995) [2160p].mkv") == "Se7en (1995)"
+        pipeline_log._claim_title(ctx, "Heat (1995)", "/movies/Heat (1995) [2160p].mkv")
+        assert pipeline_log._claim_title(ctx, "Se7en (1995)", "/movies/Se7en (1995) [2160p].mkv") == "Se7en (1995)"
 
     def test_two_versions_of_one_episode_get_told_apart_too(self, store, tmp_path):
         # Episodes return before the film branch (``SxxEyy`` alone), but still go through ``_claim_title``: two
@@ -1967,10 +1978,10 @@ class TestTitleTellApart:
 
         def title_of(path):
             item = ProcessableItem(canonical_path=path, server_id="")
-            owning = pipeline._owning_servers(item, ctx)
-            owners = pipeline._publishing_owners(item, ctx, owning)
-            servers = pipeline._ItemServers(item, owning)
-            return pipeline._note_title(ctx, RunNotes(), item, MediaIds("episode"), servers, owners)
+            owning = pipeline_facts.owners_of_item(item, ctx)
+            owners = pipeline_facts.publishing_owners(item, ctx, owning)
+            servers = pipeline_item.ItemServers(item, owning)
+            return pipeline_log.note_title(ctx, RunNotes(), item, MediaIds("episode"), servers, owners)
 
         assert title_of(str(plain)) == "Accused S04E01"
         assert title_of(str(tagged)) == "Accused S04E01 (1080p)"

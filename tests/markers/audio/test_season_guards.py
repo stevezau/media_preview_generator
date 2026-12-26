@@ -13,7 +13,8 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
-from media_preview_generator.markers.audio import POINT_S, season
+from media_preview_generator.markers.audio import POINT_S, season_known, season_listed, season_matching, season_titles
+from media_preview_generator.markers.audio import matcher as matcher_mod
 from media_preview_generator.markers.audio.matcher import (
     Hit,
     IntroCandidate,
@@ -180,7 +181,7 @@ class TestQuorumAsToday:
     def test_the_silence_guard_still_judges_what_the_walk_took(self):
         files, points = _season(TITLE_CARD)
         for path, at in zip(files, TITLE_AT, strict=True):
-            points[path][pts(at) : pts(at + 12.0)] = season.SILENCE_POINT
+            points[path][pts(at) : pts(at + 12.0)] = season_matching.SILENCE_POINT
         _matcher, guarded = answers(files, points, Pictures())
         assert guarded == [None] * EPISODES
 
@@ -223,7 +224,8 @@ class TestDenseCoreExemptions:
         ends = [s + stretch.length_s - POINT_S for s in stretch.starts()]
         assert all(near(seg, s, e) for seg, s, e in zip(matcher, stretch.starts(), ends, strict=True))
         assert all(
-            season.dense_core_s(f, c, points) < season.MIN_DENSE_CORE_S for f, c in _first_clusters(files, points)
+            season_matching.dense_core_s(f, c, points) < season_matching.MIN_DENSE_CORE_S
+            for f, c in _first_clusters(files, points)
         )
         assert guarded == (matcher if kept else [None] * EPISODES)
 
@@ -338,7 +340,7 @@ class TestSplitOpenings:
             asked.append(sorted(round(h.partner_start_s - h.start_s) for h in candidate.members))
             return True
 
-        segment = season.season_intro(files[0], files, points, runs(points), end_picture_passes=record)
+        segment = season_matching.season_intro(files[0], files, points, runs(points), end_picture_passes=record)
         assert near(segment, 20.0, 85.3)
         assert asked == [[10, 12, 14, 16]]
 
@@ -365,7 +367,7 @@ class TestDenseCore:
         at = pts(7.5)
         a[80 + at : 80 + at + hole] ^= np.uint32(0xFFFF)  # these points differ in 16 bits
         points, candidate = _pair(a, b, 80 * POINT_S, (80 + len(shared) - 1) * POINT_S, 100 * POINT_S)
-        assert season.dense_core_s("a", candidate, points) == pytest.approx(core, abs=POINT_S)
+        assert season_matching.dense_core_s("a", candidate, points) == pytest.approx(core, abs=POINT_S)
 
     @pytest.mark.parametrize(("hole_at", "passes"), [(pts(7.4), False), (pts(8.6), True)])
     def test_the_longest_dense_stretch_must_be_8_s(self, hole_at, passes):
@@ -388,11 +390,11 @@ class TestDenseCore:
             members.append(Hit(50 * POINT_S, 249 * POINT_S, partner, 50 * POINT_S))
         members.append(Hit(60 * POINT_S, 249 * POINT_S, "b", 60 * POINT_S + 1_000 * POINT_S))  # no overlap
         candidate = IntroCandidate(IntroSegment(50 * POINT_S, 249 * POINT_S, 3), tuple(members))
-        assert season.dense_core_s("a", candidate, points) == pytest.approx(89 * POINT_S)
+        assert season_matching.dense_core_s("a", candidate, points) == pytest.approx(89 * POINT_S)
 
     def test_no_overlap_with_any_partner_is_no_core(self):
         points, candidate = _pair(noise(1, 100), noise(2, 100), 1.0, 9.0, 500.0)
-        assert season.dense_core_s("a", candidate, points) == 0.0
+        assert season_matching.dense_core_s("a", candidate, points) == 0.0
 
 
 @pytest.mark.parametrize(("end_ms", "logo"), [(20_000, False), (19_999, True)], ids=["20-s", "a-ms-less"])
@@ -407,30 +409,32 @@ class TestTheLogoLimit:
     def test_a_stretch_the_season_shares(self, end_ms, logo):
         end_s = end_ms / 1000
         block = IntroCandidate(IntroSegment(0.0, end_s, 1), (Hit(0.0, end_s, self.FILES[1], 0.0),))
-        passes = season._passes_stretch_guards(self.FILES[0], [block], self._alike(), season.MIN_FILE_START_LENGTH_S)
+        passes = season_matching._passes_stretch_guards(
+            self.FILES[0], [block], self._alike(), season_matching.MIN_FILE_START_LENGTH_S
+        )
         assert passes is not logo
 
     def test_an_opening_the_season_turned_down(self, monkeypatch, end_ms, logo):
-        monkeypatch.setattr(season, "pair_runs", lambda *_args: [Run(0.0, end_ms / 1000, 0.0, end_ms / 1000)])
-        assert (season.turned_down_opening(self.FILES[0], self.FILES, self._alike()) is not None) is logo
+        monkeypatch.setattr(matcher_mod, "pair_runs", lambda *_args: [Run(0.0, end_ms / 1000, 0.0, end_ms / 1000)])
+        assert (season_titles.turned_down_opening(self.FILES[0], self.FILES, self._alike()) is not None) is logo
 
     def test_a_promo_most_have_as_the_smaller_part_of_their_intros(self, end_ms, logo):
         heard = [(0.0, end_ms / 1000)] * 2
-        assert season._without_promo(heard, only_part_of=3) == ([] if logo else heard)
+        assert season_known._without_promo(heard, only_part_of=3) == ([] if logo else heard)
 
     def test_listed_titles_others_play(self, monkeypatch, store, tmp_path, end_ms, logo):
         folder = tmp_path / "media" / "tv" / "Show" / "Season 01"
         folder.mkdir(parents=True)
         path = str(folder / "Show - S01E01.mkv")
         ctx = _ctx(store, _registry(path, ServerType.PLEX), settings_raw=SEASON_RAW)
-        monkeypatch.setattr(season, "_where_two_agree", lambda *_args: (0, end_ms))
+        monkeypatch.setattr(season_listed, "where_two_agree", lambda *_args: (0, end_ms))
         listed = [Candidate(MarkerType.INTRO, 0, 21_000, Source.INTRODB)]
-        found = season.listed_titles(ctx, record(store, path), listed)
+        found = season_listed.listed_titles(ctx, record(store, path), listed)
         assert (found is None) is logo
 
 
 @pytest.mark.parametrize(("start_ms", "logo"), [(1_999, True), (2_000, False)])
 def test_a_short_stretch_is_a_logo_only_in_the_files_first_2_s(start_ms, logo):
     end_ms = start_ms + 12_000
-    assert season._opens_like_a_logo(start_ms / 1000, end_ms / 1000) is logo
-    assert season._told_like_a_logo((start_ms, end_ms)) is logo
+    assert season_matching.opens_like_a_logo(start_ms / 1000, end_ms / 1000) is logo
+    assert season_matching.told_like_a_logo((start_ms, end_ms)) is logo

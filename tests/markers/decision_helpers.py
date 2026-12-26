@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from media_preview_generator.markers.decide import TypeDecision
+from media_preview_generator.markers.decide_model import TypeDecision
 from media_preview_generator.markers.models import Marker
 
 

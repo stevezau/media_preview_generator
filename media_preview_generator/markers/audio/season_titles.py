@@ -9,7 +9,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..decide import MAX_INTRO_MS, MIN_SEASON_OPENINGS
+from ..decide_model import MAX_INTRO_MS
+from ..decide_sources import MIN_SEASON_OPENINGS
 from . import POINT_S, matcher, season_files, title_text
 from .matcher import GAP_PTS, MAX_BIT_DIFF, IntroSegment, Run, popcount32
 from .season_files import season_and_episode

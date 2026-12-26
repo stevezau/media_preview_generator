@@ -435,7 +435,7 @@ class TestWebhookFollowUp:
         self, settings, tmp_path, monkeypatch
     ):
         # Previews off on "Anime", Intro & Credits on; Sonarr's /data view maps to this app's <tmp>/media.
-        from media_preview_generator.markers import job_runner, pipeline
+        from media_preview_generator.markers import job_runner, pipeline_facts
         from media_preview_generator.servers.registry import ServerRegistry
 
         episode = tmp_path / "media" / "anime" / "Show" / "Show - S01E01.mkv"
@@ -467,8 +467,8 @@ class TestWebhookFollowUp:
 
         registry = ServerRegistry.from_settings(settings["media_servers"])
         items, _warnings, _sent = job_runner.build_items(jm.get_job(job_id).config, registry=registry)
-        owning = pipeline._owning_servers(items[0], SimpleNamespace(registry=registry))
-        owners = pipeline._marker_owners(owning, items[0].canonical_path)
+        owning = pipeline_facts.owners_of_item(items[0], SimpleNamespace(registry=registry))
+        owners = pipeline_facts.matching_owners(owning, items[0].canonical_path)
 
         assert items[0].canonical_path == str(episode)
         assert [owner.config.id for owner in owners] == ["jf-1"]

@@ -39,7 +39,7 @@ SCALED_START_SLACK_MS = 2_000
 # Season audio and an online listing with the same titles at another time are this close in length, where a shift is
 # worked out from the two (:func:`listing_shift_ms`). Tighter than the end tolerance rule 14 only drops an answer on: a
 # shift is the middle of the start's and the end's, so a 5 s length difference leaves it 2.5 s uncertain, more than two
-# episodes' shifts may differ by (``audio.season.SAME_SHIFT_MS``).
+# episodes' shifts may differ by (``audio.season_openings.SAME_SHIFT_MS``).
 SAME_TITLES_LENGTH_MS = 3_000
 # How near a moved listing's start and end have to be to what season audio hears here (:func:`moved_listings`).
 MOVED_LISTING_HEARD_WITHIN_MS = 3_000
@@ -504,7 +504,7 @@ def on_file_clock(of_type: list[Candidate], ctx: DecisionContext) -> list[Candid
     An answer that agrees neither way stays as it is, so it still disagrees (or, failing sanity, is left out). A
     server's own marker counts as on any file: one made for an earlier file of the item (``Candidate.stale``) is dropped
     as :func:`decide` starts, before this runs, and an older version's answer from a Plex server showing our markers
-    isn't stored as evidence (``pipeline._drop_older_reader_answer``).
+    isn't stored as evidence (``pipeline_facts.drop_older_reader_answer``).
 
     Each answer is judged against the sane candidates as they came, so the result doesn't depend on their order.
 

@@ -15,7 +15,7 @@ from .store_schema import PAIR_TABLES, write_meta
 _FINGERPRINT_CHECKED_UP_TO = "fingerprint_checked_up_to"
 
 
-# A pair's cached runs are versioned ``PAIR_RUNS_VERSION + step × speeds`` (``audio.season.SeasonClock``, which
+# A pair's cached runs are versioned ``PAIR_RUNS_VERSION + step × speeds`` (``audio.season_clock.SeasonClock``, which
 # takes the step from here): caching a pair drops its rows of another runs version, which nothing reads again.
 PAIR_VERSION_STEP = 1_000
 

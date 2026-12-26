@@ -81,8 +81,11 @@ Inside `media_preview_generator/`:
   file's previews and `plex_hash.py` derives Plex's bundle hash.
 - `gpu/`: GPU discovery for NVIDIA, AMD, Intel and Apple, VAAPI and Vulkan probes, FFmpeg capabilities; `cache.py`
   keeps what was found, `vulkan_diagnosis.py` says why Vulkan doesn't work and what to change.
-- `markers/`: Intro & Credits detection (`sources/`, `credits/`, `audio/`), the decision (`decide.py`) and one
-  publisher per server (`publishers/`).
+- `markers/`: Intro & Credits. `pipeline.py` (`check_item`, `process_item`) takes a file through its steps, which are
+  the `pipeline_*.py` files and `intro_passes.py`. The answers come from `sources/` (chapters, online databases,
+  servers), `credits/` (credit text) and `audio/` (`season.py` and `season_*.py`: what a season's episodes share).
+  `decide.py` and `decide_*.py` turn stored answers into markers, `store.py` and `store_*.py` keep both in
+  `markers.db`, and `publishers/` has one publisher per server.
 - `plex_db/`: reading and writing Plex's own database safely (locks, value encoding, what to write). Markers, loudness
   and voice activity all go through it, in the app and on a Plex database node.
 - `loudness/`, `voice/`: loudness analysis and voice activity for Plex. Neither imports the other: what they share

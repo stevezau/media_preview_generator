@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.markers.audio import POINT_S
 from media_preview_generator.markers.audio import matcher as m
-from media_preview_generator.markers.decide import MAX_INTRO_MS
+from media_preview_generator.markers.decide_model import MAX_INTRO_MS
 from tests.helpers import season_matcher_reference as ref
 from tests.markers.audio.helpers import intro_for, season_intros
 

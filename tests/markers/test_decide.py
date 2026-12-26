@@ -10,43 +10,47 @@ from dataclasses import replace
 import pytest
 
 from media_preview_generator.markers import decide as decide_module
-from media_preview_generator.markers.audio import fingerprint, season
+from media_preview_generator.markers import decide_chapters, decide_model, decide_sources
+from media_preview_generator.markers.audio import fingerprint, season_matching
 from media_preview_generator.markers.decide import (
-    AUDIO_OVER_CHAPTER_REASON,
     COPIED_OPENING_REASON,
     HEARD_OPENING_REASON,
-    LATEST_START_REASON,
-    LISTED_PAST_REASON,
     LISTING_MOVED_REASON,
-    NAME_SHOWN_REASON,
-    PLAYS_LATER_REASON,
-    SEASON_CONFIRMED_REASON,
-    SHARED_PART_REASON,
+    UNCONFIRMED_OPENING_REASON,
+    decide,
+    rests_on_a_disagreement,
+)
+from media_preview_generator.markers.decide_agreement import file_clock_may_matter, listing_shift_ms, marker_agreement
+from media_preview_generator.markers.decide_chapters import (
+    AUDIO_OVER_CHAPTER_REASON,
     TEXT_CHECKS_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
-    UNCONFIRMED_OPENING_REASON,
+    chapter_over_story,
+)
+from media_preview_generator.markers.decide_model import (
     DecisionContext,
     DecisionStatus,
     FileLimits,
     TypeDecision,
-    chapter_over_story,
-    copied_opening,
     credits_limits_ms,
-    decide,
     earliest_credits_start_ms,
-    file_clock_may_matter,
     fit_markers_to_end,
     fit_to_readable_end,
     heard_after_a_scene,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
-    listing_shift_ms,
-    marker_agreement,
-    rests_on_a_disagreement,
     sanity_problem,
-    shortened_by,
     support_of,
     unusable_server_marker,
+)
+from media_preview_generator.markers.decide_refine import LATEST_START_REASON, shortened_by
+from media_preview_generator.markers.decide_sources import (
+    LISTED_PAST_REASON,
+    NAME_SHOWN_REASON,
+    PLAYS_LATER_REASON,
+    SEASON_CONFIRMED_REASON,
+    SHARED_PART_REASON,
+    copied_opening,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source, spans_problem
 from tests.markers.decision_helpers import the_marker
@@ -1608,7 +1612,7 @@ class TestServerMarkersShortenTheDecidedEdge:
     def test_a_shortened_marker_failing_sanity_keeps_the_unshortened_one(self, monkeypatch):
         # A defensive branch: with the real minimum a shortened credits marker always passes sanity (it keeps > 10 s,
         # sanity asks >= 3 s), so the minimum is raised to reach it.
-        monkeypatch.setattr("media_preview_generator.markers.decide.MIN_SEGMENT_MS", 12_000)
+        monkeypatch.setattr("media_preview_generator.markers.decide_model.MIN_SEGMENT_MS", 12_000)
         chapter = credits(S.CHAPTERS, 1_250_000, 1_300_000)
         server = credits(S.SERVER_MARKERS, 1_289_000, None, "plex-1")  # 31 s to the end of the file: sane itself
         d = decide([chapter, server], ctx(), {})[T.CREDITS]
@@ -1646,10 +1650,10 @@ def test_shortened_by_reads_back_the_reason_decide_writes(reason, expected):
 
 class TestSanity:
     def test_season_audio_listens_up_to_where_an_intro_may_start(self):
-        assert fingerprint.WINDOW_FRACTION * 100 == decide_module.LATEST_INTRO_START_PERCENT
+        assert fingerprint.WINDOW_FRACTION * 100 == decide_model.LATEST_INTRO_START_PERCENT
 
     def test_the_stored_reasons_built_from_the_limits_keep_their_wording(self):
-        assert decide_module.LATE_NEEDS_PROOF_REASON == "an intro after 35% of the file needs a second proof"
+        assert decide_sources.LATE_NEEDS_PROOF_REASON == "an intro after 35% of the file needs a second proof"
         assert UNCONFIRMED_OPENING_REASON == (
             "only season audio found an intro, 10 to 20 s at the very start of the file, which can be a logo; the show's"
             " name on screen, IntroDB, TheIntroDB or the show's other episodes need to confirm it"
@@ -1753,7 +1757,7 @@ class TestOnlineLogoAtTheFileStart:
     """The Fixers (Netflix): IntroDB gives 0-7 s, the "N" logo, for all 10 episodes, and season audio finds the theme
     (E01 263.0-284.8 s, E07 205.0-227.2 s). Prod left every episode in Needs review ("sources disagree"), proposing
     the logo. An IntroDB or TheIntroDB intro starting in the first 2 s and shorter than 20 s is now dropped as a logo,
-    the rule season audio applies to itself (``audio.season.FILE_START_S``), so season audio decides alone."""
+    the rule season audio applies to itself (``audio.season_matching.FILE_START_S``), so season audio decides alone."""
 
     @pytest.mark.parametrize(
         ("duration", "audio"),
@@ -1807,9 +1811,9 @@ class TestOnlineLogoAtTheFileStart:
         assert the_marker(d) == Marker(T.INTRO, 1_500, 20_000, ("introdb", "server_markers"))
 
     def test_the_limits_are_season_audios_own(self):
-        assert decide_module.MIN_SHORT_OPENING_MS == round(season.MIN_SHORT_OPENING_S * 1000)
-        assert decide_module.ONLINE_LOGO_BEFORE_MS == round(season.FILE_START_S * 1000)
-        assert decide_module.MIN_ONLINE_INTRO_AT_START_MS == round(season.MIN_FILE_START_LENGTH_S * 1000)
+        assert decide_sources.MIN_SHORT_OPENING_MS == round(season_matching.MIN_SHORT_OPENING_S * 1000)
+        assert decide_model.ONLINE_LOGO_BEFORE_MS == round(season_matching.FILE_START_S * 1000)
+        assert decide_model.MIN_ONLINE_INTRO_AT_START_MS == round(season_matching.MIN_FILE_START_LENGTH_S * 1000)
 
 
 class TestShortOpeningAtTheFileStart:
@@ -3791,7 +3795,7 @@ def _checked_edge(marker):
 def _decide_unshortened(cands, x, locked):
     """decide() without rule 7's last step (a server's own credits/preview start moving a decided start later)."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(decide_module, "_shorten_to_server_markers", lambda decision, sane, ctx: decision)
+        mp.setattr(decide_module, "shorten_to_server_markers", lambda decision, sane, ctx: decision)
         return decide(cands, x, locked)
 
 
@@ -5645,7 +5649,7 @@ class TestKeepPublishedThroughARuleChange:
             ("skipdb",),
         )
         assert kept.proposed is None
-        assert kept.reason.startswith(decide_module.KEPT_BEFORE_RULE_CHANGE)
+        assert kept.reason.startswith(decide_model.KEPT_BEFORE_RULE_CHANGE)
         assert kept.reason.endswith(f"; today's rules: {today.reason}")
 
     @pytest.mark.parametrize("status", [DecisionStatus.DECIDED, DecisionStatus.DISABLED], ids=["decided", "off"])
@@ -5742,7 +5746,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         assert (d.status, the_marker(d), d.reason) == (
             DecisionStatus.NO_EVIDENCE,
             None,
-            decide_module.AUDIO_CHECKS_CHAPTER_REASON,
+            decide_chapters.AUDIO_CHECKS_CHAPTER_REASON,
         )
         assert d.proposed == Marker(T.INTRO, 0, 134_000, ("chapters",))
 
@@ -5774,7 +5778,7 @@ class TestSeasonAudioChecksAnIntroChapter:
             assert (d.status, d.markers, d.reason) == (
                 DecisionStatus.NO_EVIDENCE,
                 (),
-                decide_module.AUDIO_CHECKS_CHAPTER_REASON,
+                decide_chapters.AUDIO_CHECKS_CHAPTER_REASON,
             )
         else:
             assert [(m.start_ms, m.end_ms, m.decided_by) for m in d.markers] == [(0, 134_000, ("chapters",))]
@@ -5789,7 +5793,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
         assert the_marker(d) == Marker(T.INTRO, 0, 104_211, ("introdb", "season_audio"))
-        assert d.reason == decide_module.AUDIO_OVER_CHAPTER_REASON + "introdb, season_audio"
+        assert d.reason == decide_chapters.AUDIO_OVER_CHAPTER_REASON + "introdb, season_audio"
 
     def test_season_audio_agreeing_with_the_chapter_keeps_it(self):
         cands = [self.CHAPTER, intro(S.INTRODB, 0, 103_000), intro(S.SEASON_AUDIO, 5_000, 132_000)]
@@ -5811,7 +5815,7 @@ class TestSeasonAudioChecksAnIntroChapter:
             assert d.markers == (
                 Marker(T.INTRO, 200_600, 310_000, ("theintrodb", "introdb", "skipdb", "season_audio")),
             )
-            assert d.reason == decide_module.AUDIO_OVER_CHAPTER_REASON + "theintrodb, introdb, skipdb, season_audio"
+            assert d.reason == decide_chapters.AUDIO_OVER_CHAPTER_REASON + "theintrodb, introdb, skipdb, season_audio"
 
     @pytest.mark.parametrize(
         "chapter",
@@ -5828,7 +5832,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         cands = [chapter, intro(online, 120_000, 201_000), intro(S.SEASON_AUDIO, 121_000, 200_000, "8/9")]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.DECIDED
-        assert d.reason.startswith(decide_module.AUDIO_OVER_CHAPTER_REASON)
+        assert d.reason.startswith(decide_chapters.AUDIO_OVER_CHAPTER_REASON)
         assert the_marker(d).start_ms == 121_000
         assert the_marker(d).end_ms == (201_000 if online is S.SKIPDB else 200_000)
         assert set(the_marker(d).decided_by) == {online.value, "season_audio"}

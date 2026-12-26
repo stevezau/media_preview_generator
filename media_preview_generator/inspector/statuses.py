@@ -7,8 +7,8 @@ import os
 import re
 import unicodedata
 
-from ..markers.audio.season import folder_videos
-from ..markers.decide import DecisionStatus
+from ..markers.audio.season_files import folder_videos
+from ..markers.decide_model import DecisionStatus
 from ..markers.external_ids import ids_from_path, is_season_folder, season_folder_number, season_label
 from ..markers.job_log import display_name, show_name
 from ..markers.models import MarkerType

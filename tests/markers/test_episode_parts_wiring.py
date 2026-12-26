@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import intro_passes
 from media_preview_generator.markers.credits import detector
 from media_preview_generator.markers.credits.detector import CreditsTextResult
 from media_preview_generator.markers.models import MarkerType
@@ -30,10 +30,10 @@ def test_the_decision_gets_the_episode_count_from_the_files_name(store, tmp_path
     with open(path, "wb") as f:
         f.write(b"x" * 100)
     seen = []
-    monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
+    monkeypatch.setattr(intro_passes, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
     rec = store_file(store, path, season_key=None if is_movie else str(folder), is_movie=is_movie)
 
-    pipeline._decide(_ctx(store, _registry(path, ServerType.PLEX)), rec, frozenset({MarkerType.CREDITS}))
+    intro_passes.decide_from_stored(_ctx(store, _registry(path, ServerType.PLEX)), rec, frozenset({MarkerType.CREDITS}))
 
     assert {dctx.episode_parts for dctx in seen} == {parts}
 

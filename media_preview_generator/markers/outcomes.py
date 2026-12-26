@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from enum import Enum
 
 from ..job_kinds import PARTLY_FAILED
-from .decide import DecisionStatus
+from .decide_model import DecisionStatus
 from .models import Marker, MarkerType
 
 

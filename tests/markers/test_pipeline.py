@@ -16,20 +16,31 @@ from unittest.mock import ANY, MagicMock, call, patch
 import pytest
 
 from media_preview_generator.ffprobe import IMPLAUSIBLE_LENGTH_MS, Chapter, MediaProbe, ProbeError
-from media_preview_generator.markers import decide, pipeline
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers import (
+    decide_model,
+    decide_sources,
+    intro_passes,
+    pipeline,
+    pipeline_context,
+    pipeline_currency,
+    pipeline_facts,
+    pipeline_item,
+    pipeline_log,
+    pipeline_lookups,
+    pipeline_publish,
+    pipeline_setup,
+    share,
+)
+from media_preview_generator.markers.audio import season_files, season_members
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.detector import cut_short_reason
-from media_preview_generator.markers.decide import (
-    DECIDE_RULES,
-    DECIDE_RULES_VERSION,
-    SEASON_CONFIRMED_REASON,
-    DecisionStatus,
-    FittedCandidates,
-    TypeDecision,
-)
+from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION
+from media_preview_generator.markers.decide import decide as decide_mod
+from media_preview_generator.markers.decide_model import DecisionStatus, FittedCandidates, TypeDecision
+from media_preview_generator.markers.decide_sources import SEASON_CONFIRMED_REASON
 from media_preview_generator.markers.job_log import RunNotes
+from media_preview_generator.markers.locks import KeyedLocks
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.outcomes import (
     FILE_BUSY,
@@ -40,7 +51,8 @@ from media_preview_generator.markers.outcomes import (
     ServerStatus,
     file_outcome,
 )
-from media_preview_generator.markers.pipeline import LocalDetectorSpec, PipelineContext, check_item, process_item
+from media_preview_generator.markers.pipeline import check_item, process_item
+from media_preview_generator.markers.pipeline_context import LocalDetectorSpec, PipelineContext
 from media_preview_generator.markers.publishers.base import (
     Capability,
     CapabilityReport,
@@ -52,6 +64,7 @@ from media_preview_generator.markers.publishers.jellyfin import SEGMENT_TYPES
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
+from media_preview_generator.markers.sources.server_markers import READER_VERSION
 from media_preview_generator.markers.store_rows import EvidenceRow
 from media_preview_generator.plex_db import database
 from media_preview_generator.plex_db import locks as locks_mod
@@ -96,7 +109,9 @@ from tests.markers.pipeline_helpers import (
     _rows,
     _run,
     _state,
+    capture_write_line,
     detector_answer,
+    patched_publisher_for,
     store_file,
 )
 from tests.markers.store_seeds import duration_remeasured, lock_marker, set_detector_run
@@ -106,10 +121,10 @@ from tests.markers.store_seeds import duration_remeasured, lock_marker, set_dete
 def context_deps(store):
     """Everything ``build_context`` reads from outside, stubbed with nothing to find; a test changes what it needs."""
     with (
-        patch.object(pipeline, "get_global_settings", return_value=load_global({})) as settings,
-        patch.object(pipeline, "get_marker_store", return_value=store),
-        patch.object(pipeline, "build_clients", return_value={}) as clients,
-        patch.object(pipeline, "chromaprint_state", return_value=ChromaprintState.ABSENT) as state,
+        patch.object(pipeline_setup, "get_global_settings", return_value=load_global({})) as settings,
+        patch.object(pipeline_setup, "get_marker_store", return_value=store),
+        patch.object(pipeline_setup, "build_clients", return_value={}) as clients,
+        patch.object(pipeline_setup, "chromaprint_state", return_value=ChromaprintState.ABSENT) as state,
         patch("media_preview_generator.markers.audio.season.chromaprint_ffmpeg", return_value=None) as ffmpeg,
     ):
         yield SimpleNamespace(settings=settings, clients=clients, chromaprint_state=state, chromaprint_ffmpeg=ffmpeg)
@@ -164,7 +179,7 @@ class TestOwners:
 
         with (
             patch.object(pipeline, "probe_media", return_value=_probe()),
-            patch.object(pipeline, "publisher_for", side_effect=factory),
+            patched_publisher_for(side_effect=factory),
         ):
             out = check_item(_item(media), ctx=_ctx(store, reg))
         assert list(_rows(out)) == ["jellyfin-1"]
@@ -309,7 +324,7 @@ class TestExtras:
             reg.get(sid).resolve_remote_path_to_item_id.return_value = None  # like a real server: not an item
         clients = _clients()
         pubs = {"plex-1": ready_publisher(), "jellyfin-1": ready_publisher("jellyfin_bridge")}
-        with patch.object(pipeline, "owning_servers") as owners:
+        with patch.object(pipeline_facts, "owning_servers") as owners:
             out, probe = _run(_ctx(store, reg, clients=clients), path, pubs, probe=_probe(CHAPTERS_BOTH), stage=stage)
         assert (out.outcome_key, out.message) == (FileOutcome.SKIPPED.value, "Extras aren't checked for markers")
         assert not out.publisher_rows
@@ -336,7 +351,7 @@ class TestExtras:
         outcomes = {}
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)) as probe,
-            patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: plex),
+            patched_publisher_for(side_effect=lambda server, cfg, **kw: plex),
         ):
             for path in (trailer, media, featurette):
                 outcomes[path] = check_item(_item(path), ctx=ctx).outcome_key
@@ -408,7 +423,7 @@ class TestIdentityAndProbe:
         item = dataclasses.replace(pipeline_helpers._item(media), original_title="PREZIDENTKA")
         with (
             patch.object(pipeline, "probe_media", return_value=MediaProbe(DUR, ())),
-            patch.object(pipeline, "publisher_for", return_value=ready_publisher()),
+            patched_publisher_for(return_value=ready_publisher()),
         ):
             check_item(item, ctx=_ctx(store, reg))
         assert store.get_file(media).original_title == "PREZIDENTKA"
@@ -515,13 +530,13 @@ class TestIdentityAndProbe:
     def test_decisions_are_made_with_the_files_frame_rate(self, store, media, frame_rate):
         reg = _registry(media, ServerType.PLEX)
         seen = []
-        real = pipeline.decide
+        real = decide_mod
 
         def spy(candidates, dctx, locked, **kwargs):
             seen.append(dctx.frame_rate)
             return real(candidates, dctx, locked, **kwargs)
 
-        with patch.object(pipeline, "decide", side_effect=spy):
+        with patch.object(intro_passes, "decide", side_effect=spy):
             _run(
                 _ctx(store, reg), media, {"plex-1": ready_publisher()}, probe=MediaProbe(DUR, (), frame_rate=frame_rate)
             )
@@ -1070,7 +1085,7 @@ class TestEvidenceAndDecisions:
                     tidb.end_ms,
                 )
             elif cell == "none":
-                assert decisions[mtype].reason == decide.NO_EVIDENCE_REASON
+                assert decisions[mtype].reason == decide_sources.NO_EVIDENCE_REASON
 
     def test_recap_is_detected_for_episodes_when_turned_on(self, store, media):
         chapters = (Chapter(0, 40_000, "Previously"), *CHAPTERS_BOTH[1:])
@@ -1166,11 +1181,11 @@ class TestEvidenceAndDecisions:
 
         assert run(first).outcome_key == FileOutcome.PUBLISHED.value
         assert plex.write.call_args.args[1] == [Marker(T.INTRO, 126_000, 157_000, ("season_audio",))]
-        run(first + pipeline.NO_DATA_RETRY - timedelta(days=1))
+        run(first + pipeline_lookups.NO_DATA_RETRY - timedelta(days=1))
         assert [len(c.calls) for c in clients.values()] == [1, 1, 1]  # not due yet: nothing asked again
 
         clients[source.value].result = LookupResult("ok", (Candidate(T.INTRO, start, end, source),))
-        run(first + pipeline.no_data_retry(store.get_file(media).id) + timedelta(days=1))
+        run(first + pipeline_lookups.no_data_retry(store.get_file(media).id) + timedelta(days=1))
 
         assert len(clients[source.value].calls) == 2
         decision = store.get_decisions(store.get_file(media).id)[T.INTRO]
@@ -1415,7 +1430,7 @@ class TestOnlineLookups:
 
     def test_no_entry_reasks_spread_over_two_weeks(self):
         # A first run stores thousands of "no entry" answers in a day; consecutive files come due on different days.
-        ages = [pipeline.no_data_retry(file_id) for file_id in range(1, 16)]
+        ages = [pipeline_lookups.no_data_retry(file_id) for file_id in range(1, 16)]
         assert len(set(ages)) == 15
         assert min(ages) == timedelta(days=14)
         assert max(ages) == timedelta(days=28)
@@ -1475,10 +1490,10 @@ class TestOnlineLookups:
         movies = cfg.libraries[0]
         cfg.libraries.insert(0, dataclasses.replace(movies, id="9", name="Phone", kind=PHOTO_LIBRARY_KIND))
         item = _item(media, hints)
-        (owner,) = pipeline._owning_servers(item, _ctx(store, reg))
+        (owner,) = pipeline_facts.owners_of_item(item, _ctx(store, reg))
         owner.server.resolve_remote_path_to_item_id.return_value = "movie-item"
 
-        assert pipeline._ItemServers(item, [owner]).item_id(owner) == "movie-item"
+        assert pipeline_item.ItemServers(item, [owner]).item_id(owner) == "movie-item"
         owner.server.resolve_remote_path_to_item_id.assert_called_once_with(media, library_ids=[movies.id])
 
     def test_lookups_use_the_job_priority_at_the_time_of_the_lookup(self, store, media):
@@ -1572,14 +1587,14 @@ class TestBudgetExhaustedJobWarning:
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(store, reg, settings_raw=INTRO_ONLY)  # default clients answer no_data, never budget_exhausted
         _run(ctx, media, {"plex-1": ready_publisher()})
-        assert pipeline.budget_exhausted_warnings(ctx) == []
+        assert pipeline_lookups.budget_exhausted_warnings(ctx) == []
 
     def test_singular_wording_for_one_file(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         clients = _clients(theintrodb=TIDB_BUDGET_EXHAUSTED)
         ctx = _ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY)
         _run(ctx, media, {"plex-1": ready_publisher()})
-        assert pipeline.budget_exhausted_warnings(ctx) == [
+        assert pipeline_lookups.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 1 file was checked without it. "
             "Run an Intro & Credits job again after it resets, or let its schedule do it "
             "(or add a TheIntroDB API key for a higher limit)."
@@ -1592,7 +1607,7 @@ class TestBudgetExhaustedJobWarning:
         ctx = _ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY)
         for p in (media, other1, other2):
             _run(ctx, p, {"plex-1": ready_publisher()})
-        assert pipeline.budget_exhausted_warnings(ctx) == [
+        assert pipeline_lookups.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 3 files were checked without it. "
             "Run an Intro & Credits job again after it resets, or let its schedule do it "
             "(or add a TheIntroDB API key for a higher limit)."
@@ -1609,8 +1624,8 @@ class TestBudgetExhaustedJobWarning:
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(store, reg, clients=_clients(theintrodb=TIDB_BUDGET_EXHAUSTED), settings_raw=INTRO_ONLY)
         _run(ctx, media, {"plex-1": ready_publisher()})
-        with patch.object(pipeline, "get_limiter", return_value=MagicMock(resets_at=lambda: reset)):
-            warning = pipeline.budget_exhausted_warnings(ctx)[0]
+        with patch.object(pipeline_lookups, "get_limiter", return_value=MagicMock(resets_at=lambda: reset)):
+            warning = pipeline_lookups.budget_exhausted_warnings(ctx)[0]
         assert f"job again {expected}, or let its schedule do it (or add a TheIntroDB API key" in warning
 
     def test_a_file_detected_again_after_it_changed_counts_once(self, store, media):
@@ -1628,7 +1643,7 @@ class TestBudgetExhaustedJobWarning:
         out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe_effect=probe)
         assert len(probes) == 2 and len(client.calls) == 2
         assert out.outcome_key == FileOutcome.NO_MARKERS.value
-        assert pipeline.budget_exhausted_warnings(ctx)[0].startswith(
+        assert pipeline_lookups.budget_exhausted_warnings(ctx)[0].startswith(
             "TheIntroDB's daily lookup limit was reached: 1 file was checked without it."
         )
 
@@ -1649,7 +1664,7 @@ class TestBudgetExhaustedJobWarning:
         )
         ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
         _run(ctx, media, {"plex-1": ready_publisher()})
-        warnings = pipeline.budget_exhausted_warnings(ctx)
+        warnings = pipeline_lookups.budget_exhausted_warnings(ctx)
         assert len(warnings) == 3
         # Sorted by name: IntroDB, SkipDB, TheIntroDB.
         assert warnings[0].startswith("IntroDB's daily lookup limit was reached: 1 file")
@@ -1677,7 +1692,7 @@ class TestBudgetExhaustedJobWarning:
         ctx = _ctx(store, reg, clients=clients, settings_raw=NO_CHAPTERS)
         for p in (media, *others):
             _run(ctx, p, {"plex-1": ready_publisher()})
-        assert pipeline.budget_exhausted_warnings(ctx) == [
+        assert pipeline_lookups.budget_exhausted_warnings(ctx) == [
             f"{detail}: 3 files were checked without it. Check the TheIntroDB API key in Settings → Intro & Credits."
         ]
 
@@ -1695,7 +1710,7 @@ class TestBudgetExhaustedJobWarning:
         answer = LookupResult("unavailable", detail=detail, reason=reason)
         ctx = _ctx(store, reg, clients=_clients(theintrodb=answer))
         _run(ctx, media, {"plex-1": ready_publisher()})
-        assert pipeline.budget_exhausted_warnings(ctx) == []
+        assert pipeline_lookups.budget_exhausted_warnings(ctx) == []
 
     def test_a_refused_key_and_a_used_up_budget_each_get_their_line(self, store, media):
         reg = _registry(media, ServerType.PLEX)
@@ -1707,7 +1722,7 @@ class TestBudgetExhaustedJobWarning:
         )
         ctx = _ctx(store, reg, clients=clients)
         _run(ctx, media, {"plex-1": ready_publisher()})
-        warnings = pipeline.budget_exhausted_warnings(ctx)
+        warnings = pipeline_lookups.budget_exhausted_warnings(ctx)
         assert [w.split(":")[0] for w in warnings] == [
             "SkipDB's daily lookup limit was reached",
             "TheIntroDB rejected the API key (HTTP 401)",
@@ -1755,7 +1770,7 @@ class TestJobWideRefusalsAcrossStages:
 
     @staticmethod
     def _counted_once(ctx, out, refused):
-        (warning,) = pipeline.budget_exhausted_warnings(ctx)
+        (warning,) = pipeline_lookups.budget_exhausted_warnings(ctx)
         assert "1 file was checked without it" in warning
         if refused is TIDB_BUDGET_EXHAUSTED:
             assert warning.startswith("TheIntroDB's daily lookup limit was reached")
@@ -1785,7 +1800,7 @@ class TestJobWideRefusalsAcrossStages:
         assert _run(ctx, media, {"plex-1": ready_publisher()})[0] is None
         with pytest.raises(CodecNotSupportedError):
             _run(ctx, media, {"plex-1": ready_publisher()}, stage="process", gpu="NVIDIA", gpu_device_path="cuda:0")
-        assert pipeline.budget_exhausted_warnings(ctx) == []  # not finished yet
+        assert pipeline_lookups.budget_exhausted_warnings(ctx) == []  # not finished yet
         out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, stage="process")
         self._counted_once(ctx, out, refused)
         assert len(client.calls) == (1 if force else 3)
@@ -1799,7 +1814,7 @@ class TestJobWideRefusalsAcrossStages:
         assert _run(ctx, media, {"plex-1": ready_publisher()})[0] is None
         client.result = LookupResult("ok", (TIDB_INTRO,))
         out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, stage="process")
-        assert len(pipeline.budget_exhausted_warnings(ctx)) == (1 if force else 0)
+        assert len(pipeline_lookups.budget_exhausted_warnings(ctx)) == (1 if force else 0)
         assert ("not checked" in out.message) is force
 
     def test_a_file_that_kept_changing_leaves_nothing_behind(self, store, media):
@@ -1813,7 +1828,7 @@ class TestJobWideRefusalsAcrossStages:
 
         out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe_effect=probe)
         assert out.outcome_key == FileOutcome.FAILED.value and "kept changing" in out.message
-        assert ctx._pending_skips == {} and pipeline.budget_exhausted_warnings(ctx) == []
+        assert ctx._pending_skips == {} and pipeline_lookups.budget_exhausted_warnings(ctx) == []
 
 
 class TestRealTheIntroDbRefusals:
@@ -1838,7 +1853,7 @@ class TestRealTheIntroDbRefusals:
         ctx = _ctx(store, _registry(media, ServerType.PLEX), clients={"theintrodb": client}, settings_raw=NO_CHAPTERS)
         for path in (media, other):
             _run(ctx, path, {"plex-1": ready_publisher()})
-        assert pipeline.budget_exhausted_warnings(ctx) == [
+        assert pipeline_lookups.budget_exhausted_warnings(ctx) == [
             f"{detail}: 2 files were checked without it. Check the TheIntroDB API key in Settings → Intro & Credits."
         ]
 
@@ -2280,7 +2295,7 @@ class TestServerMarkersFromVendors:
             ctx.priority = lambda: 3
             _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(chapters))
             assert store.get_markers(store.get_file(media).id)[T.CREDITS][0] == marker
-            clock.now += pipeline.no_data_retry(store.get_file(media).id) + timedelta(seconds=1)
+            clock.now += pipeline_lookups.no_data_retry(store.get_file(media).id) + timedelta(seconds=1)
         assert (len(clients["introdb"].calls), len(clients["skipdb"].calls)) == (2, 2)
         assert clients["theintrodb"].calls == []
 
@@ -2361,7 +2376,7 @@ class TestServerMarkersFromVendors:
         # Only Check servers counts a re-read that failed; a normal job's reads never move its backoff.
         counted = recheck and first_answer == "unusable"
         due = store.server_recheck_due(
-            store.get_file(media).id, "plex-1", now=clock.now + timedelta(hours=25), after=pipeline.RECHECK_AFTER
+            store.get_file(media).id, "plex-1", now=clock.now + timedelta(hours=25), after=pipeline_facts.RECHECK_AFTER
         )
         assert due is not counted  # a counted re-read moves the next one two days out
 
@@ -2383,9 +2398,7 @@ class TestServerMarkersFromVendors:
         _run(_ctx(store, reg, clients=_clients(), settings_raw=CREDITS_DEFAULTS, now=clock), media,
              {"jellyfin-1": jellyfin})  # fmt: skip
         rec = store.get_file(media)
-        store.replace_evidence(
-            rec.id, Source.SERVER_MARKERS, [], origin="plex-1", version=pipeline.READER_VERSION
-        )  # read again
+        store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="plex-1", version=READER_VERSION)  # read again
         clock.now += timedelta(hours=36)
         ctx = _ctx(store, reg, clients=_clients(), settings_raw=CREDITS_DEFAULTS, now=clock)
         ctx.recheck_empty_server_markers = recheck
@@ -2423,13 +2436,13 @@ class TestServerMarkersFromVendors:
         run(force=True)  # the webhook run: credits decided, Plex's answer unusable
         rec = store.get_file(media)
         [answer] = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
-        assert answer.detail == pipeline.UNUSABLE_SERVER_MARKERS_DETAIL
+        assert answer.detail == pipeline_facts.UNUSABLE_SERVER_MARKERS_DETAIL
         reads = plex_server.get_markers.call_count
         passes = []
         for day in range(1, 61):
             clock.now = datetime(2026, 9, 13, tzinfo=UTC) + timedelta(days=day, minutes=day)
             due = store.server_rechecks_due(
-                ["plex-1", "jellyfin-1"], now=clock.now, after=pipeline.RECHECK_AFTER, limit=10
+                ["plex-1", "jellyfin-1"], now=clock.now, after=pipeline_facts.RECHECK_AFTER, limit=10
             )
             if due:
                 passes.append(day)
@@ -2442,9 +2455,9 @@ class TestServerMarkersFromVendors:
         plex_server.get_markers.return_value = plex_credits
         run(force=True)
         # The count started again: an empty answer is due after the first step, which it never is after five re-reads.
-        store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="plex-1", version=pipeline.READER_VERSION)
+        store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="plex-1", version=READER_VERSION)
         assert store.server_recheck_due(
-            rec.id, "plex-1", now=clock.now + timedelta(days=1, seconds=1), after=pipeline.RECHECK_AFTER
+            rec.id, "plex-1", now=clock.now + timedelta(days=1, seconds=1), after=pipeline_facts.RECHECK_AFTER
         )
 
     def test_an_unusable_answer_replaces_an_older_readers_answer_so_the_backoff_applies(self, store, media):
@@ -2470,7 +2483,7 @@ class TestServerMarkersFromVendors:
 
         run(force=True)  # credits decided; Plex answered "none"
         rec = store.get_file(media)
-        store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="plex-1", version=pipeline.READER_VERSION - 1)
+        store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="plex-1", version=READER_VERSION - 1)
         plex_server.get_markers.return_value = None  # its library now hides a type
         reads = plex_server.get_markers.call_count
 
@@ -2479,9 +2492,9 @@ class TestServerMarkersFromVendors:
 
         rows = [r for r in store.evidence_rows(rec.id) if r.origin == "plex-1"]
         assert [(r.source, r.type, r.detail) for r in rows] == [
-            (Source.SERVER_MARKERS, None, pipeline.UNUSABLE_SERVER_MARKERS_DETAIL)
+            (Source.SERVER_MARKERS, None, pipeline_facts.UNUSABLE_SERVER_MARKERS_DETAIL)
         ]
-        assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1") == pipeline.READER_VERSION
+        assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "plex-1") == READER_VERSION
         assert plex_server.get_markers.call_count == reads + 1
 
     def test_a_pipeline_context_doesnt_ask_servers_again_unless_the_job_checks_servers(self):
@@ -2648,7 +2661,7 @@ class TestServerMarkersFromVendors:
             # that couldn't be done (asked again while the file still needs evidence).
             assert stored == []
             rows_stored = [r for r in store.evidence_rows(rec.id) if r.origin == "emby-1"]
-            assert [(r.type, r.detail) for r in rows_stored] == [(None, pipeline.UNUSABLE_SERVER_MARKERS_DETAIL)]
+            assert [(r.type, r.detail) for r in rows_stored] == [(None, pipeline_facts.UNUSABLE_SERVER_MARKERS_DETAIL)]
             assert decision.reason == "only IntroDB has the intro; an online answer needs a check against the file"
 
     @pytest.mark.parametrize(
@@ -2726,7 +2739,7 @@ class TestServerMarkersFromVendors:
             assert [(r.source, r.type, r.start_ms, r.end_ms, r.detail) for r in rows] == [
                 (source, T.INTRO, 24_046, 114_105, detail)
             ]
-            assert store.evidence_version(rec.id, source, sid) == pipeline.READER_VERSION
+            assert store.evidence_version(rec.id, source, sid) == READER_VERSION
         if expected == "decided":
             assert plex.write.call_args.args[1] == [Marker(T.INTRO, 24_046, 114_105, ("introdb", "server_markers"))]
         else:
@@ -2805,8 +2818,8 @@ class TestServerMarkersFromVendors:
         )
         assert [c.copied_from for c in store.get_evidence(rec.id)] == ["skipdb"]
         ctx = _ctx(store, reg, clients=_clients(introdb=IDB_S03E05_INTRO), settings_raw=INTRO_DEFAULTS)
-        assert pipeline.READER_VERSION > 1
-        assert pipeline._server_markers_due(ctx, rec, "jellyfin-1", first_read_only=False)
+        assert READER_VERSION > 1
+        assert pipeline_facts.server_markers_due(ctx, rec, "jellyfin-1", first_read_only=False)
         plex = ready_publisher()
 
         out, _ = _run(ctx, media, {"plex-1": plex}, probe=_probe(duration=S03E05_BLURAY_MS))
@@ -2819,7 +2832,7 @@ class TestServerMarkersFromVendors:
                 "Markers on this server look imported from SkipDB, TheIntroDB; not a second opinion for that database",
             )
         ]
-        assert store.evidence_version(rec.id, Source.SERVER_MARKERS_IMPORTED, "jellyfin-1") == pipeline.READER_VERSION
+        assert store.evidence_version(rec.id, Source.SERVER_MARKERS_IMPORTED, "jellyfin-1") == READER_VERSION
         copies = [c for c in store.get_evidence(rec.id) if c.source is Source.SERVER_MARKERS_IMPORTED]
         assert [(c.start_ms, c.end_ms, c.copied_from) for c in copies] == [(24_046, 114_105, "")]
         plex.write.assert_not_called()
@@ -2929,12 +2942,12 @@ class TestServerMarkersFromVendors:
             return ["TheIntroDB"]
 
         server.get_plugin_names.side_effect = slow_plugins
-        owner = pipeline._Owning(server, reg.get_config("jellyfin-1"), ())
+        owner = pipeline_facts.Owning(server, reg.get_config("jellyfin-1"), ())
         answers = []
 
         def ask():
             started.wait(timeout=5)
-            answers.append(pipeline._importer_plugin(ctx, owner))
+            answers.append(pipeline_facts._importer_plugin(ctx, owner))
 
         threads = [threading.Thread(target=ask) for _ in range(4)]
         for t in threads:
@@ -3055,7 +3068,7 @@ class TestRulesVersions:
         store.replace_evidence(rec.id, source, list(answer.candidates), version=0)
         _run(_ctx(store, reg, clients=clients, settings_raw=raw), media, pubs)
         assert len(clients[source.value].calls) == 2
-        assert store.evidence_version(rec.id, source) == pipeline.PARSER_VERSIONS[source]
+        assert store.evidence_version(rec.id, source) == pipeline_lookups.PARSER_VERSIONS[source]
 
     @pytest.mark.parametrize("priority", [2, 3], ids=["normal", "low"])
     @pytest.mark.parametrize("stale", [Source.THEINTRODB, Source.SKIPDB], ids=lambda s: s.value)
@@ -3081,7 +3094,7 @@ class TestRulesVersions:
             "introdb": 0,
             "skipdb": int(stale is Source.SKIPDB),
         }
-        assert store.evidence_version(rec.id, stale) == pipeline.PARSER_VERSIONS[stale]
+        assert store.evidence_version(rec.id, stale) == pipeline_lookups.PARSER_VERSIONS[stale]
 
     def test_server_markers_from_an_older_reader_are_read_again(self, store, media):
         reg = _registry(media, ServerType.JELLYFIN)
@@ -3102,7 +3115,7 @@ class TestRulesVersions:
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, stored, origin="jellyfin-1", version=0)
         _run(_ctx(store, reg, settings_raw=INTRO_DEFAULTS), media, pubs)
         assert server.get_media_segments.call_count == 3
-        assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "jellyfin-1") == pipeline.READER_VERSION
+        assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "jellyfin-1") == READER_VERSION
 
     def test_an_emby_answer_stored_before_the_own_version_check_is_read_again(self, store, media):
         # Reader version 2 stored an Emby item's markers without checking the item was this file's own version.
@@ -3112,10 +3125,10 @@ class TestRulesVersions:
         old = Candidate(T.INTRO, 24_046, 114_105, Source.SERVER_MARKERS, origin="emby-1")
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, [old], origin="emby-1", version=2)
         ctx = _ctx(store, reg, settings_raw=INTRO_DEFAULTS)
-        assert pipeline._server_markers_due(ctx, rec, "emby-1", first_read_only=True)
+        assert pipeline_facts.server_markers_due(ctx, rec, "emby-1", first_read_only=True)
         _run(ctx, media, {"emby-1": ready_publisher("emby_bridge")})
         server.get_chapters_and_versions.assert_called_once_with("item-emby-1")
-        assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "emby-1") == pipeline.READER_VERSION
+        assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "emby-1") == READER_VERSION
         assert [c for c in store.get_evidence(rec.id) if c.origin == "emby-1"] == []
 
     def test_emby_markers_this_app_wrote_before_a_fresh_config_are_not_evidence(self, store, media):
@@ -3141,7 +3154,7 @@ class TestRulesVersions:
         assert [c for c in store.get_evidence(rec.id) if c.source is Source.SERVER_MARKERS] == [
             Candidate(T.CREDITS, 1_256_000, None, Source.SERVER_MARKERS, origin="emby-1")
         ]
-        assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "emby-1") == pipeline.READER_VERSION >= 4
+        assert store.evidence_version(rec.id, Source.SERVER_MARKERS, "emby-1") == READER_VERSION >= 4
 
     def test_emby_markers_give_no_evidence_while_the_plugin_store_cant_be_read(self, store, media):
         # E.g. credentials that aren't an administrator's: rows of ours can't be told from Emby's, so none count, and
@@ -3154,7 +3167,7 @@ class TestRulesVersions:
         rec = store.get_file(media)
         rows = [r for r in store.evidence_rows(rec.id) if r.origin == "emby-1"]
         assert [(r.source, r.type, r.detail) for r in rows] == [
-            (Source.SERVER_MARKERS, None, pipeline.UNUSABLE_SERVER_MARKERS_DETAIL)
+            (Source.SERVER_MARKERS, None, pipeline_facts.UNUSABLE_SERVER_MARKERS_DETAIL)
         ]
         server.get_emby_marker_state.assert_called_once_with("item-emby-1", missing_route_is_empty=True)
 
@@ -3181,10 +3194,10 @@ class TestPriorMarkers:
     )  # fmt: skip
     def test_the_matrix(self, sent_before, evidence, expected_markers, expected_is_ours):
         notes = RunNotes(sent_before={"plex-1": sent_before})
-        assert pipeline._prior_markers(notes, evidence, "plex-1") == (expected_markers, expected_is_ours)
+        assert pipeline_log._prior_markers(notes, evidence, "plex-1") == (expected_markers, expected_is_ours)
 
     def test_no_notes_falls_back_to_evidence(self):
-        assert pipeline._prior_markers(None, self.TYPED_EVIDENCE, "plex-1") == (
+        assert pipeline_log._prior_markers(None, self.TYPED_EVIDENCE, "plex-1") == (
             (Marker(T.CREDITS, 1_290_000, DUR, ()),),
             False,
         )
@@ -3663,7 +3676,7 @@ class TestPublishFanOut:
 
         def check():
             barrier.wait()
-            reports.append(pipeline.cached_capability(ctx, cfg, plex))
+            reports.append(pipeline_facts.cached_capability(ctx, cfg, plex))
 
         threads = [threading.Thread(target=check) for _ in range(16)]
         for t in threads:
@@ -3705,7 +3718,7 @@ class TestPublishFanOut:
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(store, reg)
         plex = self._ready_through_node(version)
-        pipeline.cached_capability(ctx, reg.get_config("plex-1"), plex)
+        pipeline_facts.cached_capability(ctx, reg.get_config("plex-1"), plex)
         assert not [r for r in loguru_caplog.records if "so markers stay inside the part" in r.getMessage()]
 
     def test_publisher_gets_a_sibling_lookup_backed_by_the_store(self, store, media):
@@ -3713,7 +3726,7 @@ class TestPublishFanOut:
         reg = _registry(media, ServerType.PLEX)
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)),
-            patch.object(pipeline, "publisher_for", return_value=ready_publisher()) as factory,
+            patched_publisher_for(return_value=ready_publisher()) as factory,
         ):
             check_item(_item(media), ctx=_ctx(store, reg))
         assert factory.call_args.args == (reg.get("plex-1"), reg.get_config("plex-1"))
@@ -3737,7 +3750,7 @@ class TestPublishFanOut:
 @pytest.fixture(autouse=True)
 def short_path_lock_slice(monkeypatch):
     """A worker waiting for another job's file asks whether to stop every 50 ms, not 0.5 s."""
-    monkeypatch.setattr(pipeline, "_PATH_LOCK_SLICE_S", 0.05)
+    monkeypatch.setattr(pipeline_item, "_PATH_LOCK_SLICE_S", 0.05)
 
 
 @pytest.fixture
@@ -3768,7 +3781,7 @@ class TestConsentBeforeEachWrite:
         reg = _registry(media, ServerType.PLEX)
         saved_settings.set("media_servers", [server_config_to_dict(reg.configs_by_id["plex-1"])])
         plex = ready_publisher()
-        ctx = _ctx(store, reg, live_config=pipeline.live_server_config)
+        ctx = _ctx(store, reg, live_config=pipeline_context.live_server_config)
 
         first, _ = _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         entries = saved_settings.get("media_servers")
@@ -3902,7 +3915,7 @@ class TestConsentBeforeEachWrite:
 
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)),
-            patch.object(pipeline, "publisher_for", side_effect=factory),
+            patched_publisher_for(side_effect=factory),
         ):
             check_item(_item(media), ctx=_ctx(store, reg, live_config=lambda _sid: live))
         provider = factory_kwargs[0]["settings_provider"]
@@ -3917,7 +3930,7 @@ class TestConsentBeforeEachWrite:
 
         cfg = server_config("plex-1", ServerType.PLEX)
         saved_settings.set("media_servers", [{"id": "other", "type": "jellyfin"}, server_config_to_dict(cfg)])
-        ctx = pipeline.build_context(registry=MagicMock(), config=MagicMock(ffmpeg_path=None), priority=3)
+        ctx = pipeline_setup.build_context(registry=MagicMock(), config=MagicMock(ffmpeg_path=None), priority=3)
         assert ctx.live_config("plex-1") == cfg
         assert ctx.live_config("gone") is None
 
@@ -3973,7 +3986,7 @@ class TestPlexPassUnknown:
         plex.write.assert_not_called()
 
     def test_the_next_file_checks_plex_again_and_writes_once_it_answers(self, store, media, monkeypatch):
-        monkeypatch.setattr(pipeline, "PLEX_PASS_UNKNOWN_TTL_S", 0.0)  # the next file comes after the short reuse
+        monkeypatch.setattr(pipeline_facts, "PLEX_PASS_UNKNOWN_TTL_S", 0.0)  # the next file comes after the short reuse
         other = another_episode(media)
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
@@ -4265,7 +4278,7 @@ class TestReadBackVerify:
         # chapter); the worker's stage still publishes a replaced file and says so.
         reg = _registry(media, ServerType.JELLYFIN)
         jf = ready_publisher("jellyfin_bridge")
-        spec = pipeline.LocalDetectorSpec(
+        spec = pipeline_context.LocalDetectorSpec(
             Source.CREDITS_TEXT,
             frozenset({T.CREDITS}),
             MagicMock(return_value=detector_answer()),
@@ -4363,7 +4376,7 @@ class TestAOneVersionPlexItemShowingOtherTimes:
 
 class TestSeasonOpenings:
     """A short opening IntroDB doesn't list yet counts when it lists the same one for two other episodes of the season
-    (``season.season_opening_ends``)."""
+    (``season_openings.season_opening_ends``)."""
 
     SOURCES = {
         "sources": [{"id": "introdb", "enabled": True}, {"id": "season_audio", "enabled": True}],
@@ -4382,12 +4395,12 @@ class TestSeasonOpenings:
 
     def _decided(self, store, media, sources=None, found=16_000):
         self._store(store, media, season_audio=found)
-        audio = pipeline.LocalDetectorSpec(
+        audio = pipeline_context.LocalDetectorSpec(
             Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: detector_answer()
         )
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(store, reg, settings_raw=sources or self.SOURCES, detectors=(audio,))
-        return pipeline._decide(ctx, store.get_file(media), frozenset({T.INTRO}))[T.INTRO]
+        return intro_passes.decide_from_stored(ctx, store.get_file(media), frozenset({T.INTRO}))[T.INTRO]
 
     CONFIRMED = {"season_audio": 16_300, "introdb": 16_000}
 
@@ -4458,8 +4471,8 @@ class TestSeasonOpenings:
         for name in ("Show S01E02", "Show S01E03"):
             episodes.append(str(elsewhere / f"{name}.mkv"))
             self._store(store, episodes[-1], **self.CONFIRMED)
-        group = season.SeasonGroup(os.path.dirname(media), tuple(sorted(episodes)))
-        monkeypatch.setattr(season._SeasonView, "group", lambda self, path=None: group)
+        group = season_files.SeasonGroup(os.path.dirname(media), tuple(sorted(episodes)))
+        monkeypatch.setattr(season_members.SeasonView, "group", lambda self, path=None: group)
         assert self._decided(store, media).markers == (Marker(T.INTRO, 0, 16_000, ("season_audio",)),)
 
     @pytest.mark.parametrize(
@@ -4500,7 +4513,7 @@ class TestSeasonOpenings:
 
     def test_a_logo_an_older_version_published_never_counts_as_confirmed(self, store, media):
         self._store(store, media, season_audio=16_000)
-        old = decide.TypeDecision(
+        old = decide_model.TypeDecision(
             T.INTRO,
             DecisionStatus.DECIDED,
             (Marker(T.INTRO, 0, 16_000, ("season_audio",)),),
@@ -4540,7 +4553,7 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
     AUDIO = Candidate(T.INTRO, 0, 16_000, Source.SEASON_AUDIO)
 
     def _job(self, store, media, plex, clients, version, *, redo_older=False):
-        audio = pipeline.LocalDetectorSpec(
+        audio = pipeline_context.LocalDetectorSpec(
             Source.SEASON_AUDIO,
             frozenset({T.INTRO}),
             lambda rec, **kwargs: detector_answer(self.AUDIO),
@@ -4565,21 +4578,21 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
         the
         start for the first time is no news against it."""
         chapter = Marker(T.INTRO, 60_000, 90_000, ("chapters",))
-        kept = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (chapter,), None, "chapters")
+        kept = decide_model.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (chapter,), None, "chapters")
         rec = store.upsert_file(
             FileIdentity(media, 1, 1), duration_ms=1_320_000, season_key=os.path.dirname(media), is_movie=False
         )
         store.save_decisions(rec.id, {T.INTRO: kept}, settings_fingerprint="f")
         store.replace_evidence(rec.id, Source.CHAPTERS, [Candidate(T.INTRO, 60_000, 90_000, Source.CHAPTERS)])
         store.replace_evidence(rec.id, Source.SEASON_AUDIO, [self.AUDIO], version=2)
-        audio = pipeline.LocalDetectorSpec(
+        audio = pipeline_context.LocalDetectorSpec(
             Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: detector_answer(self.AUDIO), version=2
         )
         ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=(audio,))
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
         store.set_publish_state(rec.id, "plex-1", item_id="item-plex-1", markers=[chapter], status="written")
-        today = decide.TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "today's rules")
-        out = pipeline._keep_published_before_rule_change(ctx, store.get_file(media), {T.INTRO: today})
+        today = decide_model.TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "today's rules")
+        out = pipeline_currency.keep_published_before_rule_change(ctx, store.get_file(media), {T.INTRO: today})
         assert out[T.INTRO].markers == (chapter,)
 
     @pytest.mark.parametrize("ordinary_job_between", [False, True])
@@ -4589,7 +4602,7 @@ class TestShortOpeningPublishedBeforeTheyNeededConfirming:
         found = (Candidate(T.INTRO, 0, 16_000, Source.INTRODB),) if confirmed else ()
         clients = _clients(introdb=LookupResult("ok" if confirmed else "no_data", found))
         with monkeypatch.context() as older:
-            older.setattr(decide, "MIN_ONLINE_INTRO_AT_START_MS", 10_000)
+            older.setattr(decide_model, "MIN_ONLINE_INTRO_AT_START_MS", 10_000)
             assert self._job(store, media, plex, clients, 1)
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
 
@@ -4633,7 +4646,7 @@ class TestDecideRulesVersion:
         """A lone SkipDB intro decided and published by the rules before version 1, which let SkipDB decide alone."""
         reg = _registry(media, ServerType.PLEX)
         with monkeypatch.context() as older:
-            older.setattr(decide, "_AGREEMENT_ONLY", decide._AGREEMENT_ONLY - {Source.SKIPDB})
+            older.setattr(decide_sources, "AGREEMENT_ONLY", decide_sources.AGREEMENT_ONLY - {Source.SKIPDB})
             if not published:
                 plex.capability.return_value = CapabilityReport(Capability.UNREACHABLE, "Plex is down")
             out = self._run_with_skipdb(store, reg, plex, clients)
@@ -4699,7 +4712,7 @@ class TestDecideRulesVersion:
             reads.append(file.canonical_path)
             return detector_answer(*(Candidate(T.INTRO, s, e, Source.SEASON_AUDIO) for s, e in audio))
 
-        spec = pipeline.LocalDetectorSpec(
+        spec = pipeline_context.LocalDetectorSpec(
             source=Source.SEASON_AUDIO,
             types=frozenset({T.INTRO}),
             detect=season_audio,
@@ -4736,11 +4749,11 @@ class TestDecideRulesVersion:
     def test_a_nothing_due_again_whose_read_fails_checks_nothing(self, store, media, monkeypatch):
         # Season audio stored "nothing" with no other episode to compare (kept). A sibling fingerprinted later makes
         # that answer due and "compared" say yes; the read again fails. The old "nothing" is no verdict on the file, so
-        # the intro stays (2026-09-28 review of the carry-over's read_by, which shares ``pipeline._read_now``).
+        # the intro stays (2026-09-28 review of the carry-over's read_by, which shares ``pipeline_currency._read_now``).
         plex = ready_publisher()
         clients = _clients(skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)))
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
-        answers = [[], pipeline.DetectorUnavailableError("a stalled mount")]
+        answers = [[], pipeline_context.DetectorUnavailableError("a stalled mount")]
         state = {"compared": False, "due": False}
 
         def season_audio(file, **kwargs):
@@ -4749,7 +4762,7 @@ class TestDecideRulesVersion:
                 raise answer
             return detector_answer(*answer)
 
-        spec = pipeline.LocalDetectorSpec(
+        spec = pipeline_context.LocalDetectorSpec(
             source=Source.SEASON_AUDIO,
             types=frozenset({T.INTRO}),
             detect=season_audio,
@@ -4805,7 +4818,7 @@ class TestDecideRulesVersion:
             rec.id,
             Source.SKIPDB,
             [Candidate(T.INTRO, 200_000, 230_000, Source.SKIPDB)],
-            version=pipeline.PARSER_VERSIONS[Source.SKIPDB],
+            version=pipeline_lookups.PARSER_VERSIONS[Source.SKIPDB],
         )
 
         self._run_with_skipdb(store, reg, plex, clients)
@@ -4851,20 +4864,22 @@ class TestDecideRulesVersion:
         clients = _clients(
             skipdb=LookupResult("ok", (self.SKIPDB_INTRO,)), theintrodb=LookupResult("ok", (self.OTHER_INTRO,))
         )
-        real_decide = pipeline.decide
+        real_decide = decide_mod
 
         def older_rules(candidates, dctx, locked, **kwargs):
             out = real_decide(candidates, dctx, locked, **kwargs)
             if {c.source for c in candidates} < {Source.SKIPDB, Source.THEINTRODB}:
                 return out  # both are asked and stored before the older rules decide
-            decided = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (self.SKIPDB_MARKER,), None, "single source")
+            decided = decide_model.TypeDecision(
+                T.INTRO, DecisionStatus.DECIDED, (self.SKIPDB_MARKER,), None, "single source"
+            )
             return {**out, T.INTRO: decided}
 
         def run(**kw):
             ctx = _ctx(store, reg, clients=clients, settings_raw=self.SKIPDB_AND_THEINTRODB, **kw)
             return _run(ctx, media, {"plex-1": plex})[0]
 
-        with patch.object(pipeline, "decide", older_rules):
+        with patch.object(intro_passes, "decide", older_rules):
             run()
         rec = store.get_file(media)
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
@@ -4889,11 +4904,15 @@ class TestDecideRulesVersion:
             rec.id,
             Source.SKIPDB,
             [Candidate(T.INTRO, 200_000, 230_000, Source.SKIPDB)],
-            version=pipeline.PARSER_VERSIONS[Source.SKIPDB],
+            version=pipeline_lookups.PARSER_VERSIONS[Source.SKIPDB],
         )
         store.save_decisions(
             rec.id,
-            {T.INTRO: decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (moved,), None, "single source (skipdb)")},
+            {
+                T.INTRO: decide_model.TypeDecision(
+                    T.INTRO, DecisionStatus.DECIDED, (moved,), None, "single source (skipdb)"
+                )
+            },
             settings_fingerprint=self._settings().detection_fingerprint(),
         )
         assert _state(store, media, "plex-1").markers == (self.SKIPDB_MARKER,)
@@ -4926,17 +4945,17 @@ class TestDecideRulesVersion:
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         older_intro = Marker(T.INTRO, 100_000, 130_000, ("chapters",))
-        real_decide = pipeline.decide
+        real_decide = decide_mod
 
         def older_rules(candidates, dctx, locked, **kwargs):
             out = real_decide(candidates, dctx, locked, **kwargs)
             return {
                 **out,
-                T.INTRO: decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (older_intro,), None, "chapters"),
+                T.INTRO: decide_model.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (older_intro,), None, "chapters"),
             }
 
         ctx_raw = {"sources": [{"id": "chapters", "enabled": True}], "detect": {"intro": True, "credits": False}}
-        with patch.object(pipeline, "decide", older_rules):
+        with patch.object(intro_passes, "decide", older_rules):
             _run(_ctx(store, reg, settings_raw=ctx_raw), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         rec = store.get_file(media)
         assert store.get_markers(rec.id) == {T.INTRO: (older_intro,)}
@@ -5124,7 +5143,7 @@ class TestStages:
         ctx = _ctx(store, reg, clients=clients, force=True)
         with (
             patch.object(pipeline, "probe_media", return_value=_probe()) as probe,
-            patch.object(pipeline, "publisher_for", side_effect=[RuntimeError("bad config"), ready_publisher()]),
+            patched_publisher_for(side_effect=[RuntimeError("bad config"), ready_publisher()]),
         ):
             with pytest.raises(RuntimeError):
                 check_item(_item(media), ctx=ctx)
@@ -5361,9 +5380,9 @@ class TestConcurrentJobs:
             return MediaProbe(new_duration if os.path.getsize(path) == 200 else old_duration, ())
 
         with (
-            patch.object(pipeline, "_PATH_LOCKS", pipeline._KeyedLocks(lock_factory=SpyLock)),
+            patch.object(pipeline_item, "PATH_LOCKS", KeyedLocks(lock_factory=SpyLock)),
             patch.object(pipeline, "probe_media", side_effect=probe),
-            patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: plex),
+            patched_publisher_for(side_effect=lambda server, cfg, **kw: plex),
         ):
             ctx_l = _ctx(store, reg, settings_raw=raw, clients=clients)
             out_l = check_item(_item(media), ctx=ctx_l)
@@ -5444,7 +5463,7 @@ class TestConcurrentJobs:
                 self.owner = None
                 self._lock.release()
 
-        locks = pipeline._KeyedLocks(lock_factory=OwnedLock)
+        locks = KeyedLocks(lock_factory=OwnedLock)
         seen = []
 
         def spied(label, fn):
@@ -5471,7 +5490,7 @@ class TestConcurrentJobs:
             return effect(*args, **kwargs)
 
         plex.write.side_effect = spied("write", write)
-        with patch.object(pipeline, "_ITEM_LOCKS", locks):
+        with patch.object(pipeline_publish, "_ITEM_LOCKS", locks):
             out, _ = _run(_ctx(store, reg, settings_raw=settings), media, {"plex-1": plex}, probe=_probe(chapters))
         assert out.publisher_rows[0]["status"] == status.value
         assert [label for label, _ in seen if label not in ("read item", "write")] == rows_written
@@ -5497,7 +5516,7 @@ class TestConcurrentJobs:
             def __exit__(self, *exc):
                 self._lock.release()
 
-        locks = pipeline._KeyedLocks(lock_factory=ArrivalLock)
+        locks = KeyedLocks(lock_factory=ArrivalLock)
         key = ("plex-1", "7")
 
         def run():
@@ -5531,7 +5550,7 @@ class TestConcurrentJobs:
     def test_path_locks_are_released_and_forgotten(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         _run(_ctx(store, reg), media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
-        assert pipeline._PATH_LOCKS._locks == {}
+        assert pipeline_item.PATH_LOCKS._locks == {}
 
 
 class TestWorkerStageWaits:
@@ -5591,7 +5610,7 @@ class TestWorkerStageWaits:
         reg = _registry(media, ServerType.PLEX)
         client, caps = self._recording_client()
         ctx = _ctx(store, reg, clients={"theintrodb": client}, settings_raw=INTRO_ONLY)
-        with pipeline._PATH_LOCKS.hold(media):
+        with pipeline_item.PATH_LOCKS.hold(media):
             assert _run(ctx, media, {"plex-1": ready_publisher()})[0] is None
         _run(ctx, media, {"plex-1": ready_publisher()}, stage="process")
         assert caps == [pipeline.WORKER_LOOKUP_WAIT_S]
@@ -5617,9 +5636,7 @@ class TestWorkerStageWaits:
         timeouts = []
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)),
-            patch.object(
-                pipeline,
-                "publisher_for",
+            patched_publisher_for(
                 side_effect=lambda server, cfg, **kw: timeouts.append(kw["db_timeout_s"]) or plex,
             ),
         ):
@@ -5637,9 +5654,7 @@ class TestWorkerStageWaits:
         timeouts = []
         with (
             patch.object(pipeline, "probe_media", return_value=_probe(CHAPTERS_BOTH)),
-            patch.object(
-                pipeline,
-                "publisher_for",
+            patched_publisher_for(
                 side_effect=lambda server, cfg, **kw: timeouts.append(kw["db_timeout_s"]) or ready_publisher(),
             ),
         ):
@@ -5662,7 +5677,7 @@ class TestWorkerStageWaits:
     ):
         # A checking thread's capability check may wait minutes for Plex's busy database; a worker that needs the same
         # server's answer gives up as a busy write does, and the job retries the file.
-        monkeypatch.setattr(pipeline, "WORKER_BUSY_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(pipeline_publish, "WORKER_BUSY_TIMEOUT_S", 0.05)
         reg = _registry(media, server_type)
         sid = f"{server_type.value}-1"
         ctx = _ctx(store, reg)
@@ -5738,9 +5753,9 @@ class TestFileRunLockStages:
     def test_the_checking_stage_hands_a_file_another_job_runs_to_a_worker_without_waiting(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         spies = []
-        locks = pipeline._KeyedLocks(lock_factory=lambda: spies.append(self.SpyLock()) or spies[-1])
+        locks = KeyedLocks(lock_factory=lambda: spies.append(self.SpyLock()) or spies[-1])
         plex = ready_publisher()
-        with patch.object(pipeline, "_PATH_LOCKS", locks), locks.hold(media):
+        with patch.object(pipeline_item, "PATH_LOCKS", locks), locks.hold(media):
             out, probe = _run(_ctx(store, reg), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         assert out is None
         assert spies[0].timeouts == [-1, 0]  # the other job's hold, then one attempt that doesn't wait
@@ -5753,10 +5768,10 @@ class TestFileRunLockStages:
         plex = ready_publisher()
         other = threading.Lock()
         other.acquire()
-        locks = pipeline._KeyedLocks(lock_factory=lambda: other)
+        locks = KeyedLocks(lock_factory=lambda: other)
         release = threading.Timer(0.15, other.release)
         release.start()
-        with patch.object(pipeline, "_PATH_LOCKS", locks):
+        with patch.object(pipeline_item, "PATH_LOCKS", locks):
             out, _ = _run(_ctx(store, reg), media, {"plex-1": plex}, stage="process", probe=_probe(CHAPTERS_BOTH))
         release.join(5)
         assert out.outcome_key == FileOutcome.PUBLISHED.value
@@ -5779,7 +5794,7 @@ class TestFileRunLockStages:
         ctx.freeze_check = lambda: why == "frozen"
         publishers = {sid: ready_publisher() for sid in ("plex-1", "emby-1", "jellyfin-1")}
         started = time.monotonic()
-        with pipeline._PATH_LOCKS.hold(media):
+        with pipeline_item.PATH_LOCKS.hold(media):
             out, probe = _run(ctx, media, publishers, stage="process", pause_check=lambda: why == "paused")
         assert time.monotonic() - started < 5
         assert out.outcome_key == FileOutcome.WAITING.value
@@ -5794,7 +5809,7 @@ class TestFileRunLockStages:
         for publisher in publishers.values():
             publisher.write.assert_not_called()
         assert store.get_file(media) is None
-        assert pipeline._PATH_LOCKS._locks == {}
+        assert pipeline_item.PATH_LOCKS._locks == {}
         assert ctx.busy_promised() == {media}
 
     def test_a_pinned_worker_gives_back_a_file_its_server_doesnt_own_as_no_owner(self, store, media, monkeypatch):
@@ -5804,7 +5819,7 @@ class TestFileRunLockStages:
         ctx = _ctx(store, reg)
         ctx.config.server_id_filter = "emby-1"
         ctx.busy_writes_retried = True
-        with pipeline._PATH_LOCKS.hold(media):
+        with pipeline_item.PATH_LOCKS.hold(media):
             out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, stage="process", pause_check=lambda: True)
         assert out.outcome_key == FileOutcome.NO_OWNERS.value
         assert out.publisher_rows == []
@@ -5818,10 +5833,10 @@ class TestFileRunLockStages:
         plex = ready_publisher()
         other = threading.Lock()
         other.acquire()
-        locks = pipeline._KeyedLocks(lock_factory=lambda: other)
+        locks = KeyedLocks(lock_factory=lambda: other)
         release = threading.Timer(0.15, other.release)
         release.start()
-        with patch.object(pipeline, "_PATH_LOCKS", locks):
+        with patch.object(pipeline_item, "PATH_LOCKS", locks):
             out, _ = _run(
                 _ctx(store, reg),
                 media,
@@ -5838,12 +5853,12 @@ class TestFileRunLockStages:
         plex = ready_publisher()
         cancelled = threading.Event()
         threading.Timer(0.2, cancelled.set).start()
-        with pipeline._PATH_LOCKS.hold(media):
+        with pipeline_item.PATH_LOCKS.hold(media):
             out, probe = _run(_ctx(store, reg), media, {"plex-1": plex}, stage="process", cancel_check=cancelled.is_set)
         assert out.outcome_key == FileOutcome.FAILED.value and out.message == "cancelled by user"
         probe.assert_not_called()
         plex.write.assert_not_called()
-        assert pipeline._PATH_LOCKS._locks == {}
+        assert pipeline_item.PATH_LOCKS._locks == {}
 
 
 class TestRealPlexPublisher:
@@ -5952,14 +5967,14 @@ class TestRealPlexPublisher:
 
 
 def test_markers_for_path(store, media):
-    assert pipeline.markers_for_path(store, media) is None
+    assert pipeline_facts.markers_for_path(store, media) is None
     rec = store_file(store, media)
-    assert pipeline.markers_for_path(store, media) is None  # known file, never decided
+    assert pipeline_facts.markers_for_path(store, media) is None  # known file, never decided
     reg = _registry(media, ServerType.PLEX)
     _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
-    assert pipeline.markers_for_path(store, media) == {}  # decided: nothing to show
+    assert pipeline_facts.markers_for_path(store, media) == {}  # decided: nothing to show
     lock_marker(store, rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
-    assert pipeline.markers_for_path(store, media) == {
+    assert pipeline_facts.markers_for_path(store, media) == {
         T.INTRO: (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),)
     }
 
@@ -5969,13 +5984,13 @@ def test_markers_for_path_of_a_version_changed_on_disk_since_it_was_decided_is_u
     # Its stored decisions describe the old file, so they must not help another version's publish agree.
     reg = _registry(media, ServerType.PLEX)
     _run(_ctx(store, reg), media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
-    assert pipeline.markers_for_path(store, media) == {T.INTRO: (INTRO_CH,), T.CREDITS: (CREDITS_CH,)}
+    assert pipeline_facts.markers_for_path(store, media) == {T.INTRO: (INTRO_CH,), T.CREDITS: (CREDITS_CH,)}
     if change == "replaced":
         with open(media, "wb") as f:
             f.write(b"z" * 300)
     else:
         os.remove(media)
-    assert pipeline.markers_for_path(store, media) is None
+    assert pipeline_facts.markers_for_path(store, media) is None
 
 
 class TestClientsAndContext:
@@ -5986,7 +6001,7 @@ class TestClientsAndContext:
         raw = {
             "sources": [{"id": "theintrodb", "enabled": True, "api_key": "k-123"}, {"id": "skipdb", "enabled": False}]
         }
-        clients = pipeline.build_clients(load_global(validate_global(raw, None)[0]))
+        clients = pipeline_setup.build_clients(load_global(validate_global(raw, None)[0]))
         assert set(clients) == {"theintrodb", "introdb"}
         assert isinstance(clients["theintrodb"], TheIntroDbClient) and isinstance(clients["introdb"], IntroDbClient)
         assert clients["theintrodb"]._api_key == "k-123"
@@ -6000,7 +6015,7 @@ class TestClientsAndContext:
         from media_preview_generator.markers.sources.skipdb import SkipDbClient
 
         raw = {"sources": [{"id": sid, "enabled": sid in enabled} for sid in ("theintrodb", "introdb", "skipdb")]}
-        clients = pipeline.build_clients(load_global(validate_global(raw, None)[0]))
+        clients = pipeline_setup.build_clients(load_global(validate_global(raw, None)[0]))
         assert set(clients) == set(enabled)
         assert "skipdb" not in enabled or isinstance(clients["skipdb"], SkipDbClient)
 
@@ -6009,8 +6024,8 @@ class TestClientsAndContext:
         context_deps.clients.return_value = {"introdb": "client"}
         config = MagicMock(ffmpeg_path="/usr/lib/jellyfin-ffmpeg/ffmpeg")
         registry = MagicMock()
-        with patch.object(pipeline, "ffprobe_path_for", return_value="/x/ffprobe") as ffprobe_for:
-            ctx = pipeline.build_context(registry=registry, config=config, priority=3, force=True)
+        with patch.object(pipeline_setup, "ffprobe_path_for", return_value="/x/ffprobe") as ffprobe_for:
+            ctx = pipeline_setup.build_context(registry=registry, config=config, priority=3, force=True)
         ffprobe_for.assert_called_once_with("/usr/lib/jellyfin-ffmpeg/ffmpeg")
         context_deps.clients.assert_called_once_with(settings, store)
         assert (ctx.registry, ctx.config, ctx.settings, ctx.store) == (registry, config, settings, store)
@@ -6020,13 +6035,15 @@ class TestClientsAndContext:
 
     def test_build_context_passes_on_check_servers_rereading_empty_answers(self, context_deps):
         config = MagicMock(ffmpeg_path=None)
-        ctx = pipeline.build_context(registry=MagicMock(), config=config, priority=3, recheck_empty_server_markers=True)
+        ctx = pipeline_setup.build_context(
+            registry=MagicMock(), config=config, priority=3, recheck_empty_server_markers=True
+        )
         assert ctx.recheck_empty_server_markers is True
 
     def test_build_context_reads_a_callable_priority_live(self, context_deps):
         live = {"priority": 3}
         config = MagicMock(ffmpeg_path=None)
-        ctx = pipeline.build_context(registry=MagicMock(), config=config, priority=lambda: live["priority"])
+        ctx = pipeline_setup.build_context(registry=MagicMock(), config=config, priority=lambda: live["priority"])
         live["priority"] = 1
         assert ctx.priority() == 1
 
@@ -6045,7 +6062,7 @@ class TestClientsAndContext:
         context_deps.chromaprint_state.return_value = state
         context_deps.chromaprint_ffmpeg.return_value = found
         config = MagicMock(ffmpeg_path="/usr/local/bin/ffmpeg")
-        ctx = pipeline.build_context(registry=MagicMock(), config=config, priority=3)
+        ctx = pipeline_setup.build_context(registry=MagicMock(), config=config, priority=3)
         context_deps.chromaprint_state.assert_called_once_with("/usr/local/bin/ffmpeg")
         assert all(c.args == ("/usr/local/bin/ffmpeg",) for c in context_deps.chromaprint_ffmpeg.call_args_list)
         assert ctx.chromaprint is state
@@ -6055,11 +6072,11 @@ class TestClientsAndContext:
 
     def test_decision_order_ranks_each_rider_right_after_its_switch(self):
         raw = {"sources": [{"id": "server_markers"}, {"id": "season_audio"}, {"id": "chapters"}]}
-        order = pipeline._decision_order(load_global(validate_global(raw, None)[0]))
+        order = pipeline_facts.decision_order(load_global(validate_global(raw, None)[0]))
         assert order[:5] == ("server_markers", "server_markers_imported", "season_audio", "season_audio_previous",
                              "chapters")  # fmt: skip
         off = {"sources": [{"id": "season_audio", "enabled": False}]}
-        assert "season_audio_previous" not in pipeline._decision_order(load_global(validate_global(off, None)[0]))
+        assert "season_audio_previous" not in pipeline_facts.decision_order(load_global(validate_global(off, None)[0]))
 
 
 W, U, S, A, F, N = (
@@ -6119,7 +6136,7 @@ def test_the_file_result_names_its_sources_as_the_job_log_does():
     )
     off = TypeDecision(MarkerType.INTRO, DecisionStatus.DISABLED, (), None, "off")
     decisions = {mtype: off for mtype in MarkerType} | {MarkerType.CREDITS: decided}
-    text = pipeline._summary(decisions, frozenset({MarkerType.CREDITS}))
+    text = pipeline_log.decisions_summary(decisions, frozenset({MarkerType.CREDITS}))
     assert text.endswith("(credit text, server markers)")
 
 
@@ -6154,8 +6171,8 @@ class TestFrameRateIgnoresStaleServerMarkers:
             Candidate(T.INTRO, 324_000, 354_000, Source.INTRODB),
             Candidate(T.INTRO, 310_000, 338_000, Source.SERVER_MARKERS, origin="plex-1", stale=stale),
         ]
-        with patch.object(pipeline, "frame_rate_of", return_value=25.0) as read_rate:
-            rate = pipeline._frame_rate(ctx, rec, evidence, self.ORDER)
+        with patch.object(pipeline_facts, "frame_rate_of", return_value=25.0) as read_rate:
+            rate = pipeline_facts.frame_rate_for_decision(ctx, rec, evidence, self.ORDER)
         assert read_rate.call_args_list == ([call(ctx, rec)] if read else [])
         assert rate == (25.0 if read else None)
 
@@ -6170,7 +6187,7 @@ class TestPartsKeptAsksPlexOnce:
 
         server.get_markers.side_effect = get_markers
         kept: dict = {}
-        client = pipeline._PartsKept(server, kept)
+        client = pipeline_item._PartsKept(server, kept)
         assert client.get_markers("7", unknown_if_hidden=True) == []
         assert client.get_part_durations("7") == [1000, None]
         server.get_part_durations.assert_not_called()
@@ -6180,7 +6197,7 @@ class TestPartsKeptAsksPlexOnce:
         server = MagicMock()
         server.get_markers.return_value = []
         server.get_part_durations.return_value = [5]
-        client = pipeline._PartsKept(server, {})
+        client = pipeline_item._PartsKept(server, {})
         client.get_markers("7", unknown_if_hidden=True)
         assert client.get_part_durations("7") == [5]
         server.get_part_durations.assert_called_once_with("7")
@@ -6235,13 +6252,13 @@ class TestShareQueue:
 
     def test_ref_is_free_only_when_the_server_already_answered(self, store, media):
         seen = []
-        real = pipeline.share.queue_file
+        real = share.queue_file
 
         def spy(*args, **kwargs):
             seen.append(kwargs["ref_is_free"])
             return real(*args, **kwargs)
 
-        with patch.object(pipeline.share, "queue_file", side_effect=spy):
+        with patch.object(share, "queue_file", side_effect=spy):
             _, reg = self._check(store, media)
             self._check(store, media, reg=reg)
         assert seen == [True, False]  # the rerun didn't ask the server, so a ref would cost a request
@@ -6291,7 +6308,7 @@ class TestShareQueue:
         assert reg.get("plex-1").get_external_ids.call_count == asked
 
     def test_a_queue_error_leaves_the_outcome_alone(self, store, media):
-        with patch.object(pipeline.share, "queue_file", side_effect=RuntimeError("boom")):
+        with patch.object(share, "queue_file", side_effect=RuntimeError("boom")):
             out, _ = self._check(store, media)
         assert out.outcome_key == FileOutcome.PUBLISHED.value
 
@@ -6367,7 +6384,7 @@ class TestCutShortFile:
 
     def test_a_marker_running_past_the_end_is_shortened_to_it(self, store, media, monkeypatch):
         lines: list[str] = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(f"{level} {text}"))
 
         out, jf = self._check(store, media, "online", 1280.0)
 
@@ -6381,7 +6398,7 @@ class TestCutShortFile:
 
     def test_the_job_log_says_which_marker_was_skipped_once(self, store, media, monkeypatch):
         lines: list[str] = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(f"{level} {text}"))
         self._check(store, media, "online", self.READABLE_S)
 
         skipped = [line for line in lines if "Credits marker skipped" in line]
@@ -6391,7 +6408,7 @@ class TestCutShortFile:
 
     def test_a_whole_file_logs_nothing_about_its_end(self, store, media, monkeypatch):
         lines: list[str] = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(text))
         out, _ = self._check(store, media, "online", None)
 
         assert out.outcome_key == FileOutcome.PUBLISHED.value
@@ -6406,10 +6423,10 @@ class TestLogFitted:
     @staticmethod
     def _log(monkeypatch, fitted, logged=None):
         lines: list[tuple[str, str]] = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append((level, text)))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append((level, text)))
         rec = SimpleNamespace(canonical_path="/m/Show/S01E01.mkv")
         ctx = SimpleNamespace(_fitted_logged={} if logged is None else logged)
-        pipeline._log_fitted(rec, fitted, TestLogFitted.END, ctx)
+        intro_passes._log_fitted(rec, fitted, TestLogFitted.END, ctx)
         return lines
 
     def test_a_dropped_preview_marker_is_no_warning(self, monkeypatch):
@@ -6449,21 +6466,21 @@ class TestLogFitted:
         dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
         fitted = FittedCandidates([], [dropped], [])
         lines: list = []
-        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(text))
         ctx = _ctx(store, _registry("/media/Show/S01E01.mkv", ServerType.JELLYFIN))
         rec = SimpleNamespace(canonical_path="/media/Show/S01E01.mkv")
         with ctx._running(rec.canonical_path):
-            pipeline._log_fitted(rec, fitted, self.END, ctx)
+            intro_passes._log_fitted(rec, fitted, self.END, ctx)
             ctx.run_memo(rec.canonical_path).clear()
-            pipeline._log_fitted(rec, fitted, self.END, ctx)
-        pipeline._log_fitted(rec, fitted, self.END, ctx)  # outside a run: the memo is empty
-        other = threading.Thread(target=pipeline._log_fitted, args=(rec, fitted, self.END, ctx))
+            intro_passes._log_fitted(rec, fitted, self.END, ctx)
+        intro_passes._log_fitted(rec, fitted, self.END, ctx)  # outside a run: the memo is empty
+        other = threading.Thread(target=intro_passes._log_fitted, args=(rec, fitted, self.END, ctx))
         other.start()
         other.join()
 
         assert len(lines) == 1
-        pipeline._forget_run(ctx, rec.canonical_path)
-        pipeline._log_fitted(rec, fitted, self.END, ctx)
+        pipeline_item.forget_run(ctx, rec.canonical_path)
+        intro_passes._log_fitted(rec, fitted, self.END, ctx)
         assert len(lines) == 2
 
     def test_nothing_changed_logs_nothing(self, monkeypatch):

@@ -92,8 +92,8 @@ class Candidate:
             counts as 0.0), then the shorter skip. Chapter selection ignores confidence (first
             intro/recap chapter, last credits/preview chapter, the earlier end on a tied start).
         origin: Free text that says where the claim comes from: the server id for server markers, the chapter title for
-            chapters, "support/others" for season audio (``decide.support_of``), and for credit text the credit words
-            read or the hint of the chapter the frames were read against (``decide.chapter_hint``).
+            chapters, "support/others" for season audio (``decide_model.support_of``), and for credit text the credit
+            words read or the hint of the chapter the frames were read against (``decide_chapters.chapter_hint``).
         copied_from: For markers an importer plugin wrote (``server_markers_imported``): the crowd database the plugin
             imports, "introdb" (IntroDB or TheIntroDB), "skipdb" or "aniskip"; "" when it can't be told.
         stale: For a server's own marker: it was made for an earlier file at this path (Plex keeps an item's markers

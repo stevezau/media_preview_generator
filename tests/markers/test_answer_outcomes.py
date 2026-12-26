@@ -2,7 +2,8 @@
 
 import pytest
 
-from media_preview_generator.markers.decide import DecisionContext, answer_outcomes, decide
+from media_preview_generator.markers.decide import answer_outcomes, decide
+from media_preview_generator.markers.decide_model import DecisionContext
 from media_preview_generator.markers.models import (
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,

@@ -114,7 +114,7 @@ CAPTIONED_STORY_SHARE = 0.4
 # (:func:`opens_on_the_run`, :func:`joined_before`). While the run then still starts under STORY_BEFORE_RUN_S after the
 # first row read (:func:`too_little_story`), the detector puts another step of this length in front
 # (:func:`rows_before`), roll or story, no further back than 30 s before the earliest credits start the decision keeps
-# (``detector.find_credits``, ``decide.earliest_credits_start_ms``).
+# (``detector.find_credits``, ``decide_model.earliest_credits_start_ms``).
 READ_BEFORE_TAIL_S = 120.0
 # A channel bug, a score bug, a ticker or a burnt-in timecode is text in the *same place* all through the story, while
 # a roll's text is only there for the roll. So a box position the detector keeps finding right across the story doesn't
@@ -150,8 +150,8 @@ BAND_TOLERANCE_PX = 32.0
 # early answers come back.
 ROLL_TEXT_SHARE = 0.5
 # A file's credits chapter, read against the frames (:func:`chapter_moves_to`). The roll's start agrees with
-# the chapter within the credits agreement tolerance (``decide.CREDITS_START_TOLERANCE_MS``: an end title card or a
-# show's closing logo a few seconds before the first card is the chapter's to include) ...
+# the chapter within the credits agreement tolerance (``decide_agreement.CREDITS_START_TOLERANCE_MS``: an end title card
+# or a show's closing logo a few seconds before the first card is the chapter's to include) ...
 CHAPTER_AGREES_S = 10.0
 # ... moves the chapter earlier only while text stays on the screen from the roll's start to it: no stretch of
 # keyframes without a box longer than this. On the audit's tuning files 6 and 8 s moved the same chapters; 10 s moved
@@ -1412,7 +1412,7 @@ def chapter_moves_to(rows: Sequence[Row], start_s: float, chapter_s: float) -> f
 
     A roll starting within ``CHAPTER_AGREES_S`` of the chapter agrees with it (an end title card or a show's closing
     logo a few seconds before the first card is the chapter's to include). How far a chapter may move is bounded by the
-    decision's sanity checks on the moved marker (``decide._text_moves_chapter``).
+    decision's sanity checks on the moved marker (``decide_chapters._text_moves_chapter``).
 
     Args:
         rows: The tail's keyframe rows the start was found on, without the text that never moves

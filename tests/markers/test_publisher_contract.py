@@ -19,8 +19,10 @@ from unittest.mock import ANY, MagicMock, create_autospec, patch
 import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
-from media_preview_generator.markers import job_runner, pipeline, reconcile
-from media_preview_generator.markers.decide import NO_EVIDENCE_REASON, DecisionStatus, TypeDecision
+from media_preview_generator.markers import job_runner, pipeline, pipeline_context, pipeline_publish, reconcile
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_sources import NO_EVIDENCE_REASON
+from media_preview_generator.markers.locks import KeyedLocks
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, FileOutcome, kept_own_reason
 from media_preview_generator.markers.publishers import plex_db
@@ -857,7 +859,7 @@ def test_concurrent_versions_leave_the_item_row_matching_what_plex_serves(plex_i
     a_reached_the_item = threading.Event()
     b_done = threading.Event()
     real_desired = plex_db.PlexMarkerPublisher._desired
-    real_previous = pipeline._previous_on_item
+    real_previous = pipeline_publish._previous_on_item
 
     def desired(publisher, *args, **kwargs):
         out = real_desired(publisher, *args, **kwargs)
@@ -888,8 +890,8 @@ def test_concurrent_versions_leave_the_item_row_matching_what_plex_serves(plex_i
             self._lock.release()
 
     monkeypatch.setattr(plex_db.PlexMarkerPublisher, "_desired", desired)
-    monkeypatch.setattr(pipeline, "_previous_on_item", previous)
-    monkeypatch.setattr(pipeline, "_ITEM_LOCKS", pipeline._KeyedLocks(lock_factory=Arrival))
+    monkeypatch.setattr(pipeline_publish, "_previous_on_item", previous)
+    monkeypatch.setattr(pipeline_publish, "_ITEM_LOCKS", KeyedLocks(lock_factory=Arrival))
     results = {}
 
     def run_b():
@@ -1246,7 +1248,7 @@ def _credit_text() -> tuple[MagicMock, tuple]:
     text = MagicMock(
         return_value=detector_answer(Candidate(MarkerType.CREDITS, TEXT_CREDITS_SHOWN[1], None, Source.CREDITS_TEXT))
     )
-    return text, (pipeline.LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({MarkerType.CREDITS}), text),)
+    return text, (pipeline_context.LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({MarkerType.CREDITS}), text),)
 
 
 def _published_then_replaced(plex_item, setting: str, versions=("1080p",)) -> PlexItem:
@@ -2007,9 +2009,9 @@ TITLE_HINT = Candidate(T.INTRO, 70_000, 82_000, Source.SEASON_AUDIO_PREVIOUS, co
 PLEX_OWN_CREDITS = ("credits", 1_282_000, 1_300_000)  # served from Plex's own row at 1_280_000-1_302_000
 
 
-def _season_audio(version: int, *candidates: Candidate) -> pipeline.LocalDetectorSpec:
+def _season_audio(version: int, *candidates: Candidate) -> pipeline_context.LocalDetectorSpec:
     """Season audio as the pipeline registers it, at ``version``, answering ``candidates``."""
-    return pipeline.LocalDetectorSpec(
+    return pipeline_context.LocalDetectorSpec(
         Source.SEASON_AUDIO,
         frozenset({T.INTRO}),
         MagicMock(return_value=detector_answer(*candidates)),
@@ -2027,7 +2029,7 @@ class TestSeasonAudioAnswerLost:
         ("now", "reason", "proposed"),
         [
             ((), NO_EVIDENCE_REASON, (None, None)),
-            # A previous season's hint never decides alone (``decide._AGREEMENT_ONLY``); it stays the proposal.
+            # A previous season's hint never decides alone (``decide_sources.AGREEMENT_ONLY``); it stays the proposal.
             (
                 (TITLE_HINT,),
                 "only last season's audio found the intro; matching audio needs another source to agree",

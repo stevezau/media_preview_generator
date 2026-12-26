@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 
-from .decide import DecisionStatus
+from .decide_model import DecisionStatus
 from .models import SERVER_SOURCES, Marker, MarkerType
 from .outcomes import is_kept_own
 from .store_base import StoreBase

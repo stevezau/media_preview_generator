@@ -20,7 +20,7 @@ import pytest
 from media_preview_generator.ffprobe import ffprobe_path_for, stream_starts
 from media_preview_generator.markers.audio import end_picture as ep
 from media_preview_generator.markers.audio.fingerprint import chromaprint_ffmpeg, compute_fingerprint
-from media_preview_generator.markers.audio.season import season_pair_runs
+from media_preview_generator.markers.audio.season_matching import season_pair_runs
 from media_preview_generator.markers.credits import frames
 from tests.markers.credits.helpers import vaapi_node
 

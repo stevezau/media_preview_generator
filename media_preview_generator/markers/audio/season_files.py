@@ -21,7 +21,7 @@ from . import end_picture
 
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig
-    from ..pipeline import PipelineContext
+    from ..pipeline_context import PipelineContext
 
 
 # The season step's own version, stored with its answers: raise it with any change that can alter an answer (the

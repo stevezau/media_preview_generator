@@ -13,7 +13,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.markers import inspect
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision, chapter_over_story
+from media_preview_generator.markers.decide_chapters import chapter_over_story
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.publishers.jellyfin import MARKERS_FEATURE

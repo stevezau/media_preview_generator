@@ -35,7 +35,7 @@ from ..servers.registry import saved_server_configs
 from ..web.job_models import Job, is_live_retry_chain
 from ..web.jobs import get_job_manager
 from ..web.settings_manager import get_settings_manager
-from .audio.season import season_group, season_videos
+from .audio.season_files import season_group, season_videos
 from .external_ids import ids_from_path, season_label
 from .job_log import show_name
 from .job_runner import (
@@ -154,7 +154,7 @@ def create_intro_credits_job(
         webhook_files: A webhook's (or a Recently Added scan's) job: episodes of the same season join it until it
             runs (``job_runner.WEBHOOK_FILES``).
         redo_older: Read again the answers an earlier version of the detectors made, and only those
-            (``pipeline.PipelineContext.redo_older``).
+            (``pipeline_context.PipelineContext.redo_older``).
         results_versions_redo: For a retry of a results versions redo: the feature key the job redoes, so the end of
             the chain marks it redone.
         start: False leaves the job pending for the caller to start (``job_runner.start_intro_credits_job_async``),

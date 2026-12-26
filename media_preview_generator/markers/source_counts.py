@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Mapping
 
-from .decide import DecisionStatus, TypeDecision
+from .decide_model import DecisionStatus, TypeDecision
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .store import MarkerStore
 

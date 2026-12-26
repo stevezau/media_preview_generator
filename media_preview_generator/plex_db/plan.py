@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import NamedTuple
 
-from ..markers.decide import FileLimits, fit_markers_to_end, unusable_server_marker
+from ..markers.decide_model import FileLimits, fit_markers_to_end, unusable_server_marker
 from ..markers.models import Candidate, Marker, MarkerType, Source
 from ..markers.publishers.base import (
     PublishError,

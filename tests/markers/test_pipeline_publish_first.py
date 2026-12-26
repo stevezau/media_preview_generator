@@ -14,7 +14,7 @@ from media_preview_generator.markers.publishers.base import Capability, Capabili
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher, ready_publisher_for
-from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run, settings
+from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run, capture_write_line, settings
 from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
@@ -52,7 +52,7 @@ def ctx_for(store, media, server_type=ServerType.PLEX, *, clients=None):
 @pytest.fixture
 def log_lines(monkeypatch):
     lines: list[str] = []
-    monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+    capture_write_line(monkeypatch, lambda text, level="INFO": lines.append(text))
     return lines
 
 
@@ -320,7 +320,7 @@ def test_a_file_another_job_holds_at_the_worker_stage_ends_published_and_counts_
     def held_by_another_job(*args, **kwargs):
         yield False
 
-    monkeypatch.setattr(pipeline, "_file_run_lock", held_by_another_job)
+    monkeypatch.setattr(pipeline, "file_run_lock", held_by_another_job)
 
     out, _ = _run(ctx, media, publisher, stage="process")
 

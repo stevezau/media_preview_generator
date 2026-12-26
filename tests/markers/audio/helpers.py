@@ -14,7 +14,7 @@ from unittest.mock import patch
 import numpy as np
 
 from media_preview_generator.ffprobe import MediaProbe
-from media_preview_generator.markers.audio import POINT_S, fingerprint, season
+from media_preview_generator.markers.audio import POINT_S, fingerprint, season, season_matching, season_members
 from media_preview_generator.markers.audio.matcher import (
     Hit,
     IntroSegment,
@@ -29,7 +29,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import FileRecord
 
 DUR = 1_321_472
-# Why an intro only IntroDB answered for is left undecided (``decide._lone_answer_reason``).
+# Why an intro only IntroDB answered for is left undecided (``decide_sources._lone_answer_reason``).
 IDB_ALONE = "only IntroDB has the intro; an online answer needs a check against the file"
 N_POINTS = int(fingerprint.window_s(DUR) / POINT_S)
 INTRO = np.random.default_rng(42).integers(0, 2**32, size=240, dtype=np.uint64).astype("<u4")
@@ -49,7 +49,7 @@ OFFSETS = {
     "S02E08": 160,
 }
 SEASON_RAW = {"sources": [{"id": "theintrodb", "enabled": False}], "detect": {"intro": True, "credits": False}}
-SIL = season.SILENCE_POINT
+SIL = season_matching.SILENCE_POINT
 
 
 def fake_points(path: str) -> np.ndarray:
@@ -157,7 +157,7 @@ class Audio:
     def __enter__(self):
         self._patches = [
             patch.object(fingerprint, "compute_fingerprint", side_effect=self.compute),
-            patch.object(season, "probe_media", side_effect=self.probe),
+            patch.object(season_members, "probe_media", side_effect=self.probe),
             patch.object(season, "chromaprint_ffmpeg", return_value="/usr/lib/jellyfin-ffmpeg/ffmpeg"),
             patch.object(season.end_picture.Reader, "share", autospec=True, side_effect=self._share),
             patch.object(season.end_picture.Reader, "card_ends", autospec=True, side_effect=self._card_ends),
@@ -274,7 +274,7 @@ def runs(points):
 
     def runs_between(a, b):
         if (a, b) not in cache:
-            cache[(a, b)] = season.season_pair_runs(points[a], points[b])
+            cache[(a, b)] = season_matching.season_pair_runs(points[a], points[b])
         return cache[(a, b)]
 
     return runs_between
@@ -289,7 +289,9 @@ def answers(files, points, pictures=alike):
     """What the matcher alone answers for each file, and what the guarded season step answers."""
     runs_between = runs(points)
     matcher_answers = [intro_for(file_hits(f, files, runs_between), len(files) - 1) for f in files]
-    step_answers = [season.season_intro(f, files, points, runs_between, end_picture_passes=pictures) for f in files]
+    step_answers = [
+        season_matching.season_intro(f, files, points, runs_between, end_picture_passes=pictures) for f in files
+    ]
     return matcher_answers, step_answers
 
 

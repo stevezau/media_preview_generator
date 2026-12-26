@@ -844,7 +844,7 @@ class TestCpuHelpers:
         # detector with no GPU asks the real pool as a GPU worker, so with the saved CPU worker count at 0 it gets a
         # helper of its own while a CPU worker's request holds the only one CPU workers may, and neither waits.
         from media_preview_generator.markers.credits import detector
-        from media_preview_generator.markers.pipeline import DetectorAnswer
+        from media_preview_generator.markers.pipeline_context import DetectorAnswer
         from media_preview_generator.markers.store import MarkerStore
         from media_preview_generator.markers.store_rows import FileRecord
 

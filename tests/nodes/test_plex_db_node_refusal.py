@@ -20,7 +20,7 @@ from media_preview_generator.loudness import plex_db as loudness_db
 from media_preview_generator.loudness.guard import RemoteLoudnessDb, create_loudness_db, loudness_capability
 from media_preview_generator.loudness.job import LoudnessContext
 from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import pipeline_facts
 from media_preview_generator.markers.publishers import plex_chapters
 from media_preview_generator.markers.publishers.base import Capability, PublishError
 from media_preview_generator.markers.publishers.plex_remote import (
@@ -433,7 +433,7 @@ class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
         client.default_info = back  # it answers again, with the saved id
 
         ctx = _ctx(MagicMock(), MagicMock())
-        first = pipeline.cached_capability(ctx, config, publisher)  # the job's first file, before that check
+        first = pipeline_facts.cached_capability(ctx, config, publisher)  # the job's first file, before that check
         assert first.state is Capability.AGENT_UNAVAILABLE
         assert "nothing is lost" in first.message
 
@@ -441,7 +441,7 @@ class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
         check_now(harness.registry, "n1")  # the check the hold brought forward hears the saved id
         assert harness.registry.plex_db_hold("n1") is None
 
-        again = pipeline.cached_capability(ctx, config, publisher)  # the job's next file
+        again = pipeline_facts.cached_capability(ctx, config, publisher)  # the job's next file
         assert again.ready, f"still the held answer: {again.state.value}: {again.message}"
 
     def test_a_node_that_did_not_answer_is_asked_again_for_the_job_s_next_file(self, held):
@@ -449,11 +449,11 @@ class TestAHeldNodeIsUsedOnceACheckConfirmsIt:
         check_now(harness.registry, "n1")  # heard with its saved id: nothing held
         session.stopped = True  # the node's host is unplugged
         ctx = _ctx(MagicMock(), MagicMock())
-        down = pipeline.cached_capability(ctx, config, publisher)
+        down = pipeline_facts.cached_capability(ctx, config, publisher)
         assert down.state is Capability.AGENT_UNAVAILABLE and "nothing is lost" in down.message
 
         session.stopped = False  # back before the registry's next check
-        assert pipeline.cached_capability(ctx, config, publisher).ready
+        assert pipeline_facts.cached_capability(ctx, config, publisher).ready
 
 
 def _plex_db_info(uid: str, machine: str) -> dict:
@@ -525,14 +525,14 @@ class TestARefusalLiftedWhileAJobRunsReachesItsNextFile:
     def test_a_markers_job_writes_the_next_file(self, refused):
         harness, config, publisher, refusal = refused
         ctx = _ctx(MagicMock(), MagicMock())
-        first = pipeline.cached_capability(ctx, config, publisher)
+        first = pipeline_facts.cached_capability(ctx, config, publisher)
         assert first.state is Capability.AGENT_UNAVAILABLE
         assert first.details["agent"]["state"] == REFUSALS[refusal]
 
         _lift(harness, refusal)
         assert harness.registry.plex_db_hold("n1") is None
 
-        again = pipeline.cached_capability(ctx, config, publisher)
+        again = pipeline_facts.cached_capability(ctx, config, publisher)
         assert again.ready, f"still the lifted refusal: {again.state.value}: {again.message}"
 
     @pytest.mark.parametrize("refused", list(REFUSALS), indirect=True)

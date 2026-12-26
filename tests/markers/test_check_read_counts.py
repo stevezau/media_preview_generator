@@ -15,7 +15,7 @@ from collections import Counter
 import pytest
 
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.pipeline import SEASON_CACHE_TTL_S
+from media_preview_generator.markers.pipeline_setup import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.season_cache import SeasonCache
 from tests.markers.audio.helpers import INTRO, N_POINTS, Audio, noise
 from tests.markers.audio.season_helpers import season_context

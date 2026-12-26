@@ -42,16 +42,9 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import NamedTuple, TypeGuard
 
-from .decide import (
-    EOF_CLAMP_MS,
-    INTRO_RECAP_MAX_OVERLAP_MS,
-    MIN_SEGMENT_MS,
-    NO_EVIDENCE_REASON,
-    PREVIEW_CREDITS_MAX_OVERLAP_MS,
-    UNCONFIRMED_OPENING_REASON,
-    DecisionStatus,
-    TypeDecision,
-)
+from .decide import INTRO_RECAP_MAX_OVERLAP_MS, PREVIEW_CREDITS_MAX_OVERLAP_MS, UNCONFIRMED_OPENING_REASON
+from .decide_model import EOF_CLAMP_MS, MIN_SEGMENT_MS, DecisionStatus, TypeDecision
+from .decide_sources import NO_EVIDENCE_REASON
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .store import MarkerStore
 from .store_files import REPLACED_LENGTH_TOLERANCE_MS
@@ -77,7 +70,7 @@ Previous = Mapping[MarkerType, PreviousDecision | None]
 
 
 class ReadNow(NamedTuple):
-    """A content detector's reading of the new file that is today's verdict on it (``pipeline._read_now``).
+    """A content detector's reading of the new file that is today's verdict on it (``pipeline_currency._read_now``).
 
     Attributes:
         version: The version it read the file at, as stored (``evidence_versions``).
@@ -172,9 +165,9 @@ def carry_over(
         enabled: The sources turned on (None: every source); a marker none of whose deciding sources is on isn't
             carried.
         read_by: A type's content detectors whose stored answer is today's verdict on the new file, per source their
-            answers are stored under (``pipeline._content_read_by``), asked only for a marker that would be carried;
-            a marker only they decided, each at an older version than the one it read the new file at, isn't carried,
-            since the type has no evidence (none of them found it). None: no detector counts.
+            answers are stored under (``pipeline_currency._content_read_by``), asked only for a marker that would be
+            carried; a marker only they decided, each at an older version than the one it read the new file at, isn't
+            carried, since the type has no evidence (none of them found it). None: no detector counts.
 
     Returns:
         The decisions, a carried type decided by ``carried_over`` with :data:`CARRIED_OVER_REASON`.

@@ -46,7 +46,7 @@ from ...plex_db.plan import (
     WriteRequest,
     WriteResult,
 )
-from ..decide import FileLimits
+from ..decide_model import FileLimits
 from ..models import Marker, MarkerType
 from .base import (
     Capability,

@@ -122,7 +122,7 @@ def current_version(key: str) -> Version:
     if key == "voice":
         return (VOICE_VERSION,)
     if key == "intro_credits":
-        from ..markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
+        from ..markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
         from ..markers.credits.detector import CREDITS_TEXT_VERSION
 
         return (CREDITS_TEXT_VERSION, SEASON_AUDIO_ANSWER_VERSION)

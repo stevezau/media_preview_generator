@@ -36,7 +36,7 @@ from .models import MarkerType
 from .models import utcnow as _utcnow
 from .outcomes import NOT_IN_LIBRARY, ServerStatus
 from .ownership import marker_matches
-from .pipeline import RECHECK_AFTER, item_record_for
+from .pipeline_facts import RECHECK_AFTER, item_record_for
 from .publishers.base import UNREADABLE_IN_A_ROW, CapabilityReport, MarkerPublisher, Shown, stopped_unreadable
 from .publishers.factory import publisher_for
 from .settings import load_server
@@ -121,7 +121,7 @@ def find_drift(
     Args:
         registry: The job's ``ServerRegistry``.
         store: The markers store.
-        capability: The job's cached capability check (``pipeline.cached_capability``); None asks the publisher.
+        capability: The job's cached capability check (``pipeline_facts.cached_capability``); None asks the publisher.
         cancel_check: True once the job is cancelled; items not read by then are left out.
         progress_callback: ``(items read, items on this server, message)`` after each batch.
 

@@ -2,8 +2,8 @@
 pictures stay the same in every episode.
 
 An episode nothing else gives an intro is compared with the intros its season's other episodes have
-(``season.pictured_titles``), and with the openings of the ones that have none either. Every frame is kept as 64 bits
-(which of each two neighbouring blocks of an 8x8 grid is brighter), so a stretch is decoded once per file and then
+(``season_known.pictured_titles``), and with the openings of the ones that have none either. Every frame is kept as 64
+bits (which of each two neighbouring blocks of an 8x8 grid is brighter), so a stretch is decoded once per file and then
 compared from markers.db. Of 1,610 comparisons with another show's titles none shared as much as 35 % of their frames
 within ``MAX_BIT_DIFF``; titles a season shares had 50 to 100 %.
 """

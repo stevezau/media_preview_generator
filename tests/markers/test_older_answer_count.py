@@ -7,7 +7,7 @@ import os
 import pytest
 
 from media_preview_generator.markers import versions
-from media_preview_generator.markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
+from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
 from media_preview_generator.markers.credits.detector import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.models import FileIdentity, Source
 from media_preview_generator.markers.settings import load_global

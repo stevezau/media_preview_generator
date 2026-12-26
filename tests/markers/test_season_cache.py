@@ -14,9 +14,9 @@ import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe, ProbeStalledError
 from media_preview_generator.jobs.worker import is_job_thread_for, job_thread
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers.audio import season, season_files, season_members
 from media_preview_generator.markers.models import FileIdentity, Source
-from media_preview_generator.markers.pipeline import SEASON_CACHE_TTL_S
+from media_preview_generator.markers.pipeline_setup import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.season_cache import SeasonCache
 from media_preview_generator.markers.store import MarkerStore
 from tests.markers.audio.helpers import Audio
@@ -246,7 +246,7 @@ def _replace(path):
 
 class TestSeasonSharedBetweenEpisodes:
     def test_a_season_is_listed_once_for_all_its_episodes(self, cached):
-        with patch.object(season, "folder_videos", wraps=season.folder_videos) as listed:
+        with patch.object(season_files, "folder_videos", wraps=season_files.folder_videos) as listed:
             for path in cached.paths:
                 cached.due(path)
         assert listed.call_count == 0  # read by the checks that built the cache, not again for these
@@ -297,17 +297,17 @@ class TestSeasonSharedBetweenEpisodes:
         paths = show(1, 2)
         ctx = season_context(store, paths[0])
         ctx.seasons = SeasonCache(ttl_s=SEASON_CACHE_TTL_S)
-        real = season.folder_videos
+        real = season_files.folder_videos
 
         def unreadable(folder, unreadable=None):
             if unreadable is not None:
                 unreadable.add(folder)
             return ()
 
-        with patch.object(season, "folder_videos", side_effect=unreadable):
-            assert season._SeasonView(ctx, paths[0]).unreadable
-        with patch.object(season, "folder_videos", wraps=real) as listed:
-            assert not season._SeasonView(ctx, paths[1]).unreadable
+        with patch.object(season_files, "folder_videos", side_effect=unreadable):
+            assert season_members.SeasonView(ctx, paths[0]).unreadable
+        with patch.object(season_files, "folder_videos", wraps=real) as listed:
+            assert not season_members.SeasonView(ctx, paths[1]).unreadable
         assert listed.call_count == 1
 
 
@@ -491,7 +491,7 @@ class TestSeasonReadsSurviveAServersAnswer:
             patch.object(cached.ctx.store, "get_evidence", wraps=cached.ctx.store.get_evidence) as reads,
             cached.ctx._running(path),
         ):
-            season.season_intro_chapter_limit(cached.ctx, path)
+            season_members.season_intro_chapter_limit(cached.ctx, path)
         return reads.call_count
 
     def test_a_siblings_server_answer_keeps_the_seasons_intro_chapter_lengths(self, cached):
@@ -513,7 +513,7 @@ class TestSeasonReadsSurviveAServersAnswer:
         assert cached.due(e1) is False
         sibling = cached.ctx.store.get_file(e2)
         cached.ctx.store.replace_evidence(sibling.id, Source.SERVER_MARKERS, [], origin="plex-1", version=1)
-        with patch.object(season, "_signature_item", wraps=season._signature_item) as items:
+        with patch.object(season_members, "_signature_item", wraps=season_members._signature_item) as items:
             assert cached.due(e1) is False
         assert items.call_count == 0
 
@@ -534,20 +534,20 @@ class TestSeasonReadAhead:
 
     def test_the_next_seasons_are_listed_before_their_first_episode_is_checked(self, three_seasons, monkeypatch):
         ctx, s1, s2, s3 = three_seasons
-        monkeypatch.setattr(season, "READ_AHEAD_SEASONS", 1)
-        ahead = season.SeasonReadAhead(ctx, s1 + s2 + s3)
-        with patch.object(season, "folder_videos", wraps=season.folder_videos) as listed:
+        monkeypatch.setattr(season_members, "READ_AHEAD_SEASONS", 1)
+        ahead = season_members.SeasonReadAhead(ctx, s1 + s2 + s3)
+        with patch.object(season_files, "folder_videos", wraps=season_files.folder_videos) as listed:
             ahead.reached(s1[0])
             self._settle(ahead)
         assert [c.args[0] for c in listed.call_args_list] == [os.path.dirname(s2[0])]  # one season ahead, not s3
-        with patch.object(season, "folder_videos", wraps=season.folder_videos) as listed:
-            view = season._SeasonView(ctx, s2[1])
+        with patch.object(season_files, "folder_videos", wraps=season_files.folder_videos) as listed:
+            view = season_members.SeasonView(ctx, s2[1])
         assert listed.call_count == 0
         assert sorted(v.path for v in view.videos) == s2
 
     def test_a_season_listed_ahead_is_listed_again_once_its_folder_changed(self, three_seasons):
         ctx, s1, s2, _s3 = three_seasons
-        ahead = season.SeasonReadAhead(ctx, s1 + s2)
+        ahead = season_members.SeasonReadAhead(ctx, s1 + s2)
         ahead.reached(s1[0])
         self._settle(ahead)
         added = os.path.join(os.path.dirname(s2[0]), "Show (2020) - S02E04.mkv")
@@ -555,12 +555,12 @@ class TestSeasonReadAhead:
             f.write(b"x" * 104)
         folder = os.path.dirname(s2[0])
         os.utime(folder, ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))  # mtime moves even on a coarse clock
-        view = season._SeasonView(ctx, s2[0])
+        view = season_members.SeasonView(ctx, s2[0])
         assert added in [v.path for v in view.videos]
 
     def test_each_season_is_asked_for_once_however_often_its_episodes_are_reached(self, three_seasons):
         ctx, s1, s2, s3 = three_seasons
-        ahead = season.SeasonReadAhead(ctx, s1 + s2 + s3)
+        ahead = season_members.SeasonReadAhead(ctx, s1 + s2 + s3)
         with patch.object(ahead._queue, "put", wraps=ahead._queue.put) as queued:
             for path in s1 + s2:
                 ahead.reached(path)
@@ -569,7 +569,7 @@ class TestSeasonReadAhead:
 
     def test_nothing_is_listed_for_the_last_season_a_file_outside_the_job_or_once_closed(self, three_seasons):
         ctx, s1, s2, s3 = three_seasons
-        ahead = season.SeasonReadAhead(ctx, s1 + s2)
+        ahead = season_members.SeasonReadAhead(ctx, s1 + s2)
         with patch.object(ahead._queue, "put") as queued:
             ahead.reached(s2[0])
             ahead.reached(s3[0])
@@ -580,19 +580,19 @@ class TestSeasonReadAhead:
 
     def test_a_listing_that_fails_is_left_to_the_seasons_first_episode(self, three_seasons):
         ctx, s1, s2, _s3 = three_seasons
-        ahead = season.SeasonReadAhead(ctx, s1 + s2)
-        with patch.object(season, "season_folders", side_effect=RuntimeError("boom")):
+        ahead = season_members.SeasonReadAhead(ctx, s1 + s2)
+        with patch.object(season_files, "season_folders", side_effect=RuntimeError("boom")):
             ahead.reached(s1[0])
             self._settle(ahead)
-        with patch.object(season, "folder_videos", wraps=season.folder_videos) as listed:
-            view = season._SeasonView(ctx, s2[0])
+        with patch.object(season_files, "folder_videos", wraps=season_files.folder_videos) as listed:
+            view = season_members.SeasonView(ctx, s2[0])
         assert listed.call_count == 1
         assert sorted(v.path for v in view.videos) == s2
 
     def test_each_listing_logs_to_the_job_for_its_time_only(self, three_seasons):
         ctx, s1, s2, _s3 = three_seasons
         seen = []
-        real = season.season_folders
+        real = season_files.season_folders
 
         def listing(*args, **kwargs):
             # Only recorded here: the read-ahead swallows whatever a listing raises, a failed assert included.
@@ -600,8 +600,8 @@ class TestSeasonReadAhead:
             seen.append((ident, is_job_thread_for(ident, "job-1")))
             return real(*args, **kwargs)
 
-        ahead = season.SeasonReadAhead(ctx, s1 + s2, scope=lambda: job_thread("job-1"))
-        with patch.object(season, "season_folders", side_effect=listing):
+        ahead = season_members.SeasonReadAhead(ctx, s1 + s2, scope=lambda: job_thread("job-1"))
+        with patch.object(season_files, "season_folders", side_effect=listing):
             ahead.reached(s1[0])
             self._settle(ahead)
         assert seen
@@ -610,7 +610,7 @@ class TestSeasonReadAhead:
 
     def test_its_threads_never_hold_up_the_apps_exit(self, three_seasons):
         ctx, s1, s2, _s3 = three_seasons
-        ahead = season.SeasonReadAhead(ctx, s1 + s2)
+        ahead = season_members.SeasonReadAhead(ctx, s1 + s2)
         ahead.reached(s1[0])
         assert ahead._threads
         assert all(thread.daemon for thread in ahead._threads)
@@ -619,10 +619,10 @@ class TestSeasonReadAhead:
 
     def test_a_read_ahead_that_cant_start_a_thread_never_fails_the_check(self, three_seasons):
         ctx, s1, s2, _s3 = three_seasons
-        ctx.season_read_ahead = ahead = season.SeasonReadAhead(ctx, s1 + s2)
+        ctx.season_read_ahead = ahead = season_members.SeasonReadAhead(ctx, s1 + s2)
         with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
             with ctx._running(s1[0]):
-                view = season._season_view(ctx, s1[0])
+                view = season_members.season_view(ctx, s1[0])
         assert sorted(v.path for v in view.videos) == s1
         assert ahead._closed
         with patch.object(ahead._queue, "put") as queued:
@@ -631,10 +631,10 @@ class TestSeasonReadAhead:
 
     def test_a_check_reaching_a_season_asks_the_read_ahead_once_per_run(self, three_seasons):
         ctx, s1, _s2, _s3 = three_seasons
-        ctx.season_read_ahead = ahead = season.SeasonReadAhead(ctx, s1)
+        ctx.season_read_ahead = ahead = season_members.SeasonReadAhead(ctx, s1)
         with patch.object(ahead, "reached") as reached, ctx._running(s1[0]):
-            season._season_view(ctx, s1[0])
-            season._season_view(ctx, s1[0])
+            season_members.season_view(ctx, s1[0])
+            season_members.season_view(ctx, s1[0])
         reached.assert_called_once_with(s1[0])
         self._settle(ahead)
 
@@ -651,7 +651,7 @@ class TestSiblingsArrivingTogether:
 
         def one(path):
             with ctx._running(path):
-                season._season_view(ctx, path)
+                season_members.season_view(ctx, path)
                 barrier.wait()
                 return ask(path)
 
@@ -681,7 +681,7 @@ class TestSiblingsArrivingTogether:
             return real(file_id)
 
         def limit(path):
-            return season.season_intro_chapter_limit(cached.ctx, path)
+            return season_members.season_intro_chapter_limit(cached.ctx, path)
 
         with patch.object(store, "get_evidence", side_effect=slow) as reads:
             together = self._together(cached.ctx, cached.paths, limit)
@@ -689,16 +689,16 @@ class TestSiblingsArrivingTogether:
         assert together == self._alone(cached.ctx, cached.paths, limit)
 
     def test_the_signature_items_are_read_once_for_the_season(self, cached):
-        real = season._signature_item
+        real = season_members._signature_item
 
         def slow(ctx, path):
             time.sleep(0.02)
             return real(ctx, path)
 
         def signature(path):
-            return season._season_view(cached.ctx, path).signature(path)
+            return season_members.season_view(cached.ctx, path).signature(path)
 
-        with patch.object(season, "_signature_item", side_effect=slow) as items:
+        with patch.object(season_members, "_signature_item", side_effect=slow) as items:
             together = self._together(cached.ctx, cached.paths, signature)
         assert sorted(c.args[1] for c in items.call_args_list) == sorted(cached.paths)
         assert together == self._alone(cached.ctx, cached.paths, signature)
@@ -725,9 +725,9 @@ class TestSiblingsArrivingTogether:
         ctx, paths = unprobed
 
         def limit(path):
-            return season.season_intro_chapter_limit(ctx, path)
+            return season_members.season_intro_chapter_limit(ctx, path)
 
-        with patch.object(season, "probe_media", side_effect=self._probe) as probed:
+        with patch.object(season_members, "probe_media", side_effect=self._probe) as probed:
             together = self._together(ctx, paths, limit)
             assert sorted(c.args[0] for c in probed.call_args_list) == sorted(paths)
             assert together == self._alone(ctx, paths, limit)
@@ -742,10 +742,10 @@ class TestSiblingsArrivingTogether:
             return self._probe(path)
 
         def lengths(path):
-            view = season._season_view(ctx, path)
-            return season._member_intro_chapter_ms(ctx, view, stalled)
+            view = season_members.season_view(ctx, path)
+            return season_members._member_intro_chapter_ms(ctx, view, stalled)
 
-        with patch.object(season, "probe_media", side_effect=probe):
+        with patch.object(season_members, "probe_media", side_effect=probe):
             together = self._together(ctx, paths, lengths)
         assert set(together.values()) == {None}
         guard = ctx.seasons.entry(os.path.dirname(stalled)).guard(f"intro_chapter_ms:{stalled}")

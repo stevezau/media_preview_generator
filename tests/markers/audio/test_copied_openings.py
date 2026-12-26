@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 
 from media_preview_generator.ffprobe import MediaProbe
-from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.audio import season
+from media_preview_generator.markers import intro_passes
+from media_preview_generator.markers.audio import season_members, season_openings
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
@@ -69,7 +69,7 @@ def _intro(
 
 def _decide(store, path, **job):
     ctx = season_context(store, path, SOURCES, **job)
-    return pipeline._decide(ctx, store.get_file(path), frozenset({MarkerType.INTRO}))
+    return intro_passes.decide_from_stored(ctx, store.get_file(path), frozenset({MarkerType.INTRO}))
 
 
 def _again(store, path, **job):
@@ -140,7 +140,7 @@ def test_a_database_turned_off_copies_nothing(store, episodes):
     paths = episodes(*FIVE)
     assert _intro(store, paths, _points(SCENE_FIRST)) == []
     rec, context = store.get_file(paths[0]), season_context(store, paths[0], SOURCES)
-    unheard = [season.copied_opening_unheard(context, rec, store.get_evidence(rec.id), on) for on in ({"introdb", "skipdb"}, {"introdb"})]  # fmt: skip
+    unheard = [season_openings.copied_opening_unheard(context, rec, store.get_evidence(rec.id), on) for on in ({"introdb", "skipdb"}, {"introdb"})]  # fmt: skip
     assert unheard == [True, False]
 
 
@@ -171,8 +171,8 @@ def test_what_the_season_told_stands_while_it_cant_be_heard(store, episodes, mon
         for path in paths[2:]:
             os.remove(path)
     else:
-        view = season._SeasonView._read_videos
-        monkeypatch.setattr(season._SeasonView, "_read_videos", lambda self: (view(self)[0], {"/disk2/tv/Show"}))
+        view = season_members.SeasonView._read_videos
+        monkeypatch.setattr(season_members.SeasonView, "_read_videos", lambda self: (view(self)[0], {"/disk2/tv/Show"}))
     assert (_again(store, paths[0]) == []) is known
 
 

@@ -16,7 +16,7 @@ from media_preview_generator.gpu import cache
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
 from media_preview_generator.jobs import admission, group_runtime
 from media_preview_generator.markers import job_runner
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.source_counts import DecidedByTally

@@ -10,7 +10,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import cast
 
-from .decide import DecisionStatus
+from .decide_model import DecisionStatus
 from .models import Candidate, FileIdentity, Marker, MarkerType, Source
 from .store_base import read_memoised
 from .store_evidence import DURATION_REMEASURE_VERSION, DURATION_REMEASURED, EvidenceMixin

@@ -92,7 +92,7 @@ ONLINE_END_PAST_FILE_MS = 5_000
 MIN_HEARD_OVER_LISTED = 3
 # Sound this early in the file itself can be a logo or a rating card that every episode opens with, so it never
 # outweighs a listing (:func:`heard_after_a_scene`). Season audio takes a start from 20 s on as after a scene where no
-# listing is being outweighed (``audio.season.MIN_OPENING_SCENE_S``).
+# listing is being outweighed (``audio.season_members.MIN_OPENING_SCENE_S``).
 HEARD_AFTER_A_SCENE_MS = 30_000
 
 
@@ -134,7 +134,7 @@ class DecisionContext:
         heard_opening: The part of an opening IntroDB or TheIntroDB lists here that at least two other episodes of the
             season play, as season audio's answer; None when season audio has an answer of its own or they don't.
         listing_shifts_ms: How much later than IntroDB or TheIntroDB lists them this file plays its titles, where at
-            least two other episodes of the season do by the same (``audio.season.listing_shifts``).
+            least two other episodes of the season do by the same (``audio.season_openings.listing_shifts``).
         answered_sources: Sources that have read the file though no answer of theirs is weighed here, so no rule waits
             for them. They keep their place in ``source_order``.
         intro_anywhere: An intro may start anywhere in the file: only :func:`late_intro` asks that, with two proofs.
@@ -192,9 +192,9 @@ class TypeDecision:
     """Decision for one marker type.
 
     ``markers`` is the type's answer, in start order: empty unless DECIDED. ``told_by_others`` says it is an intro taken
-    from other episodes' intros, which tells no further episode (``audio.season.known_titles``). ``confirmed_by`` names
-    the sources other than servers' markers that agree with an intro or credits chapter, whether or not they moved an
-    edge of it (``decided_by`` names them only when they did); it isn't stored.
+    from other episodes' intros, which tells no further episode (``audio.season_known.known_titles``). ``confirmed_by``
+    names the sources other than servers' markers that agree with an intro or credits chapter, whether or not they moved
+    an edge of it (``decided_by`` names them only when they did); it isn't stored.
     """
 
     type: MarkerType

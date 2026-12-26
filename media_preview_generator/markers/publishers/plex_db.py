@@ -36,7 +36,7 @@ from ...plex_db.plan import (
 )
 from ...plex_versions import is_optimized_copy
 from ...utils import log_swallowed
-from ..decide import FileLimits
+from ..decide_model import FileLimits
 from ..models import Marker, MarkerType
 from .base import (
     SERVER_MARKERS_OFF,

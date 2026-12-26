@@ -11,16 +11,13 @@ import pytest
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.markers import carry_over as co
-from media_preview_generator.markers import job_log, missing, pipeline
-from media_preview_generator.markers.decide import (
-    NO_EVIDENCE_REASON,
-    UNCONFIRMED_OPENING_REASON,
-    DecisionStatus,
-    TypeDecision,
-)
+from media_preview_generator.markers import job_log, missing, pipeline_currency, pipeline_log
+from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_sources import NO_EVIDENCE_REASON
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
-from media_preview_generator.markers.pipeline import DetectorAnswer
+from media_preview_generator.markers.pipeline_context import DetectorAnswer
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.markers.store_rows import PreviousDecision
 from media_preview_generator.servers.base import ServerType
@@ -558,7 +555,7 @@ class TestContentDetectorsReadingTheNewFile:
     }
 
     def _spec(self, case, answers, version, compared=True, due=None, version_of=None):
-        from media_preview_generator.markers.pipeline import LocalDetectorSpec
+        from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
 
         source, mtype, _found, _carried_marker = self.CASES[case]
 
@@ -663,7 +660,7 @@ class TestContentDetectorsReadingTheNewFile:
 
     @pytest.mark.parametrize("case", ["season-audio", "credit-text"])
     def test_a_read_that_fails_keeps_it_carried(self, tmp_path, store, case):
-        from media_preview_generator.markers.pipeline import DetectorUnavailableError
+        from media_preview_generator.markers.pipeline_context import DetectorUnavailableError
 
         _source, mtype, _found, carried_marker = self.CASES[case]
         spec = self._spec(case, [DetectorUnavailableError("the season's disk can't be read")], 7)
@@ -674,7 +671,7 @@ class TestContentDetectorsReadingTheNewFile:
         # Season audio stored "nothing" while no other episode had a fingerprint (carried); a sibling is fingerprinted
         # later, so the answer is due and "compared" would now say yes, but the read again fails: the old "nothing" is
         # no verdict on the file.
-        from media_preview_generator.markers.pipeline import DetectorUnavailableError
+        from media_preview_generator.markers.pipeline_context import DetectorUnavailableError
 
         spec = self._spec("season-audio", [[]], 7, compared=False)
         rec, _out = self._replaced_in_place(tmp_path, store, "season-audio", old_version=6, new_spec=spec)
@@ -686,7 +683,7 @@ class TestContentDetectorsReadingTheNewFile:
         assert store.evidence_version(rec.id, Source.SEASON_AUDIO) == 7
 
     def test_a_cancel_during_the_read_changes_nothing(self, tmp_path, store):
-        from media_preview_generator.markers.pipeline import DetectorUnavailableError
+        from media_preview_generator.markers.pipeline_context import DetectorUnavailableError
 
         rec, _out = self._replaced_in_place(tmp_path, store, "season-audio", old_version=7,
                                             new_spec=self._spec("season-audio", [[]], 7))  # fmt: skip
@@ -731,7 +728,7 @@ class TestCantTell:
         reg = _registry(new, ServerType.PLEX)
         if failure == "server":
             reg.get("plex-1").resolve_remote_path_to_item_id.side_effect = RuntimeError("Plex is busy")
-        with patch.object(pipeline, "gone_now", return_value=None):
+        with patch.object(pipeline_currency, "gone_now", return_value=None):
             _run(_ctx(store, reg, settings_raw=NOTHING, force=True), new, {"plex-1": plex}, probe=_probe(),
                  stage="process")  # fmt: skip
         assert store.get_markers(rec.id)[T.INTRO][0] == Marker(T.INTRO, *INTRO, (co.CARRIED_OVER,))
@@ -757,7 +754,7 @@ class TestCantTell:
 class TestBudgetRecheck:
     def test_the_summary_keeps_the_daily_limit_note_for_a_carried_type(self):
         decisions = _decisions(intro=_carried(T.INTRO, *INTRO))
-        text = pipeline._summary(decisions, frozenset({T.INTRO}), ("TheIntroDB",))
+        text = pipeline_log.decisions_summary(decisions, frozenset({T.INTRO}), ("TheIntroDB",))
         assert text.endswith("TheIntroDB not checked (daily limit reached)")
 
 

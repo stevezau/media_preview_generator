@@ -10,8 +10,17 @@ import numpy as np
 import pytest
 
 from media_preview_generator.ffprobe import MediaProbe
-from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.audio import end_picture, season, title_pictures
+from media_preview_generator.markers import intro_passes
+from media_preview_generator.markers.audio import (
+    end_picture,
+    season,
+    season_clock,
+    season_files,
+    season_known,
+    season_members,
+    season_titles,
+    title_pictures,
+)
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.audio.title_text import NameShown
 from media_preview_generator.markers.decide import KNOWN_PICTURES_REASON
@@ -160,12 +169,12 @@ class TestTitlesToTheirCard:
         ids=["show", "episode", "during-it", "too-late", "gone-in-between", "no-name"],
     )
     def test_to_the_end_of_the_card(self, shown, end_s):
-        found = season.titles_to_their_card(self.STRETCH, shown)
+        found = season_titles.titles_to_their_card(self.STRETCH, shown)
         assert (None if found is None else (found.start_s, found.end_s)) == (end_s and (28.0, end_s))
 
     def test_a_channels_promo_at_the_file_start_names_the_show_beside_other_words(self):
         shown = NameShown([], [11.0], [], [])
-        assert season.titles_to_their_card(IntroSegment(1.0, 10.0, 1), shown) is None
+        assert season_titles.titles_to_their_card(IntroSegment(1.0, 10.0, 1), shown) is None
 
 
 def _job(store, path, pictures, *, words=lambda _path: [], force=False, points=None) -> Audio:
@@ -273,7 +282,7 @@ class TestTheSeasonStep:
         rec = store.get_file(paths[0])
         _answers(store, paths[0], introdb=(100_000, 112_000), skipdb=(100_500, 112_000))
         ctx = _context(store, paths[0])
-        assert pipeline.intro_settled(ctx, rec, [], None)
+        assert intro_passes.intro_settled(ctx, rec, [], None)
         assert not season._pictures_can_tell(ctx, rec, [])
 
     def test_the_worker_reads_and_the_check_only_asks(self, store, episodes):
@@ -329,7 +338,7 @@ class TestTheSeasonStep:
         _season(store, paths, {1: 100.0, 2: 40.0, 3: 90.0}, length_s=9.0)
         _job(store, paths[0], film(at, 9.0))
         first, second = store.get_file(paths[0]), store.get_file(paths[1])
-        version = season.PAIR_RUNS_VERSION
+        version = season_clock.PAIR_RUNS_VERSION
         matched = [(1.0, 2.0, 1.0, 2.0)]  # what matching them again wouldn't give
         assert store.set_season_pair(
             first.id,
@@ -378,10 +387,14 @@ class TestTheSeasonStep:
 
         audio = _job(store, paths[0], pictures)
         assert [path for path, *_ in audio.decoded] == [paths[0]]
-        assert season._OPENING_UNREAD in store.get_detector_run(store.get_file(paths[0]).id, Source.SEASON_AUDIO)
+        assert season_members._OPENING_UNREAD in store.get_detector_run(
+            store.get_file(paths[0]).id, Source.SEASON_AUDIO
+        )
         _know(store, paths[3], (50.0, 62.0))  # due again on the same day: it isn't read, and stays to be read
         assert _job(store, paths[0], pictures).decoded == []
-        assert season._OPENING_UNREAD in store.get_detector_run(store.get_file(paths[0]).id, Source.SEASON_AUDIO)
+        assert season_members._OPENING_UNREAD in store.get_detector_run(
+            store.get_file(paths[0]).id, Source.SEASON_AUDIO
+        )
 
     def test_its_own_file_replaced_while_it_is_read_isnt_read_again_and_again(self, store, episodes):
         paths = episodes(*SIX)
@@ -398,7 +411,7 @@ class TestTheSeasonStep:
             answer = season.detect_season_audio(rec, ctx=_context(store, paths[0]))
         assert {path for path, *_rest in audio.decoded} == {paths[0]}
         assert len(audio.decoded) == len(set(audio.decoded))
-        assert season._OPENING_UNREAD in answer.signature
+        assert season_members._OPENING_UNREAD in answer.signature
 
     def test_another_file_only_the_gpu_failed_on_is_tried_again(self, store, episodes):
         paths = episodes(*SIX)
@@ -412,7 +425,7 @@ class TestTheSeasonStep:
             return shown(path, start_s, length_s)
 
         _job(store, paths[0], pictures)
-        assert season._OPENING_UNREAD in store.get_detector_run(rec.id, Source.SEASON_AUDIO)
+        assert season_members._OPENING_UNREAD in store.get_detector_run(rec.id, Source.SEASON_AUDIO)
         assert _job(store, paths[0], shown, force=True).decoded == [(paths[1], 40.0, 9.0, True)]
         assert _intro(store, paths[0]) == [(100, 109)]
 
@@ -449,7 +462,7 @@ class TestATitleCardAListingGives:
         ):
             answer = season.detect_season_audio(rec, ctx=ctx)
         store.replace_evidence(
-            rec.id, Source.SEASON_AUDIO, answer.candidates, version=season.SEASON_AUDIO_ANSWER_VERSION
+            rec.id, Source.SEASON_AUDIO, answer.candidates, version=season_files.SEASON_AUDIO_ANSWER_VERSION
         )
         set_detector_run(store, rec.id, Source.SEASON_AUDIO, answer.signature)
         assert _intro(store, paths[0]) == [intro]
@@ -498,9 +511,11 @@ class TestACardAfterPicturesOneOtherShares:
             return []
 
         _job(store, paths[1], film(at))
-        kept = store.get_fingerprint(second.id, season._OPENING_PICTURES, algorithm=title_pictures.VERSION)
+        kept = store.get_fingerprint(second.id, season_known.OPENING_PICTURES, algorithm=title_pictures.VERSION)
         with store._tx() as conn:
-            conn.execute("DELETE FROM fingerprints WHERE file_id=? AND window=?", (second.id, season._OPENING_PICTURES))
+            conn.execute(
+                "DELETE FROM fingerprints WHERE file_id=? AND window=?", (second.id, season_known.OPENING_PICTURES)
+            )
         _know(store, paths[4], (84.0, 102.0))  # two thirds of its titles show here, so a card is looked for
         stored |= {name: getattr(kept, name) for name in ("window", "start_s", "length_s", "algorithm", "points")}
         shown = film({**at, paths[4]: 90.0})

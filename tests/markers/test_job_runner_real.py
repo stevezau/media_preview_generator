@@ -16,9 +16,10 @@ from media_preview_generator.ffprobe import Chapter, MediaProbe
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
 from media_preview_generator.jobs import admission
 from media_preview_generator.jobs.worker import is_job_thread_for
-from media_preview_generator.markers import job_runner, pipeline, triggers
+from media_preview_generator.markers import job_runner, pipeline, pipeline_publish, pipeline_server_markers, triggers
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
-from media_preview_generator.markers.pipeline import PipelineContext, default_local_detectors
+from media_preview_generator.markers.pipeline_context import PipelineContext
+from media_preview_generator.markers.pipeline_setup import default_local_detectors
 from media_preview_generator.markers.publishers.base import (
     ItemNotFoundError,
     PublishError,
@@ -36,7 +37,7 @@ from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import groups_from_legacy
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import FakeRegistry, ready_publisher, ready_publisher_for, server_config
-from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
+from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS, patched_publisher_for
 
 DURATION = 1_321_472
 CHAPTERS = (
@@ -121,7 +122,7 @@ class _JobsThroughThePipeline:
     def _run_pipeline(self, publishers):
         return (
             patch.object(pipeline, "probe_media", return_value=MediaProbe(DURATION, CHAPTERS)),
-            patch.object(pipeline, "publisher_for", side_effect=lambda srv, cfg, **kw: publishers[cfg.id]),
+            patched_publisher_for(side_effect=lambda srv, cfg, **kw: publishers[cfg.id]),
         )
 
     def _retries(self, jm):
@@ -921,7 +922,7 @@ class TestCreditTextOnTheWorkers:
     def _run(self, engine, setup):
         with (
             patch.object(pipeline, "probe_media", return_value=MediaProbe(DURATION, ())),
-            patch.object(pipeline, "publisher_for", return_value=setup.publisher),
+            patched_publisher_for(return_value=setup.publisher),
         ):
             job = triggers.create_intro_credits_job(library_name="TV", priority=2, source="manual",
                                                     file_paths=[setup.path])  # fmt: skip
@@ -1067,7 +1068,7 @@ class TestCreditTextOnTheWorkers:
         assert detector.credits_text_failed_here(rec, SimpleNamespace(store=setup.store)) is True
 
     def test_a_detector_stopped_by_a_siblings_folder_leaves_the_job_green(self, engine, setup):
-        from media_preview_generator.markers.pipeline import DetectorUnavailableError
+        from media_preview_generator.markers.pipeline_context import DetectorUnavailableError
 
         # Season audio's listing error on other episodes' folders, as the detector raises it: not this file's read.
         setup.effects["gpu"] = DetectorUnavailableError("Season 02 can't be read")
@@ -1239,7 +1240,7 @@ class TestACancelStopsTheFileWheneverItLands:
     @pytest.fixture
     def lab(self, engine, tmp_path, monkeypatch):
         from media_preview_generator.ffprobe import StreamStarts
-        from media_preview_generator.markers.audio import end_picture, season
+        from media_preview_generator.markers.audio import end_picture, season, season_members
         from media_preview_generator.markers.credits import detector, frames
 
         folder = tmp_path / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
@@ -1314,8 +1315,9 @@ class TestACancelStopsTheFileWheneverItLands:
         monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
         monkeypatch.setattr(pipeline, "log_pickup", log_pickup)
         monkeypatch.setattr(pipeline, "probe_media", probe)
-        monkeypatch.setattr(pipeline, "publisher_for", lambda *args, **kwargs: lab.publisher)
-        monkeypatch.setattr(season, "probe_media", lambda path, **kwargs: MediaProbe(DURATION, ()))
+        monkeypatch.setattr(pipeline_server_markers, "publisher_for", lambda *args, **kwargs: lab.publisher)
+        monkeypatch.setattr(pipeline_publish, "publisher_for", lambda *args, **kwargs: lab.publisher)
+        monkeypatch.setattr(season_members, "probe_media", lambda path, **kwargs: MediaProbe(DURATION, ()))
         monkeypatch.setattr(season, "chromaprint_ffmpeg", lambda configured: configured)
         monkeypatch.setattr(end_picture, "stream_starts", lambda path, **kwargs: StreamStarts(0.0, 0.0))
         monkeypatch.setattr(frames, "container_start_s", lambda *args, **kwargs: 0.0)

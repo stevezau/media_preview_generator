@@ -20,9 +20,9 @@ from media_preview_generator.markers.credits.textdet_helper import (
     TextDetShuttingDownError,
     TextDetUnavailableError,
 )
-from media_preview_generator.markers.decide import chapter_hint, chapter_over_story
+from media_preview_generator.markers.decide_chapters import chapter_hint, chapter_over_story
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
-from media_preview_generator.markers.pipeline import DetectorAnswer, DetectorUnavailableError
+from media_preview_generator.markers.pipeline_context import DetectorAnswer, DetectorUnavailableError
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import FileRecord
 from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
@@ -1430,7 +1430,7 @@ class TestStepsBeforeTheTail:
     further back than 30 s before the earliest start the decision keeps, and all within one decode's time limit."""
 
     def _find(self, monkeypatch, decodes, tail_s=None, *, is_episode=True, earliest_start_s=None, gpu=None):
-        # An episode on Automatic keeps a credits start from the last 25 % on (decide.earliest_credits_start_ms).
+        # An episode on Automatic keeps a credits start from the last 25 % on (decide_model.earliest_credits_start_ms).
         earliest_s = 0.75 * decodes.duration_s if earliest_start_s is None else earliest_start_s
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         return find(

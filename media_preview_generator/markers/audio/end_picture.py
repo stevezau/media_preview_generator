@@ -39,8 +39,8 @@ from . import gpu_decode
 from .matcher import Hit
 
 # Stored with every cached share: raise it with any change to how pictures are compared, so they are compared again.
-# Season audio's answers carry it too (``season.SEASON_AUDIO_ANSWER_VERSION``), so those resting on the shares are older
-# then as well.
+# Season audio's answers carry it too (``season_files.SEASON_AUDIO_ANSWER_VERSION``), so those resting on the shares are
+# older then as well.
 CHECK_VERSION = 5
 # Idents and music beds under a cold open start near the file's start; a candidate starting at or before this is
 # checked, a later one is taken as it is (the window the rule was measured with).

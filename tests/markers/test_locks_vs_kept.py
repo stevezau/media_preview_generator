@@ -16,8 +16,8 @@ import pytest
 import requests
 
 from media_preview_generator.ffprobe import Chapter, MediaProbe
-from media_preview_generator.markers import inspect, pipeline
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers import inspect, pipeline, pipeline_publish
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import REPLACED_OWN, ServerStatus
 from media_preview_generator.markers.pipeline import check_item
@@ -31,7 +31,7 @@ from tests.markers import pipeline_helpers
 from tests.markers.emby_fake import EMBY_INTRO, FakeEmby
 from tests.markers.emby_fake import _publisher as _emby_publisher
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config
-from tests.markers.pipeline_helpers import _ctx, store_file
+from tests.markers.pipeline_helpers import _ctx, patched_publisher_for, store_file
 from tests.markers.plex_db_fixture import (
     CREDITS_FINAL_ROW_EXTRA,
     CREDITS_ROW_EXTRA,
@@ -470,10 +470,10 @@ def _settings():
 
 
 def _publish_now(monkeypatch, store, media, registry, publishers):
-    monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
-    monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-    with patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
-        return pipeline.publish_now(media, registry=registry, live_config=registry.get_config)
+    monkeypatch.setattr(pipeline_publish, "get_marker_store", lambda: store)
+    monkeypatch.setattr(pipeline_publish, "get_global_settings", _settings)
+    with patched_publisher_for(side_effect=lambda server, cfg, **kw: publishers[cfg.id]):
+        return pipeline_publish.publish_now(media, registry=registry, live_config=registry.get_config)
 
 
 def _keeping(pub, kept, shown, *, changed, replaced_own=frozenset()):
@@ -523,7 +523,7 @@ class TestTheDecisionPath:
             ctx = _ctx(store, reg, settings_raw={"sources": [{"id": "chapters", "enabled": True}]})
             with (
                 patch.object(pipeline, "probe_media", return_value=chapters),
-                patch.object(pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: pub),
+                patched_publisher_for(side_effect=lambda server, cfg, **kw: pub),
             ):
                 return check_item(ProcessableItem(canonical_path=media, server_id=sid), ctx=ctx).publisher_rows
 
@@ -669,14 +669,14 @@ class TestPublishNowBoundsPlexsDatabaseWait:
             built.update(kwargs)
             return ready_publisher("plex_db")
 
-        monkeypatch.setattr(pipeline, "get_marker_store", lambda: store)
-        monkeypatch.setattr(pipeline, "get_global_settings", _settings)
-        with patch.object(pipeline, "publisher_for", side_effect=factory):
-            pipeline.publish_now(media, registry=reg, live_config=reg.get_config)
+        monkeypatch.setattr(pipeline_publish, "get_marker_store", lambda: store)
+        monkeypatch.setattr(pipeline_publish, "get_global_settings", _settings)
+        with patched_publisher_for(side_effect=factory):
+            pipeline_publish.publish_now(media, registry=reg, live_config=reg.get_config)
 
-        assert built["db_timeout_s"] == pipeline.PUBLISH_NOW_DB_WAIT_S
+        assert built["db_timeout_s"] == pipeline_publish.PUBLISH_NOW_DB_WAIT_S
         # The Inspector's bound stays 8 s when a job's wait grows: a web request must answer.
-        assert pipeline.PUBLISH_NOW_DB_WAIT_S == 8.0 < locks.BUSY_TIMEOUT_S
+        assert pipeline_publish.PUBLISH_NOW_DB_WAIT_S == 8.0 < locks.BUSY_TIMEOUT_S
 
     def test_a_job_leaves_the_database_wait_where_it_was(self, tmp_path):
         from media_preview_generator.markers.publishers.factory import publisher_for

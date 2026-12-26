@@ -7,7 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from .decide import DecisionStatus, story_chapter_ms
+from .decide_chapters import story_chapter_ms
+from .decide_model import DecisionStatus
 from .importers import importer_database
 from .models import (
     CREDITS_ROLL_DETAIL,
@@ -115,7 +116,7 @@ class EvidenceRow:
     @property
     def found_nothing(self) -> bool:
         """Whether the row gives no times: an empty lookup, or credit text's answer that a credits chapter sits on
-        story (``decide.chapter_over_story``)."""
+        story (``decide_chapters.chapter_over_story``)."""
         on_story = self.source is Source.CREDITS_TEXT and story_chapter_ms(self.start_ms, self.label) is not None
         return self.type is None or on_story
 
@@ -126,8 +127,8 @@ class DecisionRow:
 
     ``decided_by`` is what the *proposed* marker was based on (empty when the row proposes nothing): the Inspector's
     editor shows it before the user overrides the proposal, and a proposal never reaches the ``markers`` table.
-    ``told_by_others`` is the decision's (:class:`~.decide.TypeDecision`). ``answers`` is what the decision made of
-    each stored answer of the type (:func:`~.decide.answer_outcomes`); empty when it wasn't recorded.
+    ``told_by_others`` is the decision's (:class:`~.decide_model.TypeDecision`). ``answers`` is what the decision made
+    of each stored answer of the type (:func:`~.decide.answer_outcomes`); empty when it wasn't recorded.
     """
 
     type: MarkerType

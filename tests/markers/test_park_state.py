@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import pipeline_lookups
 from media_preview_generator.markers.models import MarkerType, Source
 from media_preview_generator.markers.outcomes import ServerStatus
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
@@ -30,7 +30,7 @@ def _worked_job(store):
         "unavailable", detail="TheIntroDB rejected the API key (HTTP 401)", reason=Refusal.KEY_REFUSED
     )
     for skipped in ({Source.SKIPDB: used_up}, {Source.THEINTRODB: refused_key}):
-        pipeline._count_skipped(ctx, skipped)
+        pipeline_lookups.count_skipped(ctx, skipped)
     ctx._note_finished([{"server_id": "p", "server_name": "Plex", "status": ServerStatus.WRITTEN.value}])
     ctx.note_missing()
     assert ctx.promise_busy_retry("/m/busy.mkv")
@@ -51,8 +51,8 @@ def test_a_parked_job_keeps_every_count_and_promise(store):
     assert after.busy_promised() == {"/m/busy.mkv"}
     assert after._replaced_at_start == {"/m/replaced.mkv": True}
     assert after.summary_lines(OUTCOME) == before.summary_lines(OUTCOME) != _job(store).summary_lines(OUTCOME)
-    warnings = pipeline.budget_exhausted_warnings(after)
-    assert warnings == pipeline.budget_exhausted_warnings(before) and len(warnings) == 2
+    warnings = pipeline_lookups.budget_exhausted_warnings(after)
+    assert warnings == pipeline_lookups.budget_exhausted_warnings(before) and len(warnings) == 2
     assert after.take_missing() == 1
 
 
@@ -62,11 +62,11 @@ def test_the_restored_job_goes_on_counting(store):
     locked = LookupResult(
         "unavailable", detail="TheIntroDB rejected the API key (HTTP 403)", reason=Refusal.ACCOUNT_LOCKED
     )
-    pipeline._count_skipped(after, {Source.THEINTRODB: locked})
+    pipeline_lookups.count_skipped(after, {Source.THEINTRODB: locked})
     after.decided_by.add({MarkerType.INTRO: "chapters"})
     after.note_missing()
 
-    refusal = next(w for w in pipeline.budget_exhausted_warnings(after) if "API key (" in w)
+    refusal = next(w for w in pipeline_lookups.budget_exhausted_warnings(after) if "API key (" in w)
     assert refusal.startswith("TheIntroDB rejected the API key (HTTP 401): 2 files were checked without it.")
     assert after.decided_by.snapshot()["intro"] == {"chapters": 2}
     assert after.take_missing() == 2

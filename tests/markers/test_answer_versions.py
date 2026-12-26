@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from media_preview_generator.markers import versions
-from media_preview_generator.markers.audio.season import (
+from media_preview_generator.markers.audio.season_files import (
     SEASON_AUDIO_ANSWER_VERSION,
     SEASON_AUDIO_VERSION,
     season_answer_version,

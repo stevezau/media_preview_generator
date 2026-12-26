@@ -2,9 +2,10 @@
 
 Every detector and reader stores its version with each answer (``evidence_versions``). A file's next run asks the
 chapters, the servers' markers and the online sources again where the answer is from another version
-(``pipeline._stale_evidence``, ``_server_markers_due``). The detectors that read the file itself (credit text and season
-audio), listed here, are not asked again for new code: the pipeline holds their older answers until the user redoes them
-(``pipeline._answer_counts_as_current``). The decision rules have a version too (``decide.DECIDE_RULES_VERSION``).
+(``pipeline_currency.stale_evidence``, ``pipeline_facts.server_markers_due``). The detectors that read the file itself
+(credit text and season audio), listed here, are not asked again for new code: the pipeline holds their older answers
+until the user redoes them (``pipeline_facts.answer_counts_as_current``). The decision rules have a version too
+(``decide.DECIDE_RULES_VERSION``).
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ..sqlite_maintenance import open_readonly
-from .audio.season import SEASON_AUDIO_ANSWER_VERSION
+from .audio.season_files import SEASON_AUDIO_ANSWER_VERSION
 from .credits.detector import CREDITS_TEXT_VERSION, WINDOW_VERSION_STEP
 from .models import SEASON_AUDIO_SOURCES, MarkerType, Source
 from .ownership import paths_with_markers

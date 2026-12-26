@@ -42,21 +42,12 @@ from loguru import logger
 
 from ..logging_config import PER_FILE_LOG
 from .carry_over import CARRIED_OVER
-from .decide import (
-    KEPT_BEFORE_RULE_CHANGE,
-    TEXT_MOVES_CHAPTER_REASON,
-    TEXT_OVER_CHAPTER_REASON,
-    TEXT_START_NOTE,
-    DecisionStatus,
-    TypeDecision,
-    kept_before_rule_change,
-    read_chapter_hint,
-    rests_on_a_disagreement,
-    season_audio_overruled_chapter,
-    shortened_by,
-    story_chapter_ms,
-    took_start_from_text,
-)
+from .decide import rests_on_a_disagreement
+from .decide_agreement import TEXT_START_NOTE
+from .decide_chapters import TEXT_MOVES_CHAPTER_REASON, TEXT_OVER_CHAPTER_REASON, read_chapter_hint, story_chapter_ms
+from .decide_model import KEPT_BEFORE_RULE_CHANGE, DecisionStatus, TypeDecision, kept_before_rule_change
+from .decide_refine import shortened_by
+from .decide_sources import season_audio_overruled_chapter, took_start_from_text
 from .external_ids import ids_from_path, show_folder
 from .models import (
     SEASON_AUDIO_SOURCES,
@@ -98,7 +89,7 @@ ASKED_NOW = "asked now"
 # "asked now".
 DROPPED_NOW = "dropped now"
 _SEP = " · "
-# The decision reason of a type a chapter decides alone (``decide._decide_from_chapters``).
+# The decision reason of a type a chapter decides alone (``decide_chapters.decide_from_chapters``).
 _CHAPTER_RULE = "chapters"
 # Release tags and ids in a folder or file name ("{tvdb-275274}", "[imdbid-tt0944947]", "[1080p]").
 _TAG_RE = re.compile(r"[\{\[][^\}\]]*[\}\]]")
@@ -129,7 +120,8 @@ class RunNotes:
         unanswered: Sources asked this job whose answer couldn't be stored, with what happened ("unavailable (HTTP
             503)", "no answer this time (…)").
         read_failed: Local detectors whose read of the file failed this job, with the detector's own reason; a later
-            stage that reads it after all clears the entry. The file's result names them (``pipeline._read_failure``).
+            stage that reads it after all clears the entry. The file's result names them
+            (``pipeline_log.read_failure_words``).
         not_asked: Why a source wasn't asked (``ALREADY_DECIDED``, "not read (every server keeps its own credits)").
         server_not_read: Why a server's own markers were never read for this file at all ("this server shows our
             markers"), keyed by server id; consulted only when the file has no evidence row for that server.
@@ -154,7 +146,8 @@ class RunNotes:
             server (``_drop_older_reader_answer``): its line says "dropped now", never "asked now" -- the server was
             never contacted.
         published_first: Whether the checking thread published the file's decided markers before a worker's credit-text
-            read (``pipeline._publish_before_reading``), so the worker's result line says whether the read changed them.
+            read (``pipeline_log.publish_before_reading``), so the worker's result line says whether the read changed
+            them.
         sent_early: The servers (ids) the checking thread's early publish wrote to; their final row stays "written".
         early_rows: The rows of what the early publish wrote, the file's result when its worker stage ends without
             reading it.
@@ -800,8 +793,8 @@ def _season_detail(source: Source, label: str) -> str:
 
 
 def _chapter_check(label: str, start_ms: int, chapters: Mapping[MarkerType, Mapping[int, str]]) -> str:
-    """What a credit text answer read against the file's credits chapter found (``decide.chapter_hint``): the chapter
-    off the roll, so the answer moves its start, or the chapter kept; "" for an answer read without one."""
+    """What a credit text answer read against the file's credits chapter found (``decide_chapters.chapter_hint``): the
+    chapter off the roll, so the answer moves its start, or the chapter kept; "" for an answer read without one."""
     hint = read_chapter_hint(label)
     if hint is None:
         return ""

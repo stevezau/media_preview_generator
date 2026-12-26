@@ -13,7 +13,7 @@ import pytest
 
 from media_preview_generator.markers.credits import rule_j
 from media_preview_generator.markers.credits.rule_j import Coarse
-from media_preview_generator.markers.decide import CREDITS_START_TOLERANCE_MS
+from media_preview_generator.markers.decide_agreement import CREDITS_START_TOLERANCE_MS
 from tests.markers.credits.helpers import bright, captioned_tail, credits_start, dark, unplaced
 
 FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "markers" / "credits_rule_j_80.json.gz"

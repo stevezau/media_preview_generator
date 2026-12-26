@@ -12,16 +12,13 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.audio import gpu_decode, season, title_text
+from media_preview_generator.markers import intro_passes, pipeline_context
+from media_preview_generator.markers.audio import gpu_decode, season, season_files, season_listed, title_text
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.credits import frames, textdet_helper
-from media_preview_generator.markers.decide import (
-    NAME_SHOWN_REASON,
-    UNCONFIRMED_OPENING_REASON,
-    DecisionStatus,
-    TypeDecision,
-)
+from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide_sources import NAME_SHOWN_REASON
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.executor import Placement, placed_on
@@ -444,7 +441,10 @@ class TestTheDetector:
             season_key=os.path.dirname(episodes[0]),
             is_movie=False,
         )
-        with Audio(points=_points(14.0), words=fails) as audio, pytest.raises(pipeline.DetectorUnavailableError):
+        with (
+            Audio(points=_points(14.0), words=fails) as audio,
+            pytest.raises(pipeline_context.DetectorUnavailableError),
+        ):
             season.detect_season_audio(
                 rec, ctx=season_context(store, episodes[0]), cancel_check=lambda: bool(audio.read)
             )
@@ -583,13 +583,13 @@ class TestAnOpeningListedAsLonger:
         rec, answer, _read_to_s = self._run(store, named, 20.0, "episode")
         store.replace_evidence(rec.id, Source.SKIPDB, [Candidate(MarkerType.INTRO, 0, 10_000, Source.SKIPDB)])
         store.replace_evidence(
-            rec.id, Source.SEASON_AUDIO, answer.candidates, version=season.SEASON_AUDIO_ANSWER_VERSION
+            rec.id, Source.SEASON_AUDIO, answer.candidates, version=season_files.SEASON_AUDIO_ANSWER_VERSION
         )
         set_detector_run(store, rec.id, Source.SEASON_AUDIO, answer.signature)
         with Audio(points=_points(14.0)):
-            decision = pipeline._decide(season_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[
-                MarkerType.INTRO
-            ]
+            decision = intro_passes.decide_from_stored(
+                season_context(store, named[0]), rec, frozenset({MarkerType.INTRO})
+            )[MarkerType.INTRO]
         assert [(m.start_ms, m.end_ms) for m in decision.markers] == [(0, 18_500)]
 
     def test_titles_showing_the_name_outlast_a_listing_and_what_the_season_plays(self, store, episodes):
@@ -602,9 +602,11 @@ class TestAnOpeningListedAsLonger:
             titles = Candidate(
                 MarkerType.INTRO, 400, 25_600, Source.SEASON_AUDIO, confidence=0.25, origin="1/4", shows_name=True
             )
-            version = season.SEASON_AUDIO_ANSWER_VERSION
+            version = season_files.SEASON_AUDIO_ANSWER_VERSION
             store.replace_evidence(rec.id, Source.SEASON_AUDIO, [titles], version=version)
-            decision = pipeline._decide(season_context(store, episodes[0]), rec, frozenset({MarkerType.INTRO}))
+            decision = intro_passes.decide_from_stored(
+                season_context(store, episodes[0]), rec, frozenset({MarkerType.INTRO})
+            )
         assert [(m.start_ms, m.end_ms) for m in decision[MarkerType.INTRO].markers] == [(400, 25_600)]
 
     def test_it_doesnt_move_the_end_two_listings_agree_on(self, store, named):
@@ -614,19 +616,21 @@ class TestAnOpeningListedAsLonger:
             _publish(store, named[0])
             opening = Candidate(MarkerType.INTRO, 0, 18_000, Source.SEASON_AUDIO, 1.0, "3/3", shows_name=True)
             rec = store.get_file(named[0])
-            store.replace_evidence(rec.id, Source.SEASON_AUDIO, [opening], version=season.SEASON_AUDIO_ANSWER_VERSION)
+            store.replace_evidence(
+                rec.id, Source.SEASON_AUDIO, [opening], version=season_files.SEASON_AUDIO_ANSWER_VERSION
+            )
             for source in (Source.INTRODB, Source.SKIPDB):
                 _list(store, named[0], (0.0, 14.0), source=source)
-            decision = pipeline._decide(season_context(store, named[0]), rec, frozenset({MarkerType.INTRO}))[
-                MarkerType.INTRO
-            ]
+            decision = intro_passes.decide_from_stored(
+                season_context(store, named[0]), rec, frozenset({MarkerType.INTRO})
+            )[MarkerType.INTRO]
         assert [(m.start_ms, m.end_ms) for m in decision.markers] == [(0, 14_000)]
 
     def test_a_card_after_what_is_listed_doesnt_count(self):
         """The read can be an earlier one, of more of the file."""
         opening = IntroSegment(0.0, 14.0, 3)
         for shown in (title_text.NameShown([16.0, 80.0], []), title_text.NameShown([], [], [16.0, 80.0])):
-            assert season._with_cards_after(opening, 20.0, shown).end_s == 16.5
+            assert season_listed._with_cards_after(opening, 20.0, shown).end_s == 16.5
 
     def test_a_listing_well_past_it_isnt_the_same_opening(self, store, named):
         """It holds a scene."""
@@ -637,7 +641,7 @@ class TestAnOpeningListedAsLonger:
     def test_the_frames_are_read_once_but_for_a_re_detect(self, store, named):
         rec, answer, _read_to_s = self._run(store, named, 20.0, "episode")
         store.replace_evidence(
-            rec.id, Source.SEASON_AUDIO, answer.candidates, version=season.SEASON_AUDIO_ANSWER_VERSION
+            rec.id, Source.SEASON_AUDIO, answer.candidates, version=season_files.SEASON_AUDIO_ANSWER_VERSION
         )
         set_detector_run(store, rec.id, Source.SEASON_AUDIO, answer.signature)
         with Audio(points=_points(14.0)) as audio:
@@ -659,11 +663,11 @@ def _look(store, path, raw=SEASON_RAW, **kwargs):
     """The season audio step, its answer stored as the pipeline does, and the intro decided from it."""
     ctx, rec = season_context(store, path, raw, **kwargs), store.get_file(path)
     answer = season.detect_season_audio(rec, ctx=ctx)
-    version = season.SEASON_AUDIO_ANSWER_VERSION
+    version = season_files.SEASON_AUDIO_ANSWER_VERSION
     store.replace_evidence(rec.id, Source.SEASON_AUDIO, answer.candidates, version=version)
     set_detector_run(store, rec.id, Source.SEASON_AUDIO, answer.signature)
     types = frozenset({MarkerType.INTRO})
-    decision = pipeline._decide(season_context(store, path, raw), rec, types)[MarkerType.INTRO]
+    decision = intro_passes.decide_from_stored(season_context(store, path, raw), rec, types)[MarkerType.INTRO]
     store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
     return [(m.start_ms / 1000, m.end_ms / 1000, m.decided_by) for m in decision.markers]
 
@@ -694,13 +698,13 @@ class TestTitlesListedOnline:
             found = _look(store, episodes[0])
         assert found == ([] if card is None else [(*card, ("introdb", "season_audio"))])
         ((path, read_to_s, how),) = audio.read
-        assert (path, read_to_s, how["start_s"]) == (episodes[0], 212.0 + season.NAME_READ_FURTHER_S, 199.0)
+        assert (path, read_to_s, how["start_s"]) == (episodes[0], 212.0 + season_listed.NAME_READ_FURTHER_S, 199.0)
 
     def test_the_name_elsewhere_in_the_file_doesnt_stretch_them(self):
         """The read can be an earlier one, of more of the file."""
         listed = IntroSegment(200.0, 212.0, 0)
-        assert season.titles_listed(listed, title_text.NameShown([5.0, 205.0, 300.0], []))[:2] == (203.0, 208.0)
-        assert season.titles_listed(listed, title_text.NameShown([5.0], [300.0])) is None
+        assert season_listed.titles_listed(listed, title_text.NameShown([5.0, 205.0, 300.0], []))[:2] == (203.0, 208.0)
+        assert season_listed.titles_listed(listed, title_text.NameShown([5.0], [300.0])) is None
 
     def test_a_logo_at_the_start_isnt_their_first_part(self, store, episodes):
         """Iwájú: Disney's logo until 12 s, read first, and then a card with the name."""
@@ -897,7 +901,9 @@ class TestTitlesListedElsewhere:
             _list(store, episodes[0], (100.0, 125.0))
             raw = {**SEASON_RAW, "sources": without}
             rec, types = store.get_file(episodes[0]), frozenset({MarkerType.INTRO})
-            found = pipeline._decide(season_context(store, episodes[0], raw), rec, types)[MarkerType.INTRO].markers
+            found = intro_passes.decide_from_stored(season_context(store, episodes[0], raw), rec, types)[
+                MarkerType.INTRO
+            ].markers
         assert [round(m.start_ms / 1000) for m in found] == ([120] if off == "introdb" else [])
 
     def test_a_chapter_agreeing_listings_contradict_doesnt_come_back(self, store, episodes):

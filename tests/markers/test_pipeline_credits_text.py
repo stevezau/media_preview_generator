@@ -10,10 +10,11 @@ import pytest
 
 from media_preview_generator import shutdown
 from media_preview_generator.ffprobe import Chapter
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import intro_passes, pipeline_setup
 from media_preview_generator.markers.credits import detector, frames
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
-from media_preview_generator.markers.decide import TEXT_CHECKS_CHAPTER_REASON, DecisionStatus, chapter_hint
+from media_preview_generator.markers.decide_chapters import TEXT_CHECKS_CHAPTER_REASON, chapter_hint
+from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.settings import load_global, validate_global
@@ -464,7 +465,7 @@ class TestAvailability:
         ctx = _ctx(store, _registry(media, ServerType.PLEX), settings_raw=settings(),
                    detectors=(detector.credits_text_spec(),) if state is TextDetState.AVAILABLE else ())  # fmt: skip
         ctx.credits_text = state
-        assert pipeline._decide(ctx, rec, frozenset({T.CREDITS}))[T.CREDITS].status is expected
+        assert intro_passes.decide_from_stored(ctx, rec, frozenset({T.CREDITS}))[T.CREDITS].status is expected
 
     @pytest.mark.parametrize("state", list(TextDetState))
     @pytest.mark.parametrize(("source_on", "credits_on"), [(True, True), (False, True), (True, False)])
@@ -473,7 +474,7 @@ class TestAvailability:
             "detect": {"intro": False, "credits": credits_on},
             "sources": [{"id": "credits_text", "enabled": source_on}, {"id": "season_audio", "enabled": False}],
         }
-        found = pipeline.default_local_detectors(
+        found = pipeline_setup.default_local_detectors(
             load_global(validate_global(raw, None)[0]), MagicMock(), credits_text=state
         )
         registered = source_on and credits_on and state is TextDetState.AVAILABLE
@@ -490,12 +491,14 @@ class TestAvailability:
             "sources": [{"id": "credits_text", "enabled": source_on}, {"id": "season_audio", "enabled": False}],
         }
         with (
-            patch.object(pipeline, "get_global_settings", return_value=load_global(validate_global(raw, None)[0])),
-            patch.object(pipeline, "get_marker_store", return_value=store),
-            patch.object(pipeline, "build_clients", return_value={}),
-            patch.object(pipeline, "text_detection_state", return_value=TextDetState.AVAILABLE) as checked,
+            patch.object(
+                pipeline_setup, "get_global_settings", return_value=load_global(validate_global(raw, None)[0])
+            ),
+            patch.object(pipeline_setup, "get_marker_store", return_value=store),
+            patch.object(pipeline_setup, "build_clients", return_value={}),
+            patch.object(pipeline_setup, "text_detection_state", return_value=TextDetState.AVAILABLE) as checked,
         ):
-            ctx = pipeline.build_context(registry=MagicMock(), config=MagicMock(ffmpeg_path=None), priority=3)
+            ctx = pipeline_setup.build_context(registry=MagicMock(), config=MagicMock(ffmpeg_path=None), priority=3)
         assert checked.called is asked
         assert ctx.credits_text is (TextDetState.AVAILABLE if asked else TextDetState.ABSENT)
         assert [s.source for s in ctx.local_detectors] == ([Source.CREDITS_TEXT] if asked else [])
@@ -566,10 +569,10 @@ class TestCreditsWindow:
         self, store, media, monkeypatch, season, window, duration_ms, scan_ms
     ):
         seen = []
-        monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
+        monkeypatch.setattr(intro_passes, "decide", lambda candidates, dctx, locked, **_kw: seen.append(dctx) or {})
         ctx = ctx_for(store, media, credits_window=window)
         rec = store_file(store, media, duration_ms=duration_ms, season_key=season, is_movie=season is None)
-        pipeline._decide(ctx, rec, frozenset({T.CREDITS}))
+        intro_passes.decide_from_stored(ctx, rec, frozenset({T.CREDITS}))
         assert {dctx.credits_scan_window_ms for dctx in seen} == {scan_ms}
 
     def test_the_kinds_a_window_does_not_name_are_still_automatic_in_the_stored_version(self, store, media, movie):
@@ -729,8 +732,8 @@ class TestSkipDbAgainstACreditsChapter:
     def test_only_this_versions_answer_that_found_no_roll_leaves_the_chapter_deciding(
         self, store, media, find, stored_version, status, reason
     ):
-        # An older version's answer is read again on a ``redo_older`` job (``pipeline._detector_pending``), so the
-        # chapter waits for it.
+        # An older version's answer is read again on a ``redo_older`` job (``pipeline_detectors.detector_pending``),
+        # so the chapter waits for it.
         find.answer = None
         ctx = ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True)
         self._process_with_chapter(store, media, ctx)
@@ -738,7 +741,7 @@ class TestSkipDbAgainstACreditsChapter:
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=stored_version)
         ctx.redo_older = True
 
-        decision = pipeline._decide(ctx, rec, frozenset({T.CREDITS}), None)[T.CREDITS]
+        decision = intro_passes.decide_from_stored(ctx, rec, frozenset({T.CREDITS}), None)[T.CREDITS]
 
         assert (decision.status, decision.reason) == (status, reason)
 
@@ -750,7 +753,7 @@ class TestSkipDbAgainstACreditsChapter:
         return ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True)
 
     def _credits(self, ctx, store, media):
-        decision = pipeline._decide(ctx, store.get_file(media), frozenset({T.CREDITS}), None)[T.CREDITS]
+        decision = intro_passes.decide_from_stored(ctx, store.get_file(media), frozenset({T.CREDITS}), None)[T.CREDITS]
         return decision.status, decision.reason
 
     def _checked(self, store, media):

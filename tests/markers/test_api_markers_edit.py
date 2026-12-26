@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import pytest
 
-from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.decide import DecisionStatus
+from media_preview_generator.markers import pipeline_publish
+from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.outcomes import ServerStatus
-from media_preview_generator.markers.pipeline import PUBLISH_NOW_DB_WAIT_S
+from media_preview_generator.markers.pipeline_publish import PUBLISH_NOW_DB_WAIT_S
 from media_preview_generator.markers.publishers.emby import (
     CREDITS_BEFORE_END_NOTE,
     ONE_CREDITS_SPAN_NOTE,
@@ -268,7 +268,7 @@ class TestSaveStoresAndPublishes:
             seen["reason"] = store.get_decisions(known.id)[T.INTRO].reason
             return []
 
-        monkeypatch.setattr(pipeline, "publish_now", capture)
+        monkeypatch.setattr(pipeline_publish, "publish_now", capture)
         resp = _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
         assert resp.status_code == 200
         assert seen["locked"] == {T.INTRO: (Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True),)}
@@ -281,7 +281,7 @@ class TestSaveStoresAndPublishes:
         [call] = published.calls
         assert call["path"] == episode
         timeouts = {cfg.id: cfg.timeout for cfg in call["registry"].configs()}
-        assert timeouts == {sid: pipeline.PUBLISH_NOW_SERVER_TIMEOUT_S for sid in ("plex-1", "jf-1", "emby-1")}
+        assert timeouts == {sid: pipeline_publish.PUBLISH_NOW_SERVER_TIMEOUT_S for sid in ("plex-1", "jf-1", "emby-1")}
 
     def test_a_save_that_publishes_nothing_still_answers_200_with_the_stored_marker(
         self, client, servers, known, episode, published
@@ -984,7 +984,7 @@ class TestSaveAndUnlockFailures:
 
     @pytest.mark.parametrize(
         ("error", "reason"),
-        [(pipeline.FileNotAnalysedError, "not_analysed"), (pipeline.FileChangedError, "file_changed")],
+        [(pipeline_publish.FileNotAnalysedError, "not_analysed"), (pipeline_publish.FileChangedError, "file_changed")],
         ids=["not-analysed", "changed"],
     )
     def test_a_publish_refused_after_the_save_is_409_and_keeps_the_edit(
@@ -993,7 +993,7 @@ class TestSaveAndUnlockFailures:
         def refuse(_path, **_kwargs):
             raise error
 
-        monkeypatch.setattr(pipeline, "publish_now", refuse)
+        monkeypatch.setattr(pipeline_publish, "publish_now", refuse)
 
         resp = _save(client, episode, self.INTRO)
 

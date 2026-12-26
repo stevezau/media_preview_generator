@@ -29,11 +29,9 @@ from ...shutdown import is_shutting_down
 from ...voice import analyze as voice_analyze
 from ...voice.analyze import VoiceCancelled, VoiceError, VoiceNoDecoder
 from ...voice.tracks import language_key
-from ..decide import (
-    CREDITS_START_TOLERANCE_MS,
-    chapter_hint,
-    chapter_over_story,
-    credits_chapter_start_ms,
+from ..decide_agreement import CREDITS_START_TOLERANCE_MS
+from ..decide_chapters import chapter_hint, chapter_over_story, credits_chapter_start_ms
+from ..decide_model import (
     credits_limits_ms,
     earliest_credits_start_ms,
     episode_parts,
@@ -49,7 +47,7 @@ from .cards import RETRY_SCALE
 from .textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError, get_textdet_pool
 
 if TYPE_CHECKING:
-    from ..pipeline import DetectorAnswer, LocalDetectorSpec, PipelineContext
+    from ..pipeline_context import DetectorAnswer, LocalDetectorSpec, PipelineContext
     from ..store_rows import FileRecord
 
 # Stored with every answer. Bump it when a change to how credits are read can move an answer (rule J, the tail lengths,
@@ -143,10 +141,10 @@ SERVER_PART_MIN_S = 5.0
 # director's card between an epilogue and a dedication) shows for a few seconds.
 SERVER_SECTION_STEP_S = 3.0
 SERVER_SECTION_MAX_READS = 20
-# An episode's edge in a file holding several (:func:`decide.part_edges_ms`) is read every this many seconds, at most
-# EDGE_MAX_READS times: no server says where in it the staff cards are, and each shows for 2 to 4 s. Its time limit is
-# EDGE_READ_S a read, never less than SERVER_SECTIONS_TIMEOUT_S (a read takes about 1 s): a long double episode's edge
-# (190 s for two 31-minute episodes) needs more reads than a short one's.
+# An episode's edge in a file holding several (:func:`decide_model.part_edges_ms`) is read every this many seconds, at
+# most EDGE_MAX_READS times: no server says where in it the staff cards are, and each shows for 2 to 4 s. Its time limit
+# is EDGE_READ_S a read, never less than SERVER_SECTIONS_TIMEOUT_S (a read takes about 1 s): a long double episode's
+# edge (190 s for two 31-minute episodes) needs more reads than a short one's.
 EDGE_STEP_S = 2.0
 EDGE_MAX_READS = 150
 EDGE_READ_S = 1.5
@@ -408,8 +406,8 @@ def find_credits(
         cancel_check: True once the job is cancelled.
         phase: Shows the step on the worker row.
         earliest_start_s: The earliest credits start the decision keeps for this file
-            (``decide.earliest_credits_start_ms``): the steps after the first stop 30 s before it, the story a start
-            there needs. None reads the first step only.
+            (``decide_model.earliest_credits_start_ms``): the steps after the first stop 30 s before it, the story a
+            start there needs. None reads the first step only.
         pause_check: True while everything is paused (Pause all, quiet hours, the job's schedule's stop time): the
             running decode's ffmpeg stops where it is and no decode starts until the resume (``frames.run_decode``),
             and the time limits leave the pause out, the look-back's shared one included.
@@ -423,8 +421,8 @@ def find_credits(
         server_sections_s: The servers' own credits sections (start, end or None for the file's end), in seconds; the
             ones the answer's sections don't cover are read and kept when their words prove them credits
             (:func:`_proven_server_sections`), the answer's only sections when the tail held no roll. Empty for none.
-            An episode file holding several episodes (:func:`decide.episode_parts`) has the end of each but the last
-            read the same way, each with a time limit of its own.
+            An episode file holding several episodes (:func:`decide_model.episode_parts`) has the end of each but the
+            last read the same way, each with a time limit of its own.
         original_title: A film's title in its original language, as its server gives it; its end title card may read it
             instead of the name the file carries (:func:`credit_words.title_keys_of`). None for none.
 
@@ -967,7 +965,7 @@ def _proven_server_sections(
         read_text: The words on luma planes.
         show: Shows the step on the worker row.
         earliest_start_s: The earliest credits start the decision keeps; None for none.
-        edges_s: Where each episode but the last of a file holding several ends (:func:`decide.part_edges_ms`): a
+        edges_s: Where each episode but the last of a file holding several ends (:func:`decide_model.part_edges_ms`): a
             section starting there is read whole, before the earliest start.
         titles: A film's own title, as its file name and its server's original-language title give it
             (:func:`credit_words.title_keys`, :func:`credit_words.title_keys_of`); empty for an episode.
@@ -2344,7 +2342,7 @@ def detect_credits_text(
     from ...nodes import remote_ops
     from ...nodes.executor import current_placement
     from ...processing.ffmpeg_exits import FALLBACK_CODEC, CodecNotSupportedError
-    from ..pipeline import DetectorAnswer, DetectorUnavailableError
+    from ..pipeline_context import DetectorAnswer, DetectorUnavailableError
 
     reason = _gives_up(rec, ctx)
     if reason is not None:
@@ -2464,8 +2462,9 @@ def _section_candidates(result: CreditsTextResult, chapter_label: str) -> tuple[
 
     A candidate's ``origin`` is the words that proved its section (``", ".join(section.words)``, for the job log).
     The section holding the roll carries the credits chapter label instead when the file has a credits chapter
-    (``decide.read_chapter_hint`` reads it back whole), so it is the only candidate the chapter rules read. It is
-    also flagged ``credit_roll``: its origin may hold a label or no words, so the flag is how ``decide`` finds the roll.
+    (``decide_chapters.read_chapter_hint`` reads it back whole), so it is the only candidate the chapter rules read. It
+    is also flagged ``credit_roll``: its origin may hold a label or no words, so the flag is how ``decide`` finds the
+    roll.
 
     Args:
         result: The answer, found (``start_s`` not None).
@@ -2494,8 +2493,8 @@ def _section_candidates(result: CreditsTextResult, chapter_label: str) -> tuple[
 
 
 def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
-    """The label an answer read against a credits chapter carries (``decide.chapter_hint``): whether the frames keep
-    the chapter or move it, and where to when that isn't the answer's own start (``rule_j.chapter_moves_to``).
+    """The label an answer read against a credits chapter carries (``decide_chapters.chapter_hint``): whether the frames
+    keep the chapter or move it, and where to when that isn't the answer's own start (``rule_j.chapter_moves_to``).
 
     Args:
         result: The answer, found (``start_s`` not None).
@@ -2575,7 +2574,7 @@ def _basis(chapter_ms: int | None) -> str:
 
 
 def file_credits_limits_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int, int]:
-    """``decide.credits_limits_ms`` for a file, with the user's windows."""
+    """``decide_model.credits_limits_ms`` for a file, with the user's windows."""
     return credits_limits_ms(
         is_episode=rec.season_key is not None,
         tv_window_s=ctx.settings.credits_tv_s,
@@ -2638,12 +2637,12 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
     gave no roll (:func:`_read_at_online_start`), in the order to read them.
 
     Their middle answer, when all of them agree within the decision's tolerance. When every one of them may be timed on
-    another release (``decide.timed_on_any_release``) and the file is 25 fps or film rate, that start on the file's own
-    clock follows it (``speed.online_time_scale``, by the frame rate stored when the file was probed): the decision
-    reads such an answer either way (``decide._on_file_clock``), and the two lie 4.3 % apart, over 50 s on a
-    22-minute episode. Empty for a movie, a file of unknown length, no online answer, online answers that disagree (a
-    guess between them could read a roll that is neither's); a start the decision refuses is left out: before the
-    tail, or on an episode under 15 minutes before its second half.
+    another release (``decide_model.timed_on_any_release``) and the file is 25 fps or film rate, that start on the
+    file's own clock follows it (``speed.online_time_scale``, by the frame rate stored when the file was probed): the
+    decision reads such an answer either way (``decide_agreement.on_file_clock``), and the two lie 4.3 % apart, over 50
+    s on a 22-minute episode. Empty for a movie, a file of unknown length, no online answer, online answers that
+    disagree (a guess between them could read a roll that is neither's); a start the decision refuses is left out:
+    before the tail, or on an episode under 15 minutes before its second half.
 
     Args:
         rec: The file.
@@ -2744,7 +2743,8 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     found = any(not row.found_nothing for row in stored)
     if found and run is not None and run.startswith(LOOK_BACK_BASIS):
         # Read again only against a chapter it wasn't read against: the chapter never changes the start, and a label
-        # for a chapter the rules don't choose now moves nothing (``decide._text_moves_chapter`` matches its start).
+        # for a chapter the rules don't choose now moves nothing (``decide_chapters._text_moves_chapter`` matches its
+        # start).
         chapter_ms = credits_chapter_hint_ms(rec, ctx)
         return chapter_ms is not None and run != _basis(chapter_ms)
     if not stored or found:
@@ -2770,7 +2770,7 @@ def credits_text_spec() -> LocalDetectorSpec:
     Returns:
         Its spec.
     """
-    from ..pipeline import LocalDetectorSpec
+    from ..pipeline_context import LocalDetectorSpec
 
     return LocalDetectorSpec(
         source=Source.CREDITS_TEXT,

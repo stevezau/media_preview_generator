@@ -5,9 +5,9 @@ import pytest
 import requests
 from loguru import logger
 
-from media_preview_generator.markers import pipeline, share, store_rows
 from media_preview_generator.markers import settings as ms
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers import share, store_rows
+from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.external_ids import ORDER_UNKNOWN, ServerIdentity, server_identity
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter
@@ -1599,6 +1599,6 @@ def test_the_pipeline_never_calls_an_unread_episode_order_a_free_answer(store, m
     sharing = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": KEY, "share": True}]}
     ctx = pipeline_helpers._ctx(store, registry, settings_raw=sharing)
     probe = pipeline_helpers._probe(pipeline_helpers.CHAPTERS_BOTH)
-    with patch.object(pipeline.share, "queue_file") as queue:
+    with patch.object(share, "queue_file") as queue:
         pipeline_helpers._run(ctx, media, {"plex-1": ready_publisher()}, probe=probe)
     assert queue.call_args.kwargs["ref_is_free"] is False

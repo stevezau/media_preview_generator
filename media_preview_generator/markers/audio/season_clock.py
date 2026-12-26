@@ -9,7 +9,7 @@ from typing import cast
 import numpy as np
 
 from ..speed import FILM_FPS, PAL_FPS, match_speed, retime_factor
-from ..store import PAIR_VERSION_STEP
+from ..store_audio import PAIR_VERSION_STEP
 from .matcher import Hit, IntroCandidate, IntroSegment, Run
 from .season_matching import mostly_silence
 
