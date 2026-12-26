@@ -1249,31 +1249,21 @@ One container on the Plex machine can be [both](https://mediapreviewgenerator.de
 
 ## Set up a worker node
 
-1. On the other machine, start the app's image, the **same tag** as the app, with `MODE=node`. Mount your media
-   read-only and pass the GPU the same way you pass it to the app:
-
-   ```bash
-   docker run -d --name media-preview-node -p 9494:9494 \
-     -e MODE=node -e NODE_NAME=gpu-box -e PUID=1000 -e PGID=1000 \
-     --device /dev/dri:/dev/dri \
-     -v /path/to/media:/media:ro -v /path/to/node/config:/config \
-     stevezzau/media_preview_generator:latest
-   ```
-
-   For NVIDIA, use `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` instead of `--device /dev/dri:/dev/dri`.
-2. Copy the node's key from `docker logs media-preview-node`. It is printed once.
-3. In the app, open **Settings → Nodes → Add node**. Enter a name, its address (`http://gpu-box:9494`) and its key,
-   then click **Connect**.
-4. Click **Next: where it sees your media**. Map each library's folder to the folder the node sees, click **Test
+1. In the app, open **Settings → Nodes → Add node**. Choose what the other machine **Runs on**. For Docker, enter its
+   **Media folder**. Check that **This app is at** shows an address the other machine can reach.
+2. Copy the command and run it on the other machine. The dialog shows when the node connects. The node calls the app,
+   so you open no port on it. The code in the command works once, for 30 minutes.
+3. Click **Next: where it sees your media**. Map each library's folder to the folder the node sees, click **Test
    access** (it checks real files from each library), then click **Save**. You can change the mappings later on the
    node's **Media** tab.
-5. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
+4. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
    name.
 
-On a Mac with Apple silicon, install the worker node natively instead of in Docker to use the GPU. See the
-[macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md).
+On a Mac with Apple silicon, choose **Mac**. The command installs the
+[macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md), which
+can use the GPU. It needs a released version of the app.
 
-Update every worker node to the same tag whenever you update the app. Until then it says **Update needed** and gets
+Update every worker node to the same version whenever you update the app. Until then it says **Update needed** and gets
 no work.
 
 ## Set up a Plex database node
@@ -1293,12 +1283,22 @@ no work.
   on the same Mac, the node's address is `http://host.docker.internal:9494`. See the
   [macOS node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
 
-Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex → Edit → Connection → Plex database**.
+Then [add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address), and pick it in
+**Servers → your Plex → Edit → Connection → Plex database**.
+
+## Add a node by address
+
+For a Plex database node, a container with [both roles](https://mediapreviewgenerator.dev/guides/#one-node-with-both-roles), or a worker node that is
+already running without the app's address. The app calls the node, so the node's port must be reachable from the app.
+
+1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
+2. Enter a name, the node's address (`http://gpu-box:9494`) and its key, then click **Connect**. A node without
+   `NODE_KEY` prints its key once in its log (`docker logs media-preview-node`).
 
 ## More detail
 
-The [nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes) covers every node state, updating and removing nodes, one node with
-both roles, and running a node behind a reverse proxy. Environment variables are in the
+The [nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes) covers node states, updating, moving and removing nodes, one node with
+both roles, and reverse proxies. Environment variables are in the
 [reference](https://mediapreviewgenerator.dev/reference/#nodes).
 
 ---
@@ -1636,6 +1636,9 @@ The app serves HTTP on port `8080`. A reverse proxy must forward WebSocket upgra
 [live updates](https://mediapreviewgenerator.dev/reference/#websocket-events). A proxy with its own sign-in can
 [sign users in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy) here too.
 
+If the proxy has its own sign-in, let `/api/webhooks/` and `/api/node-link/` through without it, or give Radarr, Sonarr
+and [worker nodes](https://mediapreviewgenerator.dev/remote-nodes/) the app's direct address. Both check their own secret or key.
+
 #### Nginx
 
 ```nginx
@@ -1723,37 +1726,23 @@ quick setup.
 
 ### Running a worker node
 
-On a Mac with Apple silicon, install the [macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md)
-natively to use its GPU. On other machines, use the app's own image, the same tag as the app, started with `MODE=node`:
+[Set up a worker node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-worker-node) has the steps. About the command **Add node** gives you:
 
-```bash
-docker run -d --name media-preview-node -p 9494:9494 \
-  -e MODE=node -e NODE_NAME=gpu-box -e PUID=1000 -e PGID=1000 \
-  --device /dev/dri:/dev/dri \
-  -v /path/to/media:/media:ro -v /path/to/node/config:/config \
-  stevezzau/media_preview_generator:latest
-```
+- Mount your media read-only. If the node sees it at the same path as the app's container does, the mappings **Add node**
+  fills in work unchanged.
+- **Docker, NVIDIA** passes the GPU with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby Vision tone mapping needs
+  the second). **Docker, Intel or AMD** passes `--device /dev/dri:/dev/dri`. Without `/dev/dri` on the machine the
+  container doesn't start ("error gathering device information").
+- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml)
+  and set `APP_URL` and `NODE_CODE` to the values in the command.
 
-- `NODE_NAME` is the name the app shows for it.
-- Mount your media read-only. If you mount it at the same path as in the app's container, the mappings **Add node** fills
-  in work unchanged.
-- Pass the GPU the same way you pass it to the app. For NVIDIA, use `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby
-  Vision tone mapping needs the second). Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU. Without
-  `/dev/dri` the container doesn't start ("error gathering device information").
-- The node makes its own key and prints it once in `docker logs`. To pick your own, add `-e NODE_KEY=...` with a key from
-  `openssl rand -hex 24`, or put it in a file and set `FILE__NODE_KEY` to the file's path.
-- A compose file is in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml).
+### Media folders and node states
 
-### Adding a node
+On the node's **Media** tab, each row pairs a folder this app uses with the folder the node sees the same files at.
 
-1. Open **Settings → Nodes → Add node**, enter a name, the node's address (`http://machine:9494`) and its key, then click
-   **Connect**.
-2. Click **Next: where it sees your media**. For each library, enter the folder this app uses and the folder the node sees
-   the same files at, click **Test access**, then **Save**. You can change these later on the node's **Media** tab.
-   - **Test access** checks 3 real files per library for the same size and modified time (within 2 seconds).
-   - The node takes no files from a library with no mapping row.
-   - If a library's files are links into another folder, add a row for that folder too.
-3. In **Settings → Workers**, add the node's GPU or CPU to a worker group.
+- **Test access** checks 3 real files per library for the same size and modified time (within 2 seconds).
+- The node takes no files from a library with no mapping row.
+- If a library's files are links into another folder, add a row for that folder too.
 
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
@@ -1761,12 +1750,28 @@ needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU
 files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
 every 5 minutes). If a node goes away mid-file, another worker takes the file.
 
+### Moving a node to connect to the app
+
+A worker node added by address can call the app instead. It keeps its name, mappings and worker groups.
+
+1. Open the node's **Settings** tab and click **Let the node connect to this app**.
+2. On Docker, add the `APP_URL` and `NODE_CODE` it shows to the node's settings and recreate its container. On a Mac, run
+   the installer command it shows.
+
+For a node that already calls the app, **New command** on the same tab makes a new code. Use it to replace the machine,
+or after the node lost its `/config`.
+
+### When the app's address changes
+
+Set `APP_URL` to the new address on each node and recreate its container. On a Mac, run the installer again with the new
+`--app`. No new code is needed. A node added by address needs nothing.
+
 ### Updating a node
 
 When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
 work. Recreate the container with the same settings and keep its `/config`: `docker compose pull && docker compose up -d`,
 or `docker pull`, `docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again.
-Watchtower can do this too.
+Watchtower can do this too. On a Mac, run the installer again with the new `--version`.
 
 A Plex database node only has to be new enough, and its **Setup Health** says when it isn't. Follow the update steps for
 [Linux](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md),
@@ -1792,9 +1797,8 @@ the app runs in Docker Desktop on the same computer.
 
 ### One node with both roles
 
-On the machine that runs Plex, one container can be both the worker node and the Plex database node. Start the app's image
-as a worker node (above), then add `-e NODE_ROLES=worker,plex_db`, Plex's config folder and where it is inside the
-container:
+On the machine that runs Plex, one container can be both the worker node and the Plex database node. Start the app's
+image, the same tag as the app, with `MODE=node` and both roles:
 
 ```bash
 docker run -d --name media-preview-node -p 9494:9494 \
@@ -1808,11 +1812,12 @@ docker run -d --name media-preview-node -p 9494:9494 \
 - Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU.
 - Set `PUID` and `PGID` to the user Plex runs as. The node writes Plex's database as that user.
 - Don't mount Plex's config folder read-only.
-- Add it once under **Settings → Nodes**, then use it in a worker group and as your Plex's **Plex database**.
+- [Add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address) once, then use it in a worker group and as your Plex's
+  **Plex database**.
 
 ### A node behind a reverse proxy
 
-Send only this app's traffic to the node through the proxy. The node counts every request as coming from the proxy, so
+This is for a node added by address. Send only this app's traffic to the node through the proxy. The node counts every request as coming from the proxy, so
 after too many wrong keys it holds back everyone behind it for a while, and it limits the connections open from one
 address.
 
@@ -2229,8 +2234,7 @@ macOS and the app runs in Docker Desktop (see [Plex on another machine](https://
    (`ghcr.io/stevezau/plex-marker-agent`), the
    [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
    [macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
-2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
-   See [Adding a node](https://mediapreviewgenerator.dev/guides/#adding-a-node).
+2. [Add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address) (for example `http://plex-host.lan:9494`) and key.
 3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
    confirmation still applies when you turn on Intro & Credits.
 
@@ -3124,7 +3128,8 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `id` | Set by the app. Worker group members (`node`) and Plex servers (`markers.plex.agent.node_id`) refer to it. |
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
-| `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. |
+| `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
+| `connects` | `node` for a worker node that calls the app. Set by the app. Left out for a node added by address. |
 | `key` | The node's `NODE_KEY`, or the key it made on first start. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
 | `enabled` | Boolean. A node that is off is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
@@ -3142,9 +3147,11 @@ Environment variables of the node's container: this app's image started with `MO
 |---|---|---|
 | `MODE` | | `node` starts the app's image as a node. |
 | `NODE_NAME` | the hostname | The name the node reports. Add node suggests it. |
+| `APP_URL` | | Worker role only: the app's address, for example `http://192.168.1.10:8080`. The node calls the app there and listens only on `127.0.0.1`. |
+| `NODE_CODE` | | The code from **Add node**, needed the first time with `APP_URL`. A code already used is ignored. |
 | `NODE_ROLES` | `worker` | `worker`, `plex_db`, or both: `worker,plex_db`. |
-| `NODE_KEY` | made on first start | The key the app sends: 16-200 printable ASCII characters, no spaces. Without it the node makes one, keeps it in `/config/node.json` and prints it once in its log. |
-| `NODE_HOST` | `0.0.0.0` | Listen address inside the container. `::` listens on IPv6 only. |
+| `NODE_KEY` | made on first start | For a node added by address: the key the app sends, 16-200 printable ASCII characters, no spaces. Without it the node makes one, keeps it in `/config/node.json` and prints it once in its log. |
+| `NODE_HOST` | `0.0.0.0` | Listen address inside the container. `::` listens on IPv6 only. Not used with `APP_URL`. |
 | `NODE_PORT` | `9494` | Listen port inside the container. Change the published port (`-p`) to match. |
 | `NODE_TEMP_DIR` | `/tmp/mpg-node` | Where a worker node makes a folder for each file it is sent. Use a bigger or faster disk, or a volume in a read-only container. |
 | `FILE__<NAME>` | | Sets `<NAME>` to the contents of the file it names (a Docker secret), for example `FILE__NODE_KEY=/run/secrets/node_key`. |
@@ -3319,6 +3326,7 @@ your sign-in sends the user name in another header (Authentik: `X-authentik-user
   must not add the secret on paths it lets through without sign-in.
 - The app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
 - Webhooks, the CSRF token and the access token for scripts work as usual (see [Authentication](https://mediapreviewgenerator.dev/reference/#authentication)).
+- Webhooks and worker nodes need a [way past the proxy's sign-in](https://mediapreviewgenerator.dev/guides/#reverse-proxy).
 - Set `AUTH_PROXY_LOGOUT_URL`, or **Sign out** leaves you signed in at the proxy, which signs you straight back in.
 
 ### External authentication (AUTH_METHOD=external)
@@ -4073,7 +4081,7 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 ### Nodes endpoints
 
 A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
-`cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
+`cpu`, `busy`, `last_seen`, `connects` (`address` or `node`), `last_called`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
 (`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key.
 
 | Method | Endpoint | Description |
@@ -4081,7 +4089,7 @@ A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `
 | GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `busy`, `used_by`). |
 | POST | `/api/nodes/probe` | `{"url", "key"}`, plus `id` to reuse a saved key with `****`. Reports what answers there; saves nothing. |
 | POST | `/api/nodes` | Add a node (the [`nodes`](https://mediapreviewgenerator.dev/reference/#nodes) fields). `201` with its row. `400` for a bad field, `409` if already added. |
-| PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. A new `url` needs the key again. With `edit_tag`, `409` if the node changed since you read it. |
+| PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. A new `url` needs the key again. A node that calls the app takes no `url` or `key` (`400`). With `edit_tag`, `409` if the node changed since you read it. |
 | DELETE | `/api/nodes/{id}` | Remove it. `409` with `used_by` while a worker group or Plex server uses it. |
 | POST | `/api/nodes/check` | Check every enabled node in the background. `202`; rows show `checking` until done. |
 | POST | `/api/nodes/{id}/check` | Check one node the same way. |
@@ -4091,7 +4099,20 @@ A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `
 | GET | `/api/nodes/{id}/health` | Its Setup Health. |
 | GET | `/api/nodes/{id}/log` | `{"lines": [{time, level, message}]}`, oldest first. `?lines=` 1-2000, default 200. `502` if it can't be read. |
 
+| POST | `/api/nodes/pairing` | Make a code for **Add node**, or with `{"node_id"}` for one node. `201` with `id`, `code`, `expires_at`, `version`, `released`, `puid` and `pgid`. |
+| GET | `/api/nodes/pairing/{id}` | `state` (`waiting`, `refused`, `connected` or `expired`), `kind`, `message`, `node_id`, `name`, `gpu` and `was_here`. |
+
 An unknown `id` is `404`.
+
+A worker node calls these with `POST`. `pair` takes the code from **Add node**. The others take the key `pair` returned,
+as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open them.
+
+| Endpoint | What the node does |
+|---|---|
+| `/api/node-link/pair` | Trades a code for its own key. |
+| `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
+| `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
+| `/api/node-link/bye` | Says it is stopping. |
 
 ### Processing state (Pause all)
 
@@ -4741,7 +4762,7 @@ See [After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/
 Wrong access tokens and webhook secrets are limited per client address: 10 a minute in token headers, 10 on webhooks,
 5 on the sign-in page and 10 on `POST /api/auth/login`; and 60 a minute per network connection (such as a reverse
 proxy). Over a limit, even the right one gets `429` until the minute is up, except a webhook with the right webhook
-secret. Right ones never count.
+secret. Right ones never count. Wrong codes and keys from worker nodes are limited too.
 
 These endpoints are limited on every call, per client address:
 

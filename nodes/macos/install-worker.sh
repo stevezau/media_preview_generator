@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-# Install a worker node for this macOS user, start it now and at every login, and print the address and key to paste
-# into the app. usage() is the --help text. It sources _common.sh and micromamba.pins and reads worker-env.lock, which must sit next to it.
+# Install a worker node for this macOS user and start it now and at every login. With --app the node calls the app; without
+# it, this prints the address and key to paste into the app. usage() is the --help text. It sources _common.sh and micromamba.pins and reads worker-env.lock, which must sit next to it.
 #
 # Docker on a Mac can't reach the GPU, so the node runs natively and FFmpeg decodes with VideoToolbox. A pinned
 # micromamba builds a private conda-forge Python environment from worker-env.lock (every package with its URL and
@@ -27,19 +27,21 @@ umask 077
 # $install_dir/update-in-progress exists: a later run restores the rollback copies only when it finds that file, and
 # deletes them otherwise.
 #
-# MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the install fail once the node is stopped and the new app is installed. It is
-# test-only and the only test switch in this script: macos-worker-node.yml sets it to prove the rollback, and users
-# never do.
+# Two test-only switches, set by macos-worker-node.yml and never by users. MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the
+# install fail once the node is stopped and the new app is installed, to prove the rollback.
+# MPG_WORKER_TEST_SOURCE=<git checkout> installs that checkout's HEAD in place of the release's download.
 
 usage() {
     cat <<'EOF'
-Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode, start
-it now and at every login of this user, and print the address and key to paste into the app
-(Settings → Nodes → Add node). Run it again with another --version to update the node: its key stays.
+Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode and
+start it now and at every login of this user. Settings → Nodes → Add node in the app writes the command for you.
+Run it again with another --version to update the node: its connection and key stay.
 
---allow-firewall lets other machines reach the node when the macOS firewall is on (asks for your password once).
+--app and --code make the node connect to the app. Without them this prints the node's address and key to type into
+the app. --name is the name the app shows. --allow-firewall lets other machines reach the node when the macOS firewall
+is on (asks for your password once).
 
-Usage: ./install-worker.sh --version X.Y.Z [--port 9494] [--allow-firewall]
+Usage: ./install-worker.sh --version X.Y.Z [--app URL --code CODE] [--name NAME] [--port 9494] [--allow-firewall]
 EOF
 }
 
@@ -105,14 +107,22 @@ version_at_least() {
 version=""
 port=9494
 allow_firewall=false
+app_url=""
+code=""
+node_name=""
+# How long the node has to connect to the app once it runs.
+link_wait_s=60
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version) version="${2:?--version needs X.Y.Z}"; shift 2 ;;
         --port) port="${2:?--port needs a number}"; shift 2 ;;
         --allow-firewall) allow_firewall=true; shift ;;
+        --app) app_url="${2:?--app needs the address of the app}"; shift 2 ;;
+        --code) code="${2:?--code needs the code from Add node}"; shift 2 ;;
+        --name) node_name="${2:?--name needs a name}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
-        *) fail "Unknown option $1. Run $0 --help for the options." ;;
+        *) fail "Unknown option ${1%%=*}. Run $0 --help for the options." ;;
     esac
 done
 
@@ -128,6 +138,31 @@ version_at_least "$version" "$min_version" \
     || fail "This installer supports app version $min_version and later. For an older app, update the app first."
 require_port "$port"
 port="$((10#$port))"
+
+# plist_value <key path> <plist or JSON file>: nothing when the file or the key isn't there.
+plist_value() {
+    local _value
+    _value="$(plutil -extract "$1" raw -o - "$2" 2>/dev/null)" || return 0
+    printf '%s' "$_value"
+}
+
+# check_link_options: --app and --code as the node takes them. Neither message repeats the code.
+check_link_options() {
+    local _url='^[Hh][Tt][Tt][Pp][Ss]?://[^[:space:]/?#@]+(/[^[:space:]?#]*)?$'
+    local _code='^[2-9A-HJKMNP-TV-Z]{8}$' _plain
+    if [[ -n "$app_url" ]]; then
+        while [[ "$app_url" == */ ]]; do app_url="${app_url%/}"; done
+        [[ "$app_url" =~ $_url ]] || fail "--app must be the app's http(s) address, like http://192.168.1.10:8080"
+    fi
+    [[ -n "$code" ]] || return 0
+    [[ -n "$app_url" ]] || fail "--code needs --app, the app's address. Copy the whole command from Add node."
+    _plain="$(printf '%s' "$code" | tr -d ' -' | tr '[:lower:]' '[:upper:]')"
+    [[ "$_plain" =~ $_code ]] || fail "--code isn't a code from the app. It looks like XXXX-XXXX: copy the whole command from Add node."
+}
+check_link_options
+if [[ -n "$app_url" && -z "$code" && -z "$(plist_value app.key "$config_dir/node.json")" ]]; then
+    fail "This node hasn't connected to the app before, so --app needs --code. Copy the whole command from Add node."
+fi
 
 # download <seconds> <curl arguments...>
 download() {
@@ -305,6 +340,17 @@ if [[ -f "$agent" ]]; then
     old_python="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
     old_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$agent" 2>/dev/null || true)"
 fi
+
+# keep_link_settings: what this run wasn't given stays as the login item has it.
+keep_link_settings() {
+    [[ -n "$app_url" ]] || app_url="$(plist_value EnvironmentVariables.APP_URL "$agent")"
+    [[ -n "$code" ]] || kept_code="$(plist_value EnvironmentVariables.NODE_CODE "$agent")"
+    [[ -n "$node_name" ]] || node_name="$(plist_value EnvironmentVariables.NODE_NAME "$agent")"
+}
+kept_code=""
+keep_link_settings
+# The key the node has now: a new code gets it another one.
+old_link_key="$(plist_value app.key "$config_dir/node.json")"
 old_real_python="$(real_python "$old_python" || true)"
 listed_before=false
 firewall_lists "$old_real_python" && listed_before=true
@@ -434,11 +480,16 @@ else
         "can't tell when this node needs an update." >&2
 fi
 mkdir -p "$src_dir/source"
-download_file "$source_url" "$src_dir/source.tar.gz" "version $version" \
-    "Couldn't find version $version. Check that it is the app's version."
-tar -xzf "$src_dir/source.tar.gz" -C "$src_dir/source" --strip-components=1 \
-    || fail "Couldn't unpack version $version's download. Run the installer again."
-rm -f "$src_dir/source.tar.gz"
+if [[ -n "${MPG_WORKER_TEST_SOURCE:-}" ]]; then
+    git -C "$MPG_WORKER_TEST_SOURCE" archive HEAD | tar -x -C "$src_dir/source" \
+        || fail "Couldn't copy $MPG_WORKER_TEST_SOURCE."
+else
+    download_file "$source_url" "$src_dir/source.tar.gz" "version $version" \
+        "Couldn't find version $version. Check that it is the app's version."
+    tar -xzf "$src_dir/source.tar.gz" -C "$src_dir/source" --strip-components=1 \
+        || fail "Couldn't unpack version $version's download. Run the installer again."
+    rm -f "$src_dir/source.tar.gz"
+fi
 # Built here into wheels that the real environment installs from without the network.
 build_wheels "$src_dir/source" "$wheels" || fail "Couldn't build version $version."
 app_wheel=("$wheels"/media_preview_generator-*.whl)
@@ -477,6 +528,12 @@ $(plist_env_entry PYTHONNOUSERSITE 1)
 $(plist_env_entry CONFIG_DIR "$config_dir")
 $(plist_env_entry NODE_TEMP_DIR "$temp_dir")
 $(plist_env_entry NODE_PORT "$port")"
+[[ -z "$app_url" ]] || extra+="
+$(plist_env_entry APP_URL "$app_url")"
+[[ -z "${code:-$kept_code}" ]] || extra+="
+$(plist_env_entry NODE_CODE "${code:-$kept_code}")"
+[[ -z "$node_name" ]] || extra+="
+$(plist_env_entry NODE_NAME "$node_name")"
 [[ -z "$git_sha" ]] || extra+="
 $(plist_env_entry GIT_SHA "$git_sha")"
 for line in ${model_env[@]+"${model_env[@]}"}; do
@@ -536,6 +593,8 @@ install_wheels "$wheels" || fail "Couldn't install version $version."
     || fail "Test failure requested (MPG_WORKER_TEST_FAIL_AFTER_STOP=1)."
 mkdir -p "$(dirname "$agent")"
 mv -f "$src_dir/$label.plist" "$agent"
+# app.log's time format: only what the new node logs explains why it didn't connect.
+started_at="$(date '+%Y-%m-%d %H:%M:%S')"
 load_agent "$agent"
 
 new_real_python="$(real_python "$env_dir/bin/python")"
@@ -565,10 +624,94 @@ fi
 # micromamba's download cache goes too.
 "$micromamba" clean --no-rc --no-env -a -y -q >/dev/null 2>&1 || true
 
-print_connection "worker node" "$port" "$key"
-if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
-    echo
-    echo "The node moved from port $old_port to $port. In the app, change its address under Settings → Nodes."
+# link_paired: node.json holds a connection to the app, and after --code it is the one that code made. The node keeps a
+# hash of the code it used, so the same command run again counts too.
+link_paired() {
+    local _file="$config_dir/node.json" _key _hash _plain _form
+    _key="$(plist_value app.key "$_file")"
+    [[ -n "$_key" ]] || return 1
+    [[ -n "$code" && "$_key" == "$old_link_key" ]] || return 0
+    _hash="$(plist_value app.code_hash "$_file")"
+    _plain="$(printf '%s' "$code" | tr -d ' -' | tr '[:lower:]' '[:upper:]')"
+    for _form in "$code" "$_plain" "${_plain:0:4}-${_plain:4}"; do
+        [[ "$(printf '%s' "$_form" | shasum -a 256 | cut -d' ' -f1)" != "$_hash" ]] || return 0
+    done
+    return 1
+}
+
+# app_answers: the app is at the address. It refuses a request without a key in words nothing else uses, which proves
+# a new address for a node that was paired before.
+app_answers() {
+    local _body _refusal='"kind": *"(auth|request|rate_limited)"'
+    _body="$(curl -sS --connect-timeout 5 --max-time 10 -X POST -H 'Content-Type: application/json' -d '{}' \
+        "$app_url/api/node-link/bye" 2>/dev/null)" || return 1
+    [[ "$_body" =~ $_refusal ]]
+}
+
+# node_last_error: the newest warning or error the node logged since it started, one from its connection to the app
+# before any other. The code is blanked, should a message ever carry it.
+node_last_error() {
+    "$env_dir/bin/python" -I -c '
+import json, sys
+path, since, code = sys.argv[1:]
+found = {}
+try:
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+except OSError:
+    lines = []
+for line in lines:
+    try:
+        entry = json.loads(line)
+        if entry["level"] not in ("WARNING", "ERROR", "CRITICAL") or entry["ts"] < since:
+            continue
+        message = entry["msg"].strip()
+        found[entry.get("mod") == "link"] = message.replace(code, "XXXX-XXXX") if code else message
+    except (ValueError, KeyError, TypeError, AttributeError):
+        continue
+print(found.get(True) or found.get(False) or "")
+' "$config_dir/logs/app.log" "$started_at" "${code:-$kept_code}"
+}
+
+# wait_for_link: up to link_wait_s for the node to be connected to the app.
+wait_for_link() {
+    local _deadline=$((SECONDS + link_wait_s))
+    echo "Connecting to $app_url."
+    while true; do
+        if link_paired && app_answers; then
+            return 0
+        fi
+        (( SECONDS < _deadline )) || return 1
+        sleep 1
+    done
+}
+
+report_link() {
+    local _error
+    if wait_for_link; then
+        echo
+        echo "Connected to $app_url"
+        echo "The worker node is running and starts at every login of $(id -un)."
+        return 0
+    fi
+    _error="$(node_last_error || true)"
+    echo >&2
+    echo "The worker node is installed, but it didn't connect to $app_url." >&2
+    if [[ -n "$_error" ]]; then
+        echo "The node says: $_error" >&2
+    fi
+    echo "Check that this Mac can open $app_url, then copy a new command from Add node in the app and run it." >&2
+    echo "The node's log: $log_dir/node.err.log" >&2
+    return 1
+}
+
+if [[ -n "$app_url" ]]; then
+    report_link || exit 1
+else
+    print_connection "worker node" "$port" "$key"
+    if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
+        echo
+        echo "The node moved from port $old_port to $port. In the app, change its address under Settings → Nodes."
+    fi
 fi
 if [[ "$keep_env" != true && "$env_was_there" == true ]]; then
     echo
@@ -577,4 +720,4 @@ if [[ "$keep_env" != true && "$env_was_there" == true ]]; then
 fi
 echo
 echo "Mount your media on this Mac (Finder or SMB), then map each library's folder to it on the node's Media tab."
-firewall_hint "$allow_firewall"
+[[ -n "$app_url" ]] || firewall_hint "$allow_firewall"

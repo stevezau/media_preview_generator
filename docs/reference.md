@@ -146,7 +146,8 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `id` | Set by the app. Worker group members (`node`) and Plex servers (`markers.plex.agent.node_id`) refer to it. |
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
-| `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. |
+| `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
+| `connects` | `node` for a worker node that calls the app. Set by the app. Left out for a node added by address. |
 | `key` | The node's `NODE_KEY`, or the key it made on first start. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
 | `enabled` | Boolean. A node that is off is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
@@ -164,9 +165,11 @@ Environment variables of the node's container: this app's image started with `MO
 |---|---|---|
 | `MODE` | | `node` starts the app's image as a node. |
 | `NODE_NAME` | the hostname | The name the node reports. Add node suggests it. |
+| `APP_URL` | | Worker role only: the app's address, for example `http://192.168.1.10:8080`. The node calls the app there and listens only on `127.0.0.1`. |
+| `NODE_CODE` | | The code from **Add node**, needed the first time with `APP_URL`. A code already used is ignored. |
 | `NODE_ROLES` | `worker` | `worker`, `plex_db`, or both: `worker,plex_db`. |
-| `NODE_KEY` | made on first start | The key the app sends: 16-200 printable ASCII characters, no spaces. Without it the node makes one, keeps it in `/config/node.json` and prints it once in its log. |
-| `NODE_HOST` | `0.0.0.0` | Listen address inside the container. `::` listens on IPv6 only. |
+| `NODE_KEY` | made on first start | For a node added by address: the key the app sends, 16-200 printable ASCII characters, no spaces. Without it the node makes one, keeps it in `/config/node.json` and prints it once in its log. |
+| `NODE_HOST` | `0.0.0.0` | Listen address inside the container. `::` listens on IPv6 only. Not used with `APP_URL`. |
 | `NODE_PORT` | `9494` | Listen port inside the container. Change the published port (`-p`) to match. |
 | `NODE_TEMP_DIR` | `/tmp/mpg-node` | Where a worker node makes a folder for each file it is sent. Use a bigger or faster disk, or a volume in a read-only container. |
 | `FILE__<NAME>` | | Sets `<NAME>` to the contents of the file it names (a Docker secret), for example `FILE__NODE_KEY=/run/secrets/node_key`. |
@@ -341,6 +344,7 @@ your sign-in sends the user name in another header (Authentik: `X-authentik-user
   must not add the secret on paths it lets through without sign-in.
 - The app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
 - Webhooks, the CSRF token and the access token for scripts work as usual (see [Authentication](#authentication)).
+- Webhooks and worker nodes need a [way past the proxy's sign-in](guides.md#reverse-proxy).
 - Set `AUTH_PROXY_LOGOUT_URL`, or **Sign out** leaves you signed in at the proxy, which signs you straight back in.
 
 ### External authentication (AUTH_METHOD=external)
@@ -1097,7 +1101,7 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 ### Nodes endpoints
 
 A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
-`cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
+`cpu`, `busy`, `last_seen`, `connects` (`address` or `node`), `last_called`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
 (`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key.
 
 | Method | Endpoint | Description |
@@ -1105,7 +1109,7 @@ A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `
 | GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `busy`, `used_by`). |
 | POST | `/api/nodes/probe` | `{"url", "key"}`, plus `id` to reuse a saved key with `****`. Reports what answers there; saves nothing. |
 | POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. `400` for a bad field, `409` if already added. |
-| PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. A new `url` needs the key again. With `edit_tag`, `409` if the node changed since you read it. |
+| PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. A new `url` needs the key again. A node that calls the app takes no `url` or `key` (`400`). With `edit_tag`, `409` if the node changed since you read it. |
 | DELETE | `/api/nodes/{id}` | Remove it. `409` with `used_by` while a worker group or Plex server uses it. |
 | POST | `/api/nodes/check` | Check every enabled node in the background. `202`; rows show `checking` until done. |
 | POST | `/api/nodes/{id}/check` | Check one node the same way. |
@@ -1115,7 +1119,20 @@ A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `
 | GET | `/api/nodes/{id}/health` | Its Setup Health. |
 | GET | `/api/nodes/{id}/log` | `{"lines": [{time, level, message}]}`, oldest first. `?lines=` 1-2000, default 200. `502` if it can't be read. |
 
+| POST | `/api/nodes/pairing` | Make a code for **Add node**, or with `{"node_id"}` for one node. `201` with `id`, `code`, `expires_at`, `version`, `released`, `puid` and `pgid`. |
+| GET | `/api/nodes/pairing/{id}` | `state` (`waiting`, `refused`, `connected` or `expired`), `kind`, `message`, `node_id`, `name`, `gpu` and `was_here`. |
+
 An unknown `id` is `404`.
+
+A worker node calls these with `POST`. `pair` takes the code from **Add node**. The others take the key `pair` returned,
+as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`. The access token doesn't open them.
+
+| Endpoint | What the node does |
+|---|---|
+| `/api/node-link/pair` | Trades a code for its own key. |
+| `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
+| `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
+| `/api/node-link/bye` | Says it is stopping. |
 
 ### Processing state (Pause all)
 
@@ -1765,7 +1782,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 Wrong access tokens and webhook secrets are limited per client address: 10 a minute in token headers, 10 on webhooks,
 5 on the sign-in page and 10 on `POST /api/auth/login`; and 60 a minute per network connection (such as a reverse
 proxy). Over a limit, even the right one gets `429` until the minute is up, except a webhook with the right webhook
-secret. Right ones never count.
+secret. Right ones never count. Wrong codes and keys from worker nodes are limited too.
 
 These endpoints are limited on every call, per client address:
 

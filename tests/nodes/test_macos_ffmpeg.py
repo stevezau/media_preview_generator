@@ -110,7 +110,7 @@ def test_the_login_item_puts_jellyfin_ffmpeg_first_in_path(tmp_path):
     script = (
         "set -euo pipefail\nsource ./_common.sh\n"
         f"install_dir='{tmp_path}/install' env_dir='{tmp_path}/install/env' config_dir=c temp_dir=t port=9494\n"
-        f"git_sha= model_env=() label=label log_dir='{tmp_path}' src_dir='{tmp_path}'\n"
+        f"app_url= code= kept_code= node_name= git_sha= model_env=() label=label log_dir='{tmp_path}' src_dir='{tmp_path}'\n"
         f"{''.join(folders)}{block.group(0)}{write.group(0)}"
     )
 

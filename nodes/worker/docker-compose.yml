@@ -4,8 +4,8 @@
 # every write. Mount the media read-only. If you mount it at the same path as in the app's container, the mappings
 # Add node fills in are right as they are. At any other path, set them on the node's Media tab (Settings → Nodes).
 #
-# Start: docker compose up -d. Then add the node in the app (Settings → Nodes → Add node) with
-# http://THIS_MACHINE:9494 and the key the node prints once in `docker logs` on first start (or your own NODE_KEY).
+# Start: in the app, open Settings → Nodes → Add node. Set APP_URL and NODE_CODE below to the values in the command it
+# shows, then run docker compose up -d.
 #
 # Update: whenever you update the app, set the same tag below and run docker compose pull && docker compose up -d.
 # Until then the node shows "Update needed" and gets no work. /config stays, so its id and key do too. Watchtower can
@@ -17,8 +17,9 @@ services:
     image: stevezzau/media_preview_generator:latest
     container_name: media-preview-node
     restart: unless-stopped
-    ports:
-      - "9494:9494"
+    # Only for a node added by address (no APP_URL).
+    # ports:
+    #   - "9494:9494"
 
     # --- Intel / AMD GPU (VAAPI) ---
     # Uncomment only if this machine has an Intel or AMD GPU (check: ls -la /dev/dri). Without /dev/dri the container
@@ -40,12 +41,15 @@ services:
 
     environment:
       - MODE=node
-      # The key the app must send. Left empty, the node makes one (printed once in `docker logs`).
-      # To pick your own, put NODE_KEY=<key> in a .env file beside this one; make one with: openssl rand -hex 24
-      - NODE_KEY=${NODE_KEY:-}
+      # The app's address, as this machine reaches it.
+      - APP_URL=http://APP_ADDRESS:8080
+      # The code from Add node. It is needed the first time only.
+      - NODE_CODE=
       # The name the app shows for this node.
       - NODE_NAME=gpu-box
-      # The port the node listens on inside the container. Change the ports: mapping above to match (9500:9500).
+      # For a node added by address: take out APP_URL and NODE_CODE and publish the port above.
+      # The key the app must send. Left empty, the node makes one (printed once in `docker logs`).
+      # - NODE_KEY=${NODE_KEY:-}
       # - NODE_PORT=9494
       # --- NVIDIA only ---
       # - NVIDIA_VISIBLE_DEVICES=all
@@ -58,6 +62,6 @@ services:
     volumes:
       # Your media, read-only: a node never writes next to your files.
       - /path/to/your/media:/media:ro
-      # The node's id (and generated key, when NODE_KEY isn't set) and logs.
+      # The node's id, keys and logs.
       - /path/to/node/config:/config:rw
       - /etc/localtime:/etc/localtime:ro
