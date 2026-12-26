@@ -50,7 +50,7 @@ from .decide_model import KEPT_BEFORE_RULE_CHANGE, DecisionStatus, TypeDecision,
 from .decide_sources import season_audio_overruled_chapter, took_start_from_text
 from .decision_rules import Note, RowState, Rule
 from .external_ids import ids_from_path, show_folder
-from .outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus, is_kept_own
+from .outcomes import NOT_IN_LIBRARY, PLEX_DB_NODE_AWAY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus, is_kept_own
 from .sources.online import LookupResult, Refusal
 from .store_rows import EvidenceRow
 
@@ -745,6 +745,8 @@ def server_result_line(result: ServerResult) -> str:
             text = f"not in {name}'s library yet (waiting for it to add the file)"
         elif code == PLEX_PASS_UNKNOWN:
             text = "waiting (couldn't confirm Plex Pass)"
+        elif code == PLEX_DB_NODE_AWAY:
+            text = f"waiting ({message})"  # it may begin with the node's name, whose capitals stay
         else:
             text = f"{ours}; {_lower_first(message)}" if ours else f"waiting ({_lower_first(message)})"
     elif status == ServerStatus.SKIPPED.value:

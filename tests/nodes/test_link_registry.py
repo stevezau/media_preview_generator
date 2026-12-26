@@ -10,6 +10,7 @@ from media_preview_generator.nodes import executor, protocol
 from media_preview_generator.nodes import registry as reg
 from media_preview_generator.nodes.client import UNREACHABLE_NOT_CALLING, NodeAddress, NodeUnreachableError
 from media_preview_generator.nodes.executor import NodeUnavailableError
+from media_preview_generator.nodes.link import wire
 from media_preview_generator.nodes.link.session import link_address
 from media_preview_generator.nodes.settings import linked_record
 from tests.helpers.waiting import wait_for
@@ -184,3 +185,8 @@ class TestExecutorGiveUp:
         else:
             with pytest.raises(NodeUnavailableError, match="stopped answering"):
                 call()
+
+
+def test_a_linked_nodes_silence_is_given_up_after_the_link_and_before_the_node():
+    """Its task must outlive a lost connection, and the node drops a task nobody asks after."""
+    assert wire.GONE_S < reg.LINKED_GONE_AFTER_S < protocol.TASK_UNPOLLED_EXPIRY_S

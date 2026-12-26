@@ -25,6 +25,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
+from ..worker_groups import on_node
 from .protocol import KEY_MAX_LEN, PathMapping, sendable_key, split_http_address
 
 KEY_MASK = "****"
@@ -383,7 +384,7 @@ def node_users(
     for group in worker_groups if isinstance(worker_groups, list) else []:
         if not isinstance(group, dict) or (switched_on_only and not group.get("enabled", True)):
             continue
-        here = [isinstance(m, dict) and m.get("node") == node_id for m in group.get("members") or []]
+        here = on_node(group, node_id)
         if any(here):
             names = {"id": str(group.get("id") or ""), "name": str(group.get("name") or "")}
             groups.append({**names, "only_node": all(here)})

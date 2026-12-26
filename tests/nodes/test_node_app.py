@@ -11,6 +11,7 @@ import threading
 import time
 import types
 from datetime import datetime
+from unittest.mock import ANY
 
 import pytest
 
@@ -664,7 +665,7 @@ class TestRoles:
         body = client.get("/v1/info", headers=HEADERS).get_json()
 
         # Its own id too: the role refuses a request naming another node's.
-        assert calls == [{"plex_config_dir": "/plex", "key": KEY, "node_uid": body["node"]["id"]}]
+        assert calls == [{"plex_config_dir": "/plex", "key": KEY, "node_uid": body["node"]["id"], "on_asked": ANY}]
         assert health["agent"]["version"] == "1.1.2" and health["node"]["roles"] == ["plex_db"]
         assert body["plex_db"] == {"config_dir": "/plex", "db_present": True, "machine_identifier": "abc"}
         assert "worker" not in body

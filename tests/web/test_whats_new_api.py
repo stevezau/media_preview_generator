@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.release_notes import is_release
+from media_preview_generator.app_release import is_release
 
 SHARED_FLASK_APP = "signed_in"
 MODULE_APP_SETTINGS = {"setup_complete": True, "last_seen_version": "3.7.5"}

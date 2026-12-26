@@ -69,6 +69,18 @@ class DatabaseBusyError(PublishError):
     """
 
 
+class AgentError(PublishError):
+    """The node couldn't be used (unreachable, wrong key, wrong version) — not a failure of the database itself."""
+
+
+class AgentUnreachableError(AgentError):
+    """The node didn't answer at all (down, restarting, unplugged): a later attempt may well succeed.
+
+    Its state stays ``AGENT_UNAVAILABLE``, which the Edit tab and Setup Health explain; a feature that waits for a
+    database it can't reach (loudness) tells this one apart from a refusal by its type.
+    """
+
+
 # What a write that couldn't happen this time promises when nothing retries the file sooner: a busy database (the
 # Inspector's publish, a check), or an item whose files changed under the write. ``RETRY_SOON`` is what a job that
 # queues a busy file's retry says instead.
@@ -304,10 +316,15 @@ def raise_unless_ready(report: CapabilityReport) -> None:
 
     Raises:
         DatabaseBusyError: The check gave up on a busy database, so the caller tries again later.
+        AgentUnreachableError: The work waits for the Plex database node (down, paused or still to be checked).
         PublishError: The check found another problem, whose state it carries.
     """
     if not report.ready:
-        failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
+        failure = PublishError
+        if report.details.get("db_busy"):
+            failure = DatabaseBusyError
+        elif report.details.get("node_waits"):
+            failure = AgentUnreachableError
         raise failure(report.message, state=report.state)
 
 

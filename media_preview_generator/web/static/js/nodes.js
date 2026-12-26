@@ -160,16 +160,15 @@
         return (item && (item.name || item.id)) || '';
     }
 
-    // "worker group GPUs", "worker groups GPUs, CPU Workers"; '' without items.
-    function named(kind, items) {
-        const names = (items || []).map(nameOf).filter(Boolean);
-        return names.length ? `${kind}${names.length > 1 ? 's' : ''}: ${names.join(', ')}` : '';
+    // "Worker group: GPUs", "Worker groups: GPUs, CPU Workers"; '' without items.
+    function named(kind, items, { separator = ': ', show = (name) => name } = {}) {
+        const names = (items || []).map(nameOf).filter(Boolean).map(show);
+        return names.length ? `${kind}${names.length > 1 ? 's' : ''}${separator}${names.join(', ')}` : '';
     }
 
-    // The same inside a sentence, where the quotes keep a name apart from its words: worker groups "GPUs", "Night".
+    // Inside a sentence the quotes keep a name apart from its words: worker groups "GPUs", "Night".
     function quoted(kind, items) {
-        const names = (items || []).map(nameOf).filter(Boolean).map((name) => `"${name}"`);
-        return names.length ? `${kind}${names.length > 1 ? 's' : ''} ${names.join(', ')}` : '';
+        return named(kind, items, { separator: ' ', show: (name) => `"${name}"` });
     }
 
     // Who uses the machine, from used_by ({groups: [{id, name}], servers: [{id, name}]}): "Worker groups: GPUs, CPU

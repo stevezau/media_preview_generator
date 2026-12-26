@@ -21,6 +21,7 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
+from ..worker_groups import application_timezone
 from . import protocol
 from .access_results import AccessResultStore
 from .client import (
@@ -331,9 +332,10 @@ def client_for(record: dict) -> NodeClient:
 
 
 def _clock_time(when: float) -> str:
-    """``when`` (epoch seconds) as this machine's clock shows it, with the date when that isn't today."""
-    then = datetime.fromtimestamp(when)
-    return then.strftime("%H:%M" if then.date() == datetime.now().date() else "%Y-%m-%d %H:%M")
+    """``when`` (epoch seconds) on the app's clock, with the date when that isn't today."""
+    zone = application_timezone()
+    then = datetime.fromtimestamp(when, zone)
+    return then.strftime("%H:%M" if then.date() == datetime.now(zone).date() else "%Y-%m-%d %H:%M")
 
 
 def legacy_ping(url: str, key: str) -> tuple[str, str]:

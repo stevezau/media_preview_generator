@@ -141,7 +141,7 @@ def test_group_revision_and_persistence_failure_preserve_saved_policy(tmp_path, 
         settings.update_worker_groups([], expected_revision=0)
     assert settings.worker_groups[0]["members"][0]["count"] == 2
 
-    def fail_save():
+    def fail_save(*, backup):
         raise OSError("Disk full")
 
     monkeypatch.setattr(settings, "_write_settings_file", fail_save)
@@ -585,3 +585,8 @@ def test_without_node_takes_out_its_devices_and_drops_a_group_left_with_none():
     left = without_node(groups, "n1")
     assert [(g["id"], [m["id"] for m in g["members"]]) for g in left] == [("both", ["m1", "m3"])]
     assert len(groups[0]["members"]) == 3  # the caller's list is left alone
+
+
+def test_without_node_leaves_a_hand_written_device_that_is_none():
+    groups = [{"id": "odd", "name": "Odd", "members": ["m1", {"id": "m2", "node": "n1"}]}]
+    assert without_node(groups, "n1") == [{"id": "odd", "name": "Odd", "members": ["m1"]}]

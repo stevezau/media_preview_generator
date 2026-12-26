@@ -17,6 +17,7 @@ from ..plex_db.errors import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
     RETRY_SOON,
+    AgentUnreachableError,
     Capability,
     DatabaseBusyError,
     ItemNotFoundError,
@@ -35,6 +36,7 @@ from .outcomes import (
     LOOKUP_FAILED,
     NOT_IN_LIBRARY,
     PLEX_DB_BUSY,
+    PLEX_DB_NODE_AWAY,
     PLEX_PASS_UNKNOWN,
     READ_BACK_FAILED,
     REPLACED_OWN,
@@ -396,6 +398,8 @@ class _ServerPublish:
                 _busy_wording(ctx, report.message, path),
                 reason_code=PLEX_DB_BUSY,
             )
+        if report.details.get("node_waits"):
+            return self._not_written(ServerStatus.WAITING, report.message, reason_code=PLEX_DB_NODE_AWAY)
         if not report.ready:
             return self._not_written(ServerStatus.SKIPPED, report.message or report.state.value)
         if plex_pass_unknown(report):
@@ -594,6 +598,10 @@ class _ServerPublish:
                 # Per-item failures carry no state and say nothing about the server.
                 ctx._capabilities.pop(cfg.id, None)
             store.set_item_publish_state(cfg.id, item_id, None, "failed")
+            if isinstance(exc, AgentUnreachableError):
+                return self._not_written(
+                    ServerStatus.WAITING, str(exc), item_id=attempted_item, reason_code=PLEX_DB_NODE_AWAY
+                )
             # A database locked past the wait is usually free again within minutes: the job retries the file, and
             # only then does the row say so.
             busy = PLEX_DB_BUSY if isinstance(exc, DatabaseBusyError) else None
