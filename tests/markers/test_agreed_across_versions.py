@@ -1,6 +1,6 @@
 """``base.agreed_across_versions``: which version's markers one Plex item shows for all its versions.
 
-The writes it feeds are covered end to end in ``test_plex_db_publisher.py``.
+The writes it feeds are covered end to end in ``test_plex_db_versions.py``.
 """
 
 from __future__ import annotations

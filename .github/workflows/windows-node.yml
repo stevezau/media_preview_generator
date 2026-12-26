@@ -59,6 +59,14 @@ on:
       - "media_preview_generator/processing/chapters.py"
       - "tests/test_plex_chapters.py"
       - "tests/markers/test_plex_db_publisher.py"
+      - "tests/markers/test_plex_db_extra_data.py"
+      - "tests/markers/test_plex_db_capability.py"
+      - "tests/markers/test_plex_db_waits.py"
+      - "tests/markers/test_plex_db_versions.py"
+      - "tests/markers/test_plex_db_multi_episode.py"
+      - "tests/markers/test_plex_db_redetect.py"
+      - "tests/markers/test_plex_db_read_back.py"
+      - "tests/markers/test_plex_db_removal.py"
       - "tests/markers/test_plex_db_lock.py"
       - "tests/markers/test_plex_remote.py"
       - "tests/voice/conftest.py"
@@ -72,6 +80,7 @@ on:
       - "tests/markers/store_seeds.py"
       - "tests/markers/fakes.py"
       - "tests/markers/plex_db_fixture.py"
+      - "tests/markers/plex_db_publisher_helpers.py"
       - ".github/workflows/windows-node.yml"
   workflow_dispatch:
 
@@ -106,6 +115,14 @@ jobs:
           python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider `
             tests/test_winplatform.py `
             tests/markers/test_plex_db_publisher.py `
+            tests/markers/test_plex_db_extra_data.py `
+            tests/markers/test_plex_db_capability.py `
+            tests/markers/test_plex_db_waits.py `
+            tests/markers/test_plex_db_versions.py `
+            tests/markers/test_plex_db_multi_episode.py `
+            tests/markers/test_plex_db_redetect.py `
+            tests/markers/test_plex_db_read_back.py `
+            tests/markers/test_plex_db_removal.py `
             tests/markers/test_plex_db_lock.py `
             tests/nodes/test_plex_db_role.py `
             tests/test_plex_chapters.py `

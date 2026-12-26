@@ -8,7 +8,7 @@ Every user-facing surface that describes the no-Vulkan state must say the
 colours are wrong, and must not call the thumbnails dim or blame a green
 overlay.  Each surface is its own cell — they are independent copies that
 drifted together.  The behaviour itself is pinned in
-``test_media_processing.py``
+``test_processing_dv_retries.py``
 (``test_generate_images_dv_profile5_software_vulkan_uses_dv_safe_filter``).
 """
 
