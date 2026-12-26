@@ -25,6 +25,7 @@ from ..jobs.group_runtime import (
     runtime_capacity,
     wait_for_capacity,
 )
+from ..jobs.job_files import build_items
 from ..jobs.lifecycle import (
     FILES_SEALED,
     RETRY_WITHOUT_FILES,
@@ -32,6 +33,7 @@ from ..jobs.lifecycle import (
     RetryStart,
     SlotWait,
     add_job_log,
+    give_back_slot_and_flags,
     has_ended,
     hold_pause_from_before_restart,
     job_freeze_check,
@@ -51,7 +53,6 @@ from ..jobs.orchestrator import build_multi_server_registry, fold_publisher_rows
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, register_job_thread, unregister_job_thread
 from ..markers.job_log import display_name
-from ..markers.job_runner import build_items
 from ..processing.failures import clear_failures, failure_scope
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
@@ -371,11 +372,7 @@ def _tear_down_kind_pass(
                 logger.warning("Couldn't remove {} continuation for {}: {}", spec.noun, job_id, exc)
     if chain_head and job.status is JobStatus.CANCELLED:
         jm.cancel_job(chain_head)
-    release_slot(slot, get_job_gate())
-    set_file_result_callback(None, job_id=job_id)
-    jm.clear_pause_flag(job_id)
-    jm.clear_cancellation_flag(job_id)
-    jm.clear_active_worker_pool(job_id)
+    give_back_slot_and_flags(jm, job_id, slot)
     try:
         if not jm.get_running_jobs():
             jm.clear_worker_statuses()

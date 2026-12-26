@@ -25,6 +25,7 @@ from ..job_kinds import (
     PRIORITY_HIGH,
     PRIORITY_NORMAL,
 )
+from ..jobs.job_files import MAX_RETRY_FILES
 from ..jobs.lifecycle import FILES_SEALED, WEBHOOK_FILES, server_pin
 from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
@@ -38,7 +39,7 @@ from ..web.settings_manager import get_settings_manager
 from .audio.season_files import season_group, season_videos
 from .external_ids import ids_from_path, season_label
 from .job_log import show_name
-from .job_runner import FOLLOW_UP_LOCK, MAX_RETRY_FILES, sent_by_a_sender, start_intro_credits_job_async
+from .job_runner import FOLLOW_UP_LOCK, sent_by_a_sender, start_intro_credits_job_async
 from .ownership import marker_matches
 from .settings import load_server
 

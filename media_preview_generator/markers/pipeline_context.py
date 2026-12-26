@@ -205,7 +205,7 @@ class PipelineContext:
         busy_writes_retried: The job queues a retry for a file whose write gave up on a busy database, or that another
             job kept running past a worker's wait for it, so its row says this job tries again in a few minutes rather
             than on the next run (``job_runner``), for up to ``retry_file_cap`` files (``promise_busy_retry``).
-        retry_file_cap: The most files one retry job takes (``job_runner.MAX_RETRY_FILES``).
+        retry_file_cap: The most files one retry job takes (``jobs.job_files.MAX_RETRY_FILES``).
         freeze_check: True while the job's running work must stop where it is, as previews' FFmpeg does: all
             processing paused (Pause all, quiet hours) or this job paused by its schedule's stop time
             (``job_runner``). A pause of this job by hand isn't one: it gives the job's slot back and lets the running

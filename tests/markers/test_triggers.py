@@ -17,7 +17,7 @@ from media_preview_generator.voice import job as voice_job
 from media_preview_generator.web.job_models import JobStatus
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.markers.fakes import server_entry
+from tests.markers.fakes import list_marker_files, server_entry
 
 PLEX_CONFIRMED = {"enabled": True, "plex": {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00"}}
 
@@ -435,7 +435,7 @@ class TestWebhookFollowUp:
         self, settings, tmp_path, monkeypatch
     ):
         # Previews off on "Anime", Intro & Credits on; Sonarr's /data view maps to this app's <tmp>/media.
-        from media_preview_generator.markers import job_runner, pipeline_facts
+        from media_preview_generator.markers import pipeline_facts
         from media_preview_generator.servers.registry import ServerRegistry
 
         episode = tmp_path / "media" / "anime" / "Show" / "Show - S01E01.mkv"
@@ -466,7 +466,7 @@ class TestWebhookFollowUp:
         assert job_id is not None
 
         registry = ServerRegistry.from_settings(settings["media_servers"])
-        items, _warnings, _sent = job_runner.build_items(jm.get_job(job_id).config, registry=registry)
+        items, _warnings, _sent = list_marker_files(jm.get_job(job_id).config, registry=registry)
         owning = pipeline_facts.owners_of_item(items[0], SimpleNamespace(registry=registry))
         owners = pipeline_facts.matching_owners(owning, items[0].canonical_path)
 

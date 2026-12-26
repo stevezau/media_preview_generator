@@ -183,6 +183,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(
         job_runner, "set_file_result_callback", lambda fn, job_id: world.callbacks.__setitem__(job_id, fn)
     )
+    monkeypatch.setattr(lifecycle, "set_file_result_callback", job_runner.set_file_result_callback)
     world.started = MagicMock()
     monkeypatch.setattr(job_runner, "start_intro_credits_job_async", world.started)
     # A retry is always due: the tests of the wait move the clock themselves.

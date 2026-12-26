@@ -17,6 +17,7 @@ from ..web.job_logs import JobLogSink
 from ..web.job_models import PAUSED_BY_SCHEDULE, TERMINAL_STATUSES, Job, JobStatus, WorkerStatus
 from ..web.jobs import JobManager, get_job_manager
 from ..web.settings_manager import get_settings_manager
+from .file_results import set_file_result_callback
 from .group_runtime import admission_options, runtime_capacity, wait_for_capacity
 from .job_messages import format_eta
 from .job_tracker import JobTracker
@@ -287,6 +288,22 @@ def take_start_slot(
         if runtime_capacity(kind)["open"] and not held_by_pause():
             return SlotWait.TAKEN
         release_slot(slot, get_job_gate())
+
+
+def give_back_slot_and_flags(jm: JobManager, job_id: str, slot: dict) -> None:
+    """Give back a pass's start-up slot (a job that ended before submitting its files still holds one), then drop the
+    job's file-result callback, pause and cancel flags and worker pool.
+
+    Args:
+        jm: The job manager.
+        job_id: The job whose pass ended.
+        slot: The runner's ``{"held": bool}`` record.
+    """
+    release_slot(slot, get_job_gate())
+    set_file_result_callback(None, job_id=job_id)
+    jm.clear_pause_flag(job_id)
+    jm.clear_cancellation_flag(job_id)
+    jm.clear_active_worker_pool(job_id)
 
 
 def _due_time(cfg: dict) -> datetime | None:

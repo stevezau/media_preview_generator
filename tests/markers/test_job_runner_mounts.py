@@ -8,7 +8,7 @@ import pytest
 
 from media_preview_generator.markers import job_runner
 from media_preview_generator.servers.base import Library, ServerType
-from tests.markers.fakes import FakeRegistry, server_config
+from tests.markers.fakes import FakeRegistry, list_marker_files, server_config
 
 
 @pytest.fixture
@@ -46,7 +46,7 @@ CONFIG = {
 def test_each_server_gets_the_file_under_its_own_path(mounts):
     registry, plex_path, emby_path = mounts
 
-    items, _warnings, sent = job_runner.build_items(CONFIG, registry=registry)
+    items, _warnings, sent = list_marker_files(CONFIG, registry=registry)
 
     assert {i.canonical_path: i.item_id_by_server for i in items} == {
         plex_path: {"plex-1": "42", "emby-1": "e7"},
@@ -59,7 +59,7 @@ def test_each_server_gets_the_file_under_its_own_path(mounts):
 def test_a_pinned_job_takes_the_pinned_servers_path(mounts, pin):
     registry, plex_path, emby_path = mounts
 
-    items, _warnings, sent = job_runner.build_items({**CONFIG, "server_id": pin}, registry=registry)
+    items, _warnings, sent = list_marker_files({**CONFIG, "server_id": pin}, registry=registry)
 
     expected = plex_path if pin == "plex-1" else emby_path
     assert [i.canonical_path for i in items] == [expected]
@@ -68,7 +68,7 @@ def test_a_pinned_job_takes_the_pinned_servers_path(mounts, pin):
 
 def test_the_retry_of_the_second_path_keeps_its_item_id(mounts):
     registry, _plex_path, emby_path = mounts
-    items, _warnings, sent = job_runner.build_items(CONFIG, registry=registry)
+    items, _warnings, sent = list_marker_files(CONFIG, registry=registry)
 
     cfg = job_runner._with_merged_sender_hints(CONFIG, items, sent)
 
