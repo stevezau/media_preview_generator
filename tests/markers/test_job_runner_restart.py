@@ -1,6 +1,7 @@
 """Intro & Credits jobs after a restart: what is checked again and what is left over."""
 
 import os
+import threading
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
@@ -93,6 +94,49 @@ class TestRestart:
         # The tracker counts them from the start (live "x/y" and breakdown); its result already includes them.
         assert kwargs["carried_outcome"] == {"markers_published": 1}
         env.jm.set_job_outcome.assert_called_once_with("j1", {"markers_published": 1})
+
+    def test_finished_files_are_checked_side_by_side_and_the_job_says_so(self, env, finished, monkeypatch):
+        """Reading one file's details from a busy disk takes a tenth of a second, and a library has 100,000 files."""
+        monkeypatch.setattr(job_runner, "RESTART_CHECK_CHUNK", 4)
+        items = [finished(f"{n}.mkv", "markers_published") for n in range(6)]
+        new = finished("new.mkv", "failed")
+        together = threading.Barrier(2)
+        unchanged = job_runner._unchanged_since_analysed
+
+        def check(store, path):
+            together.wait(timeout=10)  # breaks when only one file is checked at a time
+            return unchanged(store, path)
+
+        monkeypatch.setattr(job_runner, "_unchanged_since_analysed", check)
+        with patch.object(job_runner, "build_items", return_value=([*items, new], [], {})):
+            job_runner.run_intro_credits_job("j1")
+
+        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [new]
+        said = [c.kwargs for c in env.jm.update_progress.call_args_list if "current_item" in c.kwargs]
+        assert [(c["current_item"], c["percent"]) for c in said] == [
+            ("Checking files finished before the restart… 0/6", 0),
+            ("Checking files finished before the restart… 4/6", 0),
+            ("Checking files finished before the restart… 6/6", 0),
+        ]
+
+    def test_a_job_cancelled_during_that_check_stops_there(self, env, finished, monkeypatch):
+        monkeypatch.setattr(job_runner, "RESTART_CHECK_CHUNK", 1)
+        items = [finished(f"{n}.mkv", "markers_published") for n in range(3)]
+        checked = []
+
+        def check(_store, path):
+            checked.append(path)
+            env.jm.is_cancellation_requested.return_value = True
+            return True
+
+        monkeypatch.setattr(job_runner, "_unchanged_since_analysed", check)
+        with patch.object(job_runner, "build_items", return_value=(items, [], {})):
+            job_runner.run_intro_credits_job("j1")
+
+        assert checked == [items[0].canonical_path]
+        env.jm.cancel_job.assert_called_once_with("j1")
+        env.dispatcher.submit_items.assert_not_called()
+        env.jm.complete_job.assert_not_called()
 
     @pytest.fixture
     def decided_in_store(self, env, tmp_path):

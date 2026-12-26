@@ -8,6 +8,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, TypedDict
 
@@ -610,8 +611,19 @@ def _unchanged_since_analysed(store, path: str) -> bool:
     return record is not None and disk_identity(path) == (record.size, record.mtime_ns)
 
 
+# A revived job checks this many of its finished files at a time, and says how far it is after each chunk.
+RESTART_CHECK_THREADS = 8
+RESTART_CHECK_CHUNK = 256
+
+
 def _skip_finished_before_restart(
-    jm, job_id: str, items: list[ProcessableItem], store
+    jm,
+    job_id: str,
+    items: list[ProcessableItem],
+    store,
+    *,
+    progress_callback: Callable[[int, int, str], None],
+    cancel_check: Callable[[], bool],
 ) -> tuple[list[ProcessableItem], dict[str, int], set[str], dict[str, str]]:
     """Drop files this job settled before a restart revived it, so they aren't looked up or published twice.
 
@@ -622,6 +634,7 @@ def _skip_finished_before_restart(
     Returns:
         The items still to do, the carried outcome counts, the carried files published after they were replaced
         (a row flagged ``VERIFY_LATER``): the job still owes them their later check, and each carried file's outcome.
+        A job cancelled meanwhile stops early, with the files not checked yet among those still to do.
     """
     try:
         rows = jm.get_file_results(job_id)
@@ -644,17 +657,20 @@ def _skip_finished_before_restart(
             to_verify.add(row["file"])
     if not settled:
         return items, {}, set(), {}
+    finished = [item.canonical_path for item in items if item.canonical_path in settled]
     carried_outcomes: dict[str, str] = {}
-    carried_to_verify: set[str] = set()
-    remaining = []
-    for item in items:
-        outcome = settled.get(item.canonical_path)
-        if outcome is not None and _unchanged_since_analysed(store, item.canonical_path):
-            carried_outcomes[item.canonical_path] = outcome
-            if item.canonical_path in to_verify:
-                carried_to_verify.add(item.canonical_path)
+    with ThreadPoolExecutor(RESTART_CHECK_THREADS, thread_name_prefix="restart-check") as pool:
+        for start in range(0, len(finished), RESTART_CHECK_CHUNK):
+            if cancel_check():
+                break
+            progress_callback(0, 0, f"Checking files finished before the restart… {start}/{len(finished)}")
+            paths = finished[start : start + RESTART_CHECK_CHUNK]
+            unchanged = pool.map(partial(_unchanged_since_analysed, store), paths)
+            carried_outcomes.update((path, settled[path]) for path, kept in zip(paths, unchanged, strict=True) if kept)
         else:
-            remaining.append(item)
+            progress_callback(0, 0, f"Checking files finished before the restart… {len(finished)}/{len(finished)}")
+    remaining = [item for item in items if item.canonical_path not in carried_outcomes]
+    carried_to_verify = to_verify & carried_outcomes.keys()
     carried = Counter(carried_outcomes.values())
     if carried:
         logger.info(
@@ -1569,8 +1585,11 @@ def _run_job(
         carried_outcomes: dict[str, str] = {}
     else:
         items, carried, replaced_before_restart, carried_outcomes = _skip_finished_before_restart(
-            jm, chain_head or job_id, items, ctx.store
+            jm, chain_head or job_id, items, ctx.store, progress_callback=progress_callback, cancel_check=cancel_check
         )
+        if cancel_check():
+            jm.cancel_job(job_id)
+            return
     if carried_outcomes:
         # The pipeline never decides for a file without an owner; the store may still hold an old run's.
         for path, file_outcome in sorted(carried_outcomes.items()):
