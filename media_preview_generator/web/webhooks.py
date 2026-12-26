@@ -205,7 +205,7 @@ def queue_webhook_files(
             for (path, hints), *others in ([found.files] if found.one_job else [[file] for file in found.files])
         ]
     if found.arr_event is not None:
-        remember_queued_import_files(source, server_id, found.arr_event)
+        remember_queued_import_files(source, server_id_filter or server_id, found.arr_event)
     return queued
 
 

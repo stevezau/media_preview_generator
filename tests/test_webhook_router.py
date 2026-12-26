@@ -1107,6 +1107,24 @@ class TestSonarrAndRadarrOnTheRouterUrls:
             "/data/tv/Show/2.mkv",
         ]
 
+    def test_import_complete_long_after_the_file_event_queues_nothing_again(self, client, auth_headers, url):
+        series = {"title": "Show", "path": "/data/tv/Show"}
+        one = {"eventType": "Download", "series": series, "downloadId": "d1", "episodeFile": {"relativePath": "1.mkv"}}
+        complete = {
+            "eventType": "Download",
+            "series": series,
+            "downloadId": "d1",
+            "episodeFiles": [{"relativePath": "1.mkv"}],
+        }
+        _post(client, auth_headers, url, one)
+        with webhook_batching.pending_lock:  # a slow season pack: the duplicate window is over by the summary
+            webhook_batching._recent_dispatches.clear()
+
+        response = _post(client, auth_headers, url, complete)
+
+        assert response.get_json()["reason"] == "every file already has a job"
+        assert len(_queued_jobs()) == 1
+
     def test_import_complete_alone_answers_for_every_file(self, client, auth_headers, url):
         body = {
             "eventType": "Download",
