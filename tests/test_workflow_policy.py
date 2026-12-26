@@ -35,6 +35,7 @@ GATE_ROOTS = {
     ("docs.yml", "deploy"): OWNER,
     ("emby-plugin.yml", "build-release"): OWNER,
     ("jellyfin-plugin.yml", "build-release"): OWNER,
+    ("macos-icon-release.yml", "build"): OWNER,
     ("marker-agent.yml", "resolve"): OWNER,
 }
 

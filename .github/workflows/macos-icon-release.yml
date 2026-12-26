@@ -1,0 +1,81 @@
+name: macOS node icon release
+
+# The menu bar app both macOS nodes install. install-worker.sh runs from the release's source, so the built app is a
+# file of its own on each app release. (The Plex database node's download carries its own: marker-agent.yml.)
+# A manual run attaches it again to a release that missed it.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing app release to build the app from and attach it to (X.Y.Z)"
+        required: true
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the menu bar app
+    # Only the owner publishes.
+    if: >-
+      github.actor == github.repository_owner
+      && github.triggering_actor == github.repository_owner
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check the tag is an app version
+        run: |
+          [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG isn't an app version"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Test the icon's logic
+        run: swift test --package-path nodes/macos/icon
+      - name: Build and sign the app
+        run: nodes/macos/icon/build-icon.sh "$TAG" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-icon-zip
+          path: dist/media-preview-node-icon-macos.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  attach:
+    name: Add it to the release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: node-icon-zip
+          path: dist
+      - name: Attach it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: gh release upload "$TAG" dist/media-preview-node-icon-macos.zip --clobber --repo "$REPOSITORY"
+
+  owner-pushes-only:
+    # A run by anyone but the owner publishes nothing (see `build`). Fail, so the owner gets the failure email.
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && (github.actor != github.repository_owner || github.triggering_actor != github.repository_owner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Fail loudly
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          echo "::error::$ACTOR started this workflow. Only the repository owner publishes, so nothing was published."
+          exit 1

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Remove the Plex database node for this macOS user: stop it, remove its launchd agent and its program folder, and its
-# firewall entry if install.sh --allow-firewall added one. The node's data folder stays.
+# firewall entry if install.sh --allow-firewall added one. The menu bar icon goes too, unless the worker node is
+# installed. The node's data folder stays.
 #
 # --remove-data also deletes the key and log, but keeps the loudness undo record, the only way to put Plex's audio tracks
 # back. --remove-undo-record deletes the loudness undo record too.
@@ -21,6 +22,7 @@ readonly install_dir="$support/PlexDbNode"
 readonly node_dir="$support/node"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
 readonly exe="$install_dir/PlexDbNode"
+readonly worker_agent="$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.workernode.plist"
 
 remove_data=false
 remove_undo_record=false
@@ -28,7 +30,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --remove-data) remove_data=true; shift ;;
         --remove-undo-record) remove_undo_record=true; shift ;;
-        -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "Unknown option $1. Run $0 --help for the options." ;;
     esac
 done
@@ -48,6 +50,7 @@ if firewall_lists "$exe"; then
 fi
 rm -rf "$install_dir"
 echo "Removed the Plex database node and its login entry."
+remove_icon_unless "$worker_agent"
 
 if [[ "$remove_data" == true ]]; then
     rm -rf "$node_dir/logs"

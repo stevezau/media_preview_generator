@@ -170,6 +170,8 @@ jobs:
             echo "::error::waitress warns about priority events on every request"; exit 1
           fi
           echo "ok   no waitress priority-event warnings"
+      - name: Build the menu bar icon
+        run: nodes/macos/icon/build-icon.sh 0.0.0 dist
       - name: Package the download
         run: |
           set -euo pipefail
@@ -178,6 +180,7 @@ jobs:
           mkdir -p "$package"
           cp -R dist/PlexDbNode "$package/PlexDbNode"
           cp nodes/macos/install.sh nodes/macos/_common.sh nodes/macos/uninstall.sh nodes/macos/README.md "$package/"
+          cp dist/media-preview-node-icon-macos.zip "$package/"
           tar -C dist -czf dist/PlexDbNode-macos.tar.gz PlexDbNode-macos
       - name: Install from a quarantined download, call it, reinstall, uninstall
         run: |
@@ -208,6 +211,15 @@ jobs:
           [[ -f "$agent" ]] || { echo "::error::install.sh left no launchd agent"; exit 1; }
           launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.plexdbnode" >/dev/null
           echo "ok   install.sh loaded the launchd agent"
+          icon="$HOME/Applications/Media Preview Node.app"
+          codesign --verify --strict "$icon" || { echo "::error::install.sh left no signed menu bar app"; exit 1; }
+          for _ in $(seq 1 60); do
+            launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" | grep -q "state = running" && break
+            sleep 0.5
+          done
+          launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" | grep -q "state = running" \
+            || { echo "::error::the menu bar icon doesn't run"; exit 1; }
+          echo "ok   the menu bar icon runs"
           if xattr -r "$install_dir" | grep -q com.apple.quarantine; then
             echo "::error::install.sh left the quarantine flag on the program"; exit 1
           fi
@@ -250,6 +262,11 @@ jobs:
           [[ ! -e "$node_dir/node.json" ]] || { echo "::error::--remove-data left the key"; exit 1; }
           [[ -e "$node_dir/loudness-writes.jsonl" ]] || { echo "::error::--remove-data deleted the undo record"; exit 1; }
           echo "ok   uninstall.sh removed the node and kept the undo record"
+          [[ ! -e "$icon" ]] || { echo "::error::uninstall.sh left the menu bar app"; exit 1; }
+          if launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" >/dev/null 2>&1; then
+            echo "::error::uninstall.sh left the menu bar icon loaded"; exit 1
+          fi
+          echo "ok   uninstall.sh removed the menu bar icon"
           "$work/PlexDbNode-macos/uninstall.sh" --remove-undo-record
           [[ ! -e "$node_dir/loudness-writes.jsonl" ]] || { echo "::error::--remove-undo-record left it"; exit 1; }
           echo "ok   --remove-undo-record deleted the undo record"

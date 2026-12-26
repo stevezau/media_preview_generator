@@ -5,6 +5,7 @@ name: macOS worker node
 # pull request's, so those scripts aren't in the path filter. The weekly run shows a pin, checksum or lock gone stale.
 # The connection to the app is checked with the checkout's own node, against a stand-in app.
 # The installer scripts' tests run here too: only on a Mac do they run under macOS's own bash 3.2.
+# The menu bar icon both nodes install is built, tested and driven here too: Linux has no Swift.
 on:
   schedule:
     - cron: "17 5 * * 1"
@@ -16,6 +17,8 @@ on:
       - "nodes/macos/worker-env.lock"
       - "nodes/macos/micromamba.pins"
       - "nodes/macos/lock-worker-env.sh"
+      - "nodes/macos/icon/**"
+      - "tests/nodes/stand_in_node.py"
       - "media_preview_generator/nodes/link/**"
       - "media_preview_generator/nodes/server/app.py"
       - "media_preview_generator/nodes/server/identity.py"
@@ -26,6 +29,11 @@ on:
       - "tests/nodes/macos_sh.py"
       - ".github/workflows/macos-worker-node.yml"
   workflow_dispatch:
+    inputs:
+      icon_only:
+        description: "Only build, test and prove the menu bar icon"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,8 +43,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  icon:
+    name: Build the menu bar icon and prove it on macOS
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the icon's logic
+        run: swift test --package-path nodes/macos/icon
+      - name: Build and sign the app
+        run: nodes/macos/icon/build-icon.sh 0.0.0 dist
+      - name: Run it from launchd and drive its menu
+        run: nodes/macos/icon/ci_proof.sh dist/media-preview-node-icon-macos.zip "$RUNNER_TEMP/shots"
+      - name: Keep the pictures of the menu
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-icon-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
+
   tests:
     name: Installer script tests on macOS
+    if: ${{ !inputs.icon_only }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -57,6 +89,7 @@ jobs:
           python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider \
             tests/nodes/test_macos_common.py \
             tests/nodes/test_macos_ffmpeg.py \
+            tests/nodes/test_macos_icon.py \
             tests/nodes/test_macos_lock.py \
             tests/nodes/test_macos_models.py \
             tests/nodes/test_macos_pairing.py \
@@ -65,6 +98,7 @@ jobs:
 
   install:
     name: Install, call and uninstall the macOS worker node
+    if: ${{ !inputs.icon_only }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
