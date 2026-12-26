@@ -992,7 +992,7 @@ class TestCreditTextOnTheWorkers:
         # One start line replaces the runner's, the job manager's and the dispatcher's.
         assert messages[0] == f"Intro & Credits job {job.id[:8]} started: 1 file, manual run"
         assert not [m for m in messages if m.startswith(("Started job", "Dispatcher: submitted"))]
-        reading = [f"{episode} · Reading credit text on the GPU…"]
+        reading = [f"{episode} · Reading credit text on the GPU (Test GPU)…"]
         if rerun:
             reading.append(
                 f"{worker} couldn't process {setup.path} on the GPU and is retrying on CPU. "
