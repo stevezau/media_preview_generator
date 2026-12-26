@@ -13,7 +13,8 @@ import time
 
 from media_preview_generator.nodes.desktop import tray as tray_module
 from media_preview_generator.nodes.desktop import windows
-from media_preview_generator.nodes.desktop.node import Node, get, node_dir
+from media_preview_generator.nodes.desktop.node import Node, get, node_dir, read_key
+from media_preview_generator.nodes.desktop.status import NOT_ASKED
 from media_preview_generator.nodes.protocol import ROUTE_HEALTH
 
 
@@ -69,7 +70,12 @@ def main() -> int:
         check(len(before) == 1, f"the node's process is found ({before})")
     press("Restart")
     wait("after Restart the node answers")
-    check(line().startswith("Ready."), f"and reads Ready again: {tray.view.line!r} ({tray.view.node!r})")
+    # A node just restarted has not been asked anything; the app's Plex database requests count.
+    check(line() == NOT_ASKED, f"and reads Ready again, not yet asked: {tray.view.line!r} ({tray.view.node!r})")
+    check(get(args.port, "/v1/ping", read_key(node.folder, {})).code == 200, "/v1/ping with the node's key answers")
+    check(
+        line().startswith("Ready. The app asked "), f"after /v1/ping the status says it was asked: {tray.view.line!r}"
+    )
     if args.starter == "logon":
         after = system.own_processes()
         check(len(after) == 1 and after != before, f"Restart made a new process ({before} -> {after})")
