@@ -211,7 +211,7 @@
         if (!cell.older) return '';
         // The dot wraps only together with what follows it.
         const line = function (action) {
-            return `<span class="lh-older">${n(cell.older)} from an older version <span class="lh-older-act">· ${action}</span></span>`;
+            return `<span class="lh-older">${n(cell.older)} from an earlier version <span class="lh-older-act">· ${action}</span></span>`;
         };
         if (cell.redo_running) return line('Redoing');
         // The same name in both columns: one job redoes both.

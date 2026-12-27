@@ -9,7 +9,7 @@ runs.
 - A Mac with Apple silicon, signed in as the user who will run the node. Before macOS 15 the install has to compile
   OpenCV: it takes much longer and needs Xcode's command line tools (`xcode-select --install`).
 - The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.6.0 and later.
-  For an app on the `dev` image, use the command the app shows: it names the exact build with `--commit`.
+  For an app that runs a dev build, use the command the app shows: it names the exact build with `--commit`.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
 - After the first install, macOS asks at the Mac's screen to let python reach network volumes. It asks again only
   when an update changes the Python build, and the installer says so. Click **Allow**: until then, jobs on

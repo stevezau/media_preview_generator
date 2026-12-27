@@ -58,6 +58,7 @@ from ...nodes.settings import (
 )
 from ...utils import available_cores
 from ..auth import api_token_required
+from ..job_control import THIS_APP
 from ..jobs import get_job_manager
 from ..settings_manager import get_settings_manager
 from . import api
@@ -374,7 +375,7 @@ def _list_body() -> dict[str, Any]:
         for record in get_settings_manager().nodes
         if record.get("id")
     ]
-    return {"nodes": rows, "this_app": _this_app(running.get("", [])), "app_version": app_version()}
+    return {"nodes": rows, "this_app": _this_app(running.get(THIS_APP, [])), "app_version": app_version()}
 
 
 @api.route("/nodes", methods=["GET"])

@@ -1695,7 +1695,7 @@ These need the access token unless marked "No token needed".
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/library-health` | `servers` (cached results; `intro` and `credits` cells add `older` and `redo_running`), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
+| GET | `/api/library-health` | `servers` (cached results; every cell has `older`, and `intro` and `credits` cells `redo_running`), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
 | POST | `/api/library-health/check` | Check every server. `202` `{"started", "progress"}`; `started` is `false` if one is running. |
 | POST | `/api/library-health/cancel` | Stop the check. `{"cancelled": bool}`. |
 | GET | `/api/library-health/files` | A library's to-do files. `server_id`, `library_id` and `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro`, `credits`) are required; optional `q` (200 characters), `offset`, `limit` (default 100, max 500), `not_showing` (`1`, `0`). Returns `total`, `files` (`path`, `title`). `400` for a bad value. |
@@ -1766,7 +1766,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | GET | `/api/system/media-servers` | `servers` (`id`, `name`, `type`, `enabled`, `url`, `status`, `error`, `server_id`), `cached`, `ttl`. `status`: `connected`, `unreachable`, `unauthorised`, `disabled`, `misconfigured`. |
 | GET | `/api/system/vulkan` | `device`, plus `warning` (HTML) when Dolby Vision Profile 5 previews will have wrong colors. |
 | GET | `/api/system/vulkan/debug` | Plain-text report to attach to GitHub issues. |
-| GET | `/api/system/config-health` | `config` (whether the folder is writable, and advisories) and `media_mount_issues`. |
+| GET | `/api/system/config-health` | `config`: whether the config folder is writable, and advisories. |
 | POST | `/api/system/config-health/dismiss` | Hide one advisory for good. `{"kind"}`. |
 | POST | `/api/system/rescan-gpus` | Detect GPUs again. `gpus`, `gpu_check_unfinished`, `gpu_check_error`. |
 | GET | `/api/system/version` | `current_version`, `latest_version` (may be `null`), `update_available`, `install_type`, `label`, `state` (`update`, `current`, `unreleased`, `unknown`). |

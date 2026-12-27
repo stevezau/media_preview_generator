@@ -20,6 +20,9 @@ from .job_models import (
     retry_parent_id_of,
 )
 
+# This app's own machine, where a node's id would be (``files_by_node``).
+THIS_APP = ""
+
 
 class JobControlMixin(JobLogsMixin):
     """Stop, pause and watch the work of a running job."""
@@ -52,15 +55,15 @@ class JobControlMixin(JobLogsMixin):
             return statuses
 
     def files_by_node(self) -> dict[str, list[dict[str, Any]]]:
-        """Node id ("" for this app's own machine) -> ``[{"title", "kind", "percent"}]`` for each file a worker there
-        holds, in slot order."""
+        """Node id (or ``THIS_APP``) -> ``[{"title", "kind", "percent"}]`` for each file a worker there holds, in slot
+        order."""
         files: dict[str, list[dict[str, Any]]] = {}
         for w in sorted(self.get_worker_statuses(), key=lambda w: w.worker_id):
             if w.status != "processing" or not w.current_file:
                 continue
             # A file with no title of its own carries its path there.
             titled = w.current_title and w.current_title != w.current_file
-            files.setdefault(w.node["id"] if w.node else "", []).append(
+            files.setdefault(w.node["id"] if w.node else THIS_APP, []).append(
                 {
                     "title": w.current_title if titled else os.path.basename(w.current_file),
                     "kind": w.job_kind or "",

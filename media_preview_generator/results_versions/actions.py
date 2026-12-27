@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW
-from ..scan_filters import has_scan_filters
+from ..scan_filters import reads_part_of_a_library
 from ..web import jobs
 from ..web.job_models import JobStatus
 from . import registry, state
@@ -112,8 +112,7 @@ def live_older_redos() -> list[Job]:
         if job.kind == JOB_KIND_INTRO_CREDITS
         and job.status in (JobStatus.PENDING, JobStatus.RUNNING)
         and (job.config or {}).get("redo_older")
-        and not job.config.get("file_paths")
-        and not has_scan_filters(job.config)
+        and not reads_part_of_a_library(job.config)
     ]
 
 

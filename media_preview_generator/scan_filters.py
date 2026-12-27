@@ -35,6 +35,13 @@ def has_scan_filters(config: dict) -> bool:
     )
 
 
+def reads_part_of_a_library(config: dict) -> bool:
+    """Whether an Intro & Credits, loudness or voice job reads chosen files or filtered ones, not whole libraries."""
+    return has_scan_filters(config) or any(
+        config.get(key) for key in ("file_paths", "file_paths_ref", "reconcile", "verify", "follows_job_id")
+    )
+
+
 def _positive_integer(value: Any, name: str, *, maximum: int | None = None) -> int:
     if type(value) is not int or value < 1 or (maximum is not None and value > maximum):
         limit = f" between 1 and {maximum}" if maximum else " greater than zero"

@@ -338,7 +338,7 @@ class HealthRunner:
             }
         except Exception as exc:
             logger.warning(
-                "Library Health: couldn't count the older version results, keeping the last numbers: {}", exc
+                "Library Health: couldn't count the results of earlier versions, keeping the last numbers: {}", exc
             )
             return None
         return _OlderAnswers(older, kept)

@@ -315,7 +315,7 @@ job covers the whole library.
 - A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
-- **N from an older version** under Intro or Credits counts results an earlier version of this app made. **Redo** reads
+- **N from an earlier version** under Intro or Credits counts results an earlier version of this app made. **Redo** reads
   both intros and credits again for those files in that library. The number changes at the next check, not when the redo
   ends. The nightly check never redoes them. Files where the server keeps its own marker aren't in this number.
 - Checking only reads. **Check again** runs it, as does the [nightly check](#built-in-jobs).
@@ -509,7 +509,7 @@ click **Save**.
 When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
 work. Recreate the container with the same settings and keep its `/config`: `docker compose pull && docker compose up -d`,
 or `docker pull`, `docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again.
-Watchtower can do this too. On a Mac, run the installer again with the new `--version`. If the app runs the `dev` image,
+Watchtower can do this too. On a Mac, run the installer again with the new `--version`. If the app runs a dev build,
 click **New command** on the node's **Settings** tab instead and run what it shows.
 
 A Plex database node only has to be new enough, and its **Setup Health** says when it isn't. Follow the update steps for
