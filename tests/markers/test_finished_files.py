@@ -116,6 +116,7 @@ def test_a_record_that_cannot_be_opened_is_one_warning(tmp_path, loguru_caplog):
 
 
 def test_a_full_disk_is_one_warning_and_the_job_goes_on(finished, loguru_caplog):
+    finished.add("/m/before.mkv", PUBLISHED, None)
     finished._ledger._conn.execute("PRAGMA max_page_count=1")  # SQLite's own limit gives the error a full disk gives
 
     for name in ("a", "b"):
@@ -123,6 +124,7 @@ def test_a_full_disk_is_one_warning_and_the_job_goes_on(finished, loguru_caplog)
 
     warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1 and "database or disk is full" in warnings[0]
+    assert [row["file"] for row in finished.rows()] == ["/m/before.mkv"]
 
 
 def test_a_name_sqlite_cannot_store_leaves_the_other_files_saved(finished):
