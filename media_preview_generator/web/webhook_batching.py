@@ -272,6 +272,11 @@ def clean_title_from_basename(basename: str) -> str:
     return stem
 
 
+def summarise_names(paths: list[str]) -> str:
+    """The first two basenames, for a log line about a delivery that may list a whole show."""
+    return ", ".join([os.path.basename(path) for path in paths[:2]] + (["…"] if len(paths) > 2 else []))
+
+
 def create_vendor_webhook_job(
     source: str,
     canonical_path: str,
@@ -340,15 +345,15 @@ def create_vendor_webhook_job(
     ids = file_ids or {}
     with pending_lock:
         ages = {path: check_and_record_dedup(safe_source, server_id, path, ids.get(path, "")) for path in files}
-    for path, age_sec in ages.items():
-        if age_sec is not None:
-            logger.info(
-                "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago: Plex commonly "
-                "repeats library.new after a metadata refresh; the first webhook already created the job).",
-                safe_source,
-                os.path.basename(path),
-                age_sec,
-            )
+    duplicates = [path for path, age_sec in ages.items() if age_sec is not None]
+    if duplicates:
+        logger.info(
+            "Webhook from {}: dropping {} duplicate file(s) that an earlier webhook already queued "
+            "(Plex often repeats library.new after a metadata refresh): {}",
+            safe_source,
+            len(duplicates),
+            summarise_names(duplicates),
+        )
     fresh = [path for path, age_sec in ages.items() if age_sec is None]
     if not fresh:
         add_history_entry(

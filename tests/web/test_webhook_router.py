@@ -1180,6 +1180,24 @@ class TestPlexOnTheRouterUrls:
         assert job["webhook_paths"] == [path for _key, path in episodes]
         assert job["webhook_item_id_hints"] == {path: {"plex-1": key} for key, path in episodes}
 
+    def test_routing_line_is_summarised(self, client, auth_headers, url, loguru_caplog):
+        episodes = [(str(n), f"/data/tv/Show/E{n}.mkv") for n in range(1, 6)]
+
+        with (
+            patch(
+                "media_preview_generator.web.webhook_router.resolve_plex_files_from_rating_key",
+                return_value=(episodes, "Show"),
+            ),
+            loguru_caplog.at_level("INFO"),
+        ):
+            client.post(url, headers=auth_headers, data=_plex_new("9", "season"))
+
+        lines = [r.getMessage() for r in loguru_caplog.records if r.levelname == "INFO"]
+        assert [line for line in lines if "routing" in line] == [
+            "Webhook router: routing plex payload to 5 file(s): E1.mkv, E2.mkv, …"
+        ]
+        assert not [line for line in lines if "E3.mkv" in line]
+
     def test_an_item_from_another_plex_server_is_ignored(self, client, auth_headers, url):
         with patch("media_preview_generator.servers.plex.PlexServer.webhook_item_files") as resolve:
             response = client.post(url, headers=auth_headers, data=_plex_new("9", "movie", uuid="mid-friend"))
