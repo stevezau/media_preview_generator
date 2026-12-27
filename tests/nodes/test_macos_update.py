@@ -178,8 +178,10 @@ def test_a_release_is_downloaded_by_its_tags_commit(github):
 
 
 def test_a_dev_build_is_downloaded_by_its_own_commit_and_looks_no_tag_up(github):
+    _answer(github, "5.4.0", 200, {"object": {"type": "commit", "sha": COMMIT}})  # what a lookup would have found
     commit = "c" * 40
-    assert _find_source(github, commit).stdout == f"{commit} {ARCHIVE}/{commit}.tar.gz\n"
+    result = _find_source(github, commit)
+    assert (result.returncode, result.stdout) == (0, f"{commit} {ARCHIVE}/{commit}.tar.gz\n")
     assert not (github / "argv").exists()
 
 

@@ -479,6 +479,7 @@ def redo_offered(authed_page: Page, app_url: str):
     """The redo POST is answered here; ``older`` and ``redo_running`` are what the page is served."""
     posts: list[dict] = []
     served = {"running": False}
+    seeded_older = {"intro": 1, "credits": 63_600}
 
     def answer_health(route):
         response = route.fetch()
@@ -497,7 +498,6 @@ def redo_offered(authed_page: Page, app_url: str):
         served["running"] = True
         route.fulfill(status=202, json={"job_ids": ["j1"]})
 
-    seeded_older = {"intro": 1, "credits": 63_600}
     authed_page.route(re.compile(r"/api/library-health$"), answer_health)
     authed_page.route("**/api/results-versions/intro_credits/redo", answer_redo)
     return posts, seeded_older
@@ -513,10 +513,10 @@ class TestOlderResults:
         authed_page.goto(f"{app_url}/library-health")
 
         intro = authed_page.locator('.lh-table td[data-label="Intro"]')
-        expect(intro.locator(".lh-older")).to_have_text("1 from an older version · Redo")
+        expect(intro.locator(".lh-older")).to_have_text("1 from an earlier version · Redo")
         expect(intro).not_to_contain_text("All checked")
         credits = authed_page.locator('.lh-table td[data-label="Credits"]')
-        expect(credits.locator(".lh-older")).to_have_text(re.compile(r"^63,600 from an older version · Redo$"))
+        expect(credits.locator(".lh-older")).to_have_text(re.compile(r"^63,600 from an earlier version · Redo$"))
         order = credits.locator(".lh-cell > *").evaluate_all("els => els.map(e => e.className)")
         assert order[:3] == ["lh-big", "lh-older", "lh-bar"]
         button = credits.get_by_role("button", name="Redo older Intro & Credits results in Movies")
@@ -534,7 +534,7 @@ class TestOlderResults:
         authed_page.goto(f"{app_url}/library-health")
 
         line = authed_page.locator('.lh-table td[data-label="Credits"] .lh-older')
-        expect(line).to_have_text("63,593 from an older version · Redo")
+        expect(line).to_have_text("63,593 from an earlier version · Redo")
         dot, button = line.evaluate(
             """el => {
                 const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -573,7 +573,7 @@ class TestOlderResults:
         credits = authed_page.locator('.lh-table td[data-label="Credits"]')
         credits.get_by_role("button", name="Redo older Intro & Credits results in Movies").click()
 
-        expect(credits.locator(".lh-older")).to_have_text("63,600 from an older version · Redoing")
+        expect(credits.locator(".lh-older")).to_have_text("63,600 from an earlier version · Redoing")
         expect(credits.locator(".lh-older button")).to_have_count(0)
         assert posts == [{"server_id": "e2e-plex", "library_id": "1"}]
 

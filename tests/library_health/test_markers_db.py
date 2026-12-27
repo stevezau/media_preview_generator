@@ -113,7 +113,7 @@ def test_decomposed_accent_on_disk_is_keyed_composed(tmp_path):
     assert nothing_found(db) == {unicodedata.normalize("NFC", "/tv/El Engaño.mkv"): {Feature.INTRO}}
 
 
-def test_older_answers_without_a_database_are_none(tmp_path):
+def test_older_answers_without_a_database_are_empty(tmp_path):
     assert older_answers(str(tmp_path / "nope.db"), load_global({})) == {}
 
 
@@ -173,7 +173,7 @@ def test_a_type_left_undecided_for_the_servers_own_marker_is_a_kept_item(tmp_pat
     assert kept_items(store.db_path, "s2") == {}
 
 
-def test_kept_items_without_a_database_are_none_and_a_damaged_one_is_an_error(tmp_path):
+def test_kept_items_without_a_database_are_empty_and_a_damaged_one_is_an_error(tmp_path):
     bad = tmp_path / "markers.db"
 
     assert kept_items(str(bad), "s1") == {}

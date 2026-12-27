@@ -1106,7 +1106,7 @@ class TestWhatIsSent:
     def test_the_deadline_the_app_is_holding_is_what_the_agent_is_given(self):
         remote, session = _remote(_envelope({"report": {"state": "ready", "message": "", "details": {}}}))
         remote.file_checks(deadline=_deadline(5.0))
-        assert session.calls[0]["json"]["deadline_s"] == pytest.approx(5.0, abs=1.0)
+        assert 4.0 < session.calls[0]["json"]["deadline_s"] <= 5.001  # never longer; the clock's rounding aside
         # The HTTP wait is that deadline plus the grace the agent needs to answer after it.
         assert session.calls[0]["timeout"][1] == pytest.approx(session.calls[0]["json"]["deadline_s"] + 3.0, abs=0.5)
 

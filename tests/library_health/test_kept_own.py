@@ -12,7 +12,9 @@ from media_preview_generator.library_health import runner as runner_module
 from media_preview_generator.library_health.models import CellState, Feature
 from media_preview_generator.library_health.runner import HealthRunner
 from media_preview_generator.library_health.store import HealthStore
-from media_preview_generator.marker_types import MarkerType
+from media_preview_generator.marker_types import FileIdentity, MarkerType, Source
+from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
+from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from tests.library_health.embyish_fixture import FakeEmbyishServer, embyish_item
@@ -21,7 +23,6 @@ from tests.library_health.runner_helpers import FakeRegistry
 
 SERVER_ID = "s1"
 FILES = ["/media/f1.mkv", "/media/f2.mkv"]
-OLDER = {Feature.INTRO: frozenset(FILES), Feature.CREDITS: frozenset(FILES)}
 _PLEX = {"db_write_confirmed_at": "2026-09-13T00:00:00+00:00"}
 KEEP = {
     ServerType.PLEX: {"plex": {**_PLEX, "on_plex_redetect": "keep_plex"}},
@@ -34,16 +35,16 @@ RESTORE = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _older(monkeypatch):
-    monkeypatch.setattr(runner_module, "older_answers", lambda _db, _settings: OLDER)
-
-
 @pytest.fixture
 def markers_db(tmp_path):
-    path = str(tmp_path / "markers.db")
-    MarkerStore(path).close()
-    return path
+    """A markers.db where an earlier version answered both files' intro and credits."""
+    store = MarkerStore(str(tmp_path / "markers.db"))
+    for path in FILES:
+        rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=1_500_000, season_key=None, is_movie=False)
+        store.replace_evidence(rec.id, Source.SEASON_AUDIO, [], version=SEASON_AUDIO_ANSWER_VERSION - 1)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=CREDITS_TEXT_VERSION - 1)
+    store.close()
+    return store.db_path
 
 
 def _keep_items(db_path, server_id, item_id, *types):
@@ -133,4 +134,4 @@ def test_kept_items_that_cant_be_read_keep_the_last_older_count(tmp_path, monkey
     assert found == {Feature.INTRO: (2, 1), Feature.CREDITS: (2, 2)}
     cells = HealthStore(str(tmp_path / "health.db")).load()[0].libraries[0].cells
     assert cells[Feature.INTRO].state is CellState.COUNTED
-    assert loguru_caplog.text.count("older version") == 1
+    assert loguru_caplog.text.count("results of earlier versions") == 1

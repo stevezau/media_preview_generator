@@ -1119,7 +1119,7 @@ class TestASourceOfferedAgain:
         # Plex's stored answer, read by an older reader, is dropped without ever contacting Plex this run: its line
         # says "dropped now", not "asked now" (which would claim a contact that never happened).
         assert (
-            f"{EPISODE} · Checking Plex's own markers… not used (read by an older version; it shows this app's markers "
+            f"{EPISODE} · Checking Plex's own markers… not used (read by an earlier version; it shows this app's markers "
             "now; dropped now)" in messages
         )
         # Intro is undecided again (only one online source, unconfirmed): IntroDB is asked for real, and its own

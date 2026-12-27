@@ -771,12 +771,13 @@ class TestPauseAndRunningFiles:
         button.click()
         route = held.wait(authed_page)
         expect(button).to_have_attribute("aria-disabled", "true")
+        assert route.request.post_data_json == {"enabled": False}
         button.click(force=True)
         _fulfill_json(route, {**api.nodes[0], "enabled": False})
 
         expect(button).to_have_text("Resume")
         assert not button.get_attribute("aria-disabled")
-        # The held request is the only one: a second would have reached the canned API.
+        # The held request was the only one: a second would have reached the canned API.
         assert api.bodies("PUT", "/nodes/n-1") == []
 
     @pytest.mark.parametrize(("enabled", "action"), [(True, "pause"), (False, "resume")])
