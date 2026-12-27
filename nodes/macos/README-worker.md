@@ -70,4 +70,4 @@ group in **Settings → Workers**.
 ```
 
 This removes the node, its login item, its firewall entry (if you added one) and its folder, including the key. The menu
-bar icon goes too, unless the Plex database node is on this Mac. Then delete the node under **Settings → Nodes**.
+bar icon goes too, unless the Plex database node is installed too. Then delete the node under **Settings → Nodes**.
