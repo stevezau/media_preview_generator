@@ -606,11 +606,17 @@ def _skip_finished_before_restart(
     try:
         listed = jm.get_file_results(chain_head or job_id)
     except Exception as exc:
-        log_swallowed(
-            "WARNING", "Couldn't read the files this job already finished ({}); checking every file", exc, exc=exc
-        )
-        return Resumed(items, {}, set(), {})
+        log_swallowed("DEBUG", "Couldn't read the Files-panel rows of job {}: {!r}", job_id, exc, exc=exc)
+        listed = []
     return skip_finished(items, [*listed, *finished.rows()], store)
+
+
+def _with_finished(state: dict, counts: dict[str, int]) -> dict:
+    """A parked job's saved totals (``JobTracker``'s ``carried_state``), plus the files it finished once it resumed
+    and before a restart."""
+    outcomes = Counter(state.get("outcome_counts", {}))
+    outcomes.update(counts)
+    return {**state, "successful": state.get("successful", 0) + sum(counts.values()), "outcome_counts": dict(outcomes)}
 
 
 def _start_fingerprint_sweep(cfg: dict, store: MarkerStore, configs: Sequence[ServerConfig]) -> None:
@@ -1290,7 +1296,7 @@ class _Owed:
         """What ``saved`` (a checkpoint's bookkeeping, or nothing) carries over."""
         return cls(
             waiting={key: set(values) for key, values in saved.get("waiting", {}).items()},
-            replaced=set(saved.get("replaced", replaced_before_restart)),
+            replaced={*saved.get("replaced", ()), *replaced_before_restart},
             unchecked={key: set(values) for key, values in saved.get("unchecked", {}).items()},
             gone_items={key: {tuple(value) for value in values} for key, values in saved.get("gone_items", {}).items()},
             ended_as=dict(saved.get("ended_as", {})),
@@ -1522,20 +1528,17 @@ def _run_job(
     # servers rescanned it long since. A verify chain checks once.
     checks_replaced_later = sent_files and not (cfg.get("verify") or cfg.get("verify_chain"))
     finished = state.finished = FinishedFiles(jm.config_dir, job_id)
-    # A parked job's checkpoint already holds only what is left.
-    resumed = (
-        Resumed(items, {}, set(), {})
-        if checkpoint
-        else _skip_finished_before_restart(jm, job_id, chain_head, items, ctx.store, finished)
+    items, carried, replaced_before_restart, carried_outcomes = _skip_finished_before_restart(
+        jm, job_id, chain_head, items, ctx.store, finished
     )
-    items, carried, replaced_before_restart, carried_outcomes = resumed
     if carried_outcomes:
         # The pipeline never decides for a file without an owner; the store may still hold an old run's.
         for path, file_outcome in sorted(carried_outcomes.items()):
             if file_outcome not in NOT_DECIDED_OUTCOMES:
                 ctx.decided_by.add(stored_groups(ctx.store, path))
         jm.set_marker_sources(job_id, ctx.decided_by.snapshot())
-    if not items:
+    # A parked job with nothing left goes on: its checkpoint can still owe files a retry or a later check.
+    if not items and not checkpoint:
         jm.set_job_outcome(job_id, carried)
         completion_warnings = [*warnings, *_share_step(jm, job_id, ctx, cancel_check)]
         finish_job(jm, job_id, carried, completion_warnings, ctx)
@@ -1590,7 +1593,11 @@ def _run_job(
         priority=live_priority(),
         kind=JOB_KIND_INTRO_CREDITS,
         handlers=kind_handlers(ctx),
-        **({"carried_state": checkpoint["state"]} if checkpoint else {"carried_outcome": carried}),
+        **(
+            {"carried_state": _with_finished(checkpoint["state"], carried)}
+            if checkpoint
+            else {"carried_outcome": carried}
+        ),
     )
     release_slot(state.slot, get_job_gate())
     # The priority route skips the dispatcher while this job has no tracker yet; a change that landed

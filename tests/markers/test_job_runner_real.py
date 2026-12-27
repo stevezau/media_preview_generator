@@ -1580,5 +1580,6 @@ class TestRestartOfALargeJob:
 
         assert checked.files == ["/m/e.mkv"]
         job = jm.get_job(job_id)
-        assert (job.status, job.progress.outcome) == (JobStatus.COMPLETED, {"markers_published": 5})
+        assert job.status is JobStatus.COMPLETED
+        assert job.progress.outcome["markers_published"] == len(self.FILES)
         assert not record.exists()

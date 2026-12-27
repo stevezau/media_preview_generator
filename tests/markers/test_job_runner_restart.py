@@ -10,9 +10,11 @@ import pytest
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
 from media_preview_generator.jobs import admission, lifecycle, preview_job
 from media_preview_generator.jobs import start as preview_runner
+from media_preview_generator.jobs.checkpoints import item_descriptor, write_checkpoint
 from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
+from media_preview_generator.markers.finished_files import FinishedFiles
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
@@ -189,11 +191,50 @@ class TestRestart:
         env.ctx.summary_lines.assert_called_once_with({"markers_none": 1})
         env.jm.add_log.assert_any_call("j1", "INFO - Done: 1 file · 1 nothing found")
 
-    def test_unreadable_file_results_checks_every_file_again(self, env):
+    def test_an_unreadable_files_panel_leaves_the_jobs_own_record(self, env):
         env.jm.get_file_results.side_effect = OSError("disk gone")
-        with patch.object(job_runner, "build_items", return_value=([job_item("/m/a.mkv")], [], {})):
+        self._finished_by("j1", env, "/m/a.mkv")
+        items = [job_item("/m/a.mkv"), job_item("/m/b.mkv")]
+        with patch.object(job_runner, "build_items", return_value=(items, [], {})):
             job_runner.run_intro_credits_job("j1")
-        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [job_item("/m/a.mkv")]
+        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [items[1]]
+
+    @staticmethod
+    def _finished_by(job_id, env, *paths, servers=None):
+        """The job's own record of files it published before the restart."""
+        record = FinishedFiles(env.jm.config_dir, job_id)
+        for path in paths:
+            record.add(path, "markers_published", servers)
+        record.close(ended=False)
+
+    @pytest.mark.parametrize("left", [["/m/c.mkv"], []], ids=["files-left", "nothing-left"])
+    def test_a_job_that_parked_and_resumed_keeps_what_it_finished_since(self, env, left):
+        """Its checkpoint dates from the park: the files finished between then and the restart are only in the job's
+        own record, and what the checkpoint owes other files still counts."""
+        done = ["/m/a.mkv", "/m/b.mkv"]
+        env.job.config = {
+            "source": "sonarr",
+            "file_paths": ["/m/early.mkv", *done, *left],
+            "parked_checkpoint": write_checkpoint(
+                env.jm.config_dir,
+                "j1",
+                {
+                    "items": [item_descriptor(job_item(path)) for path in [*done, *left]],
+                    "state": {"successful": 5, "failed": 1, "outcome_counts": {"markers_published": 5, "failed": 1}},
+                },
+                bookkeeping={"replaced": ["/m/early.mkv"], "sender_paths": {}, "warnings": []},
+            ),
+        }
+        self._finished_by("j1", env, *done, servers=[{"status": "markers_written", "verify_later": True}])
+
+        with patch.object(job_runner, "_queue_verify") as verify:
+            job_runner.run_intro_credits_job("j1")
+
+        kwargs = env.dispatcher.submit_items.call_args.kwargs
+        assert [item.canonical_path for item in kwargs["items"]] == left
+        assert (kwargs["carried_state"]["successful"], kwargs["carried_state"]["failed"]) == (7, 1)
+        assert kwargs["carried_state"]["outcome_counts"] == {"markers_published": 7, "failed": 1}
+        assert verify.call_args.args[2] == {"/m/early.mkv", *done}
 
     @pytest.mark.parametrize("by_schedule", [False, True], ids=["paused-by-hand", "paused-by-stop-time"])
     def test_job_paused_before_the_restart_stays_paused_without_a_slot_until_resumed(
