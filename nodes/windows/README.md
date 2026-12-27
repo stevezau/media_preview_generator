@@ -83,8 +83,8 @@ Add these to the install command.
 `-PlexConfigDir`: you rarely need it. The node finds the folder from Plex's own `LocalAppDataPath` registry value, else `%LOCALAPPDATA%\Plex Media Server`. Name only that folder. Plex on Windows keeps its server id in the registry, so for any other folder the node can't tell which Plex it belongs to and refuses loudness and chapter thumbnails.
 
 The node keeps its id, key, log and loudness undo record in `%LOCALAPPDATA%\MediaPreviewGenerator\node`
-(`node.json`, `logs\node.log`, `loudness-writes.jsonl`). To use a key of your own, set it before installing
-(`$env:NODE_KEY = "..."`). The installer saves it in `node.json`, so it survives a reboot.
+(`node.json`, `logs\node.log`, `loudness-writes.jsonl`). The icon's own log is `logs\tray.log`. To use a key of your
+own, set it before installing (`$env:NODE_KEY = "..."`). The installer saves it in `node.json`, so it survives a reboot.
 
 ## Update
 
@@ -103,7 +103,8 @@ Run this in PowerShell as the same user:
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\MediaPreviewGenerator\PlexDbNode\uninstall.ps1"
 ```
 
-This removes the program, its icon, the Start menu shortcut and the startup entries, plus the boot task and firewall rule if you added them. It keeps the node's data folder.
+This removes the program, its icon, the Start menu shortcut and the startup entries, plus the boot task and firewall
+rule if you added them. It keeps the node's data folder.
 `-RemoveData` also deletes the key and log, but keeps the loudness undo record, the only way to put Plex's audio
 tracks back. Add `-RemoveUndoRecord` to delete the loudness undo record too. To undo loudness writes after removing
 the node, install it again first.

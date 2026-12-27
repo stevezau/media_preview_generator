@@ -28,9 +28,12 @@ umask 077
 # $install_dir/update-in-progress exists: a later run restores the rollback copies only when it finds that file, and
 # deletes them otherwise.
 #
-# Two test-only switches, set by macos-worker-node.yml and never by users. MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the
+# The menu bar icon is the release's own download, added once the node answers. Nothing about it fails the install.
+#
+# Test-only switches, set by macos-worker-node.yml and never by users. MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the
 # install fail once the node is stopped and the new app is installed, to prove the rollback.
-# MPG_WORKER_TEST_SOURCE=<git checkout> installs that checkout's HEAD in place of the release's download.
+# MPG_WORKER_TEST_SOURCE=<git checkout> installs that checkout's HEAD in place of the release's download, and
+# MPG_WORKER_TEST_ICON=<zip> that icon.
 
 usage() {
     cat <<'EOF'
@@ -40,9 +43,11 @@ Run it again with another --version to update the node: its connection and key s
 
 --app and --code make the node connect to the app. A first install without them prints the node's address and key to
 type into the app. --name is the name the app shows. --allow-firewall lets other machines reach the node when the macOS firewall
-is on (asks for your password once).
+is on (asks for your password once). The node gets a menu bar icon, ~/Applications/Media Preview Node.app;
+--no-icon leaves it out.
 
 Usage: ./install-worker.sh --version X.Y.Z [--app URL --code CODE] [--name NAME] [--port 9494] [--allow-firewall]
+                           [--no-icon]
 EOF
 }
 
@@ -108,6 +113,7 @@ version_at_least() {
 version=""
 port=9494
 allow_firewall=false
+with_icon=true
 app_url=""
 code=""
 node_name=""
@@ -119,6 +125,7 @@ while [[ $# -gt 0 ]]; do
         --version) version="${2:?--version needs X.Y.Z}"; shift 2 ;;
         --port) port="${2:?--port needs a number}"; shift 2 ;;
         --allow-firewall) allow_firewall=true; shift ;;
+        --no-icon) with_icon=false; shift ;;
         --app) app_url="${2:?--app needs the address of the app}"; shift 2 ;;
         --code) code="${2:?--code needs the code from Add node}"; shift 2 ;;
         --name) node_name="${2:?--name needs a name}"; shift 2 ;;
@@ -544,7 +551,8 @@ extra+="
     </dict>
     <key>StandardOutPath</key><string>$(xml "$log_dir/node.out.log")</string>
     <key>StandardErrorPath</key><string>$(xml "$log_dir/node.err.log")</string>
-    <key>Nice</key><integer>10</integer>"
+    <key>Nice</key><integer>10</integer>
+$icon_association"
 # caffeinate keeps the Mac from idle sleep while the node runs.
 write_agent "$src_dir/$label.plist" "$label" "$install_dir" Standard "$extra" \
     /usr/bin/caffeinate -i "$env_dir/bin/python" -m media_preview_generator.nodes.server.wsgi
@@ -620,6 +628,31 @@ if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && fi
 fi
 # micromamba's download cache goes too.
 "$micromamba" clean --no-rc --no-env -a -y -q >/dev/null 2>&1 || true
+
+# add_icon: the release's menu bar icon. A release that has none, or any failure, leaves the node as it is.
+add_icon() {
+    local _zip="${MPG_WORKER_TEST_ICON:-}"
+    local _url="https://github.com/$repo/releases/download/$version/$icon_zip_name"
+    if [[ -z "$_zip" ]]; then
+        _zip="$src_dir/$icon_zip_name"
+        local _status
+        # The app is trusted as the rest of the release is: HTTPS, from this repository's release.
+        if ! _status="$(download 120 -o "$_zip" -w '%{http_code}' "$_url" 2>/dev/null)"; then
+            if [[ "${_status: -3}" == 404 ]]; then
+                echo "Version $version has no menu bar icon. The node runs without it."
+            else
+                echo "Couldn't download the menu bar icon. The node runs without it. To add it, run the installer again."
+            fi
+            return 0
+        fi
+    fi
+    if install_icon "$_zip"; then
+        echo "Added Media Preview Node to the menu bar."
+    else
+        echo "Couldn't add the menu bar icon. The node runs without it. To try again, run the installer again." >&2
+    fi
+}
+[[ "$with_icon" != true ]] || add_icon
 
 # link_status: the node's own word on its connection to the app, from its health answer: the state (connecting,
 # connected or refused) on the first line, then what is wrong, if anything. Nothing when the node doesn't say.

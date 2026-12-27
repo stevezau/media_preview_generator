@@ -26,7 +26,7 @@ def test_the_tray_looks_where_the_installer_puts_things():
     assert _constant("RUN_KEY") in COMMON
     assert "MediaPreviewNode.exe" in COMMON
     names = ", ".join(f'"{PurePath(program).stem}"' for program in NODE_PROGRAMS)
-    assert f"Get-Process -Name {names} " in COMMON
+    assert f"function Get-OwnNode {{ Get-OwnProcess {names} }}" in COMMON
 
 
 def test_an_elevated_installer_without_explorer_starts_no_icon():

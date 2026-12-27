@@ -128,7 +128,7 @@ class Tray:
         except OSError as exc:
             self._message(APP_NAME, f"Couldn't show the log: {exc}. It is at {self.node.log}.")
 
-    def _act(self, what: str, work: Callable[[], None], then: Callable[[], None]) -> None:
+    def _act(self, what: str, done: str, work: Callable[[], None], then: Callable[[], None]) -> None:
         if self.action is not None and self.action.is_alive():
             return
 
@@ -142,20 +142,20 @@ class Tray:
                 logger.exception("Couldn't {} the node", what)
                 self._message(APP_NAME, f"Couldn't {what} the node: {exc}")
             else:
-                logger.info("Did {} the node", what)
+                logger.info("{} the node", done)
                 then()
 
         self.action = threading.Thread(target=run, name=f"tray-{what}")
         self.action.start()
 
     def restart(self) -> None:
-        self._act("restart", self.node.restart, self._wake.set)
+        self._act("restart", "Restarted", self.node.restart, self._wake.set)
 
     def start(self) -> None:
-        self._act("start", self.node.start, self._wake.set)
+        self._act("start", "Started", self.node.start, self._wake.set)
 
     def quit(self) -> None:
-        self._act("stop", self.node.stop, self.close)
+        self._act("stop", "Stopped", self.node.stop, self.close)
 
     def close(self) -> None:
         self._done.set()
@@ -177,8 +177,7 @@ class Tray:
         import pystray
 
         self.icon = pystray.Icon("MediaPreviewNode", draw(self.view.look), APP_NAME, self.menu())
-        if sys.platform == "win32":
-            rebuild_menu_on_open(self.icon)
+        rebuild_menu_on_open(self.icon)
 
         def setup(icon: Any) -> None:
             icon.visible = True

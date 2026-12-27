@@ -170,6 +170,8 @@ jobs:
             echo "::error::waitress warns about priority events on every request"; exit 1
           fi
           echo "ok   no waitress priority-event warnings"
+      - name: Build the menu bar icon
+        run: nodes/macos/icon/build-icon.sh 0.0.0 dist
       - name: Package the download
         run: |
           set -euo pipefail
@@ -178,6 +180,7 @@ jobs:
           mkdir -p "$package"
           cp -R dist/PlexDbNode "$package/PlexDbNode"
           cp nodes/macos/install.sh nodes/macos/_common.sh nodes/macos/uninstall.sh nodes/macos/README.md "$package/"
+          cp dist/media-preview-node-icon-macos.zip "$package/"
           tar -C dist -czf dist/PlexDbNode-macos.tar.gz PlexDbNode-macos
       - name: Install from a quarantined download, call it, reinstall, uninstall
         run: |
@@ -208,6 +211,15 @@ jobs:
           [[ -f "$agent" ]] || { echo "::error::install.sh left no launchd agent"; exit 1; }
           launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.plexdbnode" >/dev/null
           echo "ok   install.sh loaded the launchd agent"
+          icon="$HOME/Applications/Media Preview Node.app"
+          codesign --verify --strict "$icon" || { echo "::error::install.sh left no signed menu bar app"; exit 1; }
+          for _ in $(seq 1 60); do
+            launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" | grep "state = running" >/dev/null && break
+            sleep 0.5
+          done
+          launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" | grep "state = running" >/dev/null \
+            || { echo "::error::the menu bar icon doesn't run"; exit 1; }
+          echo "ok   the menu bar icon runs"
           if xattr -r "$install_dir" | grep -q com.apple.quarantine; then
             echo "::error::install.sh left the quarantine flag on the program"; exit 1
           fi
@@ -221,6 +233,7 @@ jobs:
           echo "ok   the node finds Plex's default folder and reads its id from Plex's preferences"
           grep -q "$key" "$agent" && { echo "::error::the key is in the agent plist"; exit 1; }
           echo "ok   the key is in node.json only"
+          nodes/macos/icon/ci_proof.sh plex-db "$RUNNER_TEMP/shots"
 
           # Again without NODE_KEY, as an update: the key stays.
           "$work/PlexDbNode-macos/install.sh" --port 9495 | tee reinstall.out
@@ -250,11 +263,24 @@ jobs:
           [[ ! -e "$node_dir/node.json" ]] || { echo "::error::--remove-data left the key"; exit 1; }
           [[ -e "$node_dir/loudness-writes.jsonl" ]] || { echo "::error::--remove-data deleted the undo record"; exit 1; }
           echo "ok   uninstall.sh removed the node and kept the undo record"
+          [[ ! -e "$icon" ]] || { echo "::error::uninstall.sh left the menu bar app"; exit 1; }
+          if launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" >/dev/null 2>&1; then
+            echo "::error::uninstall.sh left the menu bar icon loaded"; exit 1
+          fi
+          echo "ok   uninstall.sh removed the menu bar icon"
           "$work/PlexDbNode-macos/uninstall.sh" --remove-undo-record
           [[ ! -e "$node_dir/loudness-writes.jsonl" ]] || { echo "::error::--remove-undo-record left it"; exit 1; }
           echo "ok   --remove-undo-record deleted the undo record"
           rm -rf "$plex"
           defaults delete com.plexapp.plexmediaserver
+      - name: Keep the pictures of the menu
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-icon-screenshots-plex-db
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload the build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

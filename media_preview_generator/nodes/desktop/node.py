@@ -43,6 +43,7 @@ NODE_PROGRAMS = (NODE_PROGRAM, "PlexDbNode-debug.exe")
 # How long after a start no answer still reads as starting, and how long a stop may take.
 STARTING_S = 60.0
 STOP_WAIT_S = 10.0
+ANSWER_WAIT_S = 3.0
 _ANSWER_MAX_BYTES = 64 * 1024
 
 
@@ -136,7 +137,7 @@ def port_of(command: str | None) -> int:
     return port if 0 < port < 65536 else DEFAULT_PORT
 
 
-def connect(port: int, timeout: float = 3.0) -> http.client.HTTPConnection:
+def connect(port: int) -> http.client.HTTPConnection:
     """A connection to this machine's ``port`` that is never reopened: what is checked is what gets the request.
 
     ``http.client`` uses no proxy and follows no redirect, so nothing sent on it leaves this machine.
@@ -144,7 +145,7 @@ def connect(port: int, timeout: float = 3.0) -> http.client.HTTPConnection:
     Raises:
         OSError: Nothing answered.
     """
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=ANSWER_WAIT_S)
     connection.connect()
     connection.auto_open = 0
     return connection

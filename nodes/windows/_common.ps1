@@ -57,16 +57,15 @@ function Wait-TaskStopped {
     throw "The node's start-at-boot task didn't stop within 10 seconds, so nothing was changed. Run this again."
 }
 
-function Get-OwnNode {
+function Get-OwnProcess([string[]]$Name) {
     # Only this user's copy: another Windows user's node isn't ours to stop, and its path can't even be read here.
-    Get-Process -Name "PlexDbNode", "PlexDbNode-debug" -ErrorAction SilentlyContinue |
+    Get-Process -Name $Name -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
 }
 
-function Get-OwnTray {
-    Get-Process -Name "MediaPreviewNode" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
-}
+function Get-OwnNode { Get-OwnProcess "PlexDbNode", "PlexDbNode-debug" }
+
+function Get-OwnTray { Get-OwnProcess "MediaPreviewNode" }
 
 function Stop-OwnTray {
     # Never an error: an icon that can't be stopped mustn't stop an install or uninstall of the node.

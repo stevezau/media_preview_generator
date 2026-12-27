@@ -194,7 +194,7 @@ class WindowsSystem:
         return found
 
     def own_processes(self) -> list[int]:
-        folder = os.path.normcase(os.path.abspath(self.install_dir)) + os.sep
+        program = os.path.normcase(os.path.join(os.path.abspath(self.install_dir), NODE_PROGRAM))
         snapshot = _kernel32.CreateToolhelp32Snapshot(_SNAPSHOT_PROCESSES, 0)
         if snapshot == wintypes.HANDLE(-1).value:
             return []
@@ -204,7 +204,7 @@ class WindowsSystem:
             more = _kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
             while more:
                 if entry.szExeFile.lower() == NODE_PROGRAM.lower():
-                    if os.path.normcase(_image_path(entry.th32ProcessID)).startswith(folder):
+                    if os.path.normcase(_image_path(entry.th32ProcessID)) == program:
                         found.append(entry.th32ProcessID)
                 more = _kernel32.Process32NextW(snapshot, ctypes.byref(entry))
         finally:

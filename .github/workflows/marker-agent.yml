@@ -280,6 +280,11 @@ jobs:
       - name: Smoke-test the build
         run: python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode
 
+      - name: Build the menu bar icon
+        env:
+          APP_VERSION: ${{ needs.resolve.outputs.app_version }}
+        run: nodes/macos/icon/build-icon.sh "$APP_VERSION" dist
+
       - name: Package the download (the PlexDbNode folder with install.sh beside it, as the README says)
         run: |
           set -euo pipefail
@@ -288,6 +293,7 @@ jobs:
           mkdir -p "$package"
           cp -R dist/PlexDbNode "$package/PlexDbNode"
           cp nodes/macos/install.sh nodes/macos/_common.sh nodes/macos/uninstall.sh nodes/macos/README.md "$package/"
+          cp dist/media-preview-node-icon-macos.zip "$package/"
           tar -C dist -czf dist/PlexDbNode-macos.tar.gz PlexDbNode-macos
 
       - name: Upload the archive

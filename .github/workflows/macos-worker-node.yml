@@ -5,6 +5,7 @@ name: macOS worker node
 # pull request's, so those scripts aren't in the path filter. The weekly run shows a pin, checksum or lock gone stale.
 # The connection to the app is checked with the checkout's own node, against a stand-in app.
 # The installer scripts' tests run here too: only on a Mac do they run under macOS's own bash 3.2.
+# The menu bar icon both nodes install is built, tested and driven here too: Linux has no Swift.
 on:
   schedule:
     - cron: "17 5 * * 1"
@@ -16,8 +17,10 @@ on:
       - "nodes/macos/worker-env.lock"
       - "nodes/macos/micromamba.pins"
       - "nodes/macos/lock-worker-env.sh"
+      - "nodes/macos/icon/**"
       - "media_preview_generator/nodes/link/**"
       - "media_preview_generator/nodes/server/app.py"
+      - "media_preview_generator/nodes/server/tasks.py"
       - "media_preview_generator/nodes/server/identity.py"
       - "media_preview_generator/nodes/server/link.py"
       - "media_preview_generator/nodes/server/wsgi.py"
@@ -26,6 +29,11 @@ on:
       - "tests/nodes/macos_sh.py"
       - ".github/workflows/macos-worker-node.yml"
   workflow_dispatch:
+    inputs:
+      icon_only:
+        description: "Only test and build the menu bar icon"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,8 +43,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  icon:
+    name: Test and build the menu bar icon
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the icon's logic
+        run: swift test --package-path nodes/macos/icon
+      - name: Build and sign the app
+        run: nodes/macos/icon/build-icon.sh 0.0.0 dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-icon-zip
+          path: dist/media-preview-node-icon-macos.zip
+          retention-days: 7
+
   tests:
     name: Installer script tests on macOS
+    if: ${{ !inputs.icon_only }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -57,6 +84,7 @@ jobs:
           python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider \
             tests/nodes/test_macos_common.py \
             tests/nodes/test_macos_ffmpeg.py \
+            tests/nodes/test_macos_icon.py \
             tests/nodes/test_macos_lock.py \
             tests/nodes/test_macos_models.py \
             tests/nodes/test_macos_pairing.py \
@@ -65,6 +93,7 @@ jobs:
 
   install:
     name: Install, call and uninstall the macOS worker node
+    if: ${{ !inputs.icon_only }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -90,6 +119,11 @@ jobs:
           echo "Version $version, commit $commit"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "COMMIT=$commit" >> "$GITHUB_ENV"
+      # The pull request's own icon: a release has the one it was released with, or none.
+      - name: Build the menu bar icon
+        run: |
+          nodes/macos/icon/build-icon.sh 0.0.0 dist
+          echo "ICON_ZIP=$PWD/dist/media-preview-node-icon-macos.zip" >> "$GITHUB_ENV"
       - name: Install, call, uninstall
         env:
           # The installer looks the tag's commit up on GitHub's API; the token keeps a shared runner off its rate limit.
@@ -192,9 +226,9 @@ jobs:
           # The node connects to the app. The release may be older than that, so this installs the checkout's node; the
           # app is a stand-in that pairs one code.
           code=K7QF-29XM
-          PYTHONPATH="$PWD" python3 tests/nodes/stand_in_app.py --port 8999 --code "$code" > standin.out 2>&1 &
+          PYTHONPATH="$PWD" python3 -u tests/nodes/stand_in_app.py --port 8999 --code "$code" --hold 2 > standin.out 2>&1 &
           standin=$!
-          MPG_WORKER_TEST_SOURCE="$PWD" nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" \
+          MPG_WORKER_TEST_ICON="$ICON_ZIP" MPG_WORKER_TEST_SOURCE="$PWD" nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" \
             --app http://127.0.0.1:8999 --code "$code" --name ci-mac > pair.out 2>&1 \
             || { grep -v "Key:" pair.out; cat standin.out; exit 1; }
           cat pair.out
@@ -208,8 +242,13 @@ jobs:
           done
           { grep -x "paired ci-mac" standin.out && grep -x next standin.out; } >/dev/null \
             || { cat standin.out; echo "::error::the node didn't pair and ask for work"; exit 1; }
-          kill "$standin"
           echo "ok   --app and --code connected the node to the app"
+          grep -F "Added Media Preview Node to the menu bar." pair.out >/dev/null \
+            || { echo "::error::the installer added no menu bar icon"; exit 1; }
+          [[ "$(plutil -extract AssociatedBundleIdentifiers raw "$agent")" == dev.mediapreviewgenerator.nodeicon ]] \
+            || { echo "::error::the node's login item doesn't name the icon"; exit 1; }
+          nodes/macos/icon/ci_proof.sh worker "$RUNNER_TEMP/shots" "$PWD/standin.out" "$ICON_ZIP"
+          kill "$standin"
 
           nodes/macos/uninstall-worker.sh
           [[ ! -e "$agent" ]] || { echo "::error::uninstall-worker.sh left the agent"; exit 1; }
@@ -224,6 +263,20 @@ jobs:
             echo "::error::uninstall-worker.sh left the firewall entry"; exit 1
           fi
           echo "ok   uninstall-worker.sh removed the agent, the folder and the firewall entry"
+          [[ ! -e "$HOME/Applications/Media Preview Node.app" ]] || { echo "::error::it left the menu bar app"; exit 1; }
+          if launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.nodeicon" >/dev/null 2>&1 \
+            || pgrep -x MediaPreviewNode >/dev/null; then
+            echo "::error::uninstall-worker.sh left the menu bar icon running"; exit 1
+          fi
+          echo "ok   uninstall-worker.sh removed the menu bar icon"
+      - name: Keep the pictures of the menu
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-icon-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 7
       - name: The node's logs
         if: failure()
         run: |

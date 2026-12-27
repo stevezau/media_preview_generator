@@ -136,6 +136,7 @@ class TestLooking:
         with stand_in_node() as server:
             view = _node(system, server.port, tmp_path).look()
         assert view.line == "Not answering"
+        assert [port for port, _client in system.asked_about] == [server.port]
         assert server.seen == []
 
     @pytest.mark.parametrize(("stopping", "look", "line"), [(False, "ready", "Ready"), (True, "starting", "Stopping…")])
@@ -186,11 +187,15 @@ class TestLooking:
     [({}, KEY), ({"AGENT_TOKEN": "a" * 32}, "a" * 32), ({"NODE_KEY": "n" * 32, "AGENT_TOKEN": "a" * 32}, "n" * 32)],
     ids=["file", "agent-token", "node-key"],
 )
-def test_the_key_is_read_from_the_file_the_node_itself_writes(tmp_path, environ, key):
+def test_the_key_is_the_one_the_node_itself_starts_with(tmp_path, monkeypatch, environ, key):
     from media_preview_generator.nodes.server import identity
 
+    for name in ("NODE_KEY", "AGENT_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
     identity.store_key(str(tmp_path), KEY)
-    assert tray_node.read_key(str(tmp_path), environ) == key
+    assert tray_node.read_key(str(tmp_path), environ) == identity.load_identity(str(tmp_path)).key == key
 
 
 INSTALL = r"C:\Users\a b\PlexDbNode"

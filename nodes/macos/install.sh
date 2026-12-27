@@ -10,7 +10,10 @@
 # With NODE_KEY set, the node uses that key, and the installer keeps it in the node's node.json: launchd starts the node
 # without this shell's environment.
 #
-# Usage: ./install.sh [--port 9494] [--plex-config-dir "<folder>"] [--allow-firewall] [--source <PlexDbNode folder>]
+# The download's menu bar icon goes to ~/Applications/Media Preview Node.app; --no-icon leaves it out.
+#
+# Usage: ./install.sh [--port 9494] [--plex-config-dir "<folder>"] [--allow-firewall] [--no-icon]
+#                     [--source <PlexDbNode folder>]
 set -euo pipefail
 # Not part of --help: it needs _common.sh next to it (the download has both).
 
@@ -28,6 +31,7 @@ source "$here/_common.sh"
 port=9494
 plex_config_dir=""
 allow_firewall=false
+with_icon=true
 source=""
 
 while [[ $# -gt 0 ]]; do
@@ -35,8 +39,9 @@ while [[ $# -gt 0 ]]; do
         --port) port="${2:?--port needs a number}"; shift 2 ;;
         --plex-config-dir) plex_config_dir="${2:?--plex-config-dir needs a folder}"; shift 2 ;;
         --allow-firewall) allow_firewall=true; shift ;;
+        --no-icon) with_icon=false; shift ;;
         --source) source="${2:?--source needs a folder}"; shift 2 ;;
-        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "Unknown option $1. Run $0 --help for the options." ;;
     esac
 done
@@ -108,7 +113,7 @@ arguments=("$exe" --port "$port" --config-dir "$node_dir")
 if [[ -n "$plex_config_dir" ]]; then
     arguments+=(--plex-config-dir "$plex_config_dir")
 fi
-write_agent "$agent" "$label" "$install_dir" Interactive "" "${arguments[@]}"
+write_agent "$agent" "$label" "$install_dir" Interactive "$icon_association" "${arguments[@]}"
 load_agent "$agent"
 
 if [[ "$allow_firewall" == true ]]; then
@@ -118,6 +123,14 @@ fi
 health="http://127.0.0.1:$port/v1/health"
 wait_healthy "$health" 60 || fail "The node didn't answer on $health; see $node_dir/logs/node.log."
 key="$("$exe" --config-dir "$node_dir" --print-key)" || fail "Couldn't read the node's key from $node_dir/node.json."
+# Only the download has it; a build from source doesn't.
+if [[ "$with_icon" == true && -f "$here/$icon_zip_name" ]]; then
+    if install_icon "$here/$icon_zip_name"; then
+        echo "Added Media Preview Node to the menu bar."
+    else
+        echo "Couldn't add the menu bar icon. The node runs without it. To try again, run install.sh again." >&2
+    fi
+fi
 
 print_connection "Plex database node" "$port" "$key"
 firewall_hint "$allow_firewall"

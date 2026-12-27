@@ -463,9 +463,23 @@ Click **Pause** on the node's card. It finishes the files it has, then takes no 
 
 The card lists the files the node is working on, with how far each one is.
 
-A paused Plex database node doesn't finish its files first: this app stops reading and writing Plex's database through
-it at once, until you resume it. Jobs that need the database try their files again a few times. Files still left after
-that wait for the next job that covers them.
+A Plex database node has no files to finish, so its pause starts at once: this app doesn't read or write Plex's
+database through it until you resume it. Jobs that need the database try their files again a few times. Files still
+left after that wait for the next job that covers them.
+
+### The menu bar icon on a Mac<a id="menu-bar-icon"></a>
+
+The macOS installers add **Media Preview Node** to the menu bar, one icon for both kinds of node. It is in your home
+folder's `Applications`. The icon shows working (a dot), waiting (a triangle), paused (two bars) or trouble (an
+exclamation mark).
+
+Click it to read what the node is doing. **Show log** opens the node's log and **Restart** starts the node again.
+**Quit** stops the icon and every node on this Mac until you next log in, or until you open **Media Preview Node**.
+
+A worker node that connects to the app also has **Open the app**, and **Pause** or **Resume**, which work like the
+[buttons on its card](#pausing-a-node).
+
+To leave the icon out, add `--no-icon` to the install command.
 
 ### Moving a node to connect to the app
 
