@@ -25,6 +25,7 @@ from ..jobs.group_runtime import (
     wait_for_capacity,
 )
 from ..jobs.job_files import build_items
+from ..jobs.ledger import delete_ledger
 from ..jobs.lifecycle import (
     FILES_SEALED,
     RETRY_WITHOUT_FILES,
@@ -71,7 +72,7 @@ from .deleted_sources import confirmed_deleted_paths
 from .follow_ups import WEBHOOK_JOIN_LOCK
 from .inputs import load_file_input
 from .kind import FAILED, FILE_NOT_FOUND, AudioJobKind, read_source, trusts_server_hash
-from .ledger import CompletionLedger, delete_ledger
+from .ledger import CompletionLedger
 
 # Jobs whose thread stopped for Pause all, until it has given up its in-flight claim.
 _stopped_for_pause: set[str] = set()

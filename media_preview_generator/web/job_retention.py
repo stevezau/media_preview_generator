@@ -96,7 +96,7 @@ class JobRetentionMixin(FileResultsMixin):
         if self._jobs_load_failed:
             return
 
-        self._sweep_loudness_ledgers()
+        self._sweep_ledgers()
         self._sweep_parked_checkpoints()
 
         # Clean orphaned job log files
@@ -127,12 +127,12 @@ class JobRetentionMixin(FileResultsMixin):
                     except OSError:
                         pass
 
-    def _sweep_loudness_ledgers(self) -> None:
-        """Remove loudness resume ledgers of jobs that can no longer resume. Caller must hold _lock.
+    def _sweep_ledgers(self) -> None:
+        """Remove the ledgers of jobs that can no longer resume. Caller must hold _lock.
 
         Only pending or running jobs resume, and so do the interrupted ones a restart may still revive.
         """
-        from ..audio_jobs.ledger import delete_unneeded_ledgers
+        from ..jobs.ledger import delete_unneeded_ledgers
 
         needed = {job.id for job in self._jobs.values() if job.status in (JobStatus.PENDING, JobStatus.RUNNING)}
         needed.update(job.id for job in self._interrupted_jobs)
@@ -140,7 +140,7 @@ class JobRetentionMixin(FileResultsMixin):
         needed.update(self._unreadable_job_ids)
         removed = delete_unneeded_ledgers(self.config_dir, needed)
         if removed:
-            logger.info("Retention: removed {} finished loudness resume ledger(s)", removed)
+            logger.info("Retention: removed the saved progress of {} ended job(s)", removed)
 
     def _sweep_parked_checkpoints(self) -> None:
         """Remove checkpoint files no job refers to. Caller must hold _lock."""

@@ -1,21 +1,18 @@
-"""Durable per-file completion records, independent of capped display history."""
+"""What a loudness or voice activity job finished, and the checks a saved file passes before a restart carries it."""
 
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
-import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from loguru import logger
-
 from ..job_kinds import ItemOutcome
 from ..jobs.checkpoints import checkpoint_items, item_descriptor
+from ..jobs.ledger import JobLedger
 from ..jobs.orchestrator import fold_publisher_rows_into_aggregate
 from ..processing.types import ProcessableItem
 from .chain import previous_result
@@ -48,55 +45,7 @@ def _valid_servers(rows: object, success: frozenset[str]) -> bool:
     return True
 
 
-def _path(config_dir: str | Path, job_id: str) -> Path:
-    if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id):
-        raise ValueError("Invalid resume job ID")
-    return Path(config_dir) / "job_loudness_resume" / f"{job_id}.sqlite3"
-
-
-def delete_ledger(config_dir: str | Path, job_id: str) -> None:
-    """Remove completion records once the owning job can no longer resume."""
-    path = _path(config_dir, job_id)
-    for suffix in ("", "-wal", "-shm"):
-        Path(f"{path}{suffix}").unlink(missing_ok=True)
-
-
-def delete_unneeded_ledgers(config_dir: str | Path, needed_job_ids: set[str], *, idle_seconds: float = 600) -> int:
-    """Remove ledgers of jobs that can no longer resume, such as finished ones from before ledgers were cleaned up.
-
-    A ledger written to within ``idle_seconds`` is left alone: its job may still be settling its last attempt.
-
-    Args:
-        config_dir: App config directory.
-        needed_job_ids: Jobs that may still run or be revived; their ledgers are kept.
-        idle_seconds: How long a ledger must have been untouched to be removed.
-
-    Returns:
-        How many ledgers were removed.
-    """
-    folder = Path(config_dir) / "job_loudness_resume"
-    if not folder.is_dir():
-        return 0
-    cutoff = time.time() - idle_seconds
-    removed = 0
-    for entry in folder.glob("*.sqlite3"):
-        job_id = entry.name.removesuffix(".sqlite3")
-        if job_id in needed_job_ids:
-            continue
-        try:
-            newest = max(
-                Path(f"{entry}{suffix}").stat().st_mtime for suffix in ("", "-wal") if Path(f"{entry}{suffix}").exists()
-            )
-            if newest > cutoff:
-                continue
-            delete_ledger(config_dir, job_id)
-            removed += 1
-        except (OSError, ValueError) as exc:
-            logger.debug("Could not remove saved job progress {}: {}", entry.name, exc)
-    return removed
-
-
-class CompletionLedger:
+class CompletionLedger(JobLedger):
     """Commit a settled file before its dispatcher can credit completion.
 
     A saved row is only a candidate for resume. Current source identity and
@@ -119,23 +68,18 @@ class CompletionLedger:
             success: The outcome keys that count as done for this job kind (written and up to date).
             up_to_date: The kind's "nothing to do" key: a saved row is carried only while a fresh check still says so.
         """
-        path = _path(config_dir, job_id)
+        super().__init__(config_dir, job_id, synchronous="FULL")
         self._success = success
         self._up_to_date = up_to_date
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self._closed = False
         self._accepted: set[str] = set()
         self.error: str | None = None
-        self._conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
         try:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=FULL")
-            self._conn.execute("CREATE TABLE IF NOT EXISTS completions (path TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-            self._conn.execute("CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
-            self._conn.commit()
+            with self._lock, self._conn:
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS selection (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)"
+                )
         except BaseException:
-            self._conn.close()
+            self.close()
             raise
 
     def selection(self) -> tuple[list[ProcessableItem], list[str], dict[str, str]] | None:
@@ -172,20 +116,14 @@ class CompletionLedger:
     def current_results(self) -> list[dict]:
         """Return this pass's verified/settled rows for authoritative retry accounting."""
         with self._lock:
-            rows = list(self._conn.execute("SELECT path, payload FROM completions"))
+            saved = self.saved()
             accepted = set(self._accepted)
         results = []
-        for path, encoded in rows:
+        for path, encoded in saved.items():
             if path in accepted:
                 row = json.loads(encoded)
                 results.append({**previous_result(path, row["outcome"], row["servers"]), "reason": row["message"]})
         return results
-
-    def close(self) -> None:
-        """Release the journal after all handlers have stopped using it."""
-        with self._lock:
-            self._closed = True
-            self._conn.close()
 
     def record(self, item: ProcessableItem, result: ItemOutcome, before: SourceFingerprint | None) -> None:
         """Save the latest outcome atomically; interrupted commits never earn credit."""
@@ -200,17 +138,9 @@ class CompletionLedger:
             "servers": result.publisher_rows,
         }
         try:
-            encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             with self._lock:
-                if self._closed:
-                    return
-                with self._conn:
-                    self._conn.execute(
-                        "INSERT INTO completions(path, payload) VALUES (?, ?) "
-                        "ON CONFLICT(path) DO UPDATE SET payload=excluded.payload",
-                        (item.canonical_path, encoded),
-                    )
-                self._accepted.add(item.canonical_path)
+                if self.save(item.canonical_path, payload):
+                    self._accepted.add(item.canonical_path)
         except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
             self.error = f"Could not save job progress ({type(exc).__name__})"
             raise RuntimeError(self.error) from exc
@@ -250,7 +180,7 @@ class CompletionLedger:
     ) -> tuple[list[ProcessableItem], dict]:
         """Reuse verified successes and return only work still requiring dispatch."""
         with self._lock:
-            saved = dict(self._conn.execute("SELECT path, payload FROM completions"))
+            saved = self.saved()
             self._accepted.clear()
         state: dict[str, Any] = {
             "successful": 0,
