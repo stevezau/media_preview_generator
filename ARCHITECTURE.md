@@ -97,6 +97,8 @@ Inside `media_preview_generator/`, start here:
   (`nodes/link/`; on the node `nodes/server/link*.py`). The messages are the ordinary node calls, run on the node's own
   routes, so the rest of the app can't tell the two kinds of node apart. Codes and waiting
   messages live in memory, so the app has to stay one process. Plex database nodes are always called by address.
+- **Freed memory is handed back.** glibc keeps what the many threads free, so the app and each node on Linux ask it
+  to release that every few minutes (`memory_trim.py`).
 - **Docker only for the app.** Worker nodes also run natively on macOS, and Plex database nodes on macOS or Windows.
 
 ## CI and branches
