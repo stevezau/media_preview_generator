@@ -16,6 +16,7 @@ import pytest
 
 from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult
 from media_preview_generator.markers.credits import textdet_helper as th
+from tests.helpers.processes import is_running
 from tests.helpers.waiting import wait_for
 from tests.markers.credits.textdet_pool_helpers import (  # noqa: F401 - fixtures
     ANSWER,
@@ -532,10 +533,10 @@ class TestFallback:
             with pytest.raises(th.TextDetUnavailableError, match="no answer within"):
                 env.pool.detect_boxes(PLANES, gpu=None, gpu_device_path=None)
             child = int(pid_file.read_text())
-            wait_for(lambda: not _alive(child), what="the helper's child to be killed")
+            wait_for(lambda: not is_running(child), what="the helper's child to be killed")
             assert env.started[0]["start_new_session"] is True  # what gives the helper a group of its own
         finally:
-            if pid_file.exists() and _alive(int(pid_file.read_text())):
+            if pid_file.exists() and is_running(int(pid_file.read_text())):
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
 
     def test_an_idle_exit_starts_the_helper_again_without_a_new_self_test(self, envs, loguru_caplog):
@@ -545,15 +546,6 @@ class TestFallback:
         assert env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0") == ANSWER
         assert env.backends() == [("cuda:0", "webgpu", True), ("cuda:0", "webgpu", False)]
         assert not [r for r in loguru_caplog.records if r.levelname == "WARNING"]
-
-
-def _alive(pid: int) -> bool:
-    """Whether a process is still running (a zombie waiting for its reaper counts as gone)."""
-    try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return False
 
 
 def test_requests_for_one_device_never_overlap(envs):

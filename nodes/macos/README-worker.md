@@ -19,8 +19,8 @@ runs.
 ## Before you upgrade
 
 The installer replaces the FFmpeg that older nodes use. With an app older than 5.6.0, Dolby Vision Profile 5 files
-then fail or come out with a green and purple tint. Update the app first, or at the same time, then run the installer
-with the new `--version`.
+then fail or come out with a green and purple tint. Update the app first, or at the same time, then
+[update the node](#update).
 
 ## Install
 
@@ -37,9 +37,7 @@ chmod +x install-worker.sh uninstall-worker.sh
 ```
 
 The installer puts Python and FFmpeg into `~/Library/Application Support/MediaPreviewGenerator/WorkerNode`, and starts
-the node at every login. A first install without `--app` prints an address and a key. Run it again with the new
-`--version` whenever you update the app: the connection and key stay. An update stops the node for a short time while it
-installs.
+the node at every login. A first install without `--app` prints an address and a key.
 
 The FFmpeg is jellyfin-ffmpeg's macOS build. If HDR10 files fail with "Filter not found", or Dolby Vision Profile 5
 files fail with a message about `tonemap_videotoolbox`, download `install-worker.sh` and its files again, then run
@@ -58,6 +56,16 @@ The firewall entry is for the node's own `python`.
 
 The node also gets a [menu bar icon](../../docs/guides.md#menu-bar-icon).
 
+## Update
+
+Update the node whenever you update the app. Every version needs its own installer:
+
+- **The node calls the app:** click **New command** on the node's **Settings** tab in the app, and run the command on this Mac.
+- **Added by address:** download the installer's files again, from the new version's tag into one folder. In that folder,
+  run `chmod +x install-worker.sh uninstall-worker.sh`, then `./install-worker.sh --version X.Y.Z`.
+
+The node keeps its name, media folders and worker groups. It stops for a short time while it installs.
+
 ## Finish in the app
 
 For a node added by address, [enter its address and key](../../docs/remote-nodes.md#add-a-node-by-address). On the
@@ -65,6 +73,8 @@ node's **Media** tab, map each library's folder to where it is mounted on this M
 group in **Settings → Workers**.
 
 ## Uninstall
+
+In the folder with the installer, which is `~/mpg-node` after the app's command:
 
 ```bash
 ./uninstall-worker.sh

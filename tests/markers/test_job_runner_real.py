@@ -33,6 +33,7 @@ from media_preview_generator.web.job_models import JobStatus, is_user_visible_jo
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import groups_from_legacy
+from tests.helpers.processes import is_running
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import FakeRegistry, ready_publisher, ready_publisher_for, server_config
 from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS, patched_publisher_for
@@ -1193,15 +1194,6 @@ time.sleep(60)  # the test kills the process; this only bounds a leak
 """
 
 
-def _running(pid: int) -> bool:
-    """Whether a process is alive (a zombie isn't: it has stopped decoding)."""
-    try:
-        with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return False
-
-
 class _Hold:
     """Holds the first thread that reaches it, once armed, until the test releases it: a step that doesn't look at the
     job's cancel meanwhile (an ffprobe, the worker picking the file up, a text detection helper starting)."""
@@ -1342,7 +1334,7 @@ class TestACancelStopsTheFileWheneverItLands:
         lab.hold.released.set()
         (bin_dir / "stop").touch()
         for pid, _argv in started():
-            if _running(pid):
+            if is_running(pid):
                 os.kill(pid, signal.SIGKILL)
         wait_for(lambda: not TestCreditTextOnTheWorkers._worker().is_busy, timeout=15)
         store.close()
@@ -1383,7 +1375,7 @@ class TestACancelStopsTheFileWheneverItLands:
             lambda: not worker.is_busy, timeout=5, what=lambda: f"the file ran on after the cancel: {lab.started()}"
         )
         assert len(lab.started()) == decodes, lab.started()
-        assert not [pid for pid, _argv in lab.started() if _running(pid)], "a decode outlived the cancel"
+        assert not [pid for pid, _argv in lab.started() if is_running(pid)], "a decode outlived the cancel"
         assert lab.snapshot() == stored  # no answer, fingerprint, end picture or decision stored after the cancel
         assert lab.publisher.write.call_count == 0
         assert job.status is JobStatus.CANCELLED
@@ -1423,7 +1415,7 @@ class TestACancelStopsTheFileWheneverItLands:
         # The request is still busy (a helper starting takes 10-14 s): the decode must already be gone, not wait for it.
         def check():
             wait_for(
-                lambda: not [pid for pid, _argv in lab.started() if _running(pid)],
+                lambda: not [pid for pid, _argv in lab.started() if is_running(pid)],
                 timeout=3,
                 what="the decode ran on while text detection was busy",
             )

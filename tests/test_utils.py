@@ -39,6 +39,7 @@ from media_preview_generator.utils import (
     scratch_dir,
     setup_working_directory,
 )
+from tests.helpers.processes import is_running
 from tests.helpers.waiting import wait_for
 
 
@@ -352,15 +353,6 @@ class TestNodeHints:
         )
 
 
-def _running(pid: int) -> bool:
-    """A process that exists and isn't a zombie waiting to be reaped."""
-    try:
-        with open(f"/proc/{pid}/stat", encoding="ascii") as handle:
-            return handle.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
-
-
 def _cmdline(pid: int) -> bytes:
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as handle:
@@ -517,8 +509,8 @@ class TestDiesWithCaller:
             started.wait(10)
         finally:
             started.stdout.close()
-        wait_for(lambda: not _running(pid), what="the child to die with its parent")
-        still_running = _running(pid)
+        wait_for(lambda: not is_running(pid), what="the child to die with its parent")
+        still_running = is_running(pid)
         if still_running:
             os.kill(pid, signal.SIGKILL)
 
@@ -565,8 +557,8 @@ class TestDiesWithParent:
             started.wait(10)
         finally:
             started.stdout.close()
-        wait_for(lambda: not _running(pid), what="the child to die with its parent")
-        still_running = _running(pid)
+        wait_for(lambda: not is_running(pid), what="the child to die with its parent")
+        still_running = is_running(pid)
         if still_running:
             os.kill(pid, signal.SIGKILL)
 

@@ -17,6 +17,8 @@ from media_preview_generator.media import ffprobe as probe_module
 from media_preview_generator.media.ffprobe import MediaProbe, ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.subprocesses.freeze import Freeze
 from media_preview_generator.voice import analyze, detector, helper
+from tests.helpers.processes import is_running
+from tests.helpers.waiting import wait_for
 
 
 class FakeSession:
@@ -435,15 +437,8 @@ def test_a_helper_that_dies_takes_its_ffmpeg_with_it(tmp_path, monkeypatch):
     with pytest.raises(analyze.VoiceError):
         _run_fake(monkeypatch, tmp_path, body)
     pid = int(pidfile.read_text())
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        try:
-            with open(f"/proc/{pid}/stat", encoding="ascii") as handle:
-                if handle.read().rsplit(")", 1)[1].split()[0] == "Z":  # dead, waiting for its new parent to reap it
-                    break
-        except OSError:
-            break
-        time.sleep(0.05)
-    else:
+    try:
+        wait_for(lambda: not is_running(pid), timeout=5, what="the helper's child to end with it")
+    except AssertionError:
         os.kill(pid, 9)
-        pytest.fail("the helper's child outlived it")
+        raise

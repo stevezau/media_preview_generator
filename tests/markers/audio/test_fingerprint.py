@@ -25,6 +25,7 @@ from media_preview_generator.markers.audio import fingerprint as fpmod
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.media import ffprobe
 from media_preview_generator.media.ffprobe import AudioStream, ProbeError, ProbeStalledError, ProbeTimeoutError
+from tests.helpers.processes import is_running
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import SettableClock
 from tests.markers.fakes import process_state as _state
@@ -621,7 +622,7 @@ class TestPause:
         thread.join(10)
         assert isinstance(out.get("error"), fpmod.FingerprintError) and "cancelled" in str(out["error"])
         assert time.monotonic() - started < 3
-        assert not pathlib.Path(f"/proc/{pid}").exists() or _state(pid) == "Z"
+        assert not is_running(pid)
         assert group_signals[:2] == [(pid, signal.SIGSTOP), (pid, signal.SIGCONT)]
 
     def test_no_ffmpeg_starts_while_paused(self, tmp_path, monkeypatch, group_signals):
