@@ -130,3 +130,10 @@ def test_a_name_sqlite_cannot_store_leaves_the_other_files_saved(finished):
     finished.add("/m/good.mkv", PUBLISHED, None)
 
     assert [row["file"] for row in finished.rows()] == ["/m/good.mkv"]
+
+
+@pytest.mark.parametrize("job_id", ["", "../settings", "a/b", "j1.sqlite3", None])
+def test_a_job_id_that_could_leave_the_folder_is_refused(tmp_path, job_id):
+    """The ID becomes a file name, and that file is deleted when the job ends."""
+    with pytest.raises(ValueError, match="Invalid job ID"):
+        ledger_path(tmp_path, job_id)
