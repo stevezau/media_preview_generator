@@ -39,7 +39,9 @@ usage() {
     cat <<'EOF'
 Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode and
 start it now and at every login of this user. Settings → Nodes → Add node in the app writes the command for you.
-Run it again with another --version to update the node: its connection and key stay.
+
+To update the node, use the new version's installer: New command on the node's Settings tab in the app writes the
+command. For a node added by address, download the installer's files again. The node keeps its settings.
 
 --commit is for an app that runs a dev build: the full commit it was built from. Add node writes it for you.
 --app and --code make the node connect to the app. A first install without them prints the node's address and key to

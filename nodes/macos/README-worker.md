@@ -61,8 +61,8 @@ The node also gets a [menu bar icon](../../docs/guides.md#menu-bar-icon).
 Update the node whenever you update the app. Every version needs its own installer:
 
 - **The node calls the app:** click **New command** on the node's **Settings** tab in the app, and run the command on this Mac.
-- **Added by address:** download the installer's files again from the new version's tag, and run
-  `./install-worker.sh --version X.Y.Z`.
+- **Added by address:** download the installer's files again, from the new version's tag into one folder. In that folder,
+  run `chmod +x install-worker.sh uninstall-worker.sh`, then `./install-worker.sh --version X.Y.Z`.
 
 The node keeps its name, media folders and worker groups. It stops for a short time while it installs.
 
