@@ -25,6 +25,7 @@ from media_preview_generator.processing import ffmpeg_exits
 from media_preview_generator.processing.ffmpeg_exits import (
     GPU_LACKS_FORMAT,
     gpu_fallback_announcement,
+    gpu_lacks_the_decoder,
     gpu_lacks_the_format,
     was_interrupted,
 )
@@ -497,6 +498,18 @@ def _verdict_then_frames_refused(stream: str, codec: str, verdict: str, hwaccel:
     ]
 
 
+def _set_up_failed_then_frames_refused(stream: str) -> list[str]:
+    """A VAAPI run that names no verdict: the generic set-up failure line, then the GPU scaler refusing the frames
+    (a UHD 770 on H.264 High 10 at -loglevel info)."""
+    return [
+        f"Stream #0:0(jpn): Video: {stream}",
+        "[h264 @ 0x62c2a35da900] Failed setup for format vaapi: hwaccel initialisation returned error.",
+        *_frames_refused("scale_vaapi"),
+    ]
+
+
+HIGH_10 = "h264 (High 10), yuv420p10le(progressive), 1920x1080, SAR 1:1 DAR 16:9, 23.98 fps"
+
 NVDEC_LACKS = "Hardware is lacking required capabilities"
 VP8_ON_PASCAL = _verdict_then_frames_refused(
     "vp8, yuv420p(tv, progressive), 640x360, 24 fps", "vp8", NVDEC_LACKS, "cuda"
@@ -532,6 +545,7 @@ VERDICT_THEN_FRAMES_REFUSED = [
         ),
         id="h264-high10-on-vaapi-debug-log",
     ),
+    pytest.param("INTEL", _set_up_failed_then_frames_refused(HIGH_10), id="h264-high10-on-vaapi-info-log"),
 ]
 
 
@@ -577,6 +591,26 @@ class TestAFormatAWorkingGpuMayLack:
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
         assert GPU_LACKS_FORMAT in str(outcome.result), outcome.result
+
+    @pytest.mark.parametrize(
+        "stream",
+        [
+            pytest.param("h264 (High), yuv420p(tv, progressive), 1920x1080", id="h264-8-bit"),
+            pytest.param("hevc (Main 10), yuv420p10le(tv, progressive), 3840x2160", id="hevc"),
+        ],
+    )
+    def test_the_generic_set_up_line_on_another_format_is_a_driver_error(self, ffmpeg_run, stream):
+        lines = _set_up_failed_then_frames_refused(stream)
+        assert gpu_lacks_the_format(lines, lines) is False
+        assert gpu_lacks_the_decoder(218, lines, "vaapi", lines) is False
+
+    def test_a_driver_error_beside_high10_is_still_one(self):
+        lines = [
+            "[AVHWFramesContext @ 0x1] Failed to create surface: 2 (resource allocation failed).",
+            *_set_up_failed_then_frames_refused(HIGH_10),
+        ]
+        assert gpu_lacks_the_format(lines, lines) is False
+        assert gpu_lacks_the_decoder(218, lines, "vaapi", lines) is False
 
     def test_without_the_listing_the_gpu_is_blamed(self):
         assert gpu_lacks_the_format(["Conversion failed!"], ["Conversion failed!"]) is False
