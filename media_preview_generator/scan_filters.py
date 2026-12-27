@@ -36,7 +36,11 @@ def has_scan_filters(config: dict) -> bool:
 
 
 def reads_part_of_a_library(config: dict) -> bool:
-    """Whether an Intro & Credits, loudness or voice job reads chosen files or filtered ones, not whole libraries."""
+    """Whether an Intro & Credits, loudness or voice job reads chosen files or filtered ones, not whole libraries.
+
+    A redo of older results (``redo_older``) isn't one: it goes over whole libraries and skips the files that are up to
+    date. A caller that needs every file read asks about it too.
+    """
     return has_scan_filters(config) or any(
         config.get(key) for key in ("file_paths", "file_paths_ref", "reconcile", "verify", "follows_job_id")
     )

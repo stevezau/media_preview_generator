@@ -645,6 +645,42 @@ class TestMixedSpeeds:
         failed_at = store.member_fingerprint_failed_at(FileIdentity(e1, *on_disk_identity(e1)))
         assert (failed_at is None) is stopping
 
+    def test_a_sibling_the_stop_cut_off_gives_no_answer_from_the_rest(self, store, show):
+        """The other two agree on an intro, but the file would count as done with one episode fewer behind it."""
+        e1, e2, e3 = show(1, 3)
+        ctx = season_context(store, e3)
+
+        class StoppedAtE1(Audio):
+            def compute(self, path, *args, **kwargs):
+                if path == e1:
+                    shutdown._shutting_down = True
+                    raise fingerprint.FingerprintError("ffmpeg exited 255")
+                return super().compute(path, *args, **kwargs)
+
+        with StoppedAtE1() as audio:
+            out, _ = _run(ctx, e3, {"plex-1": ready_publisher()}, stage="process", probe_effect=audio.probe)
+        assert _evidence(store, e3, Source.SEASON_AUDIO) == []
+        assert out.outcome_key == FileOutcome.FAILED.value  # so the next start does it again
+
+        shutdown._shutting_down = False
+        with Audio() as audio:
+            _run(ctx, e3, {"plex-1": ready_publisher()}, stage="process", probe_effect=audio.probe)
+        (cand,) = _evidence(store, e3, Source.SEASON_AUDIO)
+        assert cand.origin == "2/2"
+
+    @pytest.mark.parametrize("stopping", [True, False], ids=["app-stopping", "app-running"])
+    def test_a_probe_that_failed_because_the_app_stopped_is_not_remembered(self, store, show, stopping):
+        e1, e2 = show(1, 2)
+        rec = record(store, e2)
+        shutdown._shutting_down = stopping
+        ctx = season_context(store, e2)
+        with patch.object(season_members, "probe_media", side_effect=ProbeError("ffprobe exited 255")):
+            assert season_members.member_record(ctx, e1) is None  # a sibling never read before
+            assert season_members.frame_rate_of(ctx, rec) is None  # the episode's own frame rate
+        for path in (e1, e2):
+            failed_at = store.member_probe_failed_at(FileIdentity(path, *on_disk_identity(path)))
+            assert (failed_at is None) is stopping, path
+
     def test_the_end_picture_check_reads_each_file_at_its_own_seconds(self, store, show):
         e1, e2, e3 = show(1, 3)
         rates = {e1: FILM, e2: FILM, e3: 25.0}
