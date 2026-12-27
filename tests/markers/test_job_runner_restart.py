@@ -11,11 +11,13 @@ from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_P
 from media_preview_generator.jobs import admission, lifecycle, preview_job
 from media_preview_generator.jobs import start as preview_runner
 from media_preview_generator.jobs.checkpoints import item_descriptor, write_checkpoint
-from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType
+from media_preview_generator.marker_types import FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import job_runner
+from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.finished_files import FinishedFiles
 from media_preview_generator.markers.outcomes import FileOutcome
+from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.markers.store import MarkerStore
 from tests.markers.fakes import (
@@ -206,6 +208,31 @@ class TestRestart:
         for path in paths:
             record.add(path, "markers_published", servers)
         record.close(ended=False)
+
+    @pytest.mark.parametrize(("redo_older", "again"), [(True, ["older.mkv"]), (False, [])], ids=["redo", "other-job"])
+    def test_a_redo_of_older_results_reads_again_what_an_update_made_older(self, env, tmp_path, redo_older, again):
+        """The app restarted into a version with a better credit text reader while the redo was part way through."""
+        store = env.ctx.store = MarkerStore(str(tmp_path / "markers.db"))
+        env.ctx.settings = load_global({})
+        env.ctx.decided_by = DecidedByTally()
+        paths = {name: str(tmp_path / name) for name in ("older.mkv", "current.mkv")}
+        try:
+            for name, version in (("older.mkv", CREDITS_TEXT_VERSION - 1), ("current.mkv", CREDITS_TEXT_VERSION)):
+                rec = store.upsert_file(
+                    FileIdentity(paths[name], 10, 1), duration_ms=1_400_000, season_key=None, is_movie=False
+                )
+                store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=version)
+            self._finished_by("j1", env, *paths.values())
+            env.job.config = {"libraries": [], **({"redo_older": True} if redo_older else {})}
+            new = job_item(str(tmp_path / "new.mkv"))
+            items = [*(job_item(path) for path in paths.values()), new]
+            with patch.object(job_runner, "build_items", return_value=(items, [], {})):
+                job_runner.run_intro_credits_job("j1")
+        finally:
+            store.close()
+
+        submitted = [item.canonical_path for item in env.dispatcher.submit_items.call_args.kwargs["items"]]
+        assert submitted == [*(paths[name] for name in again), new.canonical_path]
 
     @pytest.mark.parametrize("left", [["/m/c.mkv"], []], ids=["files-left", "nothing-left"])
     def test_a_job_that_parked_and_resumed_keeps_what_it_finished_since(self, env, left):

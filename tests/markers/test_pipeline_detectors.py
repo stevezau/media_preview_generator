@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator import shutdown
 from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers import decide, decide_chapters, intro_passes, pipeline, pipeline_item, pipeline_log
 from media_preview_generator.markers.audio import season
@@ -363,6 +364,37 @@ class TestStoredAnswers:
         assert out.message.startswith("intro: none")
         assert [r["status"] for r in out.publisher_rows] == [ServerStatus.WRITTEN.value]
         assert store.get_markers(store.get_file(media).id)[T.CREDITS][0].decided_by == ("credits_text",)
+
+    def test_a_read_the_stop_ended_leaves_the_file_for_the_next_start(self, store, media, monkeypatch):
+        """Its other marker was sent, so without this it would count as done and stay without an intro."""
+
+        def killed(*args, **kwargs):
+            monkeypatch.setattr(shutdown, "_shutting_down", True)
+            raise DetectorUnavailableError("ffmpeg exited 255", this_file=True)
+
+        text = LocalDetectorSpec(
+            Source.CREDITS_TEXT, frozenset({T.CREDITS}), MagicMock(return_value=detector_answer(TEXT_CREDITS))
+        )
+        ctx = _ctx(
+            store,
+            _registry(media, ServerType.PLEX),
+            detectors=(_spec(killed), text),
+            settings_raw={"sources": [], "detect": {"intro": True, "credits": True}},
+        )
+
+        out, _ = _run(ctx, media, _pubs(), stage="process")
+
+        assert [r["status"] for r in out.publisher_rows] == [ServerStatus.WRITTEN.value]
+        assert out.outcome_key == FileOutcome.FAILED.value
+
+    def test_a_file_fully_read_when_the_stop_begins_is_done(self, store, media, monkeypatch):
+        monkeypatch.setattr(shutdown, "_shutting_down", True)
+        audio = _spec(MagicMock(return_value=detector_answer(AUDIO_INTRO)))
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=(audio,), settings_raw=INTRO_ONLY)
+
+        out, _ = _run(ctx, media, _pubs(), stage="process")
+
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
 
 
 class TestWhereItRuns:

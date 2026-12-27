@@ -101,6 +101,7 @@ from .reconcile import LISTING_CONFIG_KEY, CheckServersListing
 from .settings import load_server
 from .source_counts import DecidedByTally, stored_groups
 from .store import MarkerStore
+from .versions import older_answer_paths
 
 # The progress keys of a retry's countdown (``wait_for_retry_time``), which the visible job of its chain shows too.
 _COUNTDOWN_KEYS = ("retry_eta", "retry_wait_total")
@@ -596,7 +597,12 @@ def _mark_retried_items_gone(
 
 
 def _skip_finished_before_restart(
-    jm, job_id: str, chain_head: str | None, items: list[ProcessableItem], store, finished: FinishedFiles
+    jm,
+    job_id: str,
+    chain_head: str | None,
+    items: list[ProcessableItem],
+    ctx: PipelineContext,
+    finished: FinishedFiles,
 ) -> Resumed:
     """What a revived job still has to do (``skip_finished``), from its own record of the files it finished.
 
@@ -608,7 +614,11 @@ def _skip_finished_before_restart(
     except Exception as exc:
         log_swallowed("DEBUG", "Couldn't read the Files-panel rows of job {}: {!r}", job_id, exc, exc=exc)
         listed = []
-    return skip_finished(items, [*listed, *finished.rows()], store)
+    older: set[str] = set()
+    if ctx.redo_older:
+        # An update since can have made answers the job already redid older again.
+        older = set().union(*(older_answer_paths(ctx.store.db_path, ctx.settings) or {}).values())
+    return skip_finished(items, [*listed, *finished.rows()], ctx.store, again=older)
 
 
 def _with_finished(state: dict, counts: dict[str, int]) -> dict:
@@ -1529,7 +1539,7 @@ def _run_job(
     checks_replaced_later = sent_files and not (cfg.get("verify") or cfg.get("verify_chain"))
     finished = state.finished = FinishedFiles(jm.config_dir, job_id)
     items, carried, replaced_before_restart, carried_outcomes = _skip_finished_before_restart(
-        jm, job_id, chain_head, items, ctx.store, finished
+        jm, job_id, chain_head, items, ctx, finished
     )
     if carried_outcomes:
         # The pipeline never decides for a file without an owner; the store may still hold an old run's.

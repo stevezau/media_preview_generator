@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, NamedTuple
 
 from loguru import logger
@@ -115,7 +115,9 @@ class Resumed(NamedTuple):
     outcomes: dict[str, str]
 
 
-def skip_finished(items: list[ProcessableItem], rows: Sequence[dict[str, Any]], store: MarkerStore) -> Resumed:
+def skip_finished(
+    items: list[ProcessableItem], rows: Sequence[dict[str, Any]], store: MarkerStore, *, again: Collection[str] = ()
+) -> Resumed:
     """Drop the files a job settled before a restart revived it, so they aren't looked up or published twice.
 
     A file isn't read from disk to see whether it was replaced since: 100,000 files take minutes, and a job that
@@ -125,6 +127,7 @@ def skip_finished(items: list[ProcessableItem], rows: Sequence[dict[str, Any]], 
         items: The files the job lists now.
         rows: Its results so far, oldest first: a file's last one counts.
         store: The markers store. A file it doesn't know runs again: a backup may have been restored at this start.
+        again: Files that run again even so.
 
     Returns:
         What is left to do.
@@ -147,7 +150,9 @@ def skip_finished(items: list[ProcessableItem], rows: Sequence[dict[str, Any]], 
     outcomes = {
         item.canonical_path: settled[item.canonical_path]
         for item in items
-        if item.canonical_path in settled and store.get_file(item.canonical_path) is not None
+        if item.canonical_path in settled
+        and item.canonical_path not in again
+        and store.get_file(item.canonical_path) is not None
     }
     if outcomes:
         logger.info("Resuming after a restart: {} file(s) finished before it are not checked again", len(outcomes))
