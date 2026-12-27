@@ -28,6 +28,7 @@ from ..marker_types import FileIdentity, MarkerType, MediaIds, Source
 from ..media.ffprobe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ProbeStalledError, ProbeTimeoutError, probe_media
 from ..plex_db.locks import cancellable_waits
 from ..processing.types import ProcessableItem
+from ..shutdown import is_shutting_down
 from ..utils import log_swallowed
 from .audio.season_files import is_utf8_name
 from .audio.season_members import season_intro_chapter_limit
@@ -842,6 +843,10 @@ class _FileRun:
         if read_failure:
             # A failed file leads with why; a file whose other type was written keeps its result and adds the failure.
             summary = f"{read_failure}; {summary}" if outcome is FileOutcome.FAILED else f"{summary}; {read_failure}"
+        if notes.unanswered and is_shutting_down():
+            # The stop can have ended that read. A file that fails in a stop runs again on the next start, and one whose
+            # other markers were sent has to as well.
+            outcome = FileOutcome.FAILED
         return ItemOutcome(outcome.value, summary, rows)
 
 

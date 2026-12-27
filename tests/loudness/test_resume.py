@@ -18,6 +18,7 @@ from media_preview_generator.audio_jobs.kind import read_source
 from media_preview_generator.audio_jobs.ledger import CompletionLedger
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.jobs.checkpoints import item_descriptor, write_checkpoint
+from media_preview_generator.jobs.ledger import delete_unneeded_ledgers, ledger_path
 from media_preview_generator.loudness import job
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.job_models import Job, JobStatus
@@ -231,7 +232,7 @@ def test_restarted_job_restores_written_counts_without_relying_on_display_histor
 
 def _saved_outcomes(lifecycle: Lifecycle, job_id: str) -> dict[str, str]:
     """Each file's outcome as saved in the job's ledger, which must exist."""
-    path = ledger_mod._path(lifecycle.manager.config_dir, job_id)
+    path = ledger_path(lifecycle.manager.config_dir, job_id)
     assert Path(path).exists()
     with sqlite3.connect(path) as conn:
         return {
@@ -606,7 +607,7 @@ def test_eight_threads_stop_at_a_cancel_and_wait_out_a_pause(
 def _make_ledger(config_dir, job_id, age_s=3600):
     ledger = CompletionLedger(config_dir, job_id, **KEYS)
     ledger.close()
-    path = ledger_mod._path(config_dir, job_id)
+    path = ledger_path(config_dir, job_id)
     old = time.time() - age_s
     for suffix in ("", "-wal", "-shm"):
         candidate = Path(f"{path}{suffix}")
@@ -620,7 +621,7 @@ def test_sweep_removes_finished_ledgers_but_keeps_needed_and_recent_ones(tmp_pat
     running = _make_ledger(tmp_path, "running")
     just_written = _make_ledger(tmp_path, "settling", age_s=0)
 
-    removed = ledger_mod.delete_unneeded_ledgers(tmp_path, {"running"})
+    removed = delete_unneeded_ledgers(tmp_path, {"running"})
 
     assert removed == 1
     assert not finished.exists()
@@ -629,7 +630,7 @@ def test_sweep_removes_finished_ledgers_but_keeps_needed_and_recent_ones(tmp_pat
 
 
 def test_sweep_without_a_ledger_folder_is_a_no_op(tmp_path):
-    assert ledger_mod.delete_unneeded_ledgers(tmp_path, set()) == 0
+    assert delete_unneeded_ledgers(tmp_path, set()) == 0
 
 
 def test_retention_sweep_keeps_running_and_pending_jobs(tmp_path):

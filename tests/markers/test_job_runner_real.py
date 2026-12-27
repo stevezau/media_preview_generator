@@ -14,6 +14,8 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
 from media_preview_generator.jobs import admission, group_runtime, lifecycle
+from media_preview_generator.jobs.dispatcher import reset_dispatcher
+from media_preview_generator.jobs.ledger import ledger_path
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.markers import job_runner, pipeline, pipeline_publish, pipeline_server_markers, triggers
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
@@ -1507,3 +1509,77 @@ class TestStopDuringAFile:
             assert [revived.id for revived in restored.requeue_interrupted_jobs()] == [job.id]
         finally:
             restored.close()
+
+
+class TestRestartOfALargeJob:
+    """A job remembers every file it finished, not only those its Files panel lists."""
+
+    FILES = [f"/m/{name}.mkv" for name in "abcde"]
+
+    @pytest.fixture
+    def checked(self, engine, monkeypatch):
+        """The files the job looked at, in order. The app stops while it looks at ``checked.stop_at``."""
+        looked_at: list[str] = []
+
+        def check_fn(item, *, cancel_check=None):
+            if not shutdown.is_shutting_down():
+                looked_at.append(item.canonical_path)
+            if item.canonical_path == state.stop_at:
+                shutdown.request_shutdown()
+            if shutdown.is_shutting_down():
+                return ItemOutcome("failed", "ffmpeg exited 255: received signal 15", [])
+            return ItemOutcome("markers_published", "", [])
+
+        state = SimpleNamespace(files=looked_at, stop_at=None)
+        handlers = KindHandlers(
+            check_fn=check_fn,
+            process_fn=lambda item, **kw: ItemOutcome("failed", "unexpected worker stage"),
+            outcome_keys=("markers_published", "failed"),
+        )
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 1)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: MagicMock())
+        monkeypatch.setattr(
+            job_runner,
+            "build_context",
+            lambda **kw: MagicMock(decided_by=DecidedByTally(), **{"take_missing.return_value": 0}),
+        )
+        monkeypatch.setattr(job_runner, "kind_handlers", lambda ctx: handlers)
+        monkeypatch.setattr(
+            job_runner, "build_items", lambda cfg, **kw: ([ProcessableItem(path, "") for path in self.FILES], [], {})
+        )
+        monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
+        return state
+
+    def _restart(self, engine, monkeypatch) -> JobManager:
+        """A new job manager over the same config folder, as the next start makes; it revives the job."""
+        engine.jm.close()
+        reset_dispatcher()
+        shutdown._shutting_down = False
+        jm = engine.jm = JobManager(config_dir=engine.jm.config_dir)
+        for module in (job_runner, lifecycle, triggers):
+            monkeypatch.setattr(module, "get_job_manager", lambda: jm)
+        monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda *a, **k: jm)
+        jm.requeue_interrupted_jobs()
+        return jm
+
+    def test_each_restart_carries_on_where_the_job_stopped(self, engine, checked, monkeypatch):
+        job_id = triggers.create_intro_credits_job(library_name="TV", priority=3, source="manual").id
+        record = ledger_path(engine.jm.config_dir, job_id)
+
+        for stop_at, looked_at in [("/m/c.mkv", self.FILES[:3]), ("/m/e.mkv", self.FILES[2:])]:
+            checked.files.clear()
+            checked.stop_at = stop_at
+            job_runner.run_intro_credits_job(job_id)
+            assert checked.files == looked_at
+            assert record.exists()
+            jm = self._restart(engine, monkeypatch)
+        checked.files.clear()
+        checked.stop_at = None
+        job_runner.run_intro_credits_job(job_id)
+
+        assert checked.files == ["/m/e.mkv"]
+        job = jm.get_job(job_id)
+        assert job.status is JobStatus.COMPLETED
+        assert job.progress.outcome["markers_published"] == len(self.FILES)
+        assert not record.exists()
