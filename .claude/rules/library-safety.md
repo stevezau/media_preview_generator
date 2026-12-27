@@ -44,7 +44,8 @@ that break them.
      raises `ValueError` without either rather than guessing a path.
    - Jellyfin, both layouts: the `0.jpg.meta` journal inside the `<width> - <w>x<h>/` folder.
    - Intro & Credits markers, and the rows that show chapter thumbnails in Plex, go through a server's own publisher
-     (`markers/publishers/`), never to a file under the media folder.
+     (`markers/publishers/`), never to a file under the media folder. The Emby and Jellyfin plugins also keep what they
+     were sent in `markers/<item id>.json` (written through `<item id>.json.tmp`) inside their own data folder.
    - Loudness: the `ln:*` fields in Plex's `media_streams.extra_data` and `ln:loudnessAnalysisVersion` in
      `metadata_items.extra_data`, written only by `loudness/plex_db.py` and put back only by `loudness/undo.py`.
    - Voice activity: rows of `blob_type` 8 / `media_part` in Plex's `blobs.db`, the mark in `media_parts.extra_data`,
@@ -76,12 +77,17 @@ that break them.
      `<stem>.<32 hex digits>.bif-tmp` once untouched for an hour or since before the app started.
    - A chapter run removes, under the folder's lock, the `.mpg-chapter-<8 characters>` folders and
      `.mpg-chapters-<8 characters>.json` files in the bundle's `Contents/Chapters/` once untouched for an hour.
+   - Deleting one file's previews on request (`output/delete_preview.py`) derives each path again from rule 1, follows
+     no link, and needs proof that this app made it: a frame interval in the header of a Plex BIF, the `.meta` note for
+     Emby and Jellyfin. Anything else is reported as left in place.
+   - A Plex publish, and that delete, also remove the `index-sd.bif.meta` an older version left beside the BIF.
    - Never delete anything under `/data*` that isn't one of the outputs above.
 
 5. **Write atomically and re-check the source.** A BIF is packed to a temp file beside the target and renamed over
    it. Jellyfin trickplay goes to a sibling staging folder and is renamed into place, so a crash leaves the old
-   output. `PlexBundleAdapter` re-checks the source file's fingerprint before publishing (`SourceFileChangedError`)
-   so a file replaced mid-run never gets the old file's preview.
+   output. Where the disk refuses to rename a folder, the sheets are replaced one by one through `.<sheet>.new`
+   copies, `0.jpg` last, so a half-finished set never looks complete. `PlexBundleAdapter` re-checks the source file's
+   fingerprint before publishing (`SourceFileChangedError`) so a file replaced mid-run never gets the old file's preview.
 
 6. **Route a file only to the servers that own it.** `find_owning_servers` (`servers/ownership.py`) matches a path to
    the servers whose enabled libraries contain it. `resolve_per_item_pin` (`jobs/worker.py`) narrows that: a job's
