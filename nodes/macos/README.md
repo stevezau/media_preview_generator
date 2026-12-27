@@ -85,8 +85,8 @@ Run this in Terminal as the same user:
 ~/Library/Application\ Support/MediaPreviewGenerator/PlexDbNode/uninstall.sh
 ```
 
-This removes the program, its login entry and its firewall entry, and the menu bar icon unless the worker node is on this
-Mac. It keeps the node's data folder. `--remove-data` also
+This removes the program, its login entry and its firewall entry, and the menu bar icon unless the worker node is
+installed too. It keeps the node's data folder. `--remove-data` also
 deletes the key and log, but keeps the loudness undo record, the only way to put Plex's audio tracks back. Add
 `--remove-undo-record` to delete the loudness undo record too. To undo loudness writes after removing the node, install
 it again first.

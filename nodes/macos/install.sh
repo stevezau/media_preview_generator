@@ -128,7 +128,7 @@ if [[ "$with_icon" == true && -f "$here/$icon_zip_name" ]]; then
     if install_icon "$here/$icon_zip_name"; then
         echo "Added Media Preview Node to the menu bar."
     else
-        echo "Couldn't add the menu bar icon. The node runs without it. To try again, run install.sh again." >&2
+        echo "Couldn't add the menu bar icon. The node runs without it. Run install.sh again to add it." >&2
     fi
 fi
 

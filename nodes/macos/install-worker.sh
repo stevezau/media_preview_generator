@@ -649,7 +649,7 @@ add_icon() {
     if install_icon "$_zip"; then
         echo "Added Media Preview Node to the menu bar."
     else
-        echo "Couldn't add the menu bar icon. The node runs without it. To try again, run the installer again." >&2
+        echo "Couldn't add the menu bar icon. The node runs without it. Run the installer again to add it." >&2
     fi
 }
 [[ "$with_icon" != true ]] || add_icon
