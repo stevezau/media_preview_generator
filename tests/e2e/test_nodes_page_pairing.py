@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import socket
+import subprocess
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -36,6 +37,7 @@ APP = "http://192.168.1.10:8080"
 CALLED_BEFORE = re.compile(r"\bLast called \d+s ago\.")
 IMAGE = "stevezzau/media_preview_generator"
 MAC_RAW = "https://raw.githubusercontent.com/stevezau/media_preview_generator"
+MAC_FILES = "{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}"
 LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost."
 NO_MAC = (
     "The Mac installer needs a released version or a published dev build. This app runs neither, so it can't use a Mac "
@@ -89,9 +91,25 @@ def _let_polls_pass(page: Page) -> None:
 
 
 def _installer_words(command: str, tmp_path) -> list[str]:
-    line = command.strip().splitlines()[-1]
+    line = command.strip().splitlines()[-1].strip()
     assert line.startswith("./install-worker.sh ")
     return _words("printf '%s\\0' " + line.removeprefix("./install-worker.sh "), tmp_path)
+
+
+def _run_mac_command(command: str, tmp_path, *, curl: str) -> tuple[int, bool]:
+    """Run the pasted command with a stand-in ``curl``, where an older installer was left behind.
+
+    Returns:
+        The command's exit code, and whether that older installer ran.
+    """
+    folder, stubs, ran = tmp_path / "mpg-node", tmp_path / "stubs", tmp_path / "ran"
+    for path, text in ((folder / "install-worker.sh", f'touch "{ran}"'), (stubs / "curl", curl)):
+        path.parent.mkdir()
+        path.write_text(f"#!/bin/sh\n{text}\n")
+        path.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": f"{stubs}:/usr/bin:/bin"}
+    done = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True, timeout=20)
+    return done.returncode, ran.exists()
 
 
 def _expected_docker(gpu: list[str], *, name: str = "", folder: str = "/mnt/media", app: str = APP) -> list[str]:
@@ -158,9 +176,7 @@ class TestCommand:
         command = _command(panel)
 
         _syntax_ok(command)
-        assert f'curl -fsSLO "{MAC_RAW}/{APP_VERSION}/nodes/macos/$f"' in command
-        for file in ("install-worker.sh", "uninstall-worker.sh", "_common.sh", "micromamba.pins", "worker-env.lock"):
-            assert file in command
+        assert f'curl -fsSLO --fail-early "{MAC_RAW}/{APP_VERSION}/nodes/macos/{MAC_FILES}"' in command
         assert _installer_words(command, tmp_path) == [
             "--version",
             APP_VERSION,
@@ -277,9 +293,25 @@ class TestCommand:
 
         command = _command(panel)
         _syntax_ok(command)
-        assert f'curl -fsSLO "{MAC_RAW}/{commit}/nodes/macos/$f"' in command
+        assert f'curl -fsSLO --fail-early "{MAC_RAW}/{commit}/nodes/macos/{MAC_FILES}"' in command
         words = ["--version", "5.7.0.dev3", "--commit", commit, "--app", APP, "--code", "K7QF-29XM"]
         assert _installer_words(command, tmp_path) == words
+
+    def test_a_failed_download_on_a_mac_never_runs_an_older_installer(
+        self, authed_page: Page, app_url: str, tmp_path
+    ) -> None:
+        """The older one would build the new version with the packages of its own."""
+        _open_dialog(authed_page, app_url)
+        panel = _panel(authed_page)
+        panel.get_by_label("This app is at").fill(APP)
+        _choose(panel, "Mac")
+        expect(panel.locator(".np-cmd-text")).to_contain_text("install-worker.sh --version")
+        command = _command(panel)
+
+        (tmp_path / "ok").mkdir()
+        (tmp_path / "failed").mkdir()
+        assert _run_mac_command(command, tmp_path / "ok", curl="exit 0") == (0, True)
+        assert _run_mac_command(command, tmp_path / "failed", curl="exit 22") == (22, False)
 
     def test_a_build_with_no_known_commit_has_no_mac(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])

@@ -1805,13 +1805,13 @@ A worker node added by address can call the app instead. It keeps its name, mapp
    container. On a Mac, run the installer command it shows.
 
 For a node that already calls the app, **New command** on the same tab makes a new code. Use it to replace the machine,
-or after the node lost its `/config`.
+to update a Mac, or after the node lost its `/config`.
 
 ### When the app's address changes
 
 Set `APP_URL` to the new address on each node and recreate its container. On a Mac, run
-`./install-worker.sh --version X.Y.Z --app http://NEW_ADDRESS:8080` in the installer's folder (`X.Y.Z` is the app's
-version).
+`./install-worker.sh --version X.Y.Z --app http://NEW_ADDRESS:8080` in `~/mpg-node`, where the app's command put the
+installer (`X.Y.Z` is the app's version).
 No new code is needed. A node added by address needs nothing.
 
 ### When a node's address changes
@@ -1824,8 +1824,9 @@ click **Save**.
 When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
 work. Recreate the container with the same settings and keep its `/config`: `docker compose pull && docker compose up -d`,
 or `docker pull`, `docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again.
-Watchtower can do this too. On a Mac, run the installer again with the new `--version`. If the app runs a dev build,
-click **New command** on the node's **Settings** tab instead and run what it shows.
+Watchtower can do this too. On a Mac, click **New command** on the node's **Settings** tab and run what it shows: every version
+needs its own installer. For a Mac added by address,
+[download the installer's files again](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md#install).
 
 A Plex database node only has to be new enough, and its **Setup Health** says when it isn't. Follow the update steps for
 [Linux](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md),

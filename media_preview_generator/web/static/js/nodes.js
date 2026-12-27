@@ -1613,7 +1613,7 @@
         state.textContent = linked ? connectionText(node) : '';
         $('#nodeLinkBtn').textContent = linked ? 'New command' : 'Let the node connect to this app';
         $('#nodeLinkHint').textContent = linked
-            ? 'For a node that lost its config folder, or to move it to another machine.'
+            ? 'For a node that lost its config folder, to move it to another machine, or to update a Mac.'
             : 'The node then needs no open port, and its address can change.';
     }
 

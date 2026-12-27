@@ -76,7 +76,8 @@ def _open(
     servers_api = ServersApi(page, servers)
     api = _open_nodes(page, app_url, nodes or [], path=path)
     api.probe_answer = {"ok": True, "info": _plex_db_info()}
-    expect(page.locator("#addNodePlexDb")).to_be_visible()
+    # Focused once the dialog has finished opening: it ignores Esc until then.
+    expect(page.locator("#addNodePlexDbCommand input:checked")).to_be_focused()
     return api, servers_api
 
 

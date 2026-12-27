@@ -11,7 +11,7 @@
     // The app names a new node's GPU after its first check, a moment after it says "connected".
     const GPU_WAIT_MS = 15000;
     const IMAGE = 'stevezzau/media_preview_generator';
-    const MAC_FILES = 'install-worker.sh uninstall-worker.sh _common.sh micromamba.pins worker-env.lock';
+    const MAC_FILES = '{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}';
     const MAC_RAW = 'https://raw.githubusercontent.com/stevezau/media_preview_generator';
 
     const KINDS = {
@@ -53,18 +53,17 @@
         return lines.join(' \\\n  ');
     }
 
-    // A dev build has no tag: its installer and its files come from the commit it was built from.
+    // A dev build has no tag: its installer and its files come from the commit it was built from. The steps are chained,
+    // so a download that fails never runs an older installer left in the folder.
     function macCommand(v) {
         const name = v.name ? ` --name ${shellWord(v.name)}` : '';
         const commit = v.released ? '' : ` --commit ${shellWord(v.commit)}`;
         const ref = encodeURIComponent(v.released ? v.version : v.commit);
         return [
-            'mkdir -p ~/mpg-node && cd ~/mpg-node',
-            `for f in ${MAC_FILES}; do`,
-            `  curl -fsSLO "${MAC_RAW}/${ref}/nodes/macos/$f"`,
-            'done',
-            'chmod +x *.sh',
-            `./install-worker.sh --version ${shellWord(v.version)}${commit} --app ${shellWord(v.app)} --code ${shellWord(v.code)}${name}`,
+            'mkdir -p ~/mpg-node && cd ~/mpg-node &&',
+            `  curl -fsSLO --fail-early "${MAC_RAW}/${ref}/nodes/macos/${MAC_FILES}" &&`,
+            '  chmod +x *.sh &&',
+            `  ./install-worker.sh --version ${shellWord(v.version)}${commit} --app ${shellWord(v.app)} --code ${shellWord(v.code)}${name}`,
         ].join('\n');
     }
 
