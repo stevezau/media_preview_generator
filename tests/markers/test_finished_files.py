@@ -1,6 +1,5 @@
 """What a job keeps about the files it finished, and what a restart makes of it."""
 
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -116,14 +115,11 @@ def test_a_record_that_cannot_be_opened_is_one_warning(tmp_path, loguru_caplog):
     assert len(warnings) == 1 and "Couldn't save which files job j1 finished" in warnings[0]
 
 
-def test_a_full_disk_is_one_warning_and_the_job_goes_on(finished, monkeypatch, loguru_caplog):
-    def full(self, path, payload):
-        raise sqlite3.OperationalError("database or disk is full")
-
-    monkeypatch.setattr(JobLedger, "save", full)
+def test_a_full_disk_is_one_warning_and_the_job_goes_on(finished, loguru_caplog):
+    finished._ledger._conn.execute("PRAGMA max_page_count=1")  # SQLite's own limit gives the error a full disk gives
 
     for name in ("a", "b"):
-        finished.add(f"/m/{name}.mkv", PUBLISHED, None)
+        finished.add(f"/m/{name * 9000}.mkv", PUBLISHED, None)
 
     warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1 and "database or disk is full" in warnings[0]
