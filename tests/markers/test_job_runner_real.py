@@ -5,6 +5,7 @@ import signal
 import sqlite3
 import sys
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -17,6 +18,7 @@ from media_preview_generator.jobs import admission, group_runtime, lifecycle
 from media_preview_generator.jobs.dispatcher import reset_dispatcher
 from media_preview_generator.jobs.ledger import ledger_path
 from media_preview_generator.jobs.worker import is_job_thread_for
+from media_preview_generator.marker_types import MarkerType, Source
 from media_preview_generator.markers import (
     job_runner,
     pipeline,
@@ -27,8 +29,8 @@ from media_preview_generator.markers import (
     triggers,
 )
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
-from media_preview_generator.markers.outcomes import FILE_BUSY, PLEX_DB_BUSY, VERIFY_LATER
-from media_preview_generator.markers.pipeline_context import PipelineContext
+from media_preview_generator.markers.outcomes import FILE_BUSY, PLEX_DB_BUSY, VERIFY_LATER, FileOutcome
+from media_preview_generator.markers.pipeline_context import LocalDetectorSpec, PipelineContext
 from media_preview_generator.markers.pipeline_setup import default_local_detectors
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.source_counts import DecidedByTally
@@ -45,7 +47,7 @@ from media_preview_generator.worker_groups import groups_from_legacy
 from tests.helpers.processes import is_running
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import FakeRegistry, ready_publisher, ready_publisher_for, server_config
-from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS, patched_publisher_for
+from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS, detector_answer, patched_publisher_for
 
 DURATION = 1_321_472
 CHAPTERS = (
@@ -605,7 +607,8 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
                 job_id = self._job(setup, publishers)
             publisher.write.assert_not_called()
 
-        assert len(runs) == (3 if code == PLEX_DB_BUSY else 4)  # the database's first refusal was at the check stage
+        # A held file goes back to the checking stage: a worker takes it only while another job runs the file.
+        assert len(runs) == (0 if code == PLEX_DB_BUSY else 4)
         [row] = engine.jm.get_file_results(job_id)
         [server] = row["servers"]
         assert server["reason_code"] == code
@@ -720,6 +723,166 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
             "jf-1": {"markers_written": 1},
         }
         assert publishers["jf-1"].write.call_count == 1
+
+    TWO_SERVERS = (("jf-1", ServerType.JELLYFIN), ("plex-1", ServerType.PLEX))
+
+    @staticmethod
+    def _lock_taken(monkeypatch, *, once: bool = False) -> threading.Event:
+        """Once set, another job holds the file's run lock: for good, or until a worker was turned away once."""
+        taken = threading.Event()
+        real = pipeline.file_run_lock
+
+        @contextmanager
+        def lock(path, **kwargs):
+            if not taken.is_set():
+                with real(path, **kwargs) as held:
+                    yield held
+                return
+            if once and kwargs["wait_s"] is None:
+                taken.clear()
+            yield False
+
+        monkeypatch.setattr(pipeline, "file_run_lock", lock)
+        return taken
+
+    @staticmethod
+    def _unreadable(monkeypatch, *, once: bool = False) -> threading.Event:
+        """Once set, the next run can't stat the file (every later one, unless ``once``)."""
+        broken = threading.Event()
+        real = os.stat
+
+        def stat(path, *args, **kwargs):
+            if broken.is_set() and sys._getframe(1).f_code.co_name == "_identify":
+                if once:
+                    broken.clear()
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", stat)
+        return broken
+
+    def _busy_then(self, publisher, after) -> None:
+        """Plex's write gives up on the database, then ``after`` happens; later writes succeed unless it says not."""
+
+        def busy_once(*args, **kwargs):
+            publisher.write.side_effect = publisher.succeed
+            after()
+            raise errors.plex_busy_error(121)
+
+        publisher.write.side_effect = busy_once
+
+    def _assert_counted_once(self, engine, job_id, built, outcome: FileOutcome) -> dict:
+        """The job counted the one file once, and the write that happened once."""
+        job = engine.jm.get_job(job_id)
+        assert _outcome(engine.jm, job_id) == {outcome.value: 1}
+        assert (job.progress.processed_items, job.progress.total_items) == (1, 1)
+        assert job.progress.marker_sources == {"intro": {"chapters": 1}, "credits": {"chapters": 1}}
+        assert built[-1]._sent["JF-1"] == 1
+        [row] = engine.jm.get_file_results(job_id)
+        assert {p["server_id"]: sum(p["counts"].values()) for p in job.publishers} == {"jf-1": 1, "plex-1": 1}
+        return row
+
+    @pytest.mark.parametrize("cause", ["another-job-has-it", "unreadable"])
+    @pytest.mark.parametrize("holds", ["left", "used-up"])
+    def test_a_rerun_with_nothing_of_its_own_keeps_the_held_result(
+        self, engine, setup, contexts, monkeypatch, cause, holds
+    ):
+        _, publishers = setup.make(list(self.TWO_SERVERS))
+        built = contexts()
+        plex = publishers["plex-1"]
+        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.0)
+        fault = self._lock_taken if cause == "another-job-has-it" else self._unreadable
+        event = fault(monkeypatch, once=holds == "left")
+        self._busy_then(plex, event.set)
+        job_id = self._job(setup, publishers)
+
+        lines = self._hold_lines(engine.jm, job_id)
+        if holds == "left":
+            assert [line[-len("(2 of 3)") :] for line in lines] == ["(1 of 3)", "(2 of 3)"]
+            row = self._assert_counted_once(engine, job_id, built, FileOutcome.PUBLISHED)
+            assert {s["id"]: s["status"] for s in row["servers"]} == {
+                "jf-1": "markers_written",
+                "plex-1": "markers_written",
+            }
+            assert built[-1].busy_promised() == set()
+            assert self._retries(engine.jm) == []
+            return
+        assert [line[-len("(1 of 3)") :] for line in lines] == ["(1 of 3)", "(2 of 3)", "(3 of 3)"]
+        row = self._assert_counted_once(engine, job_id, built, FileOutcome.PARTLY_FAILED)
+        servers = {s["id"]: s for s in row["servers"]}
+        assert servers["jf-1"]["status"] == "markers_written"
+        assert (servers["plex-1"]["status"], servers["plex-1"]["reason_code"]) == ("failed", PLEX_DB_BUSY)
+        assert servers["plex-1"]["message"].endswith("; this job tries again after its other files")
+        if cause == "unreadable":
+            assert row["reason"].startswith("Couldn't read the file: PermissionError; ")
+        assert built[-1].busy_promised() == {setup.path}
+        (retry,) = self._retries(engine.jm)
+        assert retry.config["file_paths"] == [setup.path]
+
+    def test_a_file_gone_while_it_was_held_ends_not_found_and_gives_back_the_promise(self, engine, setup, contexts):
+        _, publishers = setup.make(list(self.TWO_SERVERS))
+        built = contexts()
+        self._busy_then(publishers["plex-1"], lambda: os.remove(setup.path))
+        job_id = self._job(setup, publishers)
+        assert _outcome(engine.jm, job_id) == {FileOutcome.FILE_NOT_FOUND.value: 1}
+        assert built[-1].busy_promised() == set()
+
+    @pytest.mark.parametrize("when", ["while-held", "during-the-rerun"])
+    def test_a_file_replaced_under_a_hold_says_what_happened_to_the_new_one(self, engine, setup, monkeypatch, when):
+        _, publishers = setup.make(list(self.TWO_SERVERS))
+        jellyfin, plex = publishers["jf-1"], publishers["plex-1"]
+        replaced = threading.Event()
+
+        def replace() -> None:
+            with open(setup.path, "ab") as handle:
+                handle.write(b"new")
+            jellyfin.write.side_effect = errors.PublishError("Jellyfin refused it")
+            replaced.set()
+
+        if when == "while-held":
+            self._busy_then(plex, replace)
+        else:
+            self._busy_then(plex, lambda: None)
+            real = pipeline.identity_changed
+
+            def changed(rec):
+                if plex.write.call_count == 1 and not replaced.is_set():  # the rerun, before it publishes
+                    replace()
+                    return True
+                return real(rec)
+
+            monkeypatch.setattr(pipeline, "identity_changed", changed)
+        job_id = self._job(setup, publishers)
+        assert replaced.is_set()
+        [row] = engine.jm.get_file_results(job_id)
+        assert {s["id"]: s["status"] for s in row["servers"]} == {"jf-1": "failed", "plex-1": "markers_written"}
+
+    def test_a_forced_file_held_by_a_worker_is_published_by_the_checking_stage(self, engine, setup, monkeypatch):
+        detected: list = []
+        _, publishers = setup.make([("plex-1", ServerType.PLEX)])
+        factory = job_runner.build_context
+
+        def build(**kwargs):
+            ctx = factory(**kwargs)
+            ctx.local_detectors = (
+                LocalDetectorSpec(
+                    Source.CREDITS_TEXT,
+                    frozenset({MarkerType.CREDITS}),
+                    lambda file, **kw: detected.append(file.canonical_path) or detector_answer(),
+                ),
+            )
+            return ctx
+
+        monkeypatch.setattr(job_runner, "build_context", build)
+        runs: list = []
+        real = pipeline.process_item
+        monkeypatch.setattr(pipeline, "process_item", lambda *a, **k: runs.append(1) or real(*a, **k))
+        publisher = publishers["plex-1"]
+        self._busy_then(publisher, lambda: None)
+        job_id = self._job(setup, publishers, source="inspector", force=True)
+        assert (len(runs), detected) == (1, [setup.path])
+        assert publisher.write.call_count == 2
+        assert _outcome(engine.jm, job_id) == {FileOutcome.PUBLISHED.value: 1}
 
     @pytest.mark.parametrize("pin", ["plex-1", "emby-1", "jf-1"])
     def test_retry_publishes_only_to_pinned_server(self, engine, setup, pin):

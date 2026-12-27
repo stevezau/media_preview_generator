@@ -40,6 +40,7 @@ from typing import cast
 
 from loguru import logger
 
+from ..job_kinds import ItemOutcome
 from ..logging_config import PER_FILE_LOG
 from ..marker_types import SEASON_AUDIO_SOURCES, SERVER_SOURCES, SOURCE_LABELS, Marker, MarkerType, Source
 from .carry_over import CARRIED_OVER
@@ -142,6 +143,9 @@ class RunNotes:
         early_decided: The decided markers per type at the early publish; a final row of a failed re-check is kept as
             written only while the read changed none of them.
         early_summary: The file's summary at the early publish.
+        held_outcome: The result of the run the job held the file after (``retry_in_s`` cleared): the file's result
+            until a later run has its own.
+        held_groups: The held result's decided groups (``decided_groups``), counted if the file ends on it.
         logged: Whether the file's lines were written.
         held: ``(text, level)`` lines of the checking thread's stage not written yet: a file that ends with nothing new
             to send drops them (like an unchanged preview, which logs nothing), anything else writes them in order.
@@ -168,11 +172,34 @@ class RunNotes:
     early_rows: list[dict] = field(default_factory=list)
     early_decided: dict = field(default_factory=dict)
     early_summary: str = ""
+    held_outcome: ItemOutcome | None = None
+    held_groups: dict[MarkerType, str] = field(default_factory=dict)
     logged_sources: set[tuple[Source, str]] = field(default_factory=set)
     dropped: set[tuple[Source, str]] = field(default_factory=set)
     logged: bool = False
     held: list[tuple[str, str]] = field(default_factory=list)
     live: bool = False
+
+    def carried(self) -> RunNotes:
+        """The notes a held file's next run starts with: what was sent for it, and its result so far."""
+        return RunNotes(
+            title=self.title,
+            sent_early=self.sent_early,
+            early_rows=self.early_rows,
+            early_decided=self.early_decided,
+            early_summary=self.early_summary,
+            held_outcome=self.held_outcome,
+            held_groups=self.held_groups,
+        )
+
+    def forget_sent(self) -> None:
+        """Drop what was sent for a file that has been replaced since, and the result that came with it."""
+        self.sent_early = set()
+        self.early_rows = []
+        self.early_decided = {}
+        self.early_summary = ""
+        self.held_outcome = None
+        self.held_groups = {}
 
     def answered(self, source: Source, origin: str = "") -> None:
         """Record that ``source`` answered (and the answer was stored) during this job.

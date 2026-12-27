@@ -46,7 +46,11 @@ def trim_once() -> bool:
             return False
         before = _used_mib()
         ctypes.CDLL(None).malloc_trim(0)
-        logger.debug("Handed freed memory back to the system: {} MiB in use before, {} MiB after", before, _used_mib())
+        after = _used_mib()
+        numbers = ""
+        if before is not None and after is not None:
+            numbers = f": {before} MiB resident plus swapped before, {after} after"
+        logger.debug("Handed freed memory back to the system{}", numbers)
     except Exception as exc:  # a housekeeping call must never take the process down
         logger.debug("Couldn't hand freed memory back to the system: {}", exc)
         return False

@@ -98,8 +98,10 @@ from .pipeline_facts import (
     publishing_owners,
 )
 from .pipeline_item import (
+    FILE_BUSY_MESSAGE,
     FileReplacedError,
     ItemServers,
+    end_as_held,
     file_run_lock,
     forget_run,
     hold_if_busy,
@@ -343,10 +345,14 @@ class _FileRun:
                 if unchanged
                 else frozenset()
             )
-            ctx._replaced_at_start[path] = existing is not None and not unchanged
+            # A parked job's restored True stays: the stage before the park already stored the new file.
+            ctx._replaced_at_start[path] = ctx._replaced_at_start.get(path, False) or (
+                existing is not None and not unchanged
+            )
         elif existing is not None and not unchanged:
             ctx._answers_before[path] = frozenset()  # what the new file had stored is read again
             ctx._replaced_at_start[path] = True
+            notes.forget_sent()
         probe = None
         stale_rules = (
             unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
@@ -835,8 +841,9 @@ class _FileRun:
         rows = keep_early_sends(notes, rows, decisions)
         outcome = file_outcome({r["status"] for r in rows})
         retry_in_s = hold_if_busy(ctx, self.path, title, rows)
-        if retry_in_s is None and outcome is not FileOutcome.FAILED:
-            ctx.decided_by.add(decided_groups(decisions))
+        counted = decided_groups(decisions) if outcome is not FileOutcome.FAILED else {}
+        if retry_in_s is None:
+            ctx.decided_by.add(counted)
         try:
             log_file(ctx, rows, notes, outcome=outcome, title=title)
         except Exception as exc:
@@ -856,13 +863,8 @@ class _FileRun:
         if retry_in_s is not None:
             # The next run keeps what this one wrote as written, as a worker's read keeps an early publish.
             keep_sent(notes, rows, decisions, summary)
-            ctx._run_notes[self.path] = RunNotes(
-                title=notes.title,
-                sent_early=notes.sent_early,
-                early_rows=notes.early_rows,
-                early_decided=notes.early_decided,
-                early_summary=notes.early_summary,
-            )
+            notes.held_outcome, notes.held_groups = ItemOutcome(outcome.value, summary, rows), counted
+            ctx._run_notes[self.path] = notes.carried()
         return ItemOutcome(outcome.value, summary, rows, retry_in_s=retry_in_s)
 
 
@@ -965,7 +967,14 @@ def _run(
                     if not local:
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
                         return None
-                    early = early_outcome(ctx._run_notes.get(path))
+                    kept = ctx._run_notes.get(path)
+                    if kept is not None and kept.held_outcome is not None and not (cancel_check and cancel_check()):
+                        ended = end_as_held(ctx, path, kept, why=FILE_BUSY_MESSAGE)
+                        if ended.retry_in_s is None:
+                            count_skipped(ctx, ctx._pending_skips.pop(path, {}))
+                        forget_run(ctx, path, held=ended.retry_in_s is not None)
+                        return ended
+                    early = early_outcome(kept)
                     if early is not None:
                         # What this job already sent stays the file's result; the other job's run reads it.
                         forget_run(ctx, path)
@@ -1023,6 +1032,18 @@ def _run(
                         return None
                     if outcome.outcome_key == FileOutcome.FAILED.value and outcome.message == _CANCELLED:
                         outcome = early_outcome(notes) or outcome
+                    if notes.held_outcome is not None:
+                        if outcome.outcome_key in _NOTHING_CHECKED or outcome.outcome_key == FileOutcome.SKIPPED.value:
+                            ctx.release_busy_retry(path)  # no retry follows a file there is nothing to send for
+                        elif (
+                            outcome.outcome_key == FileOutcome.FAILED.value
+                            and outcome.message != _CANCELLED
+                            and not outcome.publisher_rows
+                        ):  # the file couldn't be read this time: the held run's result is still the latest
+                            log_failure(ctx, path, notes, outcome.message)
+                            outcome = end_as_held(ctx, path, notes, error=outcome.message)
+                            if outcome.retry_in_s is not None:
+                                ctx._run_notes[path] = notes.carried()
                     held = outcome.retry_in_s is not None
                     forget_run(ctx, path, held=held)
                     if held:
@@ -1045,6 +1066,8 @@ def _run(
             logger.info("{} changed while its markers were detected; detecting again", path)
             ctx._answers_before.pop(path, None)  # what the new file had stored is read again
             ctx._replaced_at_start.pop(path, None)
+            if (kept := ctx._run_notes.get(path)) is not None:
+                kept.forget_sent()
     forget_run(ctx, path)
     message = "The file kept changing while it was analysed; it will be tried again on the next job"
     log_failure(ctx, path, notes or RunNotes(), message)

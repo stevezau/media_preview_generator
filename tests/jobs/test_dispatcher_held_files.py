@@ -105,7 +105,8 @@ def test_held_file_runs_again_after_delay_and_counts_once(make_dispatcher, recor
         check = None
     else:
         runs = _Runs(a=[_done()])
-        check = lambda item, *, cancel_check: _busy()  # noqa: E731
+        answers = [_busy(), None]  # held by the check; the next check needs a worker
+        check = lambda item, *, cancel_check: answers.pop(0)  # noqa: E731
     started = time.monotonic()
     tracker = _submit(dispatcher, runs, "/m/a.mkv", check_fn=check, on_item_complete=finished)
     assert tracker.wait(timeout=10)
@@ -161,7 +162,7 @@ def test_pause_holds_released_file(make_dispatcher, records):
     paused.set()
     wait_for(lambda: not tracker.held)
     time.sleep(0.3)
-    assert len(runs.calls) == 1 and len(tracker.item_queue) == 1
+    assert len(runs.calls) == 1 and len(tracker.check_queue) == 1
     paused.clear()
     assert tracker.wait(timeout=10)
     assert len(runs.calls) == 2
@@ -193,3 +194,80 @@ def test_a_held_file_that_fell_back_to_the_cpu_both_times_counts_once(make_dispa
     assert tracker.wait(timeout=10)
     assert answers == []
     assert tracker.cpu_fallback_files == 1
+
+
+def test_a_file_held_by_a_worker_is_finished_by_the_checking_stage_without_a_worker(make_dispatcher, records):
+    dispatcher = make_dispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    answers = [None, _done()]  # a worker has to read it; once held, the check can finish it
+    runs = _Runs(a=[_busy()])
+    tracker = _submit(dispatcher, runs, "/m/a.mkv", check_fn=lambda item, *, cancel_check: answers.pop(0))
+    assert tracker.wait(timeout=10)
+    assert answers == [] and len(runs.calls) == 1
+    assert (tracker.successful, tracker.failed) == (1, 0)
+    assert records == [("/m/a.mkv", "markers_published")]
+
+
+def test_a_parked_job_counts_a_cpu_fallback_once(make_dispatcher, records):
+    gpus = [("nvidia", "cuda:0", {"name": "GPU 0"})]
+    dispatcher = make_dispatcher(counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=gpus))
+    answers = [_busy(60), _done()]
+
+    def process(item, *, gpu, **kwargs):
+        if gpu is not None:
+            raise CodecNotSupportedError("the GPU can't decode this")
+        return answers.pop(0)
+
+    tracker = _submit(dispatcher, process, "/m/a.mkv")
+    wait_for(_is_held(tracker))
+    assert dispatcher.request_park("j1")
+    state = dispatcher.park_snapshot("j1")["state"]
+    assert dispatcher.detach_parked("j1")
+    handlers = KindHandlers(check_fn=lambda item, *, cancel_check: None, process_fn=process, outcome_keys=KEYS)
+    resumed = dispatcher.submit_items(
+        "j1",
+        _items("/m/a.mkv"),
+        _config(),
+        MagicMock(),
+        kind="intro_credits",
+        handlers=handlers,
+        carried_state=state,
+    )
+    assert resumed.wait(timeout=10)
+    assert answers == []
+    assert resumed.cpu_fallback_files == 1
+
+
+def test_a_released_file_that_needs_a_worker_goes_first_and_leaves_nothing_behind(make_dispatcher, records):
+    dispatcher = make_dispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    first_queue, busy_worker = threading.Event(), threading.Event()
+    order = []
+
+    def process(item, **kwargs):
+        order.append(item.canonical_path)
+        if order == ["/m/a.mkv"]:
+            return _busy()
+        if item.canonical_path == "/m/b.mkv":
+            first_queue.set()
+            assert busy_worker.wait(10)
+        return _done()
+
+    tracker = _submit(dispatcher, process, "/m/a.mkv", "/m/b.mkv", "/m/c.mkv", "/m/d.mkv")
+    assert first_queue.wait(10)
+    wait_for(lambda: not tracker.held and not tracker.check_queue and not tracker.active_checks)
+    assert [item.canonical_path for item in tracker.item_queue][0] == "/m/a.mkv"
+    busy_worker.set()
+    assert tracker.wait(timeout=10)
+    assert order[:3] == ["/m/a.mkv", "/m/b.mkv", "/m/a.mkv"]
+    wait_for(lambda: not tracker.files)
+
+
+def test_a_held_file_the_checking_stage_finishes_leaves_nothing_behind(make_dispatcher, records):
+    dispatcher = make_dispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    answers = [None, _busy(), _done()]  # held by its worker, then by the check, then finished there
+    tracker = _submit(dispatcher, _Runs(a=[_busy()]), "/m/a.mkv", check_fn=lambda item, *, cancel_check: answers.pop(0))
+    wait_for(_is_held(tracker))
+    with dispatcher._trackers_lock:
+        tracker.node_record("/m/a.mkv").excluded_nodes["n1"] = "Node 1"
+    assert tracker.wait(timeout=10)
+    assert answers == []
+    wait_for(lambda: not tracker.files and not tracker.node_limited)

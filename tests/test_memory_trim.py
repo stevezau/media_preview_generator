@@ -41,6 +41,20 @@ def test_trims_on_glibc(monkeypatch, loguru_caplog):
     assert sum("Handed freed memory back" in record.getMessage() for record in loguru_caplog.records) == 1
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_the_debug_line_says_what_its_numbers_are_or_leaves_them_out(monkeypatch, loguru_caplog, known):
+    _system(monkeypatch, "linux", "glibc")
+    sizes = iter([900, 600] if known else [None, None])
+    monkeypatch.setattr(memory_trim, "_used_mib", lambda: next(sizes))
+
+    with loguru_caplog.at_level("DEBUG"):
+        memory_trim.trim_once()
+
+    [line] = [r.getMessage() for r in loguru_caplog.records if "Handed freed memory back" in r.getMessage()]
+    numbers = ": 900 MiB resident plus swapped before, 600 after"
+    assert line == "Handed freed memory back to the system" + (numbers if known else "")
+
+
 @pytest.mark.parametrize(
     ("platform_name", "libc"), [("darwin", ""), ("win32", ""), ("linux", "")], ids=["macos", "windows", "musl"]
 )

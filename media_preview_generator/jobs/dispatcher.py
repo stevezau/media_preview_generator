@@ -369,13 +369,13 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                 # 2. Check worker completions and route to trackers
                 self._check_completions()
 
+                self._release_held()
+
                 # 2b. Feed the checking stage: sweep unchecked items (bounded,
                 #     priority-aware). Already-fresh items are recorded here and
                 #     never reach a processing worker; items needing FFmpeg land
                 #     in the per-job item_queue that step 3 drains.
                 self._submit_checks()
-
-                self._release_held()
 
                 # 3. Assign items to available workers BEFORE emitting
                 #    updates so the first status emission reflects the newly
@@ -413,10 +413,10 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
     def _release_held(self) -> None:
         """Queue each job's held files whose wait is over."""
         with self._trackers_lock:
-            waiting = [t for t in self._trackers.values() if t.held and not t.done_event.is_set()]
-        now = time.monotonic()
-        for tracker in waiting:
-            tracker.release_held(now)
+            now = time.monotonic()
+            for tracker in self._trackers.values():
+                if tracker.held and not tracker.done_event.is_set():
+                    tracker.release_held(now)
 
     def _handle_cancellations(self) -> None:
         """Cancel trackers whose cancel_check returns True."""

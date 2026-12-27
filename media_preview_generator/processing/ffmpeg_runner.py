@@ -789,12 +789,12 @@ def _assemble_vf(settings: _RunSettings, hw_decode_active: bool, kind: str) -> s
         return settings.libplacebo_vf
     fmt = "p010le" if kind == "hdr10_zscale" else "nv12"
     gpu_scale = _gpu_scale_segment(settings.gpu, settings.turn, fmt) if hw_decode_active else None
+    head = settings.fps_filter if kind == "hdr10_zscale" else f"{settings.fps_filter},{SDR_TRANSFER_FILTER}"
     if gpu_scale is None:
         if kind == "hdr10_zscale":
-            return f"{settings.fps_filter},{settings.hdr10_zscale_chain},{settings.base_scale}"
+            return f"{head},{settings.hdr10_zscale_chain},{settings.base_scale}"
         # SDR (also covers the software Dolby Vision fallback: DV-safe fps+scale).
-        return f"{settings.fps_filter},{SDR_TRANSFER_FILTER},{settings.base_scale}"
-    head = settings.fps_filter if kind == "hdr10_zscale" else f"{settings.fps_filter},{SDR_TRANSFER_FILTER}"
+        return f"{head},{settings.base_scale}"
     vf = f"{head},{gpu_scale}"
     if kind == "hdr10_zscale":
         vf += f",{settings.hdr10_zscale_chain}"
