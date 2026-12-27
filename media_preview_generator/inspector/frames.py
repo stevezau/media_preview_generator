@@ -23,7 +23,7 @@ import time
 from loguru import logger
 
 from ..media.ffprobe import ffprobe_path_for, kill_and_collect
-from ..processing.filter_chain import build_fps_filter, build_hdr10_zscale_chain
+from ..processing.filter_chain import SDR_TRANSFER_FILTER, build_fps_filter, build_hdr10_zscale_chain
 from ..utils import niced
 
 MAX_FRAMES = 14
@@ -157,9 +157,10 @@ def video_filter(width: int, *, hdr: bool, tonemap: str = "hable") -> str:
     The previews' fps filter, so each frame is the picture at its own time: ``fps=1`` alone gives the one about half a
     second later, and an edge is placed from these frames.
     """
-    base = f"{build_fps_filter(1000 / STEP_MS)},scale={width}:-2"
+    fps = build_fps_filter(1000 / STEP_MS)
     if not hdr:
-        return f"{base},format=yuvj420p"
+        return f"{fps},{SDR_TRANSFER_FILTER},scale={width}:-2,format=yuvj420p"
+    base = f"{fps},scale={width}:-2"
     return f"{base},{build_hdr10_zscale_chain(tonemap)},format=yuvj420p"
 
 

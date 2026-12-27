@@ -509,9 +509,11 @@ class TestDetect:
         hwaccel = ["-hwaccel", "cuda", "-hwaccel_device", "0"]
         if pix_fmt_surfaces:
             hwaccel += ["-hwaccel_output_format", "cuda"]
-            video_filter = "hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12,showinfo"
+            video_filter = (
+                "hwdownload,format=nv12,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo"
+            )
         else:
-            video_filter = "scale=320:180:flags=neighbor,format=nv12,showinfo"
+            video_filter = "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo"
         # The tail's keyframe pass, on the GPU either way.
         (call,) = commands
         assert call["command"] == [

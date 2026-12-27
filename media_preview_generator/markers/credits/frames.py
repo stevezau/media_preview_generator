@@ -58,6 +58,7 @@ from ...processing.ffmpeg_exits import (
     video_has_no_decoder,
     video_is_damaged,
 )
+from ...processing.filter_chain import SDR_TRANSFER_FILTER
 from ...processing.hwaccel import hwaccel_decode_args
 from ...processing.media_details import is_greyscale_h264, read_media_info
 from ...subprocesses.bounded_process import reap_in_background
@@ -287,7 +288,7 @@ def _scale_filter(download_format: str | None, scale: int) -> str:
     scaler on every path gives bit-identical frames on NVIDIA, Intel and the CPU. ``download_format`` names the surfaces
     the filter graph downloads first, or is None when the frames arrive already downloaded.
     """
-    size = f"scale={FRAME_W * scale}:{FRAME_H * scale}:flags=neighbor,format=nv12"
+    size = f"{SDR_TRANSFER_FILTER},scale={FRAME_W * scale}:{FRAME_H * scale}:flags=neighbor,format=nv12"
     return size if download_format is None else f"hwdownload,format={download_format},{size}"
 
 

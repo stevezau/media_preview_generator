@@ -60,5 +60,22 @@ dv_profile5 "$FIXTURES_DIR/dv_profile5_undeclared.mkv" ""
 dv_profile5 "$FIXTURES_DIR/dv_profile5_declares_ipt.mkv" "$PQ" hevc_metadata=matrix_coefficients=15
 dv_profile5 "$FIXTURES_DIR/dv_profile5_declares_pq.mkv" "$PQ"
 
+# A video whose transfer tag turns "reserved" half way (frames 0-19 bt709, 20-39 reserved), which FFmpeg's scaler
+# refuses to convert. x265 writes the reserved value as an alternative-transfer SEI (atc-sei=3); h264_metadata doesn't
+# reproduce it: FFmpeg reads that one as "unknown". setts gives the joined raw streams their timestamps.
+reserved_part() { # <output> <extra x265 options>
+    "$FFMPEG" -v error -y -f lavfi -i testsrc2=s=256x144:r=10:d=2 -c:v libx265 -preset veryfast -crf 35 \
+        -x265-params "log-level=error:info=0:keyint=10:bframes=0:repeat-headers=1$2:colorprim=bt709:transfer=bt709:colormatrix=bt709" \
+        -pix_fmt yuv420p -f hevc "$1"
+}
+echo "==> Generating reserved_transfer_midway.mkv"
+reserved_dir="$(mktemp -d)"
+reserved_part "$reserved_dir/bt709.hevc" ""
+reserved_part "$reserved_dir/reserved.hevc" ":atc-sei=3"
+cat "$reserved_dir/bt709.hevc" "$reserved_dir/reserved.hevc" > "$reserved_dir/joined.hevc"
+"$FFMPEG" -v error -y -framerate 10 -i "$reserved_dir/joined.hevc" -c copy \
+    -bsf:v "setts=ts=N/10/TB:duration=1/10/TB" "$FIXTURES_DIR/reserved_transfer_midway.mkv"
+rm -r "$reserved_dir"
+
 echo "==> Done"
 ls -lh "$FIXTURES_DIR"/*.mkv

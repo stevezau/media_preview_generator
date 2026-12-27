@@ -403,6 +403,57 @@ class TestRunDecode:
         # A node reports only a hardware accelerator error or a signal as its GPU failing (nodes.server.ops).
         assert excinfo.value.fallback_kind == kind
 
+    # An Intel UHD 770 on H.264 High 10. At -loglevel info FFmpeg names no verdict, only the generic set-up line.
+    H264_HIGH_10_ON_INTEL = (
+        "  Stream #0:0(jpn): Video: h264 (High 10), yuv420p10le(progressive), 1920x1080, SAR 1:1 DAR 16:9, 23.98 fps, "
+        "23.98 tbr, 1k tbn (default) (forced)\n"
+        "Stream mapping:\n"
+        "  Stream #0:0 -> #0:0 (h264 (native) -> wrapped_avframe (native))\n"
+        "[h264 @ 0x62c2a35da900] Failed setup for format vaapi: hwaccel initialisation returned error.\n"
+        "Impossible to convert between the formats supported by the filter 'graph -1 input from stream 0:0' and the "
+        "filter 'auto_scale_0'\n"
+        "Link 'graph -1 input from stream 0:0.default' -> 'auto_scale_0.default':\n"
+        "  Pixel formats:\n"
+        "    src: yuv420p10le\n"
+        "    dst: yuv420p10le\n"
+        "Link 'auto_scale_0.default' -> 'trim_in_0:0.default':\n"
+        "  Pixel formats:\n"
+        "    src: yuv420p yuyv422 rgb24\n"
+        "    dst: vaapi\n"
+        "[vf#0:0 @ 0x62c2a35db000] Error reinitializing filters!\n"
+        "[vf#0:0 @ 0x62c2a35db000] Task finished with error code: -38 (Function not implemented)\n"
+        "[vf#0:0 @ 0x62c2a35db000] Terminating thread with return code -38 (Function not implemented)\n"
+        "[vost#0:0/wrapped_avframe @ 0x62c2a35dc000] Could not open encoder before EOF\n"
+        "[out#0/null @ 0x62c2a35dd000] Nothing was written into output file, because at least one of its streams "
+        "received no packets.\n"
+        "Conversion failed!\n"
+    )
+
+    @pytest.mark.parametrize(
+        ("stderr", "message", "kind"),
+        [
+            (H264_HIGH_10_ON_INTEL, "this GPU has no decoder for this file's H.264 video (ffmpeg exited 218)", "codec"),
+            (
+                "[AVHWFramesContext @ 0x1] Failed to create surface: 2 (resource allocation failed).\n"
+                + H264_HIGH_10_ON_INTEL,
+                "the GPU's decoder hit a hardware or driver error (ffmpeg exited 218)",
+                "hwaccel",
+            ),
+        ],
+        ids=["the-gpu-lacks-the-profile", "a-driver-error-beside-it"],
+    )
+    def test_high10_on_intel_is_worded_as_no_decoder(self, stderr, message, kind):
+        with pytest.raises(GpuDecodeError) as excinfo:
+            frames.run_decode(
+                [*fake_ffmpeg([], [], exit_code=218, stderr_tail=stderr), "-hwaccel", "vaapi"],
+                hw_active=True,
+                pts_offset_s=0.0,
+                detect_boxes=lambda p: [()] * len(p),
+                name="Movie.mkv",
+            )
+        assert str(excinfo.value) == message
+        assert excinfo.value.fallback_kind == kind
+
     def test_a_gpu_decode_killed_by_a_signal_says_so(self):
         # An OOM kill, say: the CPU rerun is previews' answer to it too.
         command = [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]

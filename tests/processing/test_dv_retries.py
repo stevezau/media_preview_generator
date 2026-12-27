@@ -731,7 +731,7 @@ class TestDV5NvidiaTonemapCuda:
         vf = _after(retry, "-vf")
         assert "tonemap_cuda" not in vf
         assert "libplacebo" not in vf
-        assert vf.startswith("fps=fps=0.2:round=up:start_time=0,scale_cuda=")
+        assert vf.startswith("fps=fps=0.2:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=")
         assert not any("CUDA tone mapping failed" in m for m in messages)
         assert any(m.startswith("WARNING - CUDA tone mapping error for /test/dv5.mkv. Retrying") for m in messages)
 
@@ -955,7 +955,7 @@ class TestDV5NvidiaTonemapCuda:
         assert _after(retry, "-hwaccel") == "videotoolbox"
         assert (
             _after(retry, "-vf")
-            == "fps=fps=0.2:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease"
+            == "fps=fps=0.2:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease"
         )
         assert "libplacebo" not in _after(retry, "-vf")
         assert "tonemap_videotoolbox" not in _after(retry, "-vf")

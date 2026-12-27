@@ -558,7 +558,7 @@ class TestDecodeFrames:
     CUDA = ["-hwaccel", "cuda", "-hwaccel_device", "0", "-hwaccel_output_format", "cuda"]
     VAAPI = ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi",
              "-extra_hw_frames", "8"]  # fmt: skip
-    NEIGHBOR = "scale=320:180:flags=neighbor,format=nv12"
+    NEIGHBOR = "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"
     VAAPI_COPY = "scale_vaapi=out_chroma_location=left"
 
     @pytest.mark.parametrize(

@@ -103,7 +103,7 @@ class TestCommand:
         assert cmd[cmd.index("-i") + 1] == f"file:{video}"
         assert cmd[cmd.index("-frames:v") + 1] == "5"
         assert call.kwargs["timeout"] == frames.RUN_TIMEOUT_S
-        assert cmd[cmd.index("-vf") + 1] == f"{ONE_A_SECOND},scale=240:-2,format=yuvj420p"
+        assert cmd[cmd.index("-vf") + 1] == f"{ONE_A_SECOND},setparams=color_trc=bt709,scale=240:-2,format=yuvj420p"
 
     def test_command_formats_milliseconds_in_the_seek(self, cache, video, no_nice):
         with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)) as run:
@@ -499,7 +499,7 @@ class TestHdrAndStalls:
 
         assert len(out) == 2
         assert "zscale" in calls[0]
-        assert calls[1] == f"{ONE_A_SECOND},scale=320:-2,format=yuvj420p"
+        assert calls[1] == f"{ONE_A_SECOND},setparams=color_trc=bt709,scale=320:-2,format=yuvj420p"
 
     def test_a_stalled_ffmpeg_is_killed_and_its_slot_freed_at_once(self, cache, video, no_nice, monkeypatch):
         killed = []

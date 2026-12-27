@@ -71,6 +71,7 @@ from .filter_chain import (
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
+    SDR_TRANSFER_FILTER,
 )
 from .hwaccel import hwaccel_decode_args
 
@@ -792,8 +793,9 @@ def _assemble_vf(settings: _RunSettings, hw_decode_active: bool, kind: str) -> s
         if kind == "hdr10_zscale":
             return f"{settings.fps_filter},{settings.hdr10_zscale_chain},{settings.base_scale}"
         # SDR (also covers the software Dolby Vision fallback: DV-safe fps+scale).
-        return f"{settings.fps_filter},{settings.base_scale}"
-    vf = f"{settings.fps_filter},{gpu_scale}"
+        return f"{settings.fps_filter},{SDR_TRANSFER_FILTER},{settings.base_scale}"
+    head = settings.fps_filter if kind == "hdr10_zscale" else f"{settings.fps_filter},{SDR_TRANSFER_FILTER}"
+    vf = f"{head},{gpu_scale}"
     if kind == "hdr10_zscale":
         vf += f",{settings.hdr10_zscale_chain}"
     if settings.turn is not None:
