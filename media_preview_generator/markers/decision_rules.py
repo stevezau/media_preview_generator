@@ -182,6 +182,8 @@ class RowState(StrEnum):
     """What a stored answer (an ``evidence`` row) says about itself, when code asks it.
 
     ``phrase`` is the row's whole ``detail``, which the Inspector shows. A row is in at most one state.
+
+    Never reword a phrase: rows stored before 5.7.0 have no state id and are known by this sentence alone.
     """
 
     phrase: str
@@ -211,11 +213,11 @@ class RowState(StrEnum):
     # What a reader older than ``PLEX_CHECKED_SINCE`` stored from a Plex server that shows our markers now: it can't
     # be read again (Plex can't tell ours from its own), so it is never checked for markers made for an earlier file,
     # and counts for nothing.
-    OURS_SHOWN = "ours_shown", "This server shows our markers now; what an earlier version read from it isn't used"
+    OURS_SHOWN = "ours_shown", "This server shows our markers now; what an older version read from it isn't used"
     # The same, where only the server's item may show our markers.
     OURS_ON_ITEM = (
         "ours_on_item",
-        "This server's item may show our markers now; what an earlier version read from it isn't used",
+        "This server's item may show our markers now; what an older version read from it isn't used",
     )
     # The credits reader's roll candidate (``Candidate.credit_roll``).
     CREDIT_ROLL = "credit_roll", "The credit roll: the last credits section the reader found"

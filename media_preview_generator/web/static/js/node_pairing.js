@@ -24,7 +24,7 @@
     const MOVE_KINDS = ['docker', 'mac'];
 
     const LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost.";
-    const NO_MAC = "The Mac installer needs a released version, or a dev build that knows its commit. This app is neither, so it can't use a Mac node.";
+    const NO_MAC = "The Mac installer needs a released version or a published dev build. This app runs neither, so it can't use a Mac node.";
 
     // One word of a shell command: quoted unless every character is plain to the shell.
     function shellWord(value) {

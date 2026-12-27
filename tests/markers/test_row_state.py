@@ -9,7 +9,7 @@ from media_preview_generator.markers.decision_rules import RowState
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_files import FileIdentity
 
-# The sentences releases before the column stored, word for word.
+# The sentences 5.6.1 and older stored, word for word. Those rows have no id, so these never change.
 SENTENCES = {
     "made_for_earlier_file": "Made for an earlier file at this path (the file was replaced since); not a second opinion",
     "staleness_unknown": "Plex couldn't tell yet whether these markers were made for this file; asked again",
@@ -17,8 +17,8 @@ SENTENCES = {
         "Couldn't read this server's markers, they may describe another cut, or its library hides a type in Plex"
     ),
     "plugins_unknown": "Couldn't read this server's plugins, so its markers aren't used",
-    "ours_shown": "This server shows our markers now; what an earlier version read from it isn't used",
-    "ours_on_item": "This server's item may show our markers now; what an earlier version read from it isn't used",
+    "ours_shown": "This server shows our markers now; what an older version read from it isn't used",
+    "ours_on_item": "This server's item may show our markers now; what an older version read from it isn't used",
     "credit_roll": "The credit roll: the last credits section the reader found",
     "name_shown": "The show's name is on screen",
     "name_not_shown": "No frame shows the show's name on its own",

@@ -33,8 +33,8 @@ IMAGE = "stevezzau/media_preview_generator"
 MAC_RAW = "https://raw.githubusercontent.com/stevezau/media_preview_generator"
 LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost."
 NO_MAC = (
-    "The Mac installer needs a released version, or a dev build that knows its commit. This app is neither, so it can't "
-    "use a Mac node."
+    "The Mac installer needs a released version or a published dev build. This app runs neither, so it can't use a Mac "
+    "node."
 )
 GPU_ARGS = {
     "nvidia": ["--gpus", "all", "-e", "NVIDIA_DRIVER_CAPABILITIES=all"],
