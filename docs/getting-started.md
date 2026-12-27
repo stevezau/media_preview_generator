@@ -266,13 +266,13 @@ Then use the Step 1 command with the [NVIDIA flags](#nvidia-gpu). Don't add `--d
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
 
-**Plex installed on Windows (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex, added as `http://host.docker.internal:9494`.
+**Plex installed on Windows (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex. Its address is `http://host.docker.internal:9494`.
 
 ### macOS
 
 Docker Desktop on macOS can't use the GPU, so processing runs on the CPU. On Apple silicon, Docker picks the native ARM64 image. Add CPU workers in **Settings → Workers**, or run the container on a Linux host. To use the GPU of a Mac with Apple silicon, install a [worker node](remote-nodes.md) on it natively.
 
-**Plex installed on the Mac (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex, added as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon.
+**Plex installed on the Mac (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex. Its address is `http://host.docker.internal:9494`. It needs a Mac with Apple silicon.
 
 ### Worker configuration
 
@@ -342,7 +342,7 @@ If you follow the TRaSH Guides, give the Plex container a second path (container
 - Server on a custom network (br1, macvlan): use the same network.
 - Server on another machine: use a bridge network and the server's IP.
 
-If Plex runs on another machine and you want Intro & Credits, chapter thumbnails, loudness or voice activity, run a [Plex database node](remote-nodes.md) beside it.
+If Plex runs on another machine and you want Intro & Credits, chapter thumbnails, loudness or voice activity, run a [Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside it.
 
 ---
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 
 from playwright.sync_api import Locator, Page, Route, expect
@@ -336,3 +337,45 @@ class Held:
                 return self.route
             page.wait_for_timeout(50)
         raise AssertionError("request never sent")
+
+
+def _command(panel: Locator) -> str:
+    return panel.locator(".np-cmd-text").text_content() or ""
+
+
+def _choose(panel: Locator, label: str) -> None:
+    panel.locator(".np-kind label", has_text=label).click()
+
+
+def _words(script: str, tmp_path) -> list[str]:
+    """The words bash hands the first command of ``script``, which is replaced by one that prints them."""
+    result = subprocess.run(
+        ["bash", "-c", script], cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "HOME": "/nowhere"}, capture_output=True
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    return result.stdout.decode().split("\0")[:-1]
+
+
+def _docker_words(command: str, tmp_path) -> list[str]:
+    return _words('docker() { printf "%s\\0" "$@"; }\n' + command, tmp_path)
+
+
+def _syntax_ok(command: str) -> None:
+    result = subprocess.run(["bash", "-n"], input=command.encode(), capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+
+
+# What sticks out of the page, or is cut off, inside the element the selector names.
+OVERFLOW_JS = """(root) => {
+    const bad = [];
+    for (const el of document.querySelector(root).querySelectorAll('*')) {
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height || el.closest('.visually-hidden') || el.matches('.btn-check')) continue;
+        const style = getComputedStyle(el);
+        const cut = style.overflowX !== 'visible' && el.scrollWidth > el.clientWidth + 1 && !el.matches('input, pre');
+        if (box.right > window.innerWidth + 0.5 || box.left < -0.5 || cut) {
+            bad.push(`${el.tagName}.${el.className} ${Math.round(box.left)}..${Math.round(box.right)}`);
+        }
+    }
+    return bad;
+}"""

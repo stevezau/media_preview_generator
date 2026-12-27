@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from media_preview_generator.nodes.server.plex_db import AGENT_VERSION
+
 SHARED_FLASK_APP = "signed_in"
 
 
@@ -26,7 +28,10 @@ class TestNodesPage:
             'id="addNodePair"',
             'id="addNodeByAddress"',
             'id="nodeLinkPanel"',
+            "js/node_command.js",
             "js/node_pairing.js",
+            "js/plex_db_node.js",
+            f'data-version="{AGENT_VERSION}"',
             'id="addNodeUrl"',
             'placeholder="http://host.lan:9494"',
             'id="nodeModal"',

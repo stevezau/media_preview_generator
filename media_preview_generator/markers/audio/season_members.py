@@ -118,22 +118,33 @@ def fingerprint_failed_lately(
     return failed_at is not None and ctx.now() - failed_at < UNREADABLE_MEMBER_RETRY
 
 
+def remember_failure(
+    ctx: PipelineContext, record: Callable[..., None], identity: FileIdentity, retry_after: timedelta
+) -> None:
+    """Have the store remember that a file couldn't be read, for ``retry_after``. Not once the app is stopping: that
+    kills ffmpeg and ffprobe with it, which says nothing about the file.
+
+    Args:
+        ctx: The pipeline's context.
+        record: The store's method for this kind of failure.
+        identity: The file as it is now.
+        retry_after: How long until it is read again.
+    """
+    if is_shutting_down():
+        return
+    now = ctx.now()
+    record(identity, now, forget_before=now - retry_after)
+
+
 def record_fingerprint_failure(
     ctx: PipelineContext, rec: FileRecord, span_s: tuple[float, float] | None = None
 ) -> None:
-    if is_shutting_down():  # a stop kills ffmpeg with the app: the member isn't unreadable
-        return
-    now = ctx.now()
-    ctx.store.record_member_fingerprint_failure(
-        identity_of(rec, span_s), now, forget_before=now - UNREADABLE_MEMBER_RETRY
-    )
+    identity = identity_of(rec, span_s)
+    remember_failure(ctx, ctx.store.record_member_fingerprint_failure, identity, UNREADABLE_MEMBER_RETRY)
 
 
 def _record_probe_failure(ctx: PipelineContext, identity: FileIdentity) -> None:
-    if is_shutting_down():  # a stop kills ffprobe with the app: the file isn't unreadable
-        return
-    now = ctx.now()
-    ctx.store.record_member_probe_failure(identity, now, forget_before=now - UNREADABLE_MEMBER_RETRY)
+    remember_failure(ctx, ctx.store.record_member_probe_failure, identity, UNREADABLE_MEMBER_RETRY)
 
 
 def member_record(ctx: PipelineContext, path: str, *, with_frame_rate: bool = True) -> FileRecord | None:

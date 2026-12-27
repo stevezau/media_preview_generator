@@ -532,9 +532,8 @@ node with its `uninstall.ps1`, and on macOS with its `uninstall.sh`. Both keep t
 
 ### Plex on another machine
 
-Run a [Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex, add it under **Settings → Nodes**,
-then pick it in **Servers → your Plex → Edit → Connection → Plex database**. Plex on Windows or macOS needs one even when
-the app runs in Docker Desktop on the same computer.
+[Set up a Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex. Plex on Windows or macOS needs one
+even when the app runs in Docker Desktop on the same computer.
 
 ### One node with both roles
 
@@ -553,8 +552,8 @@ docker run -d --name media-preview-node -p 9494:9494 \
 - Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU.
 - Set `PUID` and `PGID` to the user Plex runs as. The node writes Plex's database as that user.
 - Don't mount Plex's config folder read-only.
-- [Add it by its address](remote-nodes.md#add-a-node-by-address) once, then use it in a worker group and as your Plex's
-  **Plex database**.
+- [Add it by its address](remote-nodes.md#add-a-node-by-address) once and pick your Plex under **Use it for**, then use it
+  in a worker group.
 
 ### A node behind a reverse proxy
 
@@ -970,14 +969,8 @@ If this app and Plex run on different machines, run a **Plex database node** nex
 Without it that Plex stays read-only for markers. On one machine you need a node only when Plex is installed on Windows or
 macOS and the app runs in Docker Desktop (see [Plex on another machine](#plex-on-another-machine)).
 
-1. Run the node as its README says: the Linux image in
-   [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-   (`ghcr.io/stevezau/plex-marker-agent`), the
-   [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
-   [macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
-2. [Add it by its address](remote-nodes.md#add-a-node-by-address) (for example `http://plex-host.lan:9494`) and key.
-3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
-   confirmation still applies when you turn on Intro & Credits.
+[Set up a Plex database node](remote-nodes.md#set-up-a-plex-database-node) has the steps: **Add node** gives you the command
+to run beside Plex. The one-time database-write confirmation still applies when you turn on Intro & Credits.
 
 The node's card on the Nodes page shows its state. The app needs node version 1.3.0 or newer and says which side to update.
 **Not confirmed** on the server's **Connection** tab means the node reports a new id: type its key again on its Settings tab.

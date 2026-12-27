@@ -13,7 +13,7 @@
 # 2. Start it: docker compose up -d
 #
 # 3. In the app, open Settings → Nodes → Add node → Connect by address instead, and enter http://<this-host>:9494 and
-#    the same key. Then choose the node in Servers → your Plex → Edit → Connection → Plex database.
+#    the same key. Click Connect, pick your Plex under "Use it for", then click Add node.
 #
 # PLEX_CONFIG has no default: leave it out and compose stops with a message naming it. Without NODE_KEY the node makes
 # a key and prints it once in `docker logs`. PUID/PGID fall back to 1000:1000; set them if Plex runs as anyone else,

@@ -31,7 +31,7 @@ from ._helpers import (
     _save_and_read_put,
     _status,
     expect_modal_shown,
-    open_add_node,
+    open_add_node_by_address,
     watch_modal_shown,
 )
 from ._mocks import _fulfill_json
@@ -432,7 +432,7 @@ class TestNodeList:
     def test_info_icons_follow_the_app_rule(self, authed_page: Page, app_url: str) -> None:
         nodes = _four_nodes()
         _open_nodes(authed_page, app_url, nodes)
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         icons = authed_page.evaluate(_AUDIT_JS)
         assert len(icons) >= 8
         for icon in icons:
@@ -634,7 +634,7 @@ class TestPlexDatabaseSelector:
             authed_page.locator("#markersAddPlexDbNode").click()
         new_page = opened.value
         new_page.wait_for_load_state("domcontentloaded")
-        assert new_page.url.endswith("/nodes#add")
+        assert new_page.url.endswith("/nodes#add-plex-db-plex-1")
         new_page.close()
         expect(authed_page.locator("#markersPlexDatabase")).to_have_value(chosen)
 

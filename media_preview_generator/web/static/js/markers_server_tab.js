@@ -377,6 +377,7 @@
         select.value = current;
         if (select.value !== current) select.value = stored;
         select.dataset.loaded = '1';
+        $('#markersAddPlexDbNode').href = `/nodes#add-plex-db-${encodeURIComponent(server.id)}`;
     }
 
     async function fetchPlexDbNodes(server) {

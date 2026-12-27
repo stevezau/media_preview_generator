@@ -4,6 +4,8 @@
 (function () {
     'use strict';
 
+    const { shellWord, isLocal, element, field, kindPicker, commandBox } = window.NodeCommand;
+
     const POLL_MS = 2000;
     const QUIET_AFTER_MS = 120000;
     // The app names a new node's GPU after its first check, a moment after it says "connected".
@@ -25,19 +27,6 @@
 
     const LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost.";
     const NO_MAC = "The Mac installer needs a released version or a published dev build. This app runs neither, so it can't use a Mac node.";
-
-    // One word of a shell command: quoted unless every character is plain to the shell.
-    function shellWord(value) {
-        const text = String(value);
-        if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text)) return text;
-        return `'${text.replace(/'/g, "'\\''")}'`;
-    }
-
-    function isLocal(address) {
-        const host = (/^(?:[a-z]+:\/\/)?(\[[^\]]*\]|[^/:?#]*)/i.exec(address) || [])[1] || '';
-        const name = host.toLowerCase();
-        return name === 'localhost' || name.endsWith('.localhost') || name.startsWith('127.') || name === '[::1]' || name === '0.0.0.0';
-    }
 
     // Where the browser reaches this app, which may be under a path; "" when only this machine could use it.
     function addressFrom(href) {
@@ -79,13 +68,6 @@
         ].join('\n');
     }
 
-    function element(tag, className, text) {
-        const el = document.createElement(tag);
-        if (className) el.className = className;
-        if (text !== undefined) el.textContent = text;
-        return el;
-    }
-
     // ``seconds`` since the epoch, as the time on this machine's clock.
     function clockTime(seconds) {
         return new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -112,89 +94,42 @@
         let shown = '';
         let refs = null;
 
-        function field(key, label, hint, attrs) {
-            const wrap = element('div', 'sm-fld');
-            const lab = element('label', 'sm-lab', label);
-            lab.htmlFor = `${id}-${key}`;
-            const input = element('input', 'form-control');
-            Object.assign(input, { type: 'text', id: `${id}-${key}`, autocomplete: 'off', spellcheck: false }, attrs);
-            const note = element('div', 'sm-hint', hint);
-            note.id = `${id}-${key}-hint`;
-            input.setAttribute('aria-describedby', note.id);
-            input.addEventListener('input', render);
-            wrap.append(lab, input, note);
-            return { wrap, input, note };
-        }
-
-        function kindPicker(kinds, chosen) {
-            const wrap = element('div', 'sm-fld');
-            const lab = element('span', 'sm-lab', 'Runs on');
-            lab.id = `${id}-kindlab`;
-            const group = element('div', 'np-kind');
-            group.setAttribute('role', 'radiogroup');
-            group.setAttribute('aria-labelledby', lab.id);
-            kinds.forEach((kind) => {
-                const input = element('input', 'btn-check');
-                Object.assign(input, { type: 'radio', name: `${id}-kind`, id: `${id}-kind-${kind}`, value: kind, checked: kind === chosen });
-                const label = element('label', 'btn btn-outline-secondary', KINDS[kind].label);
-                label.htmlFor = input.id;
-                input.addEventListener('change', render);
-                group.append(input, label);
-            });
-            wrap.append(lab, group);
-            return { wrap, group };
-        }
-
         function build() {
             const { mode, node } = panel;
             const kinds = mode === 'move' ? MOVE_KINDS : NEW_KINDS;
             let chosen = 'nvidia';
             if (node) chosen = kindFor(node);
             if (mode === 'move') chosen = chosen === 'mac' ? 'mac' : 'docker';
-            const picker = kindPicker(kinds, chosen);
+            const labels = Object.fromEntries(kinds.map((kind) => [kind, KINDS[kind].label]));
+            const picker = kindPicker(id, 'Runs on', labels, chosen, render);
             const fields = element('div', 'np-fields');
-            const name = mode === 'add' ? field('name', 'Name', "Leave empty to use the machine's own name.", { placeholder: 'gaming-pc' }) : null;
+            const name = mode === 'add' ? field(`${id}-name`, 'Name', "Leave empty to use the machine's own name.", { placeholder: 'gaming-pc' }, render) : null;
             const folder = mode === 'move' ? null
-                : field('media', 'Media folder', 'Where that machine has your media.', { value: '/mnt/media', placeholder: '/mnt/media' });
-            const app = field('app', 'This app is at', '', { value: addressFrom(window.location.href), inputMode: 'url' });
+                : field(`${id}-media`, 'Media folder', 'Where that machine has your media.', { value: '/mnt/media', placeholder: '/mnt/media' }, render);
+            const app = field(`${id}-app`, 'This app is at', '', { value: addressFrom(window.location.href), inputMode: 'url' }, render);
             [name, folder, app].forEach((f) => { if (f) fields.append(f.wrap); });
 
-            const box = element('div', 'np-cmd');
-            const head = element('div', 'np-cmd-head');
-            const label = element('span');
-            const copy = element('button', 'btn btn-sm btn-primary', 'Copy');
-            copy.type = 'button';
-            const text = element('pre', 'np-cmd-text');
-            text.tabIndex = 0;
-            text.setAttribute('aria-label', 'Command');
-            copy.addEventListener('click', () => copyToClipboard(text.textContent, 'The command is on your clipboard.'));
-            head.append(label, copy);
-            box.append(head, text);
-
+            const command = commandBox();
             const noMac = element('div', 'sm-warnline neutral d-none', NO_MAC);
             const status = element('div', 'np-status');
             status.setAttribute('role', 'status');
             const retry = element('button', 'btn btn-sm btn-outline-secondary np-retry d-none', 'Try again');
             retry.type = 'button';
             retry.addEventListener('click', () => {
-                $checked(picker.group).focus();
+                picker.focus();
                 begin();
             });
 
             const root = element('div', 'np');
-            root.append(picker.wrap, fields, box, noMac, status, retry);
+            root.append(picker.wrap, fields, command.box, noMac, status, retry);
             host.replaceChildren(root);
             shown = '';
-            refs = { group: picker.group, name, folder, app, box, label, text, noMac, status, retry };
-        }
-
-        function $checked(group) {
-            return group.querySelector('input:checked');
+            refs = { picker, name, folder, app, command, noMac, status, retry };
         }
 
         function values() {
             const { code } = panel;
-            const kind = $checked(refs.group).value;
+            const kind = refs.picker.chosen();
             return {
                 kind,
                 gpuArgs: KINDS[kind].args,
@@ -280,12 +215,9 @@
             refs.noMac.classList.toggle('d-none', !macBlocked);
             refs.status.classList.toggle('d-none', macBlocked);
             const ready = !problem && !macBlocked && panel.code !== null && !panel.error;
-            refs.box.classList.toggle('d-none', !ready);
-            refs.label.textContent = v.kind === 'docker'
+            refs.command.show(ready ? commandText(v) : '', v.kind === 'docker'
                 ? "Add these two variables to the container's environment, then recreate the container"
-                : 'Run this on the other machine';
-            const command = ready ? commandText(v) : '';
-            if (refs.text.textContent !== command) refs.text.textContent = command;
+                : 'Run this on the other machine');
             renderState(v);
         }
 
@@ -382,7 +314,7 @@
                 host.replaceChildren();
             },
             focus() {
-                if (refs) $checked(refs.group).focus();
+                if (refs) refs.picker.focus();
             },
             typedName: () => (refs && refs.name ? refs.name.input.value.trim() : ''),
         };

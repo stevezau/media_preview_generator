@@ -366,13 +366,13 @@ Then use the Step 1 command with the [NVIDIA flags](https://mediapreviewgenerato
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](https://mediapreviewgenerator.dev/remote-nodes/) on a Linux machine with the GPU.
 
-**Plex installed on Windows (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex, added as `http://host.docker.internal:9494`.
+**Plex installed on Windows (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node) beside Plex. Its address is `http://host.docker.internal:9494`.
 
 ### macOS
 
 Docker Desktop on macOS can't use the GPU, so processing runs on the CPU. On Apple silicon, Docker picks the native ARM64 image. Add CPU workers in **Settings → Workers**, or run the container on a Linux host. To use the GPU of a Mac with Apple silicon, install a [worker node](https://mediapreviewgenerator.dev/remote-nodes/) on it natively.
 
-**Plex installed on the Mac (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex, added as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon.
+**Plex installed on the Mac (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails, loudness, voice activity and full Library Health counts need a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node) beside Plex. Its address is `http://host.docker.internal:9494`. It needs a Mac with Apple silicon.
 
 ### Worker configuration
 
@@ -442,7 +442,7 @@ If you follow the TRaSH Guides, give the Plex container a second path (container
 - Server on a custom network (br1, macvlan): use the same network.
 - Server on another machine: use a bridge network and the server's IP.
 
-If Plex runs on another machine and you want Intro & Credits, chapter thumbnails, loudness or voice activity, run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
+If Plex runs on another machine and you want Intro & Credits, chapter thumbnails, loudness or voice activity, run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node) beside it.
 
 ---
 
@@ -1249,8 +1249,8 @@ One container on the Plex machine can be [both](https://mediapreviewgenerator.de
 
 ## Set up a worker node
 
-1. In the app, open **Settings → Nodes → Add node**. Choose what the other machine **Runs on**. For Docker, enter its
-   **Media folder**. Check that **This app is at** shows an address the other machine can reach.
+1. In the app, open **Settings → Nodes → Add node → Help with the work**. Choose what the other machine **Runs on**. For
+   Docker, enter its **Media folder**. Check that **This app is at** shows an address the other machine can reach.
 2. Copy the command and run it on the other machine. The dialog shows when the node connects. The node calls the app,
    so you open no port on it. The code in the command works once, for 30 minutes.
 3. Click **Next: where it sees your media**. The app fills in where the node has each library's folder. Correct any that
@@ -1268,32 +1268,38 @@ no work.
 
 ## Set up a Plex database node
 
-- **Plex in Docker, or on Linux, Unraid or a NAS:** run the `ghcr.io/stevezau/plex-marker-agent` image beside Plex
-  with Plex's config folder mounted. The [compose file and settings](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-  name the current tag.
-- **Plex installed on Windows:** download `PlexDbNode-windows.zip` from the newest **Plex database node** release on
-  the [Releases page](https://github.com/stevezau/media_preview_generator/releases). Unzip it and, signed in as the
-  Windows user Plex runs as, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`. If Plex runs as a service
-  or starts before anyone signs in, add `-AtStartup` (that user must be an administrator), plus `-AddFirewallRule`
-  when the app is on another machine. With the app in Docker Desktop on the same PC, the node's address is
-  `http://host.docker.internal:9494`. See the [Windows node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md).
-- **Plex installed on a Mac with Apple silicon:** download `PlexDbNode-macos.tar.gz` from the same release. In Terminal,
-  signed in as the user Plex runs as, run `tar -xzf PlexDbNode-macos.tar.gz` and `./PlexDbNode-macos/install.sh`. Add
-  `--allow-firewall` when the macOS firewall is on and the app is on another machine. With the app in Docker Desktop
-  on the same Mac, the node's address is `http://host.docker.internal:9494`. See the
-  [macOS node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
+1. In the app, open **Settings → Nodes → Add node → Open Plex's database**. The link **Add a Plex database node** in your
+   Plex server's **Connection** tab opens the same screen.
+2. Choose what **Plex runs on**. For **Docker or Linux**, enter Plex's config folder and the user and group Plex runs as.
+   The node can't write Plex's database as anyone else.
+3. Copy the command and run it on the machine Plex runs on. The node's key is already in it.
+4. Check the node's address and click **Connect**. The app calls this node, so port 9494 must be reachable from the app.
+   With the app in Docker Desktop on the same Windows PC or Mac, the address is `http://host.docker.internal:9494`.
+5. Under **Use it for**, pick your Plex server, then click **Add node**. You can change it later in
+   **Servers → your Plex → Edit → Connection → Plex database**.
 
-Then [add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address), and pick it in
-**Servers → your Plex → Edit → Connection → Plex database**.
+To install it another way, then [add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address):
+
+- **Docker Compose:** use the [compose file](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md).
+- **Windows, with Plex as a service or started before anyone signs in:** download `PlexDbNode-windows.zip` from the
+  newest **Plex database node** release on the
+  [Releases page](https://github.com/stevezau/media_preview_generator/releases). Unzip it and, signed in as the Windows
+  user Plex runs as, run `powershell -ExecutionPolicy Bypass -File .\install.ps1 -AtStartup -AddFirewallRule`. That user
+  must be an administrator. See the
+  [Windows node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md).
+- **Mac:** the node needs Apple silicon. See the
+  [macOS node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) for its
+  options.
 
 ## Add a node by address
 
-For a Plex database node, a container with [both roles](https://mediapreviewgenerator.dev/guides/#one-node-with-both-roles), or a worker node you
+For a Plex database node that already runs, a container with [both roles](https://mediapreviewgenerator.dev/guides/#one-node-with-both-roles), or a worker node you
 started without `APP_URL`. The app calls the node, so the node's port must be reachable from the app.
 
 1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter a name, the node's address (`http://gpu-box:9494`) and its key, then click **Connect**. A node without
    `NODE_KEY` prints its key once in its log (`docker logs media-preview-node`).
+3. For a node that opens Plex's database, pick your Plex server under **Use it for**.
 
 If a new worker node can't reach the app but the app can reach it, start it with the command from **Add node**, changed:
 leave out `APP_URL` and `NODE_CODE`, and add `-p 9494:9494`. Then add it by its address.
@@ -1837,9 +1843,8 @@ node with its `uninstall.ps1`, and on macOS with its `uninstall.sh`. Both keep t
 
 ### Plex on another machine
 
-Run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node) beside Plex, add it under **Settings → Nodes**,
-then pick it in **Servers → your Plex → Edit → Connection → Plex database**. Plex on Windows or macOS needs one even when
-the app runs in Docker Desktop on the same computer.
+[Set up a Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node) beside Plex. Plex on Windows or macOS needs one
+even when the app runs in Docker Desktop on the same computer.
 
 ### One node with both roles
 
@@ -1858,8 +1863,8 @@ docker run -d --name media-preview-node -p 9494:9494 \
 - Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU.
 - Set `PUID` and `PGID` to the user Plex runs as. The node writes Plex's database as that user.
 - Don't mount Plex's config folder read-only.
-- [Add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address) once, then use it in a worker group and as your Plex's
-  **Plex database**.
+- [Add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address) once and pick your Plex under **Use it for**, then use it
+  in a worker group.
 
 ### A node behind a reverse proxy
 
@@ -2275,14 +2280,8 @@ If this app and Plex run on different machines, run a **Plex database node** nex
 Without it that Plex stays read-only for markers. On one machine you need a node only when Plex is installed on Windows or
 macOS and the app runs in Docker Desktop (see [Plex on another machine](https://mediapreviewgenerator.dev/guides/#plex-on-another-machine)).
 
-1. Run the node as its README says: the Linux image in
-   [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-   (`ghcr.io/stevezau/plex-marker-agent`), the
-   [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
-   [macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
-2. [Add it by its address](https://mediapreviewgenerator.dev/remote-nodes/#add-a-node-by-address) (for example `http://plex-host.lan:9494`) and key.
-3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
-   confirmation still applies when you turn on Intro & Credits.
+[Set up a Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node) has the steps: **Add node** gives you the command
+to run beside Plex. The one-time database-write confirmation still applies when you turn on Intro & Credits.
 
 The node's card on the Nodes page shows its state. The app needs node version 1.3.0 or newer and says which side to update.
 **Not confirmed** on the server's **Connection** tab means the node reports a new id: type its key again on its Settings tab.

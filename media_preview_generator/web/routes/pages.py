@@ -196,7 +196,9 @@ def nodes_page():
     Dumb HTML like the Servers page; the list, the Add node flow and each node's detail all go through the
     ``/api/nodes*`` REST endpoints (``api_nodes.py``).
     """
-    return render_template("nodes.html")
+    from ...nodes.server.plex_db import AGENT_VERSION
+
+    return render_template("nodes.html", plex_db_node_release=AGENT_VERSION)
 
 
 @main.route("/setup")
