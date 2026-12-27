@@ -1,7 +1,6 @@
 """Intro & Credits jobs after a restart: what is checked again and what is left over."""
 
 import os
-import threading
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
@@ -46,17 +45,13 @@ def test_every_file_outcome_is_classified_for_a_restart():
 class TestRestart:
     @pytest.fixture
     def finished(self, env, tmp_path):
-        """Real files, with the store's identity of each and the job's rows from before the restart."""
+        """Files the markers store knows, with the job's rows from before the restart."""
         records = {}
 
-        def make(name, outcome, *, analysed="same", servers=None):
+        def make(name, outcome, *, in_store=True, servers=None):
             path = tmp_path / name
-            path.write_bytes(b"x" * 10)
-            st = os.stat(path)
-            if analysed == "same":
-                records[str(path)] = SimpleNamespace(id=len(records) + 1, size=st.st_size, mtime_ns=st.st_mtime_ns)
-            elif analysed == "replaced":
-                records[str(path)] = SimpleNamespace(id=len(records) + 1, size=st.st_size + 1, mtime_ns=st.st_mtime_ns)
+            if in_store:
+                records[str(path)] = SimpleNamespace(id=len(records) + 1)
             row = {"file": str(path), "outcome": outcome}
             if servers is not None:
                 row["servers"] = servers
@@ -78,65 +73,21 @@ class TestRestart:
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
         sweep.assert_called_once_with(env.ctx.store, configs=[])
 
-    def test_resumed_job_skips_unchanged_finished_files_and_carries_their_counts(self, env, finished, tmp_path):
+    def test_resumed_job_skips_finished_files_and_carries_their_counts(self, env, finished, tmp_path):
         done = finished("a.mkv", "markers_published")
         failed = finished("b.mkv", "failed")
-        replaced = finished("c.mkv", "markers_published", analysed="replaced")
-        store_reset = finished("d.mkv", "markers_up_to_date", analysed=None)
+        store_reset = finished("d.mkv", "markers_up_to_date", in_store=False)
         env.jm.get_file_results.return_value.append({"file": "", "outcome": "truncated:markers_up_to_date"})
         new = job_item(str(tmp_path / "e.mkv"))
-        items = [done, failed, replaced, store_reset, new]
+        items = [done, failed, store_reset, new]
         with patch.object(job_runner, "build_items", return_value=(items, [], {})):
             job_runner.run_intro_credits_job("j1")
         env.jm.get_file_results.assert_called_once_with("j1")
         kwargs = env.dispatcher.submit_items.call_args.kwargs
-        assert kwargs["items"] == [failed, replaced, store_reset, new]
+        assert kwargs["items"] == [failed, store_reset, new]
         # The tracker counts them from the start (live "x/y" and breakdown); its result already includes them.
         assert kwargs["carried_outcome"] == {"markers_published": 1}
         env.jm.set_job_outcome.assert_called_once_with("j1", {"markers_published": 1})
-
-    def test_finished_files_are_checked_side_by_side_and_the_job_says_so(self, env, finished, monkeypatch):
-        """Reading one file's details from a busy disk takes a tenth of a second, and a library has 100,000 files."""
-        monkeypatch.setattr(job_runner, "RESTART_CHECK_CHUNK", 4)
-        items = [finished(f"{n}.mkv", "markers_published") for n in range(6)]
-        new = finished("new.mkv", "failed")
-        together = threading.Barrier(2)
-        unchanged = job_runner._unchanged_since_analysed
-
-        def check(store, path):
-            together.wait(timeout=10)  # breaks when only one file is checked at a time
-            return unchanged(store, path)
-
-        monkeypatch.setattr(job_runner, "_unchanged_since_analysed", check)
-        with patch.object(job_runner, "build_items", return_value=([*items, new], [], {})):
-            job_runner.run_intro_credits_job("j1")
-
-        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [new]
-        said = [c.kwargs for c in env.jm.update_progress.call_args_list if "current_item" in c.kwargs]
-        assert [(c["current_item"], c["percent"]) for c in said] == [
-            ("Checking files finished before the restart… 0/6", 0),
-            ("Checking files finished before the restart… 4/6", 0),
-            ("Checking files finished before the restart… 6/6", 0),
-        ]
-
-    def test_a_job_cancelled_during_that_check_stops_there(self, env, finished, monkeypatch):
-        monkeypatch.setattr(job_runner, "RESTART_CHECK_CHUNK", 1)
-        items = [finished(f"{n}.mkv", "markers_published") for n in range(3)]
-        checked = []
-
-        def check(_store, path):
-            checked.append(path)
-            env.jm.is_cancellation_requested.return_value = True
-            return True
-
-        monkeypatch.setattr(job_runner, "_unchanged_since_analysed", check)
-        with patch.object(job_runner, "build_items", return_value=(items, [], {})):
-            job_runner.run_intro_credits_job("j1")
-
-        assert checked == [items[0].canonical_path]
-        env.jm.cancel_job.assert_called_once_with("j1")
-        env.dispatcher.submit_items.assert_not_called()
-        env.jm.complete_job.assert_not_called()
 
     @pytest.fixture
     def decided_in_store(self, env, tmp_path):
@@ -226,13 +177,6 @@ class TestRestart:
             job_runner.run_intro_credits_job("j1")
         assert env.dispatcher.submit_items.call_args.kwargs["items"] == ([other] if skipped else [item, other])
 
-    def test_file_gone_from_disk_is_checked_again(self, env, finished, tmp_path):
-        item = finished("a.mkv", "markers_published")
-        os.remove(item.canonical_path)
-        with patch.object(job_runner, "build_items", return_value=([item], [], {})):
-            job_runner.run_intro_credits_job("j1")
-        assert env.dispatcher.submit_items.call_args.kwargs["items"] == [item]
-
     def test_resumed_job_with_every_file_finished_completes_without_submitting(self, env, finished):
         item = finished("a.mkv", "markers_none")
         env.ctx.summary_lines.return_value = ["Done: 1 file · 1 nothing found"]
@@ -245,12 +189,8 @@ class TestRestart:
         env.ctx.summary_lines.assert_called_once_with({"markers_none": 1})
         env.jm.add_log.assert_any_call("j1", "INFO - Done: 1 file · 1 nothing found")
 
-    @pytest.mark.parametrize("results", [OSError("disk gone"), None])
-    def test_unreadable_file_results_checks_every_file_again(self, env, monkeypatch, results):
-        if isinstance(results, Exception):
-            env.jm.get_file_results.side_effect = results
-        else:
-            env.jm.get_file_results.return_value = results
+    def test_unreadable_file_results_checks_every_file_again(self, env):
+        env.jm.get_file_results.side_effect = OSError("disk gone")
         with patch.object(job_runner, "build_items", return_value=([job_item("/m/a.mkv")], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert env.dispatcher.submit_items.call_args.kwargs["items"] == [job_item("/m/a.mkv")]

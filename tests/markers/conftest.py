@@ -77,14 +77,14 @@ def _readable_video_unknown(monkeypatch):
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, tmp_path):
     """A job runner with its job manager, settings, gate, registry, GPUs and dispatcher all mocked."""
     # These unit cases exercise marker lifecycle after capacity admission. Real
     # group waiting/parking is covered by the dedicated dispatcher lifecycle tests.
     monkeypatch.setattr(lifecycle, "wait_for_capacity", MagicMock(return_value=True))
     monkeypatch.setattr(lifecycle, "runtime_capacity", lambda kind: {"open": 1})
     monkeypatch.setattr(group_runtime, "refresh_worker_groups", MagicMock(return_value=False))
-    jm = MagicMock()
+    jm = MagicMock(config_dir=str(tmp_path / "job-config"))
     jm.retry_slot = retry_slot_of(jm)
     job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
     jm.get_job.return_value = job

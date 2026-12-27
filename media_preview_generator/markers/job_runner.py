@@ -8,14 +8,12 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, TypedDict
 
 from loguru import logger
 
 from ..config import load_config
-from ..filesystem import disk_identity
 from ..job_kinds import JOB_KIND_INTRO_CREDITS
 from ..jobs.admission import start_job_thread
 from ..jobs.checkpoints import checkpoint_items, read_checkpoint
@@ -76,6 +74,7 @@ from . import share
 from .audio.fingerprint import start_fingerprint_sweep
 from .audio.season_members import SeasonReadAhead
 from .credits import decode_check
+from .finished_files import FinishedFiles, Resumed, skip_finished
 from .job_log import start_line
 from .job_results import CHAIN_BASELINE, NOT_DECIDED_OUTCOMES, ChainResults, CountedFile, job_verdict
 from .missing import MISSING_LINE
@@ -596,90 +595,22 @@ def _mark_retried_items_gone(
                 )
 
 
-# Outcomes a restart can't change. Waiting, skipped, file-not-found, gone-from-disk and failed files run again: the
-# server may have indexed the item meanwhile, a plugin may have been installed, a stale mount often comes back with the
-# restart.
-_SETTLED_OUTCOMES = frozenset(
-    {
-        FileOutcome.PUBLISHED.value,
-        FileOutcome.UP_TO_DATE.value,
-        FileOutcome.NO_MARKERS.value,
-        FileOutcome.NO_OWNERS.value,
-    }
-)
-
-
-def _unchanged_since_analysed(store, path: str) -> bool:
-    record = store.get_file(path)
-    return record is not None and disk_identity(path) == (record.size, record.mtime_ns)
-
-
-# A revived job checks this many of its finished files at a time, and says how far it is after each chunk.
-RESTART_CHECK_THREADS = 8
-RESTART_CHECK_CHUNK = 256
-
-
 def _skip_finished_before_restart(
-    jm,
-    job_id: str,
-    items: list[ProcessableItem],
-    store,
-    *,
-    progress_callback: Callable[[int, int, str], None],
-    cancel_check: Callable[[], bool],
-) -> tuple[list[ProcessableItem], dict[str, int], set[str], dict[str, str]]:
-    """Drop files this job settled before a restart revived it, so they aren't looked up or published twice.
+    jm, job_id: str, chain_head: str | None, items: list[ProcessableItem], store, finished: FinishedFiles
+) -> Resumed:
+    """What a revived job still has to do (``skip_finished``), from its own record of the files it finished.
 
-    Their outcomes come from the job's own Files-panel rows (only a revived job has any) and are carried into the
-    job's counts. A file replaced since it was analysed (size or mtime differ from the markers store), or with a
-    server still waiting for it, runs again.
-
-    Returns:
-        The items still to do, the carried outcome counts, the carried files published after they were replaced
-        (a row flagged ``VERIFY_LATER``): the job still owes them their later check, and each carried file's outcome.
-        A job cancelled meanwhile stops early, with the files not checked yet among those still to do.
+    The Files-panel rows come first: a job started by a version without that record has only those, and a retry's are
+    its chain head's.
     """
     try:
-        rows = jm.get_file_results(job_id)
+        listed = jm.get_file_results(chain_head or job_id)
     except Exception as exc:
         log_swallowed(
             "WARNING", "Couldn't read the files this job already finished ({}); checking every file", exc, exc=exc
         )
-        return items, {}, set(), {}
-    settled: dict[str, str] = {}
-    to_verify: set[str] = set()
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict) or not row.get("file") or row.get("outcome") not in _SETTLED_OUTCOMES:
-            continue
-        servers = [server for server in row.get("servers") or [] if isinstance(server, dict)]
-        # A file published to one server while another hadn't indexed it yet still needs its retry.
-        if any(server.get("status") == ServerStatus.WAITING.value for server in servers):
-            continue
-        settled[row["file"]] = row["outcome"]
-        if any(server.get(VERIFY_LATER) for server in servers):
-            to_verify.add(row["file"])
-    if not settled:
-        return items, {}, set(), {}
-    finished = [item.canonical_path for item in items if item.canonical_path in settled]
-    carried_outcomes: dict[str, str] = {}
-    with ThreadPoolExecutor(RESTART_CHECK_THREADS, thread_name_prefix="restart-check") as pool:
-        for start in range(0, len(finished), RESTART_CHECK_CHUNK):
-            if cancel_check():
-                break
-            progress_callback(0, 0, f"Checking files finished before the restart… {start}/{len(finished)}")
-            paths = finished[start : start + RESTART_CHECK_CHUNK]
-            unchanged = pool.map(partial(_unchanged_since_analysed, store), paths)
-            carried_outcomes.update((path, settled[path]) for path, kept in zip(paths, unchanged, strict=True) if kept)
-        else:
-            progress_callback(0, 0, f"Checking files finished before the restart… {len(finished)}/{len(finished)}")
-    remaining = [item for item in items if item.canonical_path not in carried_outcomes]
-    carried_to_verify = to_verify & carried_outcomes.keys()
-    carried = Counter(carried_outcomes.values())
-    if carried:
-        logger.info(
-            "Resuming after a restart: {} file(s) finished before it are not checked again", sum(carried.values())
-        )
-    return remaining, dict(carried), carried_to_verify, carried_outcomes
+        return Resumed(items, {}, set(), {})
+    return skip_finished(items, [*listed, *finished.rows()], store)
 
 
 def _start_fingerprint_sweep(cfg: dict, store: MarkerStore, configs: Sequence[ServerConfig]) -> None:
@@ -859,6 +790,7 @@ class _PassState:
         parked: Whether the job parked itself (its listing is kept for the revive).
         read_ahead: The job's season read-ahead, stopped by the teardown.
         chain_settled: Whether a retry's chain head already has its next state: the next retry, or the chain's end.
+        finished: The job's record of the files it finished, for a restart. The teardown closes it.
     """
 
     cfg: dict
@@ -870,6 +802,7 @@ class _PassState:
     parked: bool = False
     read_ahead: SeasonReadAhead | None = None
     chain_settled: bool = False
+    finished: FinishedFiles | None = None
 
 
 # Jobs whose thread stopped for Pause all, until it has given up its in-flight claim.
@@ -976,6 +909,10 @@ def _tear_down_pass(jm, job_id: str, state: _PassState, handler_id: int) -> None
     # once nothing else is running.
     if state.read_ahead is not None:
         state.read_ahead.close()
+    if state.finished is not None:
+        # A stop leaves the job Running, and parking Pending: only an ended job is never resumed.
+        job = jm.get_job(job_id)
+        state.finished.close(ended=job is None or has_ended(job))
     give_back_slot_and_flags(jm, job_id, state.slot)
     if state.cfg.get("parent_job_id") and not state.chain_settled:
         try:
@@ -1236,6 +1173,7 @@ def _file_result_callback(
     cancel_check: Callable[[], bool],
     head_paths: dict[str, str],
     sender_paths: dict[str, str],
+    finished: FinishedFiles,
 ) -> Callable:
     """Build the callback that records each finished file: its Files-panel row and what the job must come back to.
 
@@ -1255,6 +1193,7 @@ def _file_result_callback(
         cancel_check: True once the job is cancelled.
         head_paths: A retry's ``RETRY_HEAD_PATHS``.
         sender_paths: The path each local path was given as (``build_items``).
+        finished: The job's record of the files it finished.
 
     Returns:
         The ``on_file_result`` callback.
@@ -1290,6 +1229,7 @@ def _file_result_callback(
         jm.record_file_result(
             chain_head or job_id, file_path, outcome, reason, worker, servers=servers, server_messages=True, **on_head
         )
+        finished.add(file_path, outcome, servers)
         # The pipeline counted the file before handing its result here (``PipelineContext.decided_by``).
         jm.set_marker_sources(job_id, ctx.decided_by.snapshot())
         if listing is not None and (gone := _confirmed_gone_items(listing, registry, file_path, servers)):
@@ -1581,19 +1521,14 @@ def _run_job(
     # Only files just sent were just replaced: a listing's replaced file may have changed days ago, and
     # servers rescanned it long since. A verify chain checks once.
     checks_replaced_later = sent_files and not (cfg.get("verify") or cfg.get("verify_chain"))
-    # A revived job still owes the later check of the replaced files it published before the restart.
-    # A retry's rows are its chain head's.
-    if checkpoint:
-        carried: dict[str, int] = {}
-        replaced_before_restart: set[str] = set()
-        carried_outcomes: dict[str, str] = {}
-    else:
-        items, carried, replaced_before_restart, carried_outcomes = _skip_finished_before_restart(
-            jm, chain_head or job_id, items, ctx.store, progress_callback=progress_callback, cancel_check=cancel_check
-        )
-        if cancel_check():
-            jm.cancel_job(job_id)
-            return
+    finished = state.finished = FinishedFiles(jm.config_dir, job_id)
+    # A parked job's checkpoint already holds only what is left.
+    resumed = (
+        Resumed(items, {}, set(), {})
+        if checkpoint
+        else _skip_finished_before_restart(jm, job_id, chain_head, items, ctx.store, finished)
+    )
+    items, carried, replaced_before_restart, carried_outcomes = resumed
     if carried_outcomes:
         # The pipeline never decides for a file without an owner; the store may still hold an old run's.
         for path, file_outcome in sorted(carried_outcomes.items()):
@@ -1632,6 +1567,7 @@ def _run_job(
             cancel_check=cancel_check,
             head_paths=cfg.get(RETRY_HEAD_PATHS) or {},
             sender_paths=sender_paths,
+            finished=finished,
         ),
         job_id=job_id,
     )

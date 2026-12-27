@@ -1,7 +1,6 @@
 """Jobs that follow another: retry chains, their names, server rechecks, replaced files and how a job ends."""
 
 import json
-import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -621,14 +620,12 @@ class TestVerifyReplacedFilesLater:
     @pytest.fixture
     def before_restart(self, env, tmp_path):
         """Files this job published before a restart revived it, with their Files-panel rows (as the JSONL keeps
-        them) and the markers store's identity of each."""
+        them) and their record in the markers store."""
         records = {}
 
         def make(name, *, verify_later):
             path = tmp_path / name
-            path.write_bytes(b"x" * 10)
-            st = os.stat(path)
-            records[str(path)] = SimpleNamespace(id=len(records) + 1, size=st.st_size, mtime_ns=st.st_mtime_ns)
+            records[str(path)] = SimpleNamespace(id=len(records) + 1)
             server = {"id": "jf-1", "status": "markers_written", **({"verify_later": True} if verify_later else {})}
             env.jm.get_file_results.return_value.append(
                 {"file": str(path), "outcome": "markers_published", "servers": [server]}

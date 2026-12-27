@@ -158,7 +158,7 @@ def test_retention_sweep_keeps_the_ledger_of_a_voice_job_that_can_still_resume(l
             if path.exists():
                 os.utime(path, (time.time() - 7200, time.time() - 7200))
     with lifecycle.manager._lock:
-        lifecycle.manager._sweep_loudness_ledgers()
+        lifecycle.manager._sweep_ledgers()
     assert lifecycle.ledger(live.id).exists()
     assert not lifecycle.ledger(done.id).exists()
 
