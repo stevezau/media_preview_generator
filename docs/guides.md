@@ -315,9 +315,10 @@ job covers the whole library.
 - A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
-- **N from an older version** under Intro or Credits counts results an earlier version of this app made. **Redo** reads
-  both intros and credits again for those files in that library. The number changes at the next check, not when the redo
-  ends. The nightly check never redoes them. Files where the server keeps its own marker aren't in this number.
+- **N from an earlier version** under Intro or Credits counts results this app made before an update changed how it finds
+  them. **Redo** reads both intros and credits again for those files in that library. The number changes at the next
+  check, not when the redo ends. The nightly check never redoes them. Files where the server keeps its own marker aren't
+  in this number.
 - Checking only reads. **Check again** runs it, as does the [nightly check](#built-in-jobs).
 
 Without access to Plex's database (directly or through a
@@ -461,7 +462,9 @@ files it can't see within 10 minutes stop new work to it: the card shows **Acces
 
 Click **Pause** on the node's card. It finishes the files it has, then takes no more. **Resume** gives it work again.
 
-The card lists the files the node is working on, with how far each one is.
+A worker node's card, and **This app**, has a column for each GPU and one for the CPU. While files run there, each worker
+has a line: its file and how far it is, or **Free**. The icon is the job type, in the same colour as on the Dashboard.
+**on CPU** marks a file that the GPU couldn't do.
 
 Pausing a Plex database node also stops this app from reading and writing Plex's database through it. That starts at
 once and lasts until you resume it. Jobs that need the database try their files again a few times. Files still left
@@ -509,7 +512,7 @@ click **Save**.
 When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
 work. Recreate the container with the same settings and keep its `/config`: `docker compose pull && docker compose up -d`,
 or `docker pull`, `docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again.
-Watchtower can do this too. On a Mac, run the installer again with the new `--version`. If the app runs the `dev` image,
+Watchtower can do this too. On a Mac, run the installer again with the new `--version`. If the app runs a dev build,
 click **New command** on the node's **Settings** tab instead and run what it shows.
 
 A Plex database node only has to be new enough, and its **Setup Health** says when it isn't. Follow the update steps for
@@ -531,9 +534,8 @@ node with its `uninstall.ps1`, and on macOS with its `uninstall.sh`. Both keep t
 
 ### Plex on another machine
 
-Run a [Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex, add it under **Settings → Nodes**,
-then pick it in **Servers → your Plex → Edit → Connection → Plex database**. Plex on Windows or macOS needs one even when
-the app runs in Docker Desktop on the same computer.
+[Set up a Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex. Plex on Windows or macOS needs one
+even when the app runs in Docker Desktop on the same computer.
 
 ### One node with both roles
 
@@ -552,8 +554,8 @@ docker run -d --name media-preview-node -p 9494:9494 \
 - Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU.
 - Set `PUID` and `PGID` to the user Plex runs as. The node writes Plex's database as that user.
 - Don't mount Plex's config folder read-only.
-- [Add it by its address](remote-nodes.md#add-a-node-by-address) once, then use it in a worker group and as your Plex's
-  **Plex database**.
+- [Add it by its address](remote-nodes.md#add-a-node-by-address) once and pick your Plex under **Use it for**, then use it
+  in a worker group.
 
 ### A node behind a reverse proxy
 
@@ -969,14 +971,8 @@ If this app and Plex run on different machines, run a **Plex database node** nex
 Without it that Plex stays read-only for markers. On one machine you need a node only when Plex is installed on Windows or
 macOS and the app runs in Docker Desktop (see [Plex on another machine](#plex-on-another-machine)).
 
-1. Run the node as its README says: the Linux image in
-   [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-   (`ghcr.io/stevezau/plex-marker-agent`), the
-   [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
-   [macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
-2. [Add it by its address](remote-nodes.md#add-a-node-by-address) (for example `http://plex-host.lan:9494`) and key.
-3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
-   confirmation still applies when you turn on Intro & Credits.
+[Set up a Plex database node](remote-nodes.md#set-up-a-plex-database-node) has the steps: **Add node** gives you the command
+to run beside Plex. The one-time database-write confirmation still applies when you turn on Intro & Credits.
 
 The node's card on the Nodes page shows its state. The app needs node version 1.3.0 or newer and says which side to update.
 **Not confirmed** on the server's **Connection** tab means the node reports a new id: type its key again on its Settings tab.

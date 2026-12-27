@@ -1686,7 +1686,7 @@ function _jobKindBadgeHtml(job) {
     return `<span class="badge text-bg-dark me-1 job-kind-badge"><i class="bi ${icon} me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 window._jobKindBadgeHtml = _jobKindBadgeHtml;
-window._jobKindLabel = (kind) => _jobKindSpec({ kind }).label;
+window._jobKind = (kind) => ({ key: _jobKindKey(kind), ..._jobKindSpec({ kind }) });
 
 function _queueMetadataHtml(job, title) {
     const primaryId = String(job.server_id || '');

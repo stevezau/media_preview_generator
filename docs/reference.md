@@ -1100,16 +1100,18 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 ### Nodes endpoints
 
-A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
-`cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
-(`{"must_fix", "recommended"}`), `edit_tag` and `running`. It never holds the key. `enabled` is `false` for a paused
-node. `running` lists the files its workers hold, each `{"title", "kind", "percent"}`. `connects` is `node` for one that calls the app,
-`address` for one the app calls. `last_called` is when a node last called, in seconds since the epoch, or `null`. In
-`used_by`, a group's `only_node` is `true` when all its devices are on this node.
+A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`,
+`legacy`, `platform`, `gpus`, `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups",
+"servers"}`), `to_fix` (`{"must_fix", "recommended"}`), `edit_tag`, `workers` and `running`. It never holds the key.
+`enabled` is `false` for a paused node. `workers` has a `{"device", "count"}` for each GPU with workers and for the CPU,
+whose `device` is `null`. `running` lists the files its workers hold, each `{"title", "kind", "percent", "device",
+"on_cpu"}`; `on_cpu` is `true` while a GPU worker does its file on the CPU, because its GPU couldn't. `connects` is
+`node` for one that calls the app, `address` for one the app calls. `last_called` is when a node last called, in seconds
+since the epoch, or `null`. In `used_by`, a group's `only_node` is `true` when all its devices are on this node.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `busy`, `running`, `used_by`). |
+| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `workers` and `running`). |
 | POST | `/api/nodes/probe` | `{"url", "key"}`, plus `id` to reuse a saved key with `****`. Reports what answers there; saves nothing. |
 | POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. `400` for a bad field, `409` if already added. |
 | PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. Without `key`, or with `****`, the saved key stays. A node that calls the app takes no `url` or `key` (`400`). With `edit_tag`, `409` if the node changed since you read it. |
@@ -1687,7 +1689,7 @@ These need the access token unless marked "No token needed".
 | POST | `/api/jobs/cancel-bulk` | `{"job_ids": [...]}`, 1 to 500. Returns `cancelled` and `skipped` (`id`, `reason`: `not_found`, `not_active (<status>)`). |
 | POST | `/api/jobs/clear` | Delete finished jobs: `{"statuses": [...]}` (default all finished) or `{"job_ids": [...]}`, not both. Returns `cleared`; with `job_ids` also `removed` and `skipped` (`not_found`, `not_finished (<status>)`, `retry_in_progress`). |
 | GET | `/api/jobs/stats` | `total`, `pending`, `running`, `completed`, `failed`, `cancelled`. |
-| GET | `/api/jobs/workers` | `workers`: type, state, current item, `group_id`, `group_name`, `group_resource`, `retiring`, `job_id`, `current_file`, `job_kind`, `paused`, `node` (`{"id", "name"}` or `null`), `node_state`, `node_cause`. |
+| GET | `/api/jobs/workers` | `workers`: type, state, current item, `group_id`, `group_name`, `group_resource`, `device`, `retiring`, `job_id`, `current_file`, `job_kind`, `paused`, `node` (`{"id", "name"}` or `null`), `node_state`, `node_cause`. |
 | POST | `/api/workers/add` and `/api/workers/remove` | `{"worker_type": "CPU"\|"GPU", "count": N, "group_id", "member_id"}`. Changes a saved group. `409` when more than one group member matches. Busy workers finish their file first. |
 | POST | `/api/jobs/{id}/workers/add` and `/api/jobs/{id}/workers/remove` | The same, only while that job runs (`400` otherwise). |
 
@@ -1695,7 +1697,7 @@ These need the access token unless marked "No token needed".
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/library-health` | `servers` (cached results; `intro` and `credits` cells add `older` and `redo_running`), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
+| GET | `/api/library-health` | `servers` (cached results; every cell has `older`, and `intro` and `credits` cells `redo_running`), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
 | POST | `/api/library-health/check` | Check every server. `202` `{"started", "progress"}`; `started` is `false` if one is running. |
 | POST | `/api/library-health/cancel` | Stop the check. `{"cancelled": bool}`. |
 | GET | `/api/library-health/files` | A library's to-do files. `server_id`, `library_id` and `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro`, `credits`) are required; optional `q` (200 characters), `offset`, `limit` (default 100, max 500), `not_showing` (`1`, `0`). Returns `total`, `files` (`path`, `title`). `400` for a bad value. |
@@ -1766,7 +1768,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | GET | `/api/system/media-servers` | `servers` (`id`, `name`, `type`, `enabled`, `url`, `status`, `error`, `server_id`), `cached`, `ttl`. `status`: `connected`, `unreachable`, `unauthorised`, `disabled`, `misconfigured`. |
 | GET | `/api/system/vulkan` | `device`, plus `warning` (HTML) when Dolby Vision Profile 5 previews will have wrong colors. |
 | GET | `/api/system/vulkan/debug` | Plain-text report to attach to GitHub issues. |
-| GET | `/api/system/config-health` | `config` (whether the folder is writable, and advisories) and `media_mount_issues`. |
+| GET | `/api/system/config-health` | `config`: whether the config folder is writable, and advisories. |
 | POST | `/api/system/config-health/dismiss` | Hide one advisory for good. `{"kind"}`. |
 | POST | `/api/system/rescan-gpus` | Detect GPUs again. `gpus`, `gpu_check_unfinished`, `gpu_check_error`. |
 | GET | `/api/system/version` | `current_version`, `latest_version` (may be `null`), `update_available`, `install_type`, `label`, `state` (`update`, `current`, `unreleased`, `unknown`). |

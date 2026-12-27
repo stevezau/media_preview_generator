@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 
 from playwright.sync_api import Locator, Page, Route, expect
@@ -43,9 +44,8 @@ KEY_ACCEPTED = {"id": "node_key", "label": "The node accepts this app's key", "o
 THIS_APP = {
     "gpus": [{"device": "cuda:0", "name": "RTX 4090", "type": "NVIDIA", "status": "ok", "error": None}],
     "cpu": {"cores": 16},
-    "busy": 1,
+    "workers": [{"device": "cuda:0", "count": 2}, {"device": None, "count": 1}],
     "running": [],
-    "used_by": {"groups": [{"id": "g-local", "name": "Local GPU"}]},
 }
 
 
@@ -70,6 +70,8 @@ def _node(node_id: str, name: str, state: str = "ready", **overrides) -> dict:
         "gpus": [],
         "cpu": {"cores": 8, "load1": 0.4, "ram_total": 32e9, "ram_available": 20e9},
         "busy": 0,
+        "workers": [],
+        "running": [],
         "last_seen": time.time() - 3,
         "path_mappings": [],
         "used_by": {"groups": [], "servers": []},
@@ -94,6 +96,11 @@ def _four_nodes() -> list[dict]:
             gpus=[{"type": "NVIDIA", "device": "cuda:0", "name": "Quadro P5000", "status": "ok"}],
             cpu={"cores": 24, "load1": 3.1, "ram_total": 64e9, "ram_available": 40e9},
             busy=2,
+            workers=[{"device": "cuda:0", "count": 3}, {"device": None, "count": 2}],
+            running=[
+                {"title": "Film 1", "kind": "previews", "percent": 12.4, "device": "cuda:0"},
+                {"title": "Show S01E02", "kind": "intro_credits", "percent": 80.6, "device": "cuda:0"},
+            ],
             path_mappings=[{"app_prefix": "/data/Movies", "node_prefix": "/mnt/nas/Movies"}],
             used_by={"groups": [{"id": "g1", "name": "GPU box", "only_node": False}], "servers": []},
         ),
@@ -336,3 +343,45 @@ class Held:
                 return self.route
             page.wait_for_timeout(50)
         raise AssertionError("request never sent")
+
+
+def _command(panel: Locator) -> str:
+    return panel.locator(".np-cmd-text").text_content() or ""
+
+
+def _choose(panel: Locator, label: str) -> None:
+    panel.locator(".np-kind label", has_text=label).click()
+
+
+def _words(script: str, tmp_path) -> list[str]:
+    """The words bash hands the first command of ``script``, which is replaced by one that prints them."""
+    result = subprocess.run(
+        ["bash", "-c", script], cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "HOME": "/nowhere"}, capture_output=True
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    return result.stdout.decode().split("\0")[:-1]
+
+
+def _docker_words(command: str, tmp_path) -> list[str]:
+    return _words('docker() { printf "%s\\0" "$@"; }\n' + command, tmp_path)
+
+
+def _syntax_ok(command: str) -> None:
+    result = subprocess.run(["bash", "-n"], input=command.encode(), capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+
+
+# What sticks out of the page, or is cut off, inside the element the selector names.
+OVERFLOW_JS = """(root) => {
+    const bad = [];
+    for (const el of document.querySelector(root).querySelectorAll('*')) {
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height || el.closest('.visually-hidden') || el.matches('.btn-check')) continue;
+        const style = getComputedStyle(el);
+        const cut = style.overflowX !== 'visible' && el.scrollWidth > el.clientWidth + 1 && !el.matches('input, pre');
+        if (box.right > window.innerWidth + 0.5 || box.left < -0.5 || cut) {
+            bad.push(`${el.tagName}.${el.className} ${Math.round(box.left)}..${Math.round(box.right)}`);
+        }
+    }
+    return bad;
+}"""

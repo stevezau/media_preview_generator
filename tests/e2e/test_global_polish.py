@@ -177,8 +177,6 @@ class TestConfigHealthBanner:
         mock_dashboard_defaults(authed_page)
         health = {
             "config": {"writable": True, "warnings": [{"kind": "example", "message": "An advisory."}]},
-            # Shown in the bell, where it can be dismissed, and nowhere else.
-            "media_mount_issues": [{"path": "/media/tv", "issue": "not_answering"}],
         }
         authed_page.route("**/api/system/config-health", lambda route: _fulfill_json(route, health))
         authed_page.route(

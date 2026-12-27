@@ -854,8 +854,8 @@ class _FileRun:
 _UNUSED_SERVER_MARKERS = {
     RowState.UNUSABLE: "couldn't be used (unreadable, another cut, or its library hides a type in Plex)",
     RowState.PLUGINS_UNKNOWN: "not used (couldn't read its plugins)",
-    RowState.OURS_SHOWN: "not used (read by an older version; it shows this app's markers now)",
-    RowState.OURS_ON_ITEM: "not used (read by an older version; its item may show this app's markers now)",
+    RowState.OURS_SHOWN: "not used (read by an earlier version; it shows this app's markers now)",
+    RowState.OURS_ON_ITEM: "not used (read by an earlier version; its item may show this app's markers now)",
 }
 
 

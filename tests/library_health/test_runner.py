@@ -1104,7 +1104,7 @@ def test_older_answers_that_cant_be_read_keep_the_last_older_count(
         "a": (CellState.COUNTED, 10, 8, 4),
         "b": (CellState.COUNTED, 10, 8, 2),
     }
-    assert loguru_caplog.text.count("older version") == 1
+    assert loguru_caplog.text.count("results of earlier versions") == 1
 
 
 def test_a_failed_cell_keeps_the_last_older_count(store, monkeypatch, plex_server):

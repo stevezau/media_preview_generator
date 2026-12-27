@@ -357,7 +357,8 @@ class PublishMixin(StoreBase):
 
         ``failed`` (the write or the publish deadline failed), ``skipped`` (the server couldn't take markers then:
         down, plugin missing) and ``waiting`` (not indexed yet, no answer, its Plex database node away) all mean the
-        user's edit never reached the server.
+        user's edit never reached the server. A Plex item whose other versions haven't agreed yet is ``waiting`` too: it
+        costs one more check a run, and is written once they agree.
 
         Args:
             server_ids: The servers to look at.

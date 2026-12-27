@@ -31,6 +31,9 @@ No, when:
 
 ## Install
 
+The app writes a PowerShell command that does all of this: **Settings → Nodes → Add node → Open Plex's database →
+Windows**. By hand:
+
 1. Unzip `PlexDbNode-windows.zip` anywhere and keep its files together.
 2. Sign in to Windows as the user Plex runs as. Open PowerShell in the unzipped folder and run:
 
@@ -46,10 +49,12 @@ No, when:
 
 ## Add it in the app
 
+With the app's own command, click **Connect** on the same screen. Otherwise:
+
 1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter the address and the key the installer printed. The address is `http://<this PC>:9494`. For the app in Docker
    Desktop on the same PC, use `http://host.docker.internal:9494`.
-3. Open **Servers**, choose your Plex, then **Edit → Connection → Plex database** and select the node.
+3. Click **Connect**, pick your Plex under **Use it for**, then click **Add node**.
 
 ## The icon
 

@@ -39,7 +39,11 @@ PLUGINS = (
 )
 VERSION_RE = re.compile(r'^AGENT_VERSION = "(\d+)\.(\d+)\.(\d+)"$', re.M)
 # The other places the version is written; tests/nodes/test_plex_db_role.py keeps them equal to AGENT_VERSION.
-IMAGE_TAG_FILES = ("nodes/plex-db/README.md", "nodes/plex-db/docker-compose.yml")
+IMAGE_TAG_FILES = (
+    "nodes/plex-db/README.md",
+    "nodes/plex-db/docker-compose.yml",
+    "media_preview_generator/web/static/js/plex_db_node.js",
+)
 IMAGE_TAG_RE = re.compile(r"(ghcr\.io/stevezau/plex-marker-agent:)(\d+\.\d+\.\d+)")
 # The node's own build inputs: Dockerfile and locked requirements, the Windows and macOS packaging, the shared entry
 # point.

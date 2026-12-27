@@ -26,9 +26,6 @@ class FakeEmbyishServer:
     The paging and retry are the real client's; only its HTTP request is answered here.
     """
 
-    iter_items = EmbyApiClient.iter_items
-    vendor_name = "Jellyfin"
-
     vendor_name = "Jellyfin"
     iter_items = EmbyApiClient.iter_items
     _get_json_object = EmbyApiClient._get_json_object

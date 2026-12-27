@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import socket
-import subprocess
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -15,24 +14,33 @@ from media_preview_generator.nodes.mappings import COMMAND_MEDIA
 from tests.e2e._navbar import WIDE_FONT
 from tests.e2e._nodes_page import (
     APP_VERSION,
+    OVERFLOW_JS,
     NodesApi,
+    _choose,
+    _command,
+    _docker_words,
     _node,
     _node_tab,
     _open_node,
     _open_nodes,
     _pair_state,
+    _syntax_ok,
+    _words,
 )
 
-from ._helpers import open_add_node
+from ._helpers import open_add_worker_node
 from ._mocks import save_evidence
 
 APP = "http://192.168.1.10:8080"
 # The page rounds to the second, so a slow machine may read a few more than the 30 the node was made with.
-CALLED_BEFORE = re.compile(r"^Last called \d+s ago$")
+CALLED_BEFORE = re.compile(r"\bLast called \d+s ago\.")
 IMAGE = "stevezzau/media_preview_generator"
 MAC_RAW = "https://raw.githubusercontent.com/stevezau/media_preview_generator"
 LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost."
-NO_MAC = "The Mac installer needs a released version or the dev image. This app is neither, so it can't use a Mac node."
+NO_MAC = (
+    "The Mac installer needs a released version or a published dev build. This app runs neither, so it can't use a Mac "
+    "node."
+)
 GPU_ARGS = {
     "nvidia": ["--gpus", "all", "-e", "NVIDIA_DRIVER_CAPABILITIES=all"],
     "intel-amd": ["--device", "/dev/dri:/dev/dri"],
@@ -47,16 +55,12 @@ def _linked(node_id: str = "n-pc", name: str = "gaming-pc", state: str = "ready"
 
 def _open_dialog(page: Page, app_url: str, nodes: list[dict] | None = None) -> NodesApi:
     api = _open_nodes(page, app_url, nodes or [])
-    open_add_node(page)
+    open_add_worker_node(page)
     return api
 
 
 def _panel(page: Page, host: str = "addNodePair") -> Locator:
     return page.locator(f"#{host}")
-
-
-def _command(panel: Locator) -> str:
-    return panel.locator(".np-cmd-text").text_content() or ""
 
 
 def _asks(api: NodesApi) -> int:
@@ -84,32 +88,10 @@ def _let_polls_pass(page: Page) -> None:
         page.evaluate("0")
 
 
-def _choose(panel: Locator, label: str) -> None:
-    panel.locator(".np-kind label", has_text=label).click()
-
-
-def _words(script: str, tmp_path) -> list[str]:
-    """The words bash hands the first command of ``script``, which is replaced by one that prints them."""
-    result = subprocess.run(
-        ["bash", "-c", script], cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "HOME": "/nowhere"}, capture_output=True
-    )
-    assert result.returncode == 0, result.stderr.decode()
-    return result.stdout.decode().split("\0")[:-1]
-
-
-def _docker_words(command: str, tmp_path) -> list[str]:
-    return _words('docker() { printf "%s\\0" "$@"; }\n' + command, tmp_path)
-
-
 def _installer_words(command: str, tmp_path) -> list[str]:
     line = command.strip().splitlines()[-1]
     assert line.startswith("./install-worker.sh ")
     return _words("printf '%s\\0' " + line.removeprefix("./install-worker.sh "), tmp_path)
-
-
-def _syntax_ok(command: str) -> None:
-    result = subprocess.run(["bash", "-n"], input=command.encode(), capture_output=True)
-    assert result.returncode == 0, result.stderr.decode()
 
 
 def _expected_docker(gpu: list[str], *, name: str = "", folder: str = "/mnt/media", app: str = APP) -> list[str]:
@@ -285,7 +267,7 @@ class TestCommand:
         commit = "0123456789" * 4
         api = _open_nodes(authed_page, app_url, [])
         api.pair_fields = {**api.pair_fields, "version": "5.7.0.dev3", "released": False, "commit": commit}
-        open_add_node(authed_page)
+        open_add_worker_node(authed_page)
         panel = _panel(authed_page)
         panel.get_by_label("This app is at").fill(APP)
         expect(panel.locator(".np-cmd-text")).to_contain_text(f"{IMAGE}:dev")
@@ -302,7 +284,7 @@ class TestCommand:
     def test_a_build_with_no_known_commit_has_no_mac(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
         api.pair_fields = {**api.pair_fields, "version": "5.7.0.dev3+g415a1014", "released": False}
-        open_add_node(authed_page)
+        open_add_worker_node(authed_page)
         panel = _panel(authed_page)
         panel.get_by_label("This app is at").fill(APP)
         expect(panel.locator(".np-cmd-text")).to_contain_text(f"{IMAGE}:dev")
@@ -473,7 +455,7 @@ class TestWaiting:
     def test_a_code_that_cant_be_made_says_why(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
         api.failures["pairing"] = (500, {"error": "the settings can't be written"})
-        open_add_node(authed_page)
+        open_add_worker_node(authed_page)
         state = _panel(authed_page).get_by_role("status")
         expect(state).to_contain_text("Couldn't make a command: the settings can't be written")
 
@@ -541,7 +523,7 @@ class TestWaiting:
         page.keyboard.press("Escape")
         expect(page.locator("#addNodeModal")).to_be_hidden()
 
-        open_add_node(page)
+        open_add_worker_node(page)
 
         _panel(page).get_by_label("This app is at").fill(APP)
         expect(_panel(page).locator(".np-cmd-text")).to_contain_text("M3TD-84HW")
@@ -585,7 +567,7 @@ class TestWaiting:
 
 @pytest.mark.e2e
 class TestLinkedNode:
-    def test_its_card_says_connected_and_shows_no_address(self, authed_page: Page, app_url: str) -> None:
+    def test_its_card_says_when_it_last_called_once_it_stops_calling(self, authed_page: Page, app_url: str) -> None:
         offline_reason = "old hasn't called since 21:04. Check that it's on and can reach http://192.168.1.10:8080."
         _open_nodes(
             authed_page,
@@ -593,10 +575,10 @@ class TestLinkedNode:
             [_linked(), _linked("n-off", "old", "offline", reason=offline_reason)],
         )
         card = authed_page.locator("#node-n-pc")
-        expect(card.locator(".nd-url")).to_have_text("Connected")
-        expect(card).not_to_contain_text("seen")
+        # Ready says it is connected.
+        expect(card.locator(".nd-sub")).not_to_contain_text(re.compile("called|answered", re.I))
         off = authed_page.locator("#node-n-off")
-        expect(off.locator(".nd-url")).to_have_text(CALLED_BEFORE)
+        expect(off.locator(".nd-sub")).to_contain_text(CALLED_BEFORE)
         expect(off).to_contain_text(offline_reason)
 
     def test_settings_has_new_command_and_no_address_or_key(self, authed_page: Page, app_url: str) -> None:
@@ -714,21 +696,6 @@ class TestLinkedNode:
 
 
 # Anything in a dialog wider than it shows: past the screen's edge, or cut off by its own box.
-_OVERFLOW_JS = """(root) => {
-    const bad = [];
-    for (const el of document.querySelector(root).querySelectorAll('*')) {
-        const box = el.getBoundingClientRect();
-        if (!box.width || !box.height || el.closest('.visually-hidden') || el.matches('.btn-check')) continue;
-        const style = getComputedStyle(el);
-        const cut = style.overflowX !== 'visible' && el.scrollWidth > el.clientWidth + 1 && !el.matches('input, pre');
-        if (box.right > window.innerWidth + 0.5 || box.left < -0.5 || cut) {
-            bad.push(`${el.tagName}.${el.className} ${Math.round(box.left)}..${Math.round(box.right)}`);
-        }
-    }
-    return bad;
-}"""
-
-
 @pytest.mark.e2e
 class TestPhoneWithAWideFont:
     def _phone(self, page: Page) -> None:
@@ -752,7 +719,7 @@ class TestPhoneWithAWideFont:
         )
         expect(panel.get_by_role("status")).to_contain_text("connected", timeout=6000)
 
-        assert page.evaluate(_OVERFLOW_JS, "#addNodeModal") == []
+        assert page.evaluate(OVERFLOW_JS, "#addNodeModal") == []
         if choice != "Mac":
             panel.get_by_role("status").scroll_into_view_if_needed()
             save_evidence(page, "ui-add-phone.png")
@@ -762,7 +729,7 @@ class TestPhoneWithAWideFont:
         self._phone(page)
         _open_nodes(page, app_url, [_node("n-nuc", "nuc"), _linked()])
         self._wide(page)
-        assert page.evaluate(_OVERFLOW_JS, "#nodeList") == []
+        assert page.evaluate(OVERFLOW_JS, "#nodeList") == []
         _open_node(page, "n-nuc")
         _node_tab(page, "settings").get_by_role("button", name="Let the node connect to this app").click()
         panel = _panel(page, "nodeLinkPanel")
@@ -771,4 +738,4 @@ class TestPhoneWithAWideFont:
         expect(panel.locator(".np-cmd-text")).to_contain_text("NODE_CODE")
         page.evaluate("() => document.fonts.ready.then(() => true)")
 
-        assert page.evaluate(_OVERFLOW_JS, "#nodeModal") == []
+        assert page.evaluate(OVERFLOW_JS, "#nodeModal") == []

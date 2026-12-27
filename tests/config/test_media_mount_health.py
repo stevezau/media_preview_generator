@@ -124,16 +124,14 @@ class TestStalledShare:
     def _checks():
         return [t for t in threading.enumerate() if t.name == "media-folder-check" and t.is_alive()]
 
-    def test_a_folder_stuck_for_long_is_reported_without_holding_up_the_caller(self, tmp_path, monkeypatch, stalled):
-        monkeypatch.setattr(paths, "FOLDER_STALLED_AFTER_S", 0.2)
+    def test_a_folder_stuck_for_long_is_reported_without_holding_up_the_caller(self, tmp_path, stalled):
         folder, release = stalled
         missing = {"path": str(tmp_path / "gone"), "issue": "missing"}
         servers = [{"path_mappings": [_mapping(folder), _mapping(missing["path"])]}]
 
         started = time.monotonic()
         assert media_mount_issues(servers) == [missing]
-        time.sleep(0.2)
-        assert media_mount_issues(servers) == [{"path": folder, "issue": "not_answering"}, missing]
+        assert media_mount_issues(servers, stalled_after_s=0) == [{"path": folder, "issue": "not_answering"}, missing]
         assert time.monotonic() - started < 5
         assert len(self._checks()) == 1  # the second call asks the first one's check, it starts no other
 
@@ -151,9 +149,10 @@ class TestStalledShare:
         """A share whose server is down can fail after 10 to 25 s: after the caller gave up, before the stall limit."""
         monkeypatch.setattr(paths, "_FOLDER_ANSWER_WAIT_S", 0.02)
         answers = iter(["missing", "missing", "", ""])
+        gave_up = threading.Event()
 
         def slowly(_folder):
-            time.sleep(0.1)
+            gave_up.wait(10)
             return next(answers)
 
         monkeypatch.setattr(paths, "_folder_issue", slowly)
@@ -161,7 +160,9 @@ class TestStalledShare:
 
         seen = []
         for _ in range(4):
+            gave_up.clear()
             seen.append([issue["issue"] for issue in media_mount_issues([{"path_mappings": [_mapping(folder)]}])])
+            gave_up.set()
             for thread in self._checks():
                 thread.join(5)
 

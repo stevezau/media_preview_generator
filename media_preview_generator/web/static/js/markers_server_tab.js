@@ -30,6 +30,8 @@
         plexDbNodes: null,
         // Every node from /api/nodes, to name a saved choice whose node hasn't reported its roles yet.
         allNodes: [],
+        // The link to Add node was followed from this dialog.
+        addingNode: false,
     };
 
     function vendorOf(server) {
@@ -377,6 +379,7 @@
         select.value = current;
         if (select.value !== current) select.value = stored;
         select.dataset.loaded = '1';
+        $('#markersAddPlexDbNode').href = `/nodes#add-plex-db-${encodeURIComponent(server.id)}`;
     }
 
     async function fetchPlexDbNodes(server) {
@@ -396,6 +399,22 @@
         tab.plexDbNodes = all.filter(isPlexDbNode);
         renderDbOptions(server);
         renderAgentState(tab.status);
+    }
+
+    // Back from the tab the link opened: the node added there, and this server's choice of it, are read again. A choice
+    // changed here and not saved yet stays.
+    async function refreshDbChoice() {
+        const server = tab.server;
+        if (!tab.addingNode || !isPlex(server)) return;
+        tab.addingNode = false;
+        const seq = tab.loadSeq;
+        const r = await window.MPGShared.requestJson('GET', `/api/servers/${encodeURIComponent(server.id)}`);
+        if (seq !== tab.loadSeq || !r.ok || !r.data) return;
+        if (!dbChoiceUnsaved()) delete $('#markersPlexDatabase').dataset.loaded;
+        server.markers = { ...storedMarkers(server), plex: { ...storedPlex(server), agent: storedAgent(r.data) } };
+        renderDbOptions(server);
+        fetchPlexDbNodes(server);
+        fetchStatus(server, { refresh: true });
     }
 
     function onDbChoiceChange() {
@@ -549,6 +568,7 @@
         if (agentGroup) agentGroup.classList.toggle('d-none', !plex);
         tab.plexDbNodes = null;
         tab.allNodes = [];
+        tab.addingNode = false;
         const dbSelect = $('#markersPlexDatabase');
         if (dbSelect) delete dbSelect.dataset.loaded;
         if (plex) {
@@ -583,17 +603,11 @@
                 db_write_confirmed_at: storedPlex(server).db_write_confirmed_at || server._markersConfirmedAt || null,
                 on_plex_redetect: picked ? picked.value : (storedPlex(server).on_plex_redetect || 'restore'),
             };
-            const choice = dbChoiceValue();
-            if (choice === DB_OLD_HELPER) {
-                out.plex.agent = { ...storedAgent(server) };
-            } else if (Object.keys(storedAgent(server)).length || choice !== DB_LOCAL) {
-                // A server that never had a route set and still opens the database itself posts no agent block, so a
-                // save that only changed something else doesn't write a field the user never touched. One left on this
-                // app keeps the node it remembers for when it is switched back (a helper the upgrade found off).
-                const remembered = storedDbChoice(server) === DB_LOCAL ? storedAgent(server).node_id || null : null;
-                out.plex.agent = choice === DB_LOCAL
-                    ? { enabled: false, node_id: remembered }
-                    : { enabled: true, node_id: choice };
+            // Sent only when it was changed here: Add node, in the tab the link opens, may have saved another node since
+            // this dialog was opened, and the app keeps what a save leaves out.
+            if (dbChoiceUnsaved()) {
+                const choice = dbChoiceValue();
+                out.plex.agent = { enabled: choice !== DB_LOCAL, node_id: choice === DB_LOCAL ? null : choice };
             }
         }
         if (vendorOf(server) === 'emby') {
@@ -690,6 +704,8 @@
         const dbSelect = $('#markersPlexDatabase');
         if (dbSelect) {
             dbSelect.addEventListener('change', onDbChoiceChange);
+            $('#markersAddPlexDbNode').addEventListener('click', () => { tab.addingNode = true; });
+            window.addEventListener('focus', refreshDbChoice);
         }
         const agentState = $('#markersAgentState');
         if (agentState) {

@@ -36,7 +36,7 @@ from ..job_kinds import (
     JOB_KINDS,
     PRIORITY_LOW,
 )
-from ..scan_filters import has_scan_filters
+from ..scan_filters import has_scan_filters, reads_part_of_a_library
 from ..sqlite_maintenance import set_aside_if_corrupt
 from ..time_of_day import pad_hhmm, parse_hhmm
 from ..utils import get_config_dir
@@ -383,10 +383,7 @@ def _scan_scope(job: Any) -> tuple[str | None, frozenset[str] | None] | None:
             library_ids.add(str(job.library_id))
         return (job.server_id or cfg.get("server_id") or None, frozenset(library_ids) if library_ids else None)
     if job.kind in (JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE):
-        part_only = ("file_paths", "file_paths_ref", "reconcile", "verify", "follows_job_id", "redo_older")
-        if any(cfg.get(key) for key in part_only):
-            return None
-        if has_scan_filters(cfg):
+        if cfg.get("redo_older") or reads_part_of_a_library(cfg):
             return None
         if cfg.get("source") not in ("manual", "schedule"):
             return None

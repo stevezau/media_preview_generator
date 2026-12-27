@@ -31,7 +31,7 @@ from ._helpers import (
     _save_and_read_put,
     _status,
     expect_modal_shown,
-    open_add_node,
+    open_add_node_by_address,
     watch_modal_shown,
 )
 from ._mocks import _fulfill_json
@@ -96,7 +96,7 @@ class TestNodeList:
             if fix_tab:
                 expect(strip).to_have_class(f"nd-problem {tone}")
                 expect(strip).to_contain_text(f"why {i}")
-                expect(row.locator(".nd-status")).not_to_contain_text(f"why {i}")
+                expect(row.locator(".nd-sub")).not_to_contain_text(f"why {i}")
                 modal = _open_node(authed_page, f"n-{i}", "fix")
                 expect(authed_page.locator(f"#node-tab-{fix_tab}")).to_be_visible()
                 modal.locator(".btn-close").first.click()
@@ -104,7 +104,7 @@ class TestNodeList:
             else:
                 expect(strip).to_have_count(0)
                 shown = 0 if chip == "Paused" else 1
-                expect(row.locator(".nd-status").get_by_text(f"why {i}")).to_have_count(shown)
+                expect(row.locator(".nd-sub").get_by_text(f"why {i}")).to_have_count(shown)
 
     @pytest.mark.parametrize("state", ["ready", "offline"])
     def test_edit_opens_the_settings_whatever_the_nodes_state(
@@ -139,9 +139,10 @@ class TestNodeList:
                 }
             ],
         }
-        status = authed_page.locator("#node-n-off .nd-status")
-        expect(status.locator(".pill")).to_have_text("Paused")
-        expect(status).not_to_contain_text("Paused. Resume it on the Nodes page.")
+        card = authed_page.locator("#node-n-off")
+        expect(card.locator(".nd-status .pill")).to_have_text("Paused")
+        expect(card.locator(".nd-sub")).to_have_text(f"Takes no new files until you resume it. Version {APP_VERSION}.")
+        expect(card).not_to_contain_text("Resume it on the Nodes page.")
 
         _open_node(authed_page, "n-off")
         _node_tab(authed_page, "overview")
@@ -197,23 +198,69 @@ class TestNodeList:
         _open_node(authed_page, "n-gpu", "health")
         expect(authed_page.locator("#node-tab-health")).to_be_visible()
 
-    def test_rows_show_roles_hardware_busy_and_who_uses_them(self, authed_page: Page, app_url: str) -> None:
+    def test_a_card_has_a_column_per_gpu_and_cpu_with_a_line_per_worker(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes())
 
         tower = authed_page.locator("#node-n-tower")
-        expect(tower.locator(".nd-url")).to_have_text("http://tower.lan:9494")
-        expect(tower.locator(".nd-chips")).to_contain_text("Worker")
-        expect(tower.locator(".nd-chips")).to_contain_text("Quadro P5000")
-        expect(tower.locator(".nd-chips")).to_contain_text("24 CPU")
-        expect(tower.locator(".nd-use")).to_have_text("Worker group: GPU box · 2 files running")
-        expect(tower.locator(".nd-status")).to_contain_text(f"v{APP_VERSION} · seen")
+        expect(tower.locator(".nd-sub")).to_have_text(f"Running 2 files. Version {APP_VERSION}.")
+        gpu, cpu = tower.locator(".nd-dev").all()
+        expect(gpu.locator("h3")).to_have_text("Quadro P50002 of 3 busy")
+        lines = gpu.locator(".nd-run")
+        expect(lines.locator(".nd-run-title")).to_have_text(
+            ["Film 1, Previews", "Show S01E02, Intro & Credits", "Free"]
+        )
+        expect(lines.locator(".nd-run-pct")).to_have_text(["12%", "81%"])
+        expect(lines.nth(1)).to_have_attribute("data-kind", "intro_credits")
+        expect(lines.nth(1).locator(".nd-run-bar > span")).to_have_attribute("style", "width: 81%")
+        # Nothing runs there: no lines, so an idle machine is a short card.
+        expect(cpu.locator("h3")).to_have_text("CPU, 24 cores2 workers, idle")
+        expect(cpu.locator("li")).to_have_count(0)
 
         pc = authed_page.locator("#node-n-pc")
-        expect(pc.locator(".nd-chips")).to_contain_text("Plex database")
-        expect(pc.locator(".nd-chips")).to_contain_text("Windows")
-        expect(pc.locator(".nd-use")).to_have_text("Plex server: Home")
-        expect(pc.locator(".nd-chips")).not_to_contain_text("Worker")
+        expect(pc.locator(".nd-sub")).to_have_text(
+            f"Opens Plex's database for Home. Plex has it open · local disk. Version {APP_VERSION}."
+        )
+        expect(pc.locator(".nd-dev")).to_have_count(0)
         expect(pc.locator(".nd-ico i")).to_have_class("bi bi-windows")
+
+    @pytest.mark.parametrize(
+        ("system", "icon", "title"),
+        [
+            ("Darwin", "bi-apple", "macOS"),
+            ("Windows", "bi-windows", "Windows"),
+            ("Linux", "bi-pc-display-horizontal", None),
+        ],
+    )
+    def test_the_icon_says_which_system_a_node_runs(
+        self, authed_page: Page, app_url: str, system: str, icon: str, title: str | None
+    ) -> None:
+        _open_nodes(authed_page, app_url, [_node("n-1", "box", platform={"os": system})])
+        tile = authed_page.locator("#node-n-1 .nd-ico")
+        expect(tile.locator("i")).to_have_class(f"bi {icon}")
+        assert tile.get_attribute("title") == title
+
+    @pytest.mark.parametrize(
+        ("node", "line"),
+        [
+            ({"used_by": {"groups": [{"id": "g", "name": "G"}]}}, "Nothing to do right now."),
+            ({}, "Not in a worker group yet."),
+            ({"roles": ["plex_db"]}, "Not used by a Plex server yet."),
+            (
+                {"roles": ["plex_db"], "state": "disabled", "enabled": False},
+                "Not used by a Plex server yet. Not used until you resume it.",
+            ),
+            (
+                {"state": "offline", "used_by": {"groups": [{"id": "g", "name": "G"}]}, "last_seen": None},
+                "Worker node.",
+            ),
+        ],
+        ids=["idle", "no-group", "plex-db-unused", "plex-db-paused", "offline"],
+    )
+    def test_the_line_under_the_name_says_what_the_node_is_doing(
+        self, authed_page: Page, app_url: str, node: dict, line: str
+    ) -> None:
+        _open_nodes(authed_page, app_url, [_node("n-1", "box", **node)])
+        expect(authed_page.locator("#node-n-1 .nd-sub")).to_have_text(f"{line} Version {APP_VERSION}.")
 
     def test_a_node_that_isnt_answering_shows_when_it_was_seen_not_its_old_hardware_or_idle(
         self, authed_page: Page, app_url: str
@@ -222,12 +269,12 @@ class TestNodeList:
         _open_nodes(authed_page, app_url, _four_nodes())
 
         old = authed_page.locator("#node-n-old")
-        expect(old.locator(".nd-status")).to_contain_text("seen 10 min ago")
-        expect(old.locator(".nd-chips .pill")).to_have_text("Worker")
-        expect(old.locator(".nd-use")).to_have_text("Not in a worker group yet")
-        nuc = authed_page.locator("#node-n-nuc")
-        expect(nuc.locator(".nd-chips")).to_contain_text("8 CPU")
-        expect(nuc.locator(".nd-use")).to_have_text("Not in a worker group yet · idle")
+        expect(old.locator(".nd-sub")).to_have_text(
+            f"Not in a worker group yet. Last answered 10 min ago. Version {APP_VERSION}."
+        )
+        expect(old.locator(".nd-dev")).to_have_count(0)
+        # It answers, but gets no work until its folder is back.
+        expect(authed_page.locator("#node-n-nuc .nd-dev")).to_have_count(0)
 
         _open_node(authed_page, "n-old")
         overview = authed_page.locator("#nodeOverview")
@@ -432,7 +479,7 @@ class TestNodeList:
     def test_info_icons_follow_the_app_rule(self, authed_page: Page, app_url: str) -> None:
         nodes = _four_nodes()
         _open_nodes(authed_page, app_url, nodes)
-        open_add_node(authed_page)
+        open_add_node_by_address(authed_page)
         icons = authed_page.evaluate(_AUDIT_JS)
         assert len(icons) >= 8
         for icon in icons:
@@ -459,10 +506,8 @@ class TestThisAppRow:
         )
         badge.focus()
         expect(authed_page.locator(".tooltip")).to_contain_text("keeps the queue and settings")
-        chips = row.locator(".nd-chips")
-        expect(chips).to_contain_text("RTX 4090")
-        expect(chips).to_contain_text("16 CPU")
-        expect(chips.locator(".nd-use")).to_have_text("Worker group: Local GPU · 1 file running")
+        expect(row.locator(".nd-sub")).to_have_text(f"Nothing to do right now. Version {APP_VERSION}.")
+        expect(row.locator(".nd-dev h3")).to_have_text(["RTX 40902 workers, idle", "CPU, 16 cores1 worker, idle"])
         expect(row.locator(".nd-status .pill")).to_have_text("✓ Running")
         expect(row.locator(".nd-status .pill")).to_have_class("pill ok")
 
@@ -474,9 +519,20 @@ class TestThisAppRow:
         api = NodesApi(authed_page, _four_nodes())
         api.this_app["gpus"] = [{"device": "/dev/dri/renderD128", "name": full, "type": "INTEL", "status": "ok"}]
         authed_page.goto(f"{app_url}/nodes")
-        chip = authed_page.locator(".nd-this-app .nd-chips .pill").first
-        expect(chip).to_have_text("UHD Graphics 770")
-        expect(chip).to_have_attribute("title", full)
+        name = authed_page.locator(".nd-this-app .nd-dev-name").first
+        expect(name).to_have_text("UHD Graphics 770")
+        expect(name).to_have_attribute("title", full)
+
+    def test_a_gpu_that_doesnt_work_or_has_no_workers_says_so(self, authed_page: Page, app_url: str) -> None:
+        api = NodesApi(authed_page, [])
+        api.this_app["gpus"].append(
+            {"device": "cuda:1", "name": "RTX 3060", "type": "NVIDIA", "status": "failed", "error": "No driver"}
+        )
+        api.this_app["workers"] = [{"device": "cuda:0", "count": 2}]
+        authed_page.goto(f"{app_url}/nodes")
+        use = authed_page.locator(".nd-this-app .nd-dev-use")
+        expect(use).to_have_text(["2 workers, idle", "Not working", "No workers"])
+        expect(use.nth(1)).to_have_attribute("title", "No driver")
 
     def test_it_has_a_workers_link_and_no_node_actions(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
@@ -485,8 +541,7 @@ class TestThisAppRow:
         for name in ("Check again", "Edit", "Remove", "Open", "Fix", "Setup Health"):
             expect(row.get_by_text(name, exact=True)).to_have_count(0)
         assert row.get_attribute("id") is None and row.get_attribute("data-id") is None
-        link = row.get_by_role("link", name="Workers settings for this app")
-        expect(link).to_have_text("Workers")
+        link = row.get_by_role("link", name="Change workers")
         expect(link).to_have_attribute("href", "/settings#section-workers")
         # Its row isn't a node: the page asked /api/nodes for the list and nothing else.
         assert {(method, path) for method, path, _ in api.calls} == {("GET", "/nodes")}
@@ -511,23 +566,23 @@ class TestThisAppRow:
         expect(modal.locator("#nodeModalName")).to_have_text("tower")
 
     @pytest.mark.parametrize("size", [DESKTOP, PHONE], ids=["desktop", "phone"])
-    def test_every_cards_buttons_sit_beside_its_name_and_are_easy_to_hit(
-        self, authed_page: Page, app_url: str, size: dict
-    ) -> None:
+    def test_every_cards_buttons_line_up_and_are_easy_to_hit(self, authed_page: Page, app_url: str, size: dict) -> None:
         authed_page.set_viewport_size(size)
         _open_nodes(authed_page, app_url, _four_nodes())
         assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        lefts = set()
+        rights = set()
         for row in authed_page.locator(".nd-row").all():
-            name, button = row.locator(".nd-name").bounding_box(), row.locator(".nd-acts .btn").first.bounding_box()
-            assert name["y"] < button["y"] + button["height"] and button["y"] < name["y"] + name["height"]
-            assert button["x"] >= name["x"] + name["width"]
-            lefts.add(round(button["x"]))
+            name, buttons = row.locator(".nd-name").bounding_box(), row.locator(".nd-acts").bounding_box()
+            rights.add(round(buttons["x"] + buttons["width"]))
             if size == PHONE:
+                # Under the name, where three buttons with their words fit.
+                assert buttons["y"] >= name["y"] + name["height"]
                 boxes = [b.bounding_box() for b in row.locator(".nd-acts .btn, .nd-acts .ibtn, .nd-problem .btn").all()]
                 assert all(box["height"] >= 44 for box in boxes)
-        # One column of buttons, this app's own row included.
-        assert size == PHONE or len(lefts) == 1
+            else:
+                assert name["y"] < buttons["y"] + buttons["height"] and buttons["y"] < name["y"] + name["height"]
+                assert buttons["x"] >= name["x"] + name["width"]
+        assert len(rights) == 1
 
 
 @pytest.mark.e2e
@@ -599,7 +654,7 @@ class TestPlexDatabaseSelector:
         expect(select).to_have_value("n-gone")
         expect(select.locator("option[value='n-gone']")).to_contain_text("not on the Nodes page")
         body = _save_and_read_put(authed_page, "plex-1")
-        assert body["markers"]["plex"]["agent"] == {"enabled": True, "node_id": "n-gone"}
+        assert "agent" not in body["markers"]["plex"], "the app keeps what a save leaves out"
 
     def test_a_saved_node_that_hasnt_answered_yet_keeps_its_name(self, authed_page: Page, app_url: str) -> None:
         # After a restart a node reports no roles until its first check answers.
@@ -622,7 +677,7 @@ class TestPlexDatabaseSelector:
         )
         expect(select).to_have_value("")
         body = _save_and_read_put(authed_page, "plex-1")
-        assert body["markers"]["plex"]["agent"] == {"enabled": False, "node_id": "n-off"}
+        assert "agent" not in body["markers"]["plex"], "the app keeps what a save leaves out"
 
     @pytest.mark.parametrize("agent", [None, {"enabled": True, "node_id": "n-pc"}], ids=["this-app", "node"])
     def test_add_a_node_opens_the_nodes_page_and_keeps_the_choice(
@@ -634,9 +689,50 @@ class TestPlexDatabaseSelector:
             authed_page.locator("#markersAddPlexDbNode").click()
         new_page = opened.value
         new_page.wait_for_load_state("domcontentloaded")
-        assert new_page.url.endswith("/nodes#add")
+        assert new_page.url.endswith("/nodes#add-plex-db-plex-1")
         new_page.close()
         expect(authed_page.locator("#markersPlexDatabase")).to_have_value(chosen)
+
+    def _come_back(self, page: Page) -> None:
+        # The browser under test keeps every tab focused, so coming back to this one is said out loud.
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+    def test_a_node_chosen_from_the_link_shows_on_the_way_back_and_a_save_keeps_it(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        """The dialog left open kept its old choice, so its next Save switched the new node off again."""
+        page = authed_page
+        server = _plex_server()
+        _mock_server_page(page, server, _status(server, "ready", "", _plex_ready_details()))
+        NodesApi(page, _four_nodes())
+        _open_tab(page, app_url, server, tab="general")
+        select = page.locator("#markersPlexDatabase")
+        expect(select.locator("option[value='n-pc']")).to_be_attached(timeout=5000)
+        with page.context.expect_page() as opened:
+            page.locator("#markersAddPlexDbNode").click()
+        opened.value.close()
+        server["markers"]["plex"]["agent"] = {"enabled": True, "node_id": "n-pc"}
+
+        self._come_back(page)
+
+        expect(select).to_have_value("n-pc")
+        expect(page.locator("#editServerSave")).to_be_disabled()
+        body = _save_and_read_put(page, "plex-1")
+        assert "agent" not in body["markers"]["plex"]
+
+    def test_a_choice_changed_here_stays_on_the_way_back(self, authed_page: Page, app_url: str) -> None:
+        self._open(authed_page, app_url, {"enabled": True, "node_id": "n-pc"})
+        with authed_page.context.expect_page() as opened:
+            authed_page.locator("#markersAddPlexDbNode").click()
+        opened.value.close()
+        authed_page.locator("#markersPlexDatabase").select_option("")
+
+        with authed_page.expect_response(re.compile(r"/api/nodes$")):
+            self._come_back(authed_page)
+
+        expect(authed_page.locator("#markersPlexDatabase")).to_have_value("")
+        body = _save_and_read_put(authed_page, "plex-1")
+        assert body["markers"]["plex"]["agent"] == {"enabled": False, "node_id": None}
 
     def test_add_a_node_is_not_an_edit_of_the_server(self, authed_page: Page, app_url: str) -> None:
         """The select's input event reached the dialog: Save turned on and closing asked to discard nothing."""
@@ -693,49 +789,57 @@ class TestPlexDatabaseSelector:
 
 
 def _files(*percents: float) -> list[dict]:
-    return [{"title": f"Film {i}", "kind": "previews", "percent": p} for i, p in enumerate(percents, 1)]
+    return [{"title": f"Film {i}", "kind": "previews", "percent": p, "device": None} for i, p in enumerate(percents, 1)]
 
 
 @pytest.mark.e2e
 class TestPauseAndRunningFiles:
-    def test_a_card_has_a_line_per_running_file_and_counts_the_rest(self, authed_page: Page, app_url: str) -> None:
-        files = _files(3.4, 80.6, 0, 100, 5, 6, 7)
-        files[1] = {"title": "Show S01E02", "kind": "intro_credits", "percent": 80.6}
-        busy = _node("n-1", "box", busy=7, running=files, used_by={"groups": [{"id": "g", "name": "GPUs"}]})
-        _open_nodes(authed_page, app_url, [busy])
+    def test_a_device_with_many_workers_shows_eight_files_and_counts_the_rest(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        files = _files(*range(1, 12))
+        node = _node("n-1", "box", workers=[{"device": None, "count": 20}], running=files)
+        api = _open_nodes(authed_page, app_url, [node])
 
-        card = authed_page.locator("#node-n-1")
-        lines = card.locator(".nd-run")
-        expect(lines).to_have_count(4)
-        expect(lines.nth(0).locator(".nd-run-title")).to_have_text("Film 1")
-        expect(lines.nth(0).locator(".nd-run-kind")).to_have_text("Previews")
-        expect(lines.nth(0).locator(".nd-run-pct")).to_have_text("3%")
-        expect(lines.nth(1).locator(".nd-run-kind")).to_have_text("Intro & Credits")
-        expect(lines.nth(1).locator(".nd-run-pct")).to_have_text("81%")
-        expect(lines.nth(1).locator(".nd-run-bar > span")).to_have_attribute("style", "width: 81%")
-        expect(card.locator(".nd-running")).to_contain_text("and 3 more")
-        # The lines say what runs, so the line under the chips keeps only who uses the machine.
-        expect(card.locator(".nd-use")).to_have_text("Worker group: GPUs")
+        cpu = authed_page.locator("#node-n-1 .nd-dev")
+        expect(cpu.locator(".nd-dev-use")).to_have_text("11 of 20 busy")
+        expect(cpu.locator(".nd-run")).to_have_count(8)
+        expect(cpu.locator("li").last).to_have_text("and 3 more")
 
-    def test_this_apps_card_lists_its_files_like_a_nodes(self, authed_page: Page, app_url: str) -> None:
+        # With fewer files the free workers fill it up to eight lines, not to twenty.
+        api.nodes[0]["running"] = files[:5]
+        authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(cpu.locator(".nd-run.free")).to_have_count(3)
+        expect(cpu.locator("li")).to_have_count(8)
+
+    def test_a_file_its_gpu_couldnt_do_says_the_cpu_does_it(self, authed_page: Page, app_url: str) -> None:
+        file = {"title": "Film 1", "kind": "previews", "percent": 5, "device": "cuda:0", "on_cpu": True}
+        gpu = {"type": "NVIDIA", "device": "cuda:0", "name": "GTX 1650", "status": "ok"}
+        _open_nodes(authed_page, app_url, [_node("n-1", "box", gpus=[gpu], running=[file, {**file, "on_cpu": False}])])
+        expect(authed_page.locator("#node-n-1 .nd-run-pct")).to_have_text(["on CPU, 5%", "5%"])
+
+    def test_a_file_on_a_gpu_that_left_the_machine_still_shows(self, authed_page: Page, app_url: str) -> None:
+        file = {"title": "Film 1", "kind": "previews", "percent": 5, "device": "cuda:7"}
+        _open_nodes(authed_page, app_url, [_node("n-1", "box", running=[file])])
+        columns = authed_page.locator("#node-n-1 .nd-dev h3")
+        expect(columns).to_have_text(["CPU, 8 coresNo workers", "cuda:71 of 1 busy"])
+
+    def test_this_apps_files_move_without_replacing_its_card(self, authed_page: Page, app_url: str) -> None:
         authed_page.clock.install()
         api = NodesApi(authed_page, [_node("n-1", "box")])
-        api.this_app.update(busy=6, running=_files(10, 20, 30, 40, 50, 60))
+        api.this_app["running"] = _files(10)
         authed_page.goto(f"{app_url}/nodes")
 
         card = authed_page.locator(".nd-this-app")
-        expect(card.locator(".nd-run")).to_have_count(4)
-        expect(card.locator(".nd-run-title").first).to_have_text("Film 1")
-        expect(card.locator(".nd-running")).to_contain_text("and 2 more")
-        expect(card.locator(".nd-use")).to_have_text("Worker group: Local GPU")
+        expect(card.locator(".nd-work")).to_have_text("Running 1 file.")
 
-        # Its files alone make the page read sooner, and a new percentage leaves the card's link in place.
+        # Its files alone make the page read sooner, and new files leave the card's link in place.
         link = card.locator(".nd-workers")
         link.evaluate("(el) => { el.dataset.same = 'yes'; }")
-        api.this_app["running"] = _files(55)
+        api.this_app["running"] = _files(55, 3)
         authed_page.clock.run_for(3_500)
-        expect(card.locator(".nd-run")).to_have_count(1)
-        expect(card.locator(".nd-run-pct")).to_have_text("55%")
+        expect(card.locator(".nd-work")).to_have_text("Running 2 files.")
+        expect(card.locator(".nd-run-pct")).to_have_text(["55%", "3%"])
         expect(link).to_have_attribute("data-same", "yes")
 
     def test_a_paused_node_still_finishing_shows_its_files(self, authed_page: Page, app_url: str) -> None:
@@ -743,7 +847,8 @@ class TestPauseAndRunningFiles:
         _open_nodes(authed_page, app_url, [node])
 
         card = authed_page.locator("#node-n-1")
-        expect(card.locator(".nd-run")).to_have_count(1)
+        expect(card.locator(".nd-work")).to_have_text("Finishing 1 file.")
+        expect(card.locator(".nd-dev h3")).to_have_text("CPU, 8 cores1 of 1 busy")
         expect(card.locator('[data-act="pause"]')).to_have_text("Resume")
 
     @pytest.mark.parametrize("state", ["ready", "offline", "update_needed", "disabled"])
@@ -771,12 +876,13 @@ class TestPauseAndRunningFiles:
         button.click()
         route = held.wait(authed_page)
         expect(button).to_have_attribute("aria-disabled", "true")
+        assert route.request.post_data_json == {"enabled": False}
         button.click(force=True)
         _fulfill_json(route, {**api.nodes[0], "enabled": False})
 
         expect(button).to_have_text("Resume")
         assert not button.get_attribute("aria-disabled")
-        # The held request is the only one: a second would have reached the canned API.
+        # The held request was the only one: a second would have reached the canned API.
         assert api.bodies("PUT", "/nodes/n-1") == []
 
     @pytest.mark.parametrize(("enabled", "action"), [(True, "pause"), (False, "resume")])
@@ -819,12 +925,3 @@ class TestPauseAndRunningFiles:
 
         expect(authed_page.locator("#node-n-1 .nd-run-pct")).to_have_text("55%")
         expect(button).to_have_attribute("data-same", "yes")
-
-    def test_on_a_phone_the_button_is_its_icon_with_the_word_as_its_name(self, authed_page: Page, app_url: str) -> None:
-        authed_page.set_viewport_size(PHONE)
-        _open_nodes(authed_page, app_url, [_node("n-1", "box", running=_files(10))])
-
-        button = authed_page.locator("#node-n-1").get_by_role("button", name="Pause box")
-        expect(button.locator(".nd-act-word")).to_be_hidden()
-        expect(button.locator("i")).to_be_visible()
-        assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

@@ -118,15 +118,33 @@ def fingerprint_failed_lately(
     return failed_at is not None and ctx.now() - failed_at < UNREADABLE_MEMBER_RETRY
 
 
+def remember_failure(
+    ctx: PipelineContext, record: Callable[..., None], identity: FileIdentity, retry_after: timedelta
+) -> None:
+    """Have the store remember that a file couldn't be read, for ``retry_after``. Not once the app is stopping: that
+    kills ffmpeg and ffprobe with it, which says nothing about the file.
+
+    Args:
+        ctx: The pipeline's context.
+        record: The store's method for this kind of failure.
+        identity: The file as it is now.
+        retry_after: How long until it is read again.
+    """
+    if is_shutting_down():
+        return
+    now = ctx.now()
+    record(identity, now, forget_before=now - retry_after)
+
+
 def record_fingerprint_failure(
     ctx: PipelineContext, rec: FileRecord, span_s: tuple[float, float] | None = None
 ) -> None:
-    if is_shutting_down():  # a stop kills ffmpeg with the app: the member isn't unreadable
-        return
-    now = ctx.now()
-    ctx.store.record_member_fingerprint_failure(
-        identity_of(rec, span_s), now, forget_before=now - UNREADABLE_MEMBER_RETRY
-    )
+    identity = identity_of(rec, span_s)
+    remember_failure(ctx, ctx.store.record_member_fingerprint_failure, identity, UNREADABLE_MEMBER_RETRY)
+
+
+def _record_probe_failure(ctx: PipelineContext, identity: FileIdentity) -> None:
+    remember_failure(ctx, ctx.store.record_member_probe_failure, identity, UNREADABLE_MEMBER_RETRY)
 
 
 def member_record(ctx: PipelineContext, path: str, *, with_frame_rate: bool = True) -> FileRecord | None:
@@ -173,8 +191,7 @@ def member_record(ctx: PipelineContext, path: str, *, with_frame_rate: bool = Tr
     if disk_identity(path) != identity:
         return None
     if probe is None or not probe.duration_ms:
-        now = ctx.now()
-        ctx.store.record_member_probe_failure(probed_as, now, forget_before=now - UNREADABLE_MEMBER_RETRY)
+        _record_probe_failure(ctx, probed_as)
         return read
     # An unchecked length would be stored as measured, and nothing would measure it again.
     if probe.end_read_unanswered:
@@ -703,8 +720,7 @@ def frame_rate_of(ctx: PipelineContext, rec: FileRecord) -> float | None:
         return None
     except ProbeError as exc:
         logger.debug("Frame rate of {} unknown: {}", os.path.basename(rec.canonical_path), exc)
-        now = ctx.now()
-        ctx.store.record_member_probe_failure(identity, now, forget_before=now - UNREADABLE_MEMBER_RETRY)
+        _record_probe_failure(ctx, identity)
         return None
     ctx.store.set_frame_rate(rec.id, probed.frame_rate, identity=(rec.size, rec.mtime_ns))
     return probed.frame_rate

@@ -238,9 +238,8 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
     expect(row.locator(".nd-name")).to_have_text(NODE_NAME)
     page.locator("#nodesCheckNow").click()
     expect(row.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready", timeout=20000)
-    expect(row.locator(".nd-chips")).to_contain_text("NVIDIA RTX 4000 (fake)")
-    expect(row.locator(".nd-chips")).to_contain_text("idle")
-    expect(row.locator(".nd-status")).to_contain_text("seen")
+    expect(row.locator(".nd-dev-name").first).to_have_text("NVIDIA RTX 4000 (fake)")
+    expect(row.locator(".nd-work")).to_have_text("Not in a worker group yet.")
     save_evidence(page.locator(".nodes-page"), "real-nodes-page.png")
 
     # The node dialog: Overview.
@@ -399,6 +398,8 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect(probe).to_contain_text(str(tmp_path / "Plex Media Server"))
     expect(page.locator("#addNodeName")).to_have_value(PLEX_DB_NODE_NAME)
     expect(page.locator("#addNodeNext")).to_have_text("Add node")
+    # The one Plex server is offered, and saved with the node.
+    expect(page.locator("#addNodeServer")).to_have_value("plex-home")
     save_evidence(modal.locator(".modal-content"), "real-add-plex-db-node.png")
     page.locator("#addNodeNext").click()
     expect(modal).to_be_hidden(timeout=10000)
@@ -428,4 +429,7 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     _switch_tab(page, "general")
     expect(page.locator("#markersPlexDatabase option")).to_have_text(
         ["Open it from this app", f"Through a Plex database node: {PLEX_DB_NODE_NAME}"], timeout=10000
+    )
+    expect(page.locator("#markersPlexDatabase option:checked")).to_have_text(
+        f"Through a Plex database node: {PLEX_DB_NODE_NAME}"
     )

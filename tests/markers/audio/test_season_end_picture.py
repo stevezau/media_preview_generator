@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator import shutdown
 from media_preview_generator.marker_types import FileIdentity, Source
 from media_preview_generator.markers import (
     pipeline_detectors,
@@ -280,6 +281,18 @@ class TestEndPictureCheck:
             return then
 
         return unreadable, share
+
+    @pytest.mark.parametrize("stopping", [True, False], ids=["app-stopping", "app-running"])
+    def test_an_end_picture_read_that_failed_because_the_app_stopped_is_not_remembered(self, store, show, stopping):
+        e1, _e2, _e3 = show(1, 3)
+        clock = [datetime(2026, 9, 13, tzinfo=UTC)]
+        _, share = self._unreadable(e1)
+        shutdown._shutting_down = stopping
+        with Audio(points=early_points, share=share):
+            _run(self._clocked(store, e1, clock), e1, {"plex-1": ready_publisher()}, stage="process")
+        rec = store.get_file(e1)
+        failed_at = store.end_picture_failed_at(FileIdentity(e1, rec.size, rec.mtime_ns))
+        assert (failed_at is None) is stopping
 
     def test_an_episode_that_couldnt_be_read_is_never_a_pass_and_is_read_again_after_a_day(self, store, show):
         # The reviewer's repro: one unreadable read of an ident used to store "no frames" and pass it for good.

@@ -18,7 +18,7 @@
     <header class="page-header">
         <div>
             <h1 class="page-title">Nodes</h1>
-            <p class="page-subtitle mb-0">Other machines that lend this app their GPU or CPU, or open Plex's database where Plex runs.
+            <p class="page-subtitle mb-0">Machines that do the work, or open Plex's database where Plex runs.
                 <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom"
                         title="A node is another machine that runs one heavy step for this app. This app makes every decision and every write."
                         data-explain-title="What a node does" data-explain-template="infoNodesWhatTpl" aria-label="About nodes"><i class="bi bi-info-circle"></i></button>
@@ -47,8 +47,9 @@
 </div>
 </div>
 
-<!-- Add node: step 1 connects and shows what the node found (nothing is saved until Next); step 2, for a node with
-     the worker role, sets where the node sees each library and tests it. -->
+<!-- Add node: first what the node is for, then the command that sets it up. A worker node connects by itself and then
+     gets where it sees each library. A Plex database node is connected to by address (nothing is saved until Add node)
+     and given the Plex it is for. "Connect by address instead" does that for any node that already runs. -->
 <div class="modal fade sm-modal nd-modal" id="addNodeModal" tabindex="-1" aria-hidden="true" aria-labelledby="addNodeTitle">
     <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content">
@@ -56,15 +57,39 @@
                 <span class="sm-logo"><i class="bi bi-pc-display-horizontal"></i></span>
                 <div class="sm-title">
                     <h5 class="modal-title sm-name" id="addNodeTitle">Add node</h5>
-                    <div class="sm-sub" id="addNodeStepLabel">Step 1 of 2</div>
+                    <div class="sm-sub" id="addNodeStepLabel"></div>
                 </div>
                 <button type="button" class="btn-close flex-shrink-0" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body nd-add-body">
-                <section class="sm-sec" id="addNodePair"></section>
+                <section class="sm-sec" id="addNodeChoice" aria-labelledby="addNodeChoiceTitle">
+                    <h3 class="nd-step" id="addNodeChoiceTitle">What should this node do?</h3>
+                    <button type="button" class="nd-choice" data-view="worker">
+                        <i class="bi bi-gpu-card" aria-hidden="true"></i>
+                        <span class="nd-choice-words">
+                            <span class="nd-choice-title">Help with the work <span class="pill role">Worker node</span></span>
+                            <span class="nd-choice-text">Lends its GPU or CPU to make previews, find intros and credits, and analyse audio. It needs to see your media files.</span>
+                        </span>
+                    </button>
+                    <button type="button" class="nd-choice" data-view="plexdb">
+                        <i class="bi bi-database" aria-hidden="true"></i>
+                        <span class="nd-choice-words">
+                            <span class="nd-choice-title">Open Plex's database <span class="pill role">Plex database node</span></span>
+                            <span class="nd-choice-text">Lets this app save intros, credits, chapter thumbnails, loudness and voice activity in Plex. You need it when Plex runs on another machine, or is installed on Windows or a Mac. It runs beside Plex.</span>
+                        </span>
+                    </button>
+                </section>
+                <section class="sm-sec d-none" id="addNodePair"></section>
+                <section class="sm-sec d-none" id="addNodePlexDb" aria-labelledby="addNodePlexDbTitle">
+                    <h3 class="nd-step" id="addNodePlexDbTitle">1. Install it</h3>
+                    <div id="addNodePlexDbCommand"></div>
+                    <div class="sm-hint">For Docker Compose, or a Plex that runs as a Windows service, see
+                        <a href="https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node" target="_blank" rel="noopener noreferrer">other ways to install it</a>.</div>
+                </section>
                 <section class="sm-sec d-none" id="addNodeStep1">
+                    <h3 class="nd-step nd-plexdb-only">2. Connect to it</h3>
                     <div class="nd-row3">
-                        <div class="sm-fld">
+                        <div class="sm-fld nd-address-only">
                             <label class="sm-lab" for="addNodeName">Name
                                 <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The name this app shows for the node. Left empty, the node's own name is used."><i class="bi bi-info-circle"></i></button>
                             </label>
@@ -76,16 +101,22 @@
                             </label>
                             <input type="url" class="form-control font-monospace" id="addNodeUrl" autocomplete="off" placeholder="http://host.lan:9494">
                         </div>
-                        <div class="sm-fld">
+                        <div class="sm-fld nd-address-only">
                             <label class="sm-lab" for="addNodeKey">Key
                                 <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The NODE_KEY you set, or the key the node prints on first start. On Windows and macOS the installer prints it. This app does not write the key to its logs."><i class="bi bi-info-circle"></i></button>
                             </label>
                             <input type="password" class="form-control" id="addNodeKey" autocomplete="new-password">
                         </div>
                     </div>
-                    <div class="sm-hint">The node prints its key in its log on first start. On Windows and macOS, the installer prints it and node.json holds it.</div>
+                    <div class="sm-hint nd-address-only">The node prints its key in its log on first start. On Windows and macOS, the installer prints it and node.json holds it.</div>
+                    <div class="sm-hint nd-plexdb-only">When the command has finished, check the address and click Connect.</div>
                     <div class="sm-warnline bad d-none" id="addNodeError" role="alert"></div>
                     <div class="sm-card d-none" id="addNodeProbe" role="status"></div>
+                    <div class="sm-fld d-none" id="addNodeFor">
+                        <label class="sm-lab" for="addNodeServer">Use it for</label>
+                        <select class="form-select" id="addNodeServer" aria-describedby="addNodeServerHint"></select>
+                        <div class="sm-hint" id="addNodeServerHint"></div>
+                    </div>
                 </section>
                 <section class="sm-sec d-none" id="addNodeStep2">
                     <div id="addNodeMappings"></div>
@@ -94,6 +125,7 @@
             </div>
             <div class="modal-footer sm-footer">
                 <span class="sm-foot-msg">
+                    <button type="button" class="btn btn-link nd-by-address d-none" id="addNodeBack"><i class="bi bi-arrow-left me-1" aria-hidden="true"></i>Back</button>
                     <button type="button" class="btn btn-link nd-by-address" id="addNodeByAddress">Connect by address instead</button>
                     <span id="addNodeFootMsg"></span>
                 </span>
@@ -272,6 +304,8 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/node_command.js') }}"></script>
 <script src="{{ url_for('static', filename='js/node_pairing.js') }}"></script>
+<script src="{{ url_for('static', filename='js/plex_db_node.js') }}"></script>
 <script src="{{ url_for('static', filename='js/nodes.js') }}"></script>
 {% endblock %}

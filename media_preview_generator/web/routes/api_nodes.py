@@ -58,8 +58,8 @@ from ...nodes.settings import (
 )
 from ...utils import available_cores
 from ..auth import api_token_required
-from ..jobs import get_job_manager
 from ..settings_manager import get_settings_manager
+from ..worker_rows import THIS_APP, current_worker_rows, work_by_machine
 from . import api
 from ._helpers import read_json_object
 
@@ -78,6 +78,8 @@ NODE_DEPTH_MAX = 4
 NO_ADDRESS_OR_KEY = "This node connects to the app, so it has no address or key to change."
 CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then make your change again."
 NODE_REMOVED = "This node was removed in another tab."
+# A machine that has no workers.
+NO_WORK: dict[str, list] = {"workers": [], "running": []}
 
 
 def _used_by(node_id: str) -> dict[str, list[dict[str, Any]]]:
@@ -102,9 +104,9 @@ def _edit_tag(record: dict) -> str:
     return hashlib.sha256(json.dumps(edited, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _node_row(record: dict, details: NodeDetails | None, running: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """``NODE_ROW`` for one stored node, its live details (None before the registry has it) and the files each node's
-    workers hold."""
+def _node_row(record: dict, details: NodeDetails | None, work: dict[str, Any]) -> dict[str, Any]:
+    """``NODE_ROW`` for one stored node, its live details (None before the registry has it) and what each machine's
+    workers do (``work_by_machine``)."""
     view = details.view if details else None
     cpu = details.cpu if details else {}
     return {
@@ -128,7 +130,7 @@ def _node_row(record: dict, details: NodeDetails | None, running: dict[str, list
         "used_by": _used_by(record["id"]),
         "to_fix": _to_fix(record, details),
         "edit_tag": _edit_tag(record),
-        "running": running.get(record["id"], []),
+        **work.get(record["id"], NO_WORK),
     }
 
 
@@ -162,7 +164,7 @@ def _row_for(node_id: str) -> dict[str, Any] | None:
     record = find_node(get_settings_manager().nodes, node_id)
     if record is None:
         return None
-    return _node_row(record, get_registry().details(node_id), get_job_manager().files_by_node())
+    return _node_row(record, get_registry().details(node_id), work_by_machine(current_worker_rows()))
 
 
 def _not_found() -> tuple[Any, int]:
@@ -330,51 +332,35 @@ def _in_app_time(ts: object, node_time: str) -> str:
         return node_time
 
 
-def _this_app(running: list[dict[str, Any]]) -> dict[str, Any]:
+def _this_app(work: dict[str, Any]) -> dict[str, Any]:
     """The Nodes page's first row: this app's own machine, which isn't a node and is kept out of ``nodes``.
 
     Args:
-        running: The files its own workers hold (``JobManager.files_by_node``).
+        work: What each machine's workers do (``work_by_machine``).
 
     Returns:
-        ``{"gpus", "cpu": {"cores"}, "busy", "running", "used_by": {"groups"}}``: the GPUs the Workers settings offer,
-        the CPU cores this app may use, how many files its own workers are running, those files and the worker groups
-        with a member here.
+        ``{"gpus", "cpu": {"cores"}, "workers", "running"}``: the GPUs the Workers settings offer, the CPU cores this
+        app may use, how many workers each GPU and the CPU have, and the files they hold.
     """
     from ...gpu.cache import ensure_gpu_cache
-    from ...jobs import shared_pool
 
     gpus = [
         {key: gpu.get(key) for key in ("device", "name", "type", "status", "error")}
         for gpu in ensure_gpu_cache()
         if isinstance(gpu, dict)
     ]
-    pool = shared_pool.get_shared_worker_pool()
-    snapshots = pool.member_snapshots() if pool is not None else []
-    busy = sum(row.get("running", 0) for row in snapshots if not row.get("node"))
-    groups = [
-        {"id": str(group.get("id") or ""), "name": str(group.get("name") or "")}
-        for group in get_settings_manager().worker_groups
-        if any(not member.get("node") for member in group["members"])
-    ]
-    return {
-        "gpus": gpus,
-        "cpu": {"cores": available_cores()},
-        "busy": busy,
-        "running": running,
-        "used_by": {"groups": groups},
-    }
+    return {"gpus": gpus, "cpu": {"cores": available_cores()}, **work.get(THIS_APP, NO_WORK)}
 
 
 def _list_body() -> dict[str, Any]:
     registry = get_registry()
-    running = get_job_manager().files_by_node()
+    work = work_by_machine(current_worker_rows())
     rows = [
-        _node_row(record, registry.details(record["id"]), running)
+        _node_row(record, registry.details(record["id"]), work)
         for record in get_settings_manager().nodes
         if record.get("id")
     ]
-    return {"nodes": rows, "this_app": _this_app(running.get("", [])), "app_version": app_version()}
+    return {"nodes": rows, "this_app": _this_app(work), "app_version": app_version()}
 
 
 @api.route("/nodes", methods=["GET"])

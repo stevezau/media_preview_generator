@@ -26,8 +26,8 @@ You need:
 
 Steps:
 
-1. In the app, open **Settings → Nodes → Add node**. Choose what the node runs on. For Docker, enter where that machine
-   has your media.
+1. In the app, open **Settings → Nodes → Add node → Help with the work**. Choose what the node runs on. For Docker, enter
+   where that machine has your media.
 2. Copy the command and run it on the other machine. The node connects to the app by itself. Prefer Compose? Use
    [`worker/docker-compose.yml`](worker/docker-compose.yml).
 3. Click **Next: where it sees your media**. Map each library folder to the folder the node sees, click
@@ -69,13 +69,15 @@ device is removed too. Then stop it on its machine:
 
 ## Plex database node
 
-Run it beside Plex, with Plex's config folder mounted.
+In the app, open **Settings → Nodes → Add node → Open Plex's database**. It gives you the command to run beside Plex, then
+connects to the node and asks which Plex server to use it for.
+
+To install it another way:
 
 - Plex in Docker, or on Linux, Unraid or a NAS: use the container in [`plex-db/`](plex-db/).
 - Plex installed on Windows: use the Windows program in [`windows/`](windows/).
 - Plex installed on a Mac with Apple silicon: use the macOS program in [`macos/`](macos/).
 
-Its version doesn't have to match the app's. The app says when it needs an update.
+Then add it with **Add node → Connect by address instead**.
 
-Then add it in the app: **Settings → Nodes → Add node → Connect by address instead**, with its address and key. After that, choose it for your
-Plex server under **Servers → your Plex → Edit → Connection → Plex database**.
+Its version doesn't have to match the app's. The app says when it needs an update.

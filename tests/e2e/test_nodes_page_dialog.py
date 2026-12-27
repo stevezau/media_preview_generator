@@ -244,9 +244,9 @@ class TestNodeDialog:
         """Focus went to the page itself, and a poll replaced the button while the dialog was open."""
         api = _open_nodes(authed_page, app_url, _four_nodes())
         _open_node(authed_page, "n-tower")
-        api.nodes[0] = {**api.nodes[0], "busy": 1}
+        api.nodes[0] = {**api.nodes[0], "running": api.nodes[0]["running"][:1]}
         authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        expect(authed_page.locator("#node-n-tower .nd-chips")).to_contain_text("1 file running")
+        expect(authed_page.locator("#node-n-tower .nd-sub")).to_contain_text("Running 1 file.")
 
         authed_page.keyboard.press("Escape")
 
@@ -259,13 +259,13 @@ class TestNodeDialog:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         authed_page.evaluate("document.querySelector('#node-n-old')._kept = true")
         authed_page.locator('#node-n-tower [data-act="edit"]').focus()
-        api.nodes[0] = {**api.nodes[0], "busy": 1}
+        api.nodes[0] = {**api.nodes[0], "running": api.nodes[0]["running"][:1]}
         api.nodes[2] = {**api.nodes[2], "reason": "Movies not found at /media/movies"}
         api.nodes.append(_node("n-new", "new-box"))
 
         authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
 
-        expect(authed_page.locator("#node-n-tower .nd-chips")).to_contain_text("1 file running")
+        expect(authed_page.locator("#node-n-tower .nd-sub")).to_contain_text("Running 1 file.")
         expect(authed_page.locator("#node-n-nuc .nd-problem")).to_contain_text("Movies not found at /media/movies")
         expect(authed_page.locator("#node-n-new")).to_be_visible()
         expect(authed_page.locator('#node-n-tower [data-act="edit"]')).to_be_focused()

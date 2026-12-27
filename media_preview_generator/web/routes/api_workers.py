@@ -4,10 +4,10 @@ from flask import jsonify
 from loguru import logger
 
 from ...jobs import group_settings, shared_pool
-from ...jobs.idle_workers import idle_worker_statuses
 from ..auth import api_token_required
 from ..job_models import JobStatus
 from ..jobs import get_job_manager
+from ..worker_rows import current_worker_rows
 from . import api
 from ._helpers import read_json_object, refuse
 
@@ -136,37 +136,9 @@ def remove_job_workers(job_id):
 @api.route("/jobs/workers", methods=["GET"])
 @api_token_required
 def get_worker_statuses():
-    """Get status of all workers.
-
-    User's mental model: workers are always-present slots that jobs
-    feed items into — the panel should ALWAYS show the configured
-    workers (idle when no job, transitioning to processing as the
-    dispatcher claims them). So the resolution order is:
-
-    1. ``_worker_statuses`` has live state (any dispatcher actively
-       emitting) — return that.
-    2. A job IS running but ``_worker_statuses`` is empty
-       (enumeration phase — the multi-server dispatcher builds slots
-       and emits only AFTER enumeration finishes, which can take
-       30-60s on a 118k-item Jellyfin library) — synthesise idle
-       workers from the saved config using the SAME 1-based ID
-       scheme the dispatcher will use. When the real force-emit
-       lands, same keys are updated in place; no DOM swap.
-    3. No job running — ask the dispatcher's pool (which itself falls
-       through to ``idle_worker_statuses`` when no pool
-       exists).
-    """
+    """Get status of all workers."""
     try:
-        job_manager = get_job_manager()
-        workers = job_manager.get_worker_statuses()
-
-        if not workers:
-            if job_manager.get_running_jobs():
-                workers = idle_worker_statuses()
-            else:
-                workers = _get_dispatcher_worker_statuses()
-
-        return jsonify({"workers": [w.to_dict() if hasattr(w, "to_dict") else w for w in workers]})
+        return jsonify({"workers": current_worker_rows()})
     except Exception:
         logger.exception(
             "Could not load the worker statuses for the dashboard. "
@@ -175,28 +147,3 @@ def get_worker_statuses():
             "The app log has the traceback."
         )
         return jsonify({"error": "Couldn't load worker statuses", "workers": []}), 500
-
-
-def _get_dispatcher_worker_statuses():
-    """Query the global dispatcher's pool for current worker statuses.
-
-    When a dispatcher exists, delegates to its ``build_worker_statuses()``
-    (which acquires the progress lock for thread safety).  When no pool
-    exists yet (before the first job), builds synthetic idle entries from
-    the saved config so the UI always shows the configured workers.
-
-    Returns:
-        List of worker status dicts, or empty list on error.
-
-    """
-    try:
-        from ...jobs.dispatcher import get_dispatcher
-
-        dispatcher = get_dispatcher()
-        if dispatcher is not None:
-            return dispatcher.build_worker_statuses()
-    except Exception:
-        logger.opt(exception=True).debug("Could not get dispatcher worker statuses")
-        return []
-
-    return idle_worker_statuses()

@@ -7,7 +7,8 @@
     const POLL_MS = 10000;
     // While a card shows files running, so their percentages move.
     const RUNNING_POLL_MS = 3000;
-    const RUNNING_LINES_MAX = 4;
+    // Lines under one GPU or CPU; the rest are counted.
+    const DEVICE_LINES_MAX = 8;
     // Check again: the server checks in the background, so the list is read again every second until no node is
     // still being checked (a node that doesn't answer takes up to ~40 s), giving up after a minute.
     const CHECK_POLL_MS = 1000;
@@ -111,7 +112,9 @@
     }
 
     function filesRunningText(node) {
-        return isWorker(node) && TAKES_FILES.includes(node.state) ? busyText(node.busy) : '';
+        if (!isWorker(node) || !TAKES_FILES.includes(node.state)) return '';
+        const files = work(node, 'running').length;
+        return files ? `${files} ${files === 1 ? 'file' : 'files'} running` : 'idle';
     }
 
     function roles(node) {
@@ -126,8 +129,11 @@
         return roles(node).includes(ROLE_PLEX_DB);
     }
 
-    function isWindows(node) {
-        return String((node.platform || {}).os || '').toLowerCase().startsWith('win');
+    // The system's name as people say it, when its icon stands for it: a node reports "Windows", "Darwin" or "Linux".
+    function systemName(node) {
+        const os = String((node.platform || {}).os || '').toLowerCase();
+        if (os.startsWith('win')) return 'Windows';
+        return os === 'darwin' ? 'macOS' : '';
     }
 
     function gpus(node) {
@@ -147,13 +153,6 @@
     function ago(seconds) {
         const t = Number(seconds);
         return t ? relativeTimeText(t * 1000) : '';
-    }
-
-    // busy is how many files the node is running right now.
-    function busyText(busy) {
-        const running = Number(busy);
-        if (!Number.isFinite(running)) return '';
-        return running > 0 ? `${running} ${running === 1 ? 'file' : 'files'} running` : 'idle';
     }
 
     function nameOf(item) {
@@ -178,43 +177,11 @@
         return [named('Worker group', groups), named('Plex server', servers)].filter(Boolean).join(' · ');
     }
 
-    function notUsedText(node) {
-        if (isWorker(node)) return 'Not in a worker group yet';
-        return isPlexDb(node) ? 'Not used by a Plex server yet' : '';
-    }
-
     function roleChips(node) {
         let html = '';
         if (isWorker(node)) html += pill('role', 'Worker');
         if (isPlexDb(node)) html += pill('role', 'Plex database');
-        if (isWindows(node)) html += pill('off', 'Windows');
         return html;
-    }
-
-    function hardwareChips(node) {
-        let html = '';
-        gpus(node).forEach((gpu) => {
-            const failed = gpu.status && gpu.status !== 'ok';
-            const fullName = gpu.name || gpu.device || gpu.type || 'GPU';
-            // lspci names (Intel/AMD on Linux) carry the marketing name in their last [brackets]:
-            // "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)" is a UHD Graphics 770.
-            const brackets = fullName.match(/\[([^\]]+)\][^[]*$/);
-            const name = brackets ? brackets[1] : fullName;
-            const title = failed && gpu.error ? gpu.error : (name !== fullName ? fullName : '');
-            html += pill(failed ? 'warn' : 'off', failed ? `${name} · not working` : name, title ? { title } : null);
-        });
-        const cores = node.cpu && Number(node.cpu.cores);
-        if (cores) html += pill('off', `${cores} CPU`);
-        return html;
-    }
-
-    function versionLine(node) {
-        const bits = [];
-        if (node.version) bits.push(`v${node.version}`);
-        // A linked node's card says when it last called.
-        const seen = isLinked(node) ? '' : ago(node.last_seen);
-        if (seen) bits.push(`seen ${seen}`);
-        return bits.join(' · ');
     }
 
     // ---------- list ---------------------------------------------------------------------------------------------
@@ -222,7 +189,8 @@
     const page = { nodes: [], thisApp: null, appVersion: '', loaded: false, timer: null, loading: false, checking: false, openId: null, writes: 0, pausing: new Set() };
 
     function nodeIcon(node) {
-        if (isWindows(node)) return 'bi-windows';
+        const system = systemName(node);
+        if (system) return system === 'Windows' ? 'bi-windows' : 'bi-apple';
         if (!isWorker(node) && isPlexDb(node)) return 'bi-database';
         return 'bi-pc-display-horizontal';
     }
@@ -237,47 +205,141 @@
         return `<button type="button" class="pill ${tone} nd-to-fix" data-act="health" title="Open Setup Health" aria-label="${esc(node.name || node.id)}: ${text}">${text}</button>`;
     }
 
-    // One line under the chips: who uses the machine and what it is doing.
-    function useLine(usedBy, unused, busy) {
-        const bits = [usedByText(usedBy) || unused, busy].filter(Boolean);
-        return bits.length ? `<span class="nd-faint nd-use">${esc(bits.join(' · '))}</span>` : '';
+    // A list of the row that says what its workers do: "workers" or "running".
+    function work(row, key) {
+        return row && Array.isArray(row[key]) ? row[key] : [];
     }
 
-    // The files the workers of a node, or of this app's own machine, hold.
-    function running(row) {
-        return row && Array.isArray(row.running) ? row.running : [];
+    // lspci names (Intel/AMD on Linux) carry the marketing name in their last [brackets]:
+    // "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)" is a UHD Graphics 770.
+    function gpuModel(fullName) {
+        const brackets = fullName.match(/\[([^\]]+)\][^[]*$/);
+        return brackets ? brackets[1] : fullName;
     }
 
-    // One line per file a worker here holds: title, job type as the Dashboard names it, and how far it is.
-    function runningLines(node) {
-        const files = running(node);
-        const lines = files.slice(0, RUNNING_LINES_MAX).map((file) => {
-            const percent = Math.min(100, Math.max(0, Math.round(Number(file.percent) || 0)));
-            return `<div class="nd-run"><span class="nd-run-title" title="${esc(file.title)}">${esc(file.title)}</span>`
-                + `<span class="nd-faint nd-run-kind">${esc(window._jobKindLabel(file.kind))}</span>`
-                + `<span class="nd-run-pct">${percent}%</span>`
-                + `<span class="nd-run-bar" aria-hidden="true"><span style="width: ${percent}%"></span></span></div>`;
+    // Every GPU of a machine and its CPU (device null), each with its workers and the files they hold.
+    function devicesOf(row) {
+        const cores = Number((row.cpu || {}).cores) || 0;
+        const devices = gpus(row).map((gpu) => {
+            const fullName = gpu.name || gpu.device || gpu.type || 'GPU';
+            const failed = gpu.status && gpu.status !== 'ok';
+            return { device: gpu.device, icon: 'bi-gpu-card', name: gpuModel(fullName), fullName, failed, error: gpu.error || '' };
         });
-        const more = files.length - RUNNING_LINES_MAX;
-        if (more > 0) lines.push(`<div class="nd-faint">and ${more} more</div>`);
-        return lines.join('');
+        const cpu = cores ? `CPU, ${cores} ${cores === 1 ? 'core' : 'cores'}` : 'CPU';
+        devices.push({ device: null, icon: 'bi-cpu', name: cpu, fullName: cpu });
+        // A GPU that left the machine while its workers finish their files.
+        work(row, 'running').forEach(({ device }) => {
+            if (!devices.some((d) => d.device === device)) devices.push({ device, icon: 'bi-gpu-card', name: device, fullName: device });
+        });
+        return devices.map((d) => {
+            const files = work(row, 'running').filter((file) => file.device === d.device);
+            const workers = work(row, 'workers').find((entry) => entry.device === d.device);
+            return { ...d, files, count: Math.max(files.length, workers ? Number(workers.count) || 0 : 0) };
+        });
     }
 
-    // Filled apart from its card: percentages change at every read, and replacing the card with them would swap its
-    // buttons out from under a click.
-    function fillRunning(card, row) {
-        const out = $('.nd-running', card);
-        const lines = runningLines(row);
-        if (out._markup === lines) return;
-        out.innerHTML = lines;
-        out._markup = lines;
+    function fileLine(file) {
+        const kind = window._jobKind(file.kind);
+        const percent = Math.min(100, Math.max(0, Math.round(Number(file.percent) || 0)));
+        return `<li class="nd-run" data-kind="${esc(kind.key)}"><i class="bi ${kind.icon}" title="${esc(kind.label)}" aria-hidden="true"></i>`
+            + `<span class="nd-run-title" title="${esc(file.title)}">${esc(file.title)}<span class="visually-hidden">, ${esc(kind.label)}</span></span>`
+            + `<span class="nd-run-pct"${file.on_cpu ? ' title="The GPU could not do this file, so the CPU does it"' : ''}>${file.on_cpu ? 'on CPU, ' : ''}${percent}%</span>`
+            + `<span class="nd-run-bar" aria-hidden="true"><span style="width: ${percent}%"></span></span></li>`;
+    }
+
+    // One column: a line per worker, so a card keeps its height while its workers go from file to file.
+    function deviceColumn({ icon, name, fullName, failed, error, files, count }) {
+        const busy = files.length;
+        const lines = files.slice(0, DEVICE_LINES_MAX).map(fileLine);
+        const more = busy - lines.length;
+        if (more) {
+            lines.push(`<li class="nd-faint">and ${more} more</li>`);
+        } else if (busy) {
+            const free = Math.min(count, DEVICE_LINES_MAX) - busy;
+            for (let i = 0; i < free; i++) lines.push('<li class="nd-run free"><span class="nd-run-title">Free</span><span class="nd-run-bar"></span></li>');
+        }
+        let use = 'No workers';
+        if (busy) use = `${busy} of ${count} busy`;
+        else if (failed) use = 'Not working';
+        else if (count) use = `${count} ${count === 1 ? 'worker' : 'workers'}, idle`;
+        return `<div class="nd-dev"><h3><i class="bi ${icon}" aria-hidden="true"></i><span class="nd-dev-name" title="${esc(fullName)}">${esc(name)}</span>`
+            + `<span class="nd-dev-use${failed ? ' warn' : ''}"${error ? ` title="${esc(error)}"` : ''}>${use}</span></h3>`
+            + `${lines.length ? `<ul>${lines.join('')}</ul>` : ''}</div>`;
+    }
+
+    // Every GPU and CPU of a machine that gives workers; of any other only those with files to finish.
+    function deviceColumns(row, givesWorkers) {
+        return devicesOf(row).filter((d) => givesWorkers || d.files.length).map(deviceColumn).join('');
+    }
+
+    function sentence(text) {
+        return /[.!?…]$/.test(text) ? text : `${text}.`;
+    }
+
+    // What the workers of a machine do, in a sentence.
+    function workText(row, idle) {
+        const files = work(row, 'running').length;
+        return files ? `${row.enabled === false ? 'Finishing' : 'Running'} ${files} ${files === 1 ? 'file' : 'files'}.` : idle;
+    }
+
+    function idleText(node) {
+        // A paused node's line says what that means instead.
+        if (!isWorker(node) || node.state === 'disabled') return '';
+        if (!((node.used_by || {}).groups || []).length) return 'Not in a worker group yet.';
+        return GIVES_WORKERS.includes(node.state) ? 'Nothing to do right now.' : 'Worker node.';
+    }
+
+    // The rest of the line under a node's name.
+    function factsText(node) {
+        const facts = [];
+        if (isPlexDb(node)) {
+            const servers = ((node.used_by || {}).servers || []).map(nameOf).filter(Boolean);
+            facts.push(servers.length ? `Opens Plex's database for ${servers.join(', ')}` : 'Not used by a Plex server yet');
+        }
+        if (node.state === 'disabled') {
+            facts.push(isWorker(node) ? 'Takes no new files until you resume it' : 'Not used until you resume it');
+        } else if (node.reason && !FIX_TAB[node.state]) {
+            // A problem's reason is in its strip.
+            facts.push(node.reason);
+        }
+        if (!factsAreCurrent(node) && node.state !== 'disabled') {
+            const seen = ago(node.last_seen);
+            if (isLinked(node)) facts.push(connectionText(node));
+            else if (seen) facts.push(`Last answered ${seen}`);
+        }
+        if (node.version) facts.push(`Version ${node.version}`);
+        return facts.map(sentence).join(' ');
+    }
+
+    // Filled apart from its card: files and percentages change at every read, and replacing the card with them would
+    // swap its buttons out from under a click.
+    function fillWork(card, text, columns) {
+        const line = $('.nd-work', card);
+        const devices = $('.nd-devs', card);
+        if (line.textContent !== text) line.textContent = text;
+        if (devices._markup === columns) return;
+        devices.innerHTML = columns;
+        devices._markup = columns;
+    }
+
+    // The part every machine's card has: its icon, name, chips, the line under them and its buttons.
+    function cardHead({ icon, system = '', name, badge = '', chips, facts, actions }) {
+        return `
+                <header class="nd-head">
+                    <span class="nd-ico" aria-hidden="true"${system ? ` title="${system}"` : ''}><i class="bi ${icon}"></i></span>
+                    <div class="nd-id">
+                        <div class="nd-title"><h2 class="nd-name" title="${name}">${name}</h2>${badge}<div class="nd-status">${chips}</div></div>
+                        <p class="nd-sub"><span class="nd-work" aria-live="off"></span> ${esc(facts)}</p>
+                    </div>
+                    <div class="nd-acts">${actions}</div>
+                </header>`;
     }
 
     function pauseButton(node, name) {
         const paused = node.enabled === false;
         const word = paused ? 'Resume' : 'Pause';
         const busy = page.pausing.has(String(node.id)) ? ' aria-disabled="true"' : '';
-        return `<button type="button" class="btn btn-sm btn-outline-secondary nd-pause" data-act="pause" aria-label="${word} ${name}"${busy}><i class="bi ${paused ? 'bi-play-fill' : 'bi-pause-fill'}" aria-hidden="true"></i><span class="nd-act-word">${word}</span></button>`;
+        return `<button type="button" class="btn btn-sm btn-outline-secondary nd-pause" data-act="pause" aria-label="${word} ${name}"${busy}><i class="bi ${paused ? 'bi-play-fill' : 'bi-pause-fill'}" aria-hidden="true"></i>${word}</button>`;
     }
 
     // What is wrong with the node, on its own line under the card's facts, with what to do about it.
@@ -302,54 +364,45 @@
 
     function nodeRow(node) {
         const [tone, text] = stateOf(node);
-        const hardware = factsAreCurrent(node) ? hardwareChips(node) : '';
-        // A paused node's reason only repeats its chip; a problem's is in its strip.
-        const reason = node.reason && node.state !== 'disabled' && !FIX_TAB[node.state]
-            ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
-        const version = versionLine(node);
         const name = esc(node.name || node.id);
-        return `
-            <article class="card nd-row${node.enabled === false ? ' off' : ''}" id="node-${esc(node.id)}" data-id="${esc(node.id)}" data-state="${esc(node.state || '')}">
-                <div class="nd-ico" aria-hidden="true"><i class="bi ${nodeIcon(node)}"></i></div>
-                <div class="nd-id">
-                    <h2 class="nd-name" title="${name}">${name}</h2>
-                    <div class="nd-url" title="${esc(whereText(node))}">${esc(whereText(node))}</div>
-                </div>
-                <div class="nd-chips">${roleChips(node)}${hardware}${useLine(node.used_by, notUsedText(node), running(node).length ? '' : filesRunningText(node))}</div>
-                <div class="nd-status">${pill(tone, text)}${toFixButton(node)}${reason}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
-                <div class="nd-acts">
-                    ${pauseButton(node, name)}
+        const head = cardHead({
+            icon: nodeIcon(node),
+            system: systemName(node),
+            name,
+            chips: `${pill(tone, text)}${toFixButton(node)}`,
+            facts: factsText(node),
+            actions: `${pauseButton(node, name)}
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-act="edit" aria-label="Edit ${name}"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit</button>
-                    <button type="button" class="ibtn danger" data-act="remove" aria-label="Remove ${name}" title="Remove"><i class="bi bi-trash" aria-hidden="true"></i></button>
-                </div>
-                <div class="nd-running"></div>${problemStrip(node)}
+                    <button type="button" class="ibtn danger" data-act="remove" aria-label="Remove ${name}" title="Remove"><i class="bi bi-trash" aria-hidden="true"></i></button>`,
+        });
+        return `
+            <article class="card nd-row${node.enabled === false ? ' off' : ''}" id="node-${esc(node.id)}" data-id="${esc(node.id)}" data-state="${esc(node.state || '')}">${head}${problemStrip(node)}
+                <div class="nd-devs" aria-live="off"></div>
             </article>`;
     }
 
     // This app's own machine, shown like a node so every machine with workers is on the page. It isn't one: it has
     // no id, never goes to a /api/nodes/<id> route, and has nothing to open, edit or remove here.
-    function thisAppRow(app) {
-        const version = page.appVersion ? `v${page.appVersion}` : '';
+    function thisAppRow() {
         const mainTip = "The machine running this app. It keeps the queue and settings and runs its own workers. It can't be edited or removed here.";
+        const head = cardHead({
+            icon: 'bi-house-door',
+            name: 'This app',
+            badge: `<span class="pill role nd-main" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(mainTip)}">Main <i class="bi bi-info-circle" aria-hidden="true"></i></span>`,
+            chips: pill('ok', '✓ Running'),
+            facts: page.appVersion ? `Version ${page.appVersion}.` : '',
+            actions: '<a class="btn btn-sm btn-outline-secondary nd-workers" href="/settings#section-workers">Change workers</a>',
+        });
         return `
-            <article class="card nd-row nd-this-app" data-state="running">
-                <div class="nd-ico" aria-hidden="true"><i class="bi bi-house-door"></i></div>
-                <div class="nd-id">
-                    <h2 class="nd-name">This app <span class="pill role nd-main" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(mainTip)}">Main <i class="bi bi-info-circle" aria-hidden="true"></i></span></h2>
-                </div>
-                <div class="nd-chips">${hardwareChips(app)}${useLine(app.used_by, '', running(app).length ? '' : busyText(app.busy))}</div>
-                <div class="nd-status">${pill('ok', '✓ Running')}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
-                <div class="nd-acts">
-                    <a class="btn btn-sm btn-outline-secondary nd-workers" href="/settings#section-workers" aria-label="Workers settings for this app">Workers</a>
-                </div>
-                <div class="nd-running"></div>
+            <article class="card nd-row nd-this-app" data-state="running">${head}
+                <div class="nd-devs" aria-live="off"></div>
             </article>`;
     }
 
     function renderThisApp() {
         const host = $('#thisAppList');
         if (!host || !page.thisApp) return;
-        const html = thisAppRow(page.thisApp);
+        const html = thisAppRow();
         if (host._markup !== html) {
             const hadFocus = host.contains(document.activeElement);
             disposeTooltips(host);
@@ -358,7 +411,7 @@
             initTooltips(host);
             if (hadFocus) $('.nd-workers', host).focus();
         }
-        fillRunning(host, page.thisApp);
+        fillWork(host, workText(page.thisApp, 'Nothing to do right now.'), deviceColumns(page.thisApp, true));
     }
 
     function emptyState() {
@@ -397,7 +450,7 @@
                 if (held) ($(`[data-act="${held}"]`, fresh) || $('[data-act="edit"]', fresh)).focus();
                 el = fresh;
             }
-            fillRunning(el, node);
+            fillWork(el, workText(node, idleText(node)), deviceColumns(node, isWorker(node) && GIVES_WORKERS.includes(node.state)));
             if (el !== before) list.insertBefore(el, before);
             before = el.nextElementSibling;
         });
@@ -521,7 +574,7 @@
     // Set again after each read, at the pace what was read calls for; also before one, so a failed read is tried again.
     function schedulePoll() {
         clearTimeout(page.timer);
-        const wait = [page.thisApp, ...page.nodes].some((row) => running(row).length) ? RUNNING_POLL_MS : POLL_MS;
+        const wait = [page.thisApp, ...page.nodes].some((row) => work(row, 'running').length) ? RUNNING_POLL_MS : POLL_MS;
         page.timer = setTimeout(() => {
             schedulePoll();
             if (!document.hidden) loadNodes();
@@ -553,6 +606,12 @@
         const hash = decodeURIComponent((window.location.hash || '').slice(1));
         if (hash === 'add') {
             openAdd();
+            return;
+        }
+        // The link on a Plex server's Connection tab names that server.
+        const [toPlexDb, serverId] = /^add-plex-db(?:-(.+))?$/.exec(hash) || [];
+        if (toPlexDb) {
+            openAdd('plexdb', serverId);
             return;
         }
         if (!hash.startsWith('node-')) return;
@@ -906,11 +965,14 @@
     // finished: step 2 was saved with Finish; closing it any other way still keeps its rows. opening / probing: bumped
     // when the dialog opens or closes / when the address or key changes, so a late answer knows it is out of date.
     // finishing: Finish's save is under way, so closing the dialog must not send the same rows a second time.
-    // byAddress: the address and key fields are shown, not the command. pairing: the NodePairing that shows the command
-    // (made in init). paired: the app's answer once a node that ran the command has connected.
+    // view: what the dialog shows: "choice" (what the node is for), "worker" (its command), "plexdb" (its command, then
+    // its address), "address" (any node that already runs) or "media" (a worker's folders). pairing: the NodePairing
+    // that shows a worker's command. paired: the app's answer once a node that ran it has connected. plexDb: the panel
+    // with a Plex database node's command. servers / forServer: the Plex servers one can be used for, and the one the
+    // dialog was opened for.
     const add = {
-        probe: null, node: null, editor: null, pairing: null, byAddress: false, paired: null,
-        finished: false, finishing: false, opening: 0, probing: 0,
+        view: 'choice', probe: null, node: null, editor: null, pairing: null, paired: null, plexDb: null,
+        servers: [], forServer: '', finished: false, finishing: false, opening: 0, probing: 0,
     };
 
     const CONNECT_FAILED = "Couldn't connect to the node.";
@@ -919,6 +981,9 @@
         const kind = (error && error.kind) || '';
         switch (kind) {
             case 'auth':
+                if (add.view === 'plexdb') {
+                    return "Key refused: the node at this address was started with another key. Run the command above there again (in Docker, first remove the old one: docker rm -f plex-marker-agent), or click Connect by address instead and enter its key.";
+                }
                 return "Key refused. Copy the key again from the node's log (Docker) or node.json (Windows and macOS, where the installer also prints it), or use the NODE_KEY (or AGENT_TOKEN) you set.";
             case 'unreachable':
                 // What to check, worded by the app by why nothing answered: the node's card says the same.
@@ -999,24 +1064,102 @@
         initTooltips(card);
     }
 
-    function setAddStep(step) {
-        const pairing = step === 1 && !add.byAddress;
-        // Only a worker node is added with a command.
-        const worker = !add.byAddress || (add.probe && infoRoles(add.probe).includes(ROLE_WORKER));
-        $('#addNodePair').classList.toggle('d-none', !pairing);
-        $('#addNodeByAddress').classList.toggle('d-none', !pairing);
-        $('#addNodeStep1').classList.toggle('d-none', step !== 1 || pairing);
-        $('#addNodeStep2').classList.toggle('d-none', step !== 2);
-        $('#addNodeConnect').classList.toggle('d-none', step !== 1 || pairing);
-        $('#addNodeNext').classList.toggle('d-none', step !== 1 || (!pairing && !add.probe));
-        $('#addNodeNext').disabled = pairing && !add.paired;
-        $('#addNodeFinish').classList.toggle('d-none', step !== 2);
+    // Shows one view of the dialog, or the current one again with what it knows now.
+    function showAdd(view = add.view) {
+        add.view = view;
+        const connecting = view === 'plexdb' || view === 'address';
+        const choosing = view === 'choice';
+        const probed = connecting && add.probe !== null;
+        // By address it can be either kind; until the node has said, it is taken for a worker.
+        const worker = view === 'worker' || view === 'media' || (view === 'address' && !probed)
+            || (probed && infoRoles(add.probe).includes(ROLE_WORKER));
+        const show = (sel, on) => $(sel).classList.toggle('d-none', !on);
+        show('#addNodeChoice', choosing);
+        show('#addNodePair', view === 'worker');
+        show('#addNodePlexDb', view === 'plexdb');
+        show('#addNodeStep1', connecting);
+        show('#addNodeStep2', view === 'media');
+        $$('.nd-address-only', $('#addNodeStep1')).forEach((el) => el.classList.toggle('d-none', view !== 'address'));
+        $$('.nd-plexdb-only', $('#addNodeStep1')).forEach((el) => el.classList.toggle('d-none', view !== 'plexdb'));
+        show('#addNodeFor', probed && infoRoles(add.probe).includes(ROLE_PLEX_DB));
+        show('#addNodeBack', (connecting || view === 'worker') && !add.paired);
+        show('#addNodeByAddress', (choosing || view === 'worker' || view === 'plexdb') && !add.paired);
+        // Once connected there is nothing to connect to until the address or key changes.
+        show('#addNodeConnect', connecting && !probed);
+        show('#addNodeNext', view === 'worker' || probed);
+        $('#addNodeNext').disabled = view === 'worker' && !add.paired;
         $('#addNodeNext').textContent = worker ? 'Next: where it sees your media →' : 'Add node';
-        const label = $('#addNodeStepLabel');
-        label.textContent = worker || !add.probe ? `Step ${step} of 2` : '';
-        $('#addNodeCancel').classList.toggle('d-none', pairing);
-        $('#addNodeCancel').textContent = step === 2 ? 'Finish later' : 'Cancel';
-        $('#addNodeFootMsg').textContent = step === 2 ? 'The node is saved. You can set this later on its Media tab.' : '';
+        show('#addNodeFinish', view === 'media');
+        let step = '';
+        if (worker) step = view === 'media' ? 'Step 2 of 2' : 'Step 1 of 2';
+        $('#addNodeStepLabel').textContent = step;
+        show('#addNodeCancel', view !== 'worker');
+        $('#addNodeCancel').textContent = view === 'media' ? 'Finish later' : 'Cancel';
+        $('#addNodeFootMsg').textContent = view === 'media' ? 'The node is saved. You can set this later on its Media tab.' : '';
+    }
+
+    // The dialog's fields and results as they are before anything was typed or asked.
+    function clearAdd() {
+        endProbe();
+        add.probe = null;
+        ['#addNodeName', '#addNodeUrl', '#addNodeKey'].forEach((sel) => {
+            const el = $(sel);
+            el.value = '';
+            el.classList.remove('is-invalid');
+        });
+        addError('');
+        $('#addNodeProbe').classList.add('d-none');
+        $('#addNodeProbe').innerHTML = '';
+        add.pairing.clear();
+        add.plexDb.clear();
+    }
+
+    // Goes to a view the user picked, with nothing kept from the one before: an answer still on its way is for that one.
+    function startAdd(view) {
+        add.opening++;
+        const name = add.view === 'worker' ? add.pairing.typedName() : '';
+        clearAdd();
+        if (view === 'worker') add.pairing.start();
+        if (view === 'address') $('#addNodeName').value = name;
+        if (view === 'plexdb') {
+            add.plexDb.start();
+            $('#addNodeKey').value = add.plexDb.key();
+            fillPlexAddress();
+        }
+        showAdd(view);
+    }
+
+    function focusAdd() {
+        if (add.view === 'choice') $('#addNodeChoice .nd-choice').focus();
+        else if (add.view === 'worker') add.pairing.focus();
+        else if (add.view === 'plexdb') add.plexDb.focus();
+        else if (add.view === 'address') $('#addNodeUrl').focus();
+    }
+
+    // The node runs beside Plex, so its address is filled in from that of the Plex server it is most likely for.
+    async function fillPlexAddress() {
+        const opening = add.opening;
+        const servers = await window.PlexDbNode.plexServers();
+        if (opening !== add.opening || add.view !== 'plexdb') return;
+        const server = window.PlexDbNode.firstChoice(servers, add.forServer);
+        const urlEl = $('#addNodeUrl');
+        if (!server || urlEl.value.trim()) return;
+        urlEl.value = window.PlexDbNode.addressBeside(server);
+    }
+
+    // The Plex servers this node can be used for, the likeliest one picked.
+    function offerServers(servers, info) {
+        add.servers = servers;
+        const first = window.PlexDbNode.firstChoice(servers, add.forServer, info);
+        const select = $('#addNodeServer');
+        select.replaceChildren(...servers.map((server) => new Option(
+            `${server.name || server.id}${window.PlexDbNode.usesNode(server) ? ' (uses another node now)' : ''}`, server.id)),
+        new Option('Choose later', ''));
+        select.value = first ? first.id : '';
+        select.classList.toggle('d-none', !servers.length);
+        $('#addNodeServerHint').textContent = servers.length
+            ? "This app opens that Plex's database through the node. You can change it in the server's Connection tab."
+            : "No matching Plex server was found in this app. Check the Servers page, then choose this node in that server's Connection tab.";
     }
 
     function endProbe() {
@@ -1026,36 +1169,18 @@
         btn.innerHTML = '<i class="bi bi-plug me-1"></i>Connect';
     }
 
-    function openAdd() {
-        add.opening++;
-        endProbe();
+    // view: the kind of node, when the link that opened the dialog already says it. serverId: the Plex it is for.
+    function openAdd(view = 'choice', serverId = '') {
         $('#addNodeFinish').disabled = false;
-        add.byAddress = false;
         add.paired = null;
-        add.probe = null;
         add.node = null;
+        add.servers = [];
+        add.forServer = serverId;
         add.finished = add.finishing = false;
-        ['#addNodeName', '#addNodeUrl', '#addNodeKey'].forEach((sel) => {
-            const el = $(sel);
-            el.value = '';
-            el.classList.remove('is-invalid');
-        });
-        addError('');
         $('#addNodeSaveError').classList.add('d-none');
-        $('#addNodeProbe').classList.add('d-none');
-        $('#addNodeProbe').innerHTML = '';
-        setAddStep(1);
-        add.pairing.start();
+        add.view = 'choice';
+        startAdd(view);
         openModal($('#addNodeModal'));
-    }
-
-    function connectByAddress() {
-        add.byAddress = true;
-        const name = add.pairing.typedName();
-        if (name) $('#addNodeName').value = name;
-        add.pairing.clear();
-        setAddStep(1);
-        $('#addNodeUrl').focus();
     }
 
     // The node as the app lists it now, put in the list; null when it couldn't be read.
@@ -1068,7 +1193,7 @@
 
     function nodeConnected(state) {
         add.paired = state;
-        setAddStep(1);
+        showAdd();
         loadNodes();
     }
 
@@ -1100,7 +1225,7 @@
         add.editor.setName(node.name || node.id);
         add.editor.set(suggested);
         if (!suggested.length && setup && !Number(setup.libraries)) add.editor.note(noLibrariesHtml(setup));
-        setAddStep(2);
+        showAdd('media');
         // Step 1's field or Next button had focus and is hidden now.
         (firstField($('#addNodeStep2')) || $('#addNodeModal')).focus();
     }
@@ -1111,10 +1236,16 @@
         if (!add.probe) return;
         add.probe = null;
         $('#addNodeProbe').classList.add('d-none');
-        setAddStep(1);
+        showAdd();
     }
 
+    // Asks the node at the address, and brings what came back into view: a command above it fills the dialog.
     async function connect() {
+        await askNode();
+        $('#addNodeStep1').scrollIntoView({ block: 'end' });
+    }
+
+    async function askNode() {
         const urlEl = $('#addNodeUrl');
         const keyEl = $('#addNodeKey');
         const url = urlEl.value.trim();
@@ -1132,6 +1263,8 @@
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Connecting…';
         const probing = add.probing;
         const r = await api('POST', '/api/nodes/probe', { url, key });
+        const opensPlex = r.ok && r.data && infoRoles(r.data.info).includes(ROLE_PLEX_DB);
+        const servers = opensPlex ? window.PlexDbNode.serversFor(await window.PlexDbNode.plexServers(), r.data.info) : [];
         if (probing !== add.probing) return;
         enable(btn);
         btn.innerHTML = '<i class="bi bi-plug me-1"></i>Connect';
@@ -1140,22 +1273,28 @@
             $('#addNodeProbe').classList.add('d-none');
             const error = r.data && typeof r.data.error === 'object' ? r.data.error : { message: errorText(r, "Couldn't connect") };
             addError(probeErrorText(error));
-            setAddStep(1);
+            showAdd();
             return;
         }
         const twin = r.data.info.already_added;
         if (twin) {
             add.probe = null;
             $('#addNodeProbe').classList.add('d-none');
-            addError(alreadyAddedText(twin.name));
-            setAddStep(1);
+            // The command gave it the key made for a new node, so the saved node's key is the old one.
+            addError(add.view === 'plexdb'
+                ? `This node is already added as "${twin.name}", and the command gave it a new key. Copy NODE_KEY from the command into that node's Settings tab.`
+                : alreadyAddedText(twin.name));
+            showAdd();
             return;
         }
         add.probe = r.data.info;
         const nameEl = $('#addNodeName');
         if (!nameEl.value.trim()) nameEl.value = suggestedName(add.probe, url);
         renderProbe(add.probe);
-        setAddStep(1);
+        offerServers(servers, add.probe);
+        const onConnect = document.activeElement === btn;
+        showAdd();
+        if (onConnect) $('#addNodeNext').focus();
     }
 
     function alreadyAddedText(name) {
@@ -1174,15 +1313,28 @@
         return own && !/^[0-9a-f]{12,64}$/.test(own) ? own : hostOf(url);
     }
 
+    // The name, or that name with "(Plex)" when another node has it: the Plex database screen has no Name field, and a
+    // worker node on the same machine has the machine's name already.
+    function freeName(name) {
+        const taken = new Set(page.nodes.map((n) => String(n.name || '').toLowerCase()));
+        let free = name;
+        for (let n = 1; taken.has(free.toLowerCase()); n++) free = `${name} (Plex${n > 1 ? ` ${n}` : ''})`;
+        return free;
+    }
+
     async function saveNewNode() {
-        const url = $('#addNodeUrl').value.trim();
-        const name = $('#addNodeName').value.trim() || suggestedName(add.probe, url);
-        const body = { name, url, key: $('#addNodeKey').value.trim(), path_mappings: [] };
         const btn = $('#addNodeNext');
+        if (btn.disabled) return;
+        const url = $('#addNodeUrl').value.trim();
+        const typed = $('#addNodeName').value.trim() || suggestedName(add.probe, url);
+        const name = add.view === 'plexdb' ? freeName(typed) : typed;
+        const body = { name, url, key: $('#addNodeKey').value.trim(), path_mappings: [] };
         btn.disabled = true;
         const opening = add.opening;
         const probe = add.probe;
+        const server = add.servers.find((s) => String(s.id) === $('#addNodeServer').value);
         const r = await api('POST', '/api/nodes', body);
+        const used = r.ok && server ? await useNodeFor(server, r.data) : '';
         const current = opening === add.opening;
         if (current) enable(btn);
         if (!r.ok) {
@@ -1192,16 +1344,30 @@
             return;
         }
         replaceNode(r.data);
+        if (body.key === add.plexDb.key()) add.plexDb.used();
         // With the dialog closed there is no step 2: the node's Media tab suggests the folders.
         if (!current || !infoRoles(probe).includes(ROLE_WORKER)) {
             if (current) hideModalSafely($('#addNodeModal'));
-            showToast('Node added', `${r.data.name || name} is set up.`, 'success');
+            showToast('Node added', used || `${r.data.name || name} is set up.`, 'success');
             return;
         }
         const suggested = Array.isArray(r.data.path_mappings) && r.data.path_mappings.length
             ? r.data.path_mappings
             : (Array.isArray(probe.suggested_path_mappings) ? probe.suggested_path_mappings : []);
         showStep2(r.data, suggested, probe.media_setup);
+    }
+
+    // Opens the server's Plex database through this node from now on. Returns what to say when it worked.
+    async function useNodeFor(server, node) {
+        const r = await window.PlexDbNode.useFor(server.id, node.id);
+        const name = server.name || server.id;
+        if (!r.ok) {
+            showFailure(`use the node for ${name}`,
+                `${errorText(r, "The app didn't save it").replace(/\.$/, '')}. The node is added: choose it in that server's Connection tab, under Plex database.`);
+            return '';
+        }
+        loadNodes();
+        return `This app now opens ${name}'s database through ${node.name || node.id}.`;
     }
 
     async function finishAdd() {
@@ -1932,6 +2098,7 @@
         if (settingsPicker) settingsPicker.addEventListener('change', () => { window.location.href = settingsPicker.value; });
         add.pairing = window.NodePairing.create($('#addNodePair'), { onConnected: nodeConnected });
         detail.linking = window.NodePairing.create($('#nodeLinkPanel'), { onConnected: nodeLinked });
+        add.plexDb = window.PlexDbNode.create($('#addNodePlexDbCommand'));
         add.editor = createMappingEditor($('#addNodeMappings'), { getNodeId: async () => add.node && add.node.id });
         detail.editor = createMappingEditor($('#nodeMediaEditor'), {
             getNodeId: async () => page.openId,
@@ -1946,7 +2113,7 @@
             onTested: loadHealth,
         });
 
-        $('#nodesAddBtn').addEventListener('click', openAdd);
+        $('#nodesAddBtn').addEventListener('click', () => openAdd());
         $('#nodesCheckNow').addEventListener('click', checkAll);
         const cardActs = {
             edit: (node) => openNode(node.id, 'settings'),
@@ -1964,8 +2131,11 @@
         });
 
         $('#addNodeConnect').addEventListener('click', connect);
-        $('#addNodeNext').addEventListener('click', () => (add.byAddress ? saveNewNode() : showPairedStep2()));
-        $('#addNodeByAddress').addEventListener('click', connectByAddress);
+        $('#addNodeNext').addEventListener('click', () => (add.view === 'worker' ? showPairedStep2() : saveNewNode()));
+        const goTo = (view) => { startAdd(view); focusAdd(); };
+        $$('#addNodeChoice .nd-choice').forEach((btn) => btn.addEventListener('click', () => goTo(btn.dataset.view)));
+        $('#addNodeByAddress').addEventListener('click', () => goTo('address'));
+        $('#addNodeBack').addEventListener('click', () => goTo('choice'));
         $('#nodeLinkBtn').addEventListener('click', openLinkPanel);
         $('#addNodeFinish').addEventListener('click', finishAdd);
         ['#addNodeUrl', '#addNodeKey'].forEach((sel) => $(sel).addEventListener('input', () => {
@@ -1982,9 +2152,7 @@
                 else connect();
             }
         });
-        $('#addNodeModal').addEventListener('shown.bs.modal', () => {
-            if (!$('#addNodePair').classList.contains('d-none')) add.pairing.focus();
-        });
+        $('#addNodeModal').addEventListener('shown.bs.modal', focusAdd);
         // Finish later, Esc and the backdrop save the rows shown (keepStep2Rows). A row with one side filled in is
         // refused as Save refuses it ("Fill in both paths, or remove the row."): closing on it saved no row at all.
         $('#addNodeModal').addEventListener('hide.bs.modal', (event) => {
@@ -1995,7 +2163,7 @@
         $('#addNodeModal').addEventListener('hidden.bs.modal', async () => {
             add.opening++;
             add.pairing.stop();
-            if (window.location.hash === '#add') history.replaceState(null, '', window.location.pathname);
+            if (/^#add(-plex-db.*)?$/.test(window.location.hash)) history.replaceState(null, '', window.location.pathname);
             // Opened from code, the dialog gives focus back to nothing: the page's Add node button takes it.
             $('#nodesAddBtn').focus();
             if (!add.node) return;

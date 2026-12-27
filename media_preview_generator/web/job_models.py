@@ -327,6 +327,8 @@ class WorkerStatus:
     member_id: str | None = None
     group_name: str | None = None
     group_resource: str | None = None
+    #: The GPU it runs on (``cuda:0``); None for a CPU worker.
+    device: str | None = None
     retiring: bool = False
     status: str = "idle"  # "idle", "processing"
     job_id: str | None = None
