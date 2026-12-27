@@ -288,6 +288,8 @@ class Worker:
         # Set when the last task's GPU couldn't run its file and another GPU can (the GPU's error): the dispatcher
         # queues it again for a worker on another GPU, and the worker's counters say nothing about it.
         self.last_task_handed_off: CodecNotSupportedError | None = None
+        # Seconds after which the last task's file runs again (``ItemOutcome.retry_in_s``), else None.
+        self.last_task_held: float | None = None
         # The GPUs (``group_resource`` -> name) that couldn't run the current file before, this GPU's own error when it
         # was one of them, and the pool's check for a worker on any other GPU that runs the file's kind; all set per
         # task by the dispatcher.
@@ -477,6 +479,7 @@ class Worker:
         self.chapter_progress = None
         self.last_task_requeue = None
         self.last_task_handed_off = None
+        self.last_task_held = None
         self.gpus_refused = dict(gpus_refused or {})
         self.gpu_error = gpu_error
         self.other_gpu_runs = other_gpu_runs
@@ -551,7 +554,8 @@ class Worker:
         """
         with job_thread(self.current_job_id), failure_scope(self.current_job_id):
             settled = self.completed + self.failed > self._pre_task_completed + self._pre_task_failed
-            if settled or self.last_task_requeue is not None or self.last_task_handed_off is not None:
+            given_back = self.last_task_requeue is not None or self.last_task_handed_off is not None
+            if settled or given_back or self.last_task_held is not None:
                 log_failure("WARNING", f"{self.display_name}: an error after {item.canonical_path} was dealt with", exc)
                 return
             attempt = self._failed_attempt(exc, self.media_file or item.canonical_path, logger)
@@ -1074,11 +1078,16 @@ class Worker:
                     "{} got {} for {}; counting it as failed.", self.display_name, valid.message, display_name
                 )
             outcome = valid
-            # Counters first: nothing below may skip them, or the job's outcome breakdown drops this item.
-            self._count_outcome(outcome.outcome_key, failed=outcome.failed)
             # A kind doesn't say what the GPU decoded: a file it finished on this GPU counts as the GPU's, unless the
             # CPU reran it or decoded a step of it for a format the GPU lacks.
             gpu_decoded = not (outcome.outcome_key == "failed" or self.rerunning_on_cpu or self.gpu_lacked_format)
+            if outcome.retry_in_s is not None and not (cancelled or (self.cancel_check and self.cancel_check())):
+                # The file isn't finished: its last run counts it and writes its row.
+                self._record_gpu_file(gpu_decoded=gpu_decoded, cancelled=False)
+                self.last_task_held = outcome.retry_in_s
+                return
+            # Counters first: nothing below may skip them, or the job's outcome breakdown drops this item.
+            self._count_outcome(outcome.outcome_key, failed=outcome.failed)
             self._record_gpu_file(gpu_decoded=gpu_decoded, cancelled=cancelled)
             try:
                 raw_rows = list(outcome.publisher_rows or [])

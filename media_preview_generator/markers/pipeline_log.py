@@ -423,13 +423,18 @@ def publish_before_reading(
         return settled
     decisions, rows, _ = settled
     ctx._note_finished(rows)
-    notes.early_rows = [r for r in rows if r["status"] == ServerStatus.WRITTEN.value]
-    notes.sent_early = {r["server_id"] for r in notes.early_rows}
-    notes.early_decided = _times_of(decisions)
-    notes.early_summary = decisions_summary(decisions, types, ())
+    keep_sent(notes, rows, decisions, decisions_summary(decisions, types, ()))
     notes.published_first = True
     log_live(lambda: titled(title, published_first_line()), notes=notes)
     return None
+
+
+def keep_sent(notes: RunNotes, rows: list[dict], decisions: dict[MarkerType, TypeDecision], summary: str) -> None:
+    """Note what a file's publish wrote, for a later stage of the run to keep as written (``keep_early_sends``)."""
+    notes.early_rows = [r for r in rows if r["status"] == ServerStatus.WRITTEN.value]
+    notes.sent_early = {r["server_id"] for r in notes.early_rows}
+    notes.early_decided = _times_of(decisions)
+    notes.early_summary = summary
 
 
 def detector_unanswered(reason: str) -> str:

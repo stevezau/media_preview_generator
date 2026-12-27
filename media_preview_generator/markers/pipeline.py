@@ -102,6 +102,7 @@ from .pipeline_item import (
     ItemServers,
     file_run_lock,
     forget_run,
+    hold_if_busy,
     is_holder_frozen,
     run_by_another_job,
 )
@@ -113,6 +114,7 @@ from .pipeline_log import (
     emit,
     flush_held,
     keep_early_sends,
+    keep_sent,
     log_closing,
     log_failure,
     log_file,
@@ -342,6 +344,9 @@ class _FileRun:
                 else frozenset()
             )
             ctx._replaced_at_start[path] = existing is not None and not unchanged
+        elif existing is not None and not unchanged:
+            ctx._answers_before[path] = frozenset()  # what the new file had stored is read again
+            ctx._replaced_at_start[path] = True
         probe = None
         stale_rules = (
             unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
@@ -829,7 +834,8 @@ class _FileRun:
             log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
         rows = keep_early_sends(notes, rows, decisions)
         outcome = file_outcome({r["status"] for r in rows})
-        if outcome is not FileOutcome.FAILED:
+        retry_in_s = hold_if_busy(ctx, self.path, title, rows)
+        if retry_in_s is None and outcome is not FileOutcome.FAILED:
             ctx.decided_by.add(decided_groups(decisions))
         try:
             log_file(ctx, rows, notes, outcome=outcome, title=title)
@@ -847,7 +853,17 @@ class _FileRun:
             # The stop can have ended that read. A file that fails in a stop runs again on the next start, and one whose
             # other markers were sent has to as well.
             outcome = FileOutcome.FAILED
-        return ItemOutcome(outcome.value, summary, rows)
+        if retry_in_s is not None:
+            # The next run keeps what this one wrote as written, as a worker's read keeps an early publish.
+            keep_sent(notes, rows, decisions, summary)
+            ctx._run_notes[self.path] = RunNotes(
+                title=notes.title,
+                sent_early=notes.sent_early,
+                early_rows=notes.early_rows,
+                early_decided=notes.early_decided,
+                early_summary=notes.early_summary,
+            )
+        return ItemOutcome(outcome.value, summary, rows, retry_in_s=retry_in_s)
 
 
 # Plain words for a server's stored markers answer that says they weren't used.
@@ -950,17 +966,19 @@ def _run(
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
                         return None
                     early = early_outcome(ctx._run_notes.get(path))
-                    forget_run(ctx, path)
                     if early is not None:
-                        # What the checking stage sent stays the file's result; the other job's run reads it.
+                        # What this job already sent stays the file's result; the other job's run reads it.
+                        forget_run(ctx, path)
                         if retried:
                             ctx.release_busy_retry(path)
                         return early
                     if cancel_check and cancel_check():
+                        forget_run(ctx, path)
                         if retried:
                             ctx.release_busy_retry(path)
                         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
                     given_back = run_by_another_job(item, ctx, retried=retried)
+                    forget_run(ctx, path, held=given_back.retry_in_s is not None)
                     if retried and given_back.outcome_key == FileOutcome.NO_OWNERS.value:
                         ctx.release_busy_retry(path)  # nothing to publish for this job: no retry follows it
                     return given_back
@@ -1005,8 +1023,13 @@ def _run(
                         return None
                     if outcome.outcome_key == FileOutcome.FAILED.value and outcome.message == _CANCELLED:
                         outcome = early_outcome(notes) or outcome
-                    forget_run(ctx, path)
-                    count_skipped(ctx, skipped)
+                    held = outcome.retry_in_s is not None
+                    forget_run(ctx, path, held=held)
+                    if held:
+                        if skipped:
+                            ctx._pending_skips[path] = skipped
+                    else:
+                        count_skipped(ctx, skipped)
                     if (
                         not notes.logged
                         and outcome.outcome_key == FileOutcome.FAILED.value

@@ -266,7 +266,14 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                 return {
                     "kind": tracker.kind,
                     "context": deepcopy(tracker.continuation_context),
-                    "items": [item_descriptor(item) for item in (*tracker.item_queue, *tracker.check_queue)],
+                    "items": [
+                        item_descriptor(item)
+                        for item in (
+                            *tracker.item_queue,
+                            *tracker.check_queue,
+                            *(item for _due, item in tracker.held),
+                        )
+                    ],
                     "state": deepcopy(
                         {
                             "successful": tracker.successful,
@@ -298,6 +305,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             tracker.detached = True
             tracker.check_queue.clear()
             tracker.item_queue.clear()
+            tracker.held.clear()
             tracker.registry = None
             tracker.handlers = None
             tracker.progress_callback = None
@@ -367,6 +375,8 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                 #     in the per-job item_queue that step 3 drains.
                 self._submit_checks()
 
+                self._release_held()
+
                 # 3. Assign items to available workers BEFORE emitting
                 #    updates so the first status emission reflects the newly
                 #    busy worker instead of stale "idle" data.
@@ -399,6 +409,14 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             self._worker_done.clear()
 
         logger.info("Dispatcher: dispatch loop exited")
+
+    def _release_held(self) -> None:
+        """Queue each job's held files whose wait is over."""
+        with self._trackers_lock:
+            waiting = [t for t in self._trackers.values() if t.held and not t.done_event.is_set()]
+        now = time.monotonic()
+        for tracker in waiting:
+            tracker.release_held(now)
 
     def _handle_cancellations(self) -> None:
         """Cancel trackers whose cancel_check returns True."""
@@ -444,6 +462,8 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                 self._requeue_for_another_gpu(worker, tracker, cast("ProcessableItem", worker.current_item))
             elif tracker and not tracker.done_event.is_set() and isinstance(requeue, NodeRequeue):
                 self._requeue_or_fail(worker, tracker, cast("ProcessableItem", worker.current_item), requeue)
+            elif tracker and not tracker.done_event.is_set() and worker.last_task_held is not None:
+                self._hold_file(worker, tracker, cast("ProcessableItem", worker.current_item), worker.last_task_held)
             elif tracker and not tracker.done_event.is_set():
                 success = worker.last_task_succeeded()
                 # The worker is already idle, so a merge error that skipped record_completion would leave

@@ -78,6 +78,8 @@ class FileState:
     # Each of those GPUs' error: one that gets the file back later, after the GPU it waited for went away, reruns it on
     # its CPU without trying its GPU again.
     gpu_errors: dict[str, CodecNotSupportedError] = field(default_factory=dict)
+    # A held run of it already counted in ``cpu_fallback_files``.
+    cpu_fallback_counted: bool = False
 
 
 # What ``JobTracker.file_state`` answers for a file no worker has given back. Shared, so never written to.
@@ -168,6 +170,9 @@ class JobTracker:
         # directly. Files are added (``queue_item``) and taken (``take_queued``) under ``_counts_lock``, because
         # ``cancel`` clears it from a web thread under that lock.
         self.item_queue: deque = deque()
+        # Files waiting to be tried again (``ItemOutcome.retry_in_s``) as ``(monotonic due time, item)``: unfinished,
+        # and outside both queues so no worker is offered one early. Guarded by ``_counts_lock``.
+        self.held: list[tuple[float, Any]] = []
         # Path -> what is remembered about a file a worker gave back, until it is recorded. Written under the
         # dispatcher's ``_trackers_lock``.
         self.files: dict[str, FileState] = {}
@@ -477,6 +482,10 @@ class JobTracker:
             completed = self.completed
         if not self.work_started:
             return f"{self.library_prefix}{WAITING_FOR_WORKER}"
+        held = len(self.held)
+        if held and not (self.item_queue or self.check_queue or self.active_processing or self.active_checks):
+            files = "file" if held == 1 else "files"
+            return f"{self.library_prefix}{held} {files} waiting to be tried again · {completed}/{self.total_items} completed"
         # A file waiting for a GPU has been checked already, so a job whose files all wait is past "Checking".
         if self.generation_started or self.required_gpu_waiting[0]:
             if self.node_wait:
@@ -527,15 +536,17 @@ class JobTracker:
     def cancel(self) -> None:
         """Mark this job cancelled and drain remaining items.
 
-        Drains BOTH the not-yet-checked queue and the checked-but-not-yet-
-        generated queue so the failed tally covers every still-pending item.
+        Drains the not-yet-checked queue, the checked-but-not-yet-generated queue and the held files so the failed
+        tally covers every still-pending item.
         """
         self.cancelled = True
         with self._counts_lock:
-            remaining = len(self.check_queue) + len(self.item_queue)
-            self.failed_paths.extend(item.canonical_path for item in (*self.check_queue, *self.item_queue))
+            pending = (*self.check_queue, *self.item_queue, *(item for _due, item in self.held))
+            remaining = len(pending)
+            self.failed_paths.extend(item.canonical_path for item in pending)
             self.check_queue.clear()
             self.item_queue.clear()
+            self.held.clear()
             if remaining:
                 self.failed += remaining
         self.done_event.set()
@@ -561,6 +572,36 @@ class JobTracker:
             else:
                 self.item_queue.append(item)
             return True
+
+    def hold(self, item: "ProcessableItem", delay_s: float) -> bool:
+        """Keep an unfinished file aside to be queued again after ``delay_s``, unless the job was cancelled or has
+        finished.
+
+        Args:
+            item: The :class:`ProcessableItem`.
+            delay_s: Seconds until :meth:`release_held` queues it.
+
+        Returns:
+            Whether it is held.
+        """
+        with self._counts_lock:
+            if self.cancelled or self.done_event.is_set():
+                return False
+            self.held.append((time.monotonic() + delay_s, item))
+            return True
+
+    def release_held(self, now: float) -> None:
+        """Queue the held files that are due, ahead of the rest of the job.
+
+        Args:
+            now: ``time.monotonic()``.
+        """
+        with self._counts_lock:
+            due = [item for at, item in self.held if at <= now]
+            if not due:
+                return
+            self.held = [(at, item) for at, item in self.held if at > now]
+            self.item_queue.extendleft(reversed(due))
 
     def take_check(self) -> Any:
         """Take the next file to check, or None: ``cancel`` can empty the queue after the caller looked at it."""
@@ -679,6 +720,8 @@ class JobTracker:
                 item.canonical_path,
                 valid.message,
             )
+        if valid.retry_in_s is not None and self.hold(item, valid.retry_in_s):
+            return
         # record_completion must run exactly once whatever happens above it — a skipped completion leaves
         # tracker.wait() blocked forever.
         with self._counts_lock:

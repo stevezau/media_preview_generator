@@ -68,7 +68,7 @@ class DatabaseBusyError(PublishError):
 
     Nothing was written. Such a lock is usually let go within minutes, so a job tries the file again a few minutes
     later (``outcomes.PLEX_DB_BUSY``) instead of leaving it failed until Check servers' next day. Its message ends its
-    first clause with ``NEXT_RUN``, which a job that does retry the file words as ``RETRY_SOON``.
+    first clause with ``NEXT_RUN``, which a job that does retry the file words as ``RETRY_SOON`` or ``RETRY_AT_END``.
     """
 
 
@@ -85,10 +85,11 @@ class AgentUnreachableError(AgentError):
 
 
 # What a write that couldn't happen this time promises when nothing retries the file sooner: a busy database (the
-# Inspector's publish, a check), or an item whose files changed under the write. ``RETRY_SOON`` is what a job that
-# queues a busy file's retry says instead.
+# Inspector's publish, a check), or an item whose files changed under the write. A job that retries a busy file says
+# ``RETRY_SOON`` while it still tries the file again itself, then ``RETRY_AT_END`` for its retry job.
 NEXT_RUN = "trying again on the next job"
 RETRY_SOON = "this job tries again in a few minutes"
+RETRY_AT_END = "this job tries again after its other files"
 # Plex database nodes released before this wording still send it.
 LEGACY_NEXT_RUN = "trying again on the next run"
 

@@ -6,7 +6,7 @@ import json
 
 from media_preview_generator.marker_types import MarkerType, Source
 from media_preview_generator.markers import pipeline_lookups
-from media_preview_generator.markers.outcomes import ServerStatus
+from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, ServerStatus
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from tests.markers.fakes import FakeRegistry
 from tests.markers.pipeline_helpers import _ctx
@@ -34,6 +34,7 @@ def _worked_job(store):
     ctx._note_finished([{"server_id": "p", "server_name": "Plex", "status": ServerStatus.WRITTEN.value}])
     ctx.note_missing()
     assert ctx.promise_busy_retry("/m/busy.mkv")
+    assert ctx.busy_hold("/m/busy.mkv", [{"reason_code": PLEX_DB_BUSY}])
     ctx._replaced_at_start["/m/replaced.mkv"] = True
     return ctx
 
@@ -49,6 +50,7 @@ def test_a_parked_job_keeps_every_count_and_promise(store):
 
     assert after.decided_by.snapshot() == {"intro": {"chapters": 1}, "credits": {"credits_text": 1}}
     assert after.busy_promised() == {"/m/busy.mkv"}
+    assert after.busy_holds_taken("/m/busy.mkv") == 1
     assert after._replaced_at_start == {"/m/replaced.mkv": True}
     assert after.summary_lines(OUTCOME) == before.summary_lines(OUTCOME) != _job(store).summary_lines(OUTCOME)
     warnings = pipeline_lookups.budget_exhausted_warnings(after)
@@ -80,6 +82,7 @@ def test_the_saved_names_stay_readable_by_a_job_parked_before_an_update(store):
         "sent",
         "missing",
         "busy_promised",
+        "busy_holds",
         "replaced_at_start",
     }
 
