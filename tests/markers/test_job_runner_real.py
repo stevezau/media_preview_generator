@@ -626,7 +626,7 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
         assert server.get("message", row["reason"]).endswith("; this job tries again after its other files")
         assert _outcome(engine.jm, job_id) == {("failed" if code == PLEX_DB_BUSY else "markers_waiting"): 1}
         lines = self._hold_lines(engine.jm, job_id)
-        assert [line[-len("(1 of 3)") :] for line in lines] == ["(1 of 3)", "(2 of 3)", "(3 of 3)"]
+        assert [line[-len("(try 1 of 3)") :] for line in lines] == ["(try 1 of 3)", "(try 2 of 3)", "(try 3 of 3)"]
         (retry,) = self._retries(engine.jm)
         assert (retry.config["retry_attempt"], retry.config["file_paths"]) == (1, [setup.path])
 
@@ -809,7 +809,7 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
 
         lines = self._hold_lines(engine.jm, job_id)
         if holds == "left":
-            assert [line[-len("(2 of 3)") :] for line in lines] == ["(1 of 3)", "(2 of 3)"]
+            assert [line[-len("(try 2 of 3)") :] for line in lines] == ["(try 1 of 3)", "(try 2 of 3)"]
             row = self._assert_counted_once(engine, job_id, built, FileOutcome.PUBLISHED)
             assert {s["id"]: s["status"] for s in row["servers"]} == {
                 "jf-1": "markers_written",
@@ -818,7 +818,7 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
             assert built[-1].busy_promised() == set()
             assert self._retries(engine.jm) == []
             return
-        assert [line[-len("(1 of 3)") :] for line in lines] == ["(1 of 3)", "(2 of 3)", "(3 of 3)"]
+        assert [line[-len("(try 1 of 3)") :] for line in lines] == ["(try 1 of 3)", "(try 2 of 3)", "(try 3 of 3)"]
         row = self._assert_counted_once(engine, job_id, built, FileOutcome.PARTLY_FAILED)
         servers = {s["id"]: s for s in row["servers"]}
         assert servers["jf-1"]["status"] == "markers_written"
@@ -952,7 +952,7 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
             assert built[-1].busy_promised() == set()
             assert self._retries(engine.jm) == []
         else:
-            assert [line[-len("(1 of 3)") :] for line in lines] == ["(1 of 3)", "(2 of 3)", "(3 of 3)"]
+            assert [line[-len("(try 1 of 3)") :] for line in lines] == ["(try 1 of 3)", "(try 2 of 3)", "(try 3 of 3)"]
             assert servers["plex-1"]["reason_code"] == PLEX_DB_BUSY
             assert _outcome(engine.jm, job_id) == {FileOutcome.PARTLY_FAILED.value: 1}
             (retry,) = self._retries(engine.jm)

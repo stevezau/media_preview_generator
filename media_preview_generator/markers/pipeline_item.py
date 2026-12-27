@@ -202,7 +202,7 @@ def hold_if_busy(ctx: PipelineContext, path: str, title: str, rows: list[dict], 
         codes = {row.get("reason_code") for row in rows}
         why = why or ("Plex's database is busy" if PLEX_DB_BUSY in codes else FILE_BUSY_MESSAGE)
         logger.info(
-            "{}: {}; trying again in {:g} min ({} of {})",
+            "{}: {}; trying again in {:g} min (try {} of {})",
             title,
             why,
             delay / 60,

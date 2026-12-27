@@ -38,7 +38,7 @@ from .job_log import (
     worker_completed_line,
     write_line,
 )
-from .outcomes import FILE_BUSY, PLEX_DB_BUSY, FileOutcome, ServerStatus, file_outcome
+from .outcomes import FileOutcome, ServerStatus, file_outcome, has_busy_row
 from .pipeline_context import PipelineContext
 from .pipeline_currency import all_decided
 from .pipeline_facts import Owning
@@ -430,8 +430,7 @@ def publish_before_reading(
     summary = decisions_summary(decisions, types, ())
     keep_sent(notes, rows, decisions, summary, rec)
     # The read may never happen (another job holds the file, or it can't be read): a busy row is tried again then too.
-    busy = any(row.get("reason_code") in (PLEX_DB_BUSY, FILE_BUSY) for row in rows)
-    if busy or notes.held_outcome is not None:
+    if has_busy_row(rows) or notes.held_outcome is not None:
         outcome = file_outcome({row["status"] for row in rows})
         keep_held_result(notes, ItemOutcome(outcome.value, summary, rows), counted_groups(decisions, outcome))
     notes.published_first = True

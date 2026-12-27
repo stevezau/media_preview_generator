@@ -20,7 +20,7 @@ from .audio.fingerprint import ChromaprintState
 from .audio.season_members import SeasonReadAhead
 from .credits.textdet_helper import TextDetState
 from .job_log import RunNotes, totals_line
-from .outcomes import FILE_BUSY, PLEX_DB_BUSY, ServerStatus
+from .outcomes import ServerStatus, has_busy_row
 from .season_cache import SeasonCache
 from .settings import GlobalMarkersSettings
 from .source_counts import DecidedByTally
@@ -399,7 +399,7 @@ class PipelineContext:
         Returns:
             Seconds after which the job runs the file again, or None when this run is its last.
         """
-        busy = any(row.get("reason_code") in (PLEX_DB_BUSY, FILE_BUSY) for row in rows)
+        busy = has_busy_row(rows)
         with self._summary_lock:
             held = self._busy_holds.get(canonical_path, 0)
             if not busy:
