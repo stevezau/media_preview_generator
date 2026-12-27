@@ -490,9 +490,7 @@ def _fake_nodes_body(app_version: str) -> dict:
     this_app = {
         "gpus": [{k: gpu[k] for k in ("device", "name", "type", "status")} for gpu in FAKE_GPUS],
         "cpu": {"cores": 16},
-        "busy": len(work[THIS_APP]["running"]),
         **work[THIS_APP],
-        "used_by": {"groups": [{"id": g["id"], "name": g["name"]} for g in FAKE_WORKER_GROUPS]},
     }
     return {"nodes": nodes, "this_app": this_app, "app_version": app_version}
 

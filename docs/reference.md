@@ -1100,17 +1100,18 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 ### Nodes endpoints
 
-A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
-`cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
-(`{"must_fix", "recommended"}`), `edit_tag`, `workers` and `running`. It never holds the key. `enabled` is `false` for a
-paused node. `workers` has a `{"device", "count"}` for each GPU with workers and for the CPU, whose `device` is `null`.
-`running` lists the files its workers hold, each `{"title", "kind", "percent", "device"}`. `connects` is `node` for one that calls the app,
-`address` for one the app calls. `last_called` is when a node last called, in seconds since the epoch, or `null`. In
-`used_by`, a group's `only_node` is `true` when all its devices are on this node.
+A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`,
+`legacy`, `platform`, `gpus`, `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups",
+"servers"}`), `to_fix` (`{"must_fix", "recommended"}`), `edit_tag`, `workers` and `running`. It never holds the key.
+`enabled` is `false` for a paused node. `workers` has a `{"device", "count"}` for each GPU with workers and for the CPU,
+whose `device` is `null`. `running` lists the files its workers hold, each `{"title", "kind", "percent", "device",
+"on_cpu"}`; `on_cpu` is `true` while a GPU worker does its file on the CPU, because its GPU couldn't. `connects` is
+`node` for one that calls the app, `address` for one the app calls. `last_called` is when a node last called, in seconds
+since the epoch, or `null`. In `used_by`, a group's `only_node` is `true` when all its devices are on this node.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `busy`, `workers`, `running`, `used_by`). |
+| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `workers` and `running`). |
 | POST | `/api/nodes/probe` | `{"url", "key"}`, plus `id` to reuse a saved key with `****`. Reports what answers there; saves nothing. |
 | POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. `400` for a bad field, `409` if already added. |
 | PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. Without `key`, or with `****`, the saved key stays. A node that calls the app takes no `url` or `key` (`400`). With `edit_tag`, `409` if the node changed since you read it. |

@@ -339,33 +339,17 @@ def _this_app(work: dict[str, Any]) -> dict[str, Any]:
         work: What each machine's workers do (``work_by_machine``).
 
     Returns:
-        ``{"gpus", "cpu": {"cores"}, "busy", "workers", "running", "used_by": {"groups"}}``: the GPUs the Workers
-        settings offer, the CPU cores this app may use, how many files its own workers are running, how many workers
-        each GPU and the CPU have, those files and the worker groups with a member here.
+        ``{"gpus", "cpu": {"cores"}, "workers", "running"}``: the GPUs the Workers settings offer, the CPU cores this
+        app may use, how many workers each GPU and the CPU have, and the files they hold.
     """
     from ...gpu.cache import ensure_gpu_cache
-    from ...jobs import shared_pool
 
     gpus = [
         {key: gpu.get(key) for key in ("device", "name", "type", "status", "error")}
         for gpu in ensure_gpu_cache()
         if isinstance(gpu, dict)
     ]
-    pool = shared_pool.get_shared_worker_pool()
-    snapshots = pool.member_snapshots() if pool is not None else []
-    busy = sum(row.get("running", 0) for row in snapshots if not row.get("node"))
-    groups = [
-        {"id": str(group.get("id") or ""), "name": str(group.get("name") or "")}
-        for group in get_settings_manager().worker_groups
-        if any(not member.get("node") for member in group["members"])
-    ]
-    return {
-        "gpus": gpus,
-        "cpu": {"cores": available_cores()},
-        "busy": busy,
-        **work.get(THIS_APP, NO_WORK),
-        "used_by": {"groups": groups},
-    }
+    return {"gpus": gpus, "cpu": {"cores": available_cores()}, **work.get(THIS_APP, NO_WORK)}
 
 
 def _list_body() -> dict[str, Any]:

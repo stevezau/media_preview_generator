@@ -462,8 +462,9 @@ files it can't see within 10 minutes stop new work to it: the card shows **Acces
 
 Click **Pause** on the node's card. It finishes the files it has, then takes no more. **Resume** gives it work again.
 
-A card has a column for each GPU and one for the CPU, with a line for each worker: its file and how far it is, or
-**Free**. The icon before a file is its job type, in the same colour as on the Dashboard.
+A worker node's card, and **This app**, has a column for each GPU and one for the CPU. While files run there, each worker
+has a line: its file and how far it is, or **Free**. The icon is the job type, in the same colour as on the Dashboard.
+**on CPU** marks a file that the GPU couldn't do.
 
 Pausing a Plex database node also stops this app from reading and writing Plex's database through it. That starts at
 once and lasts until you resume it. Jobs that need the database try their files again a few times. Files still left

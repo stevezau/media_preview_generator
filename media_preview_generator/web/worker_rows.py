@@ -52,8 +52,9 @@ def work_by_machine(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[dict
 
     Returns:
         Node id (or ``THIS_APP``) -> ``{"workers", "running"}``. ``workers`` is ``{"device", "count"}`` for each GPU and
-        for the CPU (``device`` None). ``running`` is ``{"title", "kind", "percent", "device"}`` for each file a worker
-        holds, in slot order. A machine with no workers isn't in it.
+        for the CPU (``device`` None). ``running`` is ``{"title", "kind", "percent", "device", "on_cpu"}`` for each file
+        a worker holds, in slot order; ``on_cpu`` is True while a GPU worker does its file on the CPU, because its GPU
+        couldn't. A machine with no workers isn't in it.
     """
     machines: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for row in sorted(rows, key=lambda row: row["worker_id"]):
@@ -74,6 +75,7 @@ def work_by_machine(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[dict
                 "kind": row.get("job_kind") or "",
                 "percent": float(row["progress_percent"] or 0),
                 "device": device,
+                "on_cpu": bool(row["fallback_active"]),
             }
         )
     return machines

@@ -325,7 +325,7 @@ class TestMemberIdOnStatusRows:
         assert min(r["worker_id"] for r in rows) > 2
         assert sorted((r["member_id"], r["slot_number"]) for r in rows) == [("c1", 1), ("c1", 2), ("g1", 1)]
 
-    def test_markers_worker_cards_forward_member_id_to_the_status(self):
+    def test_worker_cards_forward_the_member_and_its_gpu_to_the_status(self):
         from unittest.mock import MagicMock
 
         from media_preview_generator.jobs.lifecycle import worker_cards
@@ -341,7 +341,7 @@ class TestMemberIdOnStatusRows:
         assert sorted((s.group_id, s.member_id, s.slot_number) for s in sent.values()) == sorted(
             (r["group_id"], r["member_id"], r["slot_number"]) for r in rows
         )
-        assert {s.member_id for s in sent.values()} == {"g1", "c1"}
+        assert {(s.member_id, s.device) for s in sent.values()} == {("g1", GPU_SELECTION[0][1]), ("c1", None)}
 
     def test_previews_job_runner_forwards_each_row_to_the_status(self, flask_app, tmp_path):
         from unittest.mock import MagicMock, patch

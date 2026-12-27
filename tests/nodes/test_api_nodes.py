@@ -489,14 +489,6 @@ class TestListAndProbe:
         assert body["info"]["node"]["name"] == "nuc\\n2026-01-01 ERROR forged"
 
 
-class _FakePool:
-    def __init__(self, rows):
-        self.rows = rows
-
-    def member_snapshots(self):
-        return self.rows
-
-
 class TestThisApp:
     """``this_app``: the Nodes page's row for this app's own machine, which is never a node."""
 
@@ -505,13 +497,9 @@ class TestThisApp:
     @pytest.fixture
     def local(self, monkeypatch):
         from media_preview_generator.gpu import cache
-        from media_preview_generator.jobs import shared_pool
 
         monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: [self.LOCAL_GPU])
         monkeypatch.setattr(api_nodes, "available_cores", lambda: 12)
-        pool = _FakePool([])
-        monkeypatch.setattr(shared_pool, "get_shared_worker_pool", lambda: pool)
-        return pool
 
     def test_it_shows_this_apps_gpus_and_cores(self, client, nodes, local):
         this_app = client.get("/api/nodes").get_json()["this_app"]
@@ -519,28 +507,6 @@ class TestThisApp:
             {"device": "cuda:0", "name": "RTX 4090", "type": "NVIDIA", "status": "ok", "error": None}
         ]
         assert this_app["cpu"] == {"cores": 12}
-
-    def test_busy_counts_only_the_workers_on_this_app(self, client, nodes, local):
-        local.rows = [{"node": None, "running": 2}, {"running": 1}, {"node": "n1", "running": 5}]
-        assert client.get("/api/nodes").get_json()["this_app"]["busy"] == 3
-
-    def test_busy_is_zero_with_no_worker_pool(self, client, nodes, local, monkeypatch):
-        from media_preview_generator.jobs import shared_pool
-
-        monkeypatch.setattr(shared_pool, "get_shared_worker_pool", lambda: None)
-        assert client.get("/api/nodes").get_json()["this_app"]["busy"] == 0
-
-    def test_used_by_is_the_groups_with_a_member_on_this_app(self, client, nodes, local):
-        _sm().set(
-            "worker_groups",
-            [
-                {"id": "g1", "name": "Local", "members": [_member("m1")]},
-                {"id": "g2", "name": "Remote", "members": [_member("m2", node="n1")]},
-                {"id": "g3", "name": "Mixed", "members": [_member("m3", node="n1"), _member("m4")]},
-            ],
-        )
-        used_by = client.get("/api/nodes").get_json()["this_app"]["used_by"]
-        assert used_by == {"groups": [{"id": "g1", "name": "Local"}, {"id": "g3", "name": "Mixed"}]}
 
     def test_it_is_never_in_the_node_list(self, client, nodes, local):
         node_id = _add(client).get_json()["id"]
@@ -1904,6 +1870,7 @@ class TestRunningFiles:
                 progress_percent=80.5,
                 worker_type="GPU",
                 device="cuda:0",
+                fallback_active=True,
                 **busy,
             ),
             WorkerStatus(worker_id=2, current_file="/data/a.mkv", current_title="A (2020)", progress_percent=3, **busy),
@@ -1924,13 +1891,13 @@ class TestRunningFiles:
             manager.clear_worker_statuses()
 
         assert row["running"] == [
-            {"title": "A (2020)", "kind": "intro_credits", "percent": 3.0, "device": None},
-            {"title": "b.mkv", "kind": "intro_credits", "percent": 80.5, "device": "cuda:0"},
-            {"title": "c.mkv", "kind": "intro_credits", "percent": 0.0, "device": None},
+            {"title": "A (2020)", "kind": "intro_credits", "percent": 3.0, "device": None, "on_cpu": False},
+            {"title": "b.mkv", "kind": "intro_credits", "percent": 80.5, "device": "cuda:0", "on_cpu": True},
+            {"title": "c.mkv", "kind": "intro_credits", "percent": 0.0, "device": None, "on_cpu": False},
         ]
         # The free ones count too.
         assert row["workers"] == [{"device": None, "count": 4}, {"device": "cuda:0", "count": 1}]
-        assert this_app["running"] == [{"title": "y.mkv", "kind": "", "percent": 0.0, "device": None}]
+        assert this_app["running"] == [{"title": "y.mkv", "kind": "", "percent": 0.0, "device": None, "on_cpu": False}]
         assert this_app["workers"] == [{"device": None, "count": 1}]
 
     def test_with_no_job_the_saved_workers_count_as_free(self, client, nodes, monkeypatch):

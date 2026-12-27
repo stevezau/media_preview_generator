@@ -812,6 +812,12 @@ class TestPauseAndRunningFiles:
         expect(cpu.locator(".nd-run.free")).to_have_count(3)
         expect(cpu.locator("li")).to_have_count(8)
 
+    def test_a_file_its_gpu_couldnt_do_says_the_cpu_does_it(self, authed_page: Page, app_url: str) -> None:
+        file = {"title": "Film 1", "kind": "previews", "percent": 5, "device": "cuda:0", "on_cpu": True}
+        gpu = {"type": "NVIDIA", "device": "cuda:0", "name": "GTX 1650", "status": "ok"}
+        _open_nodes(authed_page, app_url, [_node("n-1", "box", gpus=[gpu], running=[file, {**file, "on_cpu": False}])])
+        expect(authed_page.locator("#node-n-1 .nd-run-pct")).to_have_text(["on CPU, 5%", "5%"])
+
     def test_a_file_on_a_gpu_that_left_the_machine_still_shows(self, authed_page: Page, app_url: str) -> None:
         file = {"title": "Film 1", "kind": "previews", "percent": 5, "device": "cuda:7"}
         _open_nodes(authed_page, app_url, [_node("n-1", "box", running=[file])])
@@ -821,7 +827,7 @@ class TestPauseAndRunningFiles:
     def test_this_apps_files_move_without_replacing_its_card(self, authed_page: Page, app_url: str) -> None:
         authed_page.clock.install()
         api = NodesApi(authed_page, [_node("n-1", "box")])
-        api.this_app.update(busy=1, running=_files(10))
+        api.this_app["running"] = _files(10)
         authed_page.goto(f"{app_url}/nodes")
 
         card = authed_page.locator(".nd-this-app")

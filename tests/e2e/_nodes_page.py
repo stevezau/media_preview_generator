@@ -44,10 +44,8 @@ KEY_ACCEPTED = {"id": "node_key", "label": "The node accepts this app's key", "o
 THIS_APP = {
     "gpus": [{"device": "cuda:0", "name": "RTX 4090", "type": "NVIDIA", "status": "ok", "error": None}],
     "cpu": {"cores": 16},
-    "busy": 0,
     "workers": [{"device": "cuda:0", "count": 2}, {"device": None, "count": 1}],
     "running": [],
-    "used_by": {"groups": [{"id": "g-local", "name": "Local GPU"}]},
 }
 
 

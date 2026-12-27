@@ -112,7 +112,9 @@
     }
 
     function filesRunningText(node) {
-        return isWorker(node) && TAKES_FILES.includes(node.state) ? busyText(node.busy) : '';
+        if (!isWorker(node) || !TAKES_FILES.includes(node.state)) return '';
+        const files = work(node, 'running').length;
+        return files ? `${files} ${files === 1 ? 'file' : 'files'} running` : 'idle';
     }
 
     function roles(node) {
@@ -151,13 +153,6 @@
     function ago(seconds) {
         const t = Number(seconds);
         return t ? relativeTimeText(t * 1000) : '';
-    }
-
-    // busy is how many files the node is running right now.
-    function busyText(busy) {
-        const running = Number(busy);
-        if (!Number.isFinite(running)) return '';
-        return running > 0 ? `${running} ${running === 1 ? 'file' : 'files'} running` : 'idle';
     }
 
     function nameOf(item) {
@@ -248,7 +243,7 @@
         const percent = Math.min(100, Math.max(0, Math.round(Number(file.percent) || 0)));
         return `<li class="nd-run" data-kind="${esc(kind.key)}"><i class="bi ${kind.icon}" title="${esc(kind.label)}" aria-hidden="true"></i>`
             + `<span class="nd-run-title" title="${esc(file.title)}">${esc(file.title)}<span class="visually-hidden">, ${esc(kind.label)}</span></span>`
-            + `<span class="nd-run-pct">${percent}%</span>`
+            + `<span class="nd-run-pct"${file.on_cpu ? ' title="The GPU could not do this file, so the CPU does it"' : ''}>${file.on_cpu ? 'on CPU, ' : ''}${percent}%</span>`
             + `<span class="nd-run-bar" aria-hidden="true"><span style="width: ${percent}%"></span></span></li>`;
     }
 
@@ -344,7 +339,7 @@
         const paused = node.enabled === false;
         const word = paused ? 'Resume' : 'Pause';
         const busy = page.pausing.has(String(node.id)) ? ' aria-disabled="true"' : '';
-        return `<button type="button" class="btn btn-sm btn-outline-secondary nd-pause" data-act="pause" aria-label="${word} ${name}"${busy}><i class="bi ${paused ? 'bi-play-fill' : 'bi-pause-fill'}" aria-hidden="true"></i><span class="nd-act-word">${word}</span></button>`;
+        return `<button type="button" class="btn btn-sm btn-outline-secondary nd-pause" data-act="pause" aria-label="${word} ${name}"${busy}><i class="bi ${paused ? 'bi-play-fill' : 'bi-pause-fill'}" aria-hidden="true"></i>${word}</button>`;
     }
 
     // What is wrong with the node, on its own line under the card's facts, with what to do about it.
