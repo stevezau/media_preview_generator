@@ -245,9 +245,9 @@ def publish_to(
         kept_own: Types left undecided while every server keeps its own and shows one. The row's wording names them,
             and the file is recorded on its item even with nothing to send; what is sent is exactly what an undecided
             type sends.
-        brief_db_wait: A worker whose job retries a busy write waits for Plex's database only
-            ``plex_db.locks.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also for another thread's
-            check of it.
+        brief_db_wait: A worker, or a held file's rerun with holds left, whose job retries a busy write waits for
+            Plex's database only ``plex_db.locks.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also
+            for another thread's check of it.
         notes: So the job log's "Sent to" line can say "our last sent" (``RunNotes.sent_before``); None: unknown, the
             manual "publish now" path logs nothing.
         cancellable: The caller's job can be cancelled (``cancellable_waits``), which ends the wait for the item's

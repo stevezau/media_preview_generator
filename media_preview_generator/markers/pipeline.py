@@ -110,12 +110,14 @@ from .pipeline_item import (
 )
 from .pipeline_log import (
     built_line,
+    counted_groups,
     decisions_summary,
     detector_unanswered,
     early_outcome,
     emit,
     flush_held,
     keep_early_sends,
+    keep_held_result,
     keep_sent,
     log_closing,
     log_failure,
@@ -148,7 +150,6 @@ from .pipeline_lookups import (
 from .pipeline_publish import publish_to
 from .pipeline_server_markers import kept_by_every_destination, refresh_server_markers
 from .progress import FileProgress
-from .source_counts import decided_groups
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.online import LookupResult, Refusal
 from .store_rows import FileRecord
@@ -295,7 +296,7 @@ class _FileRun:
             # nothing is published before the read, as it was before.
             later = decide_from_stored(ctx, self.rec, self.types, self.intro_limit)
             if all(later[t].status is DecisionStatus.DECIDED for t in self.deferred_types):
-                return publish_before_reading(self._settle, ctx, self.notes, self.title, self.types)
+                return publish_before_reading(self._settle, ctx, self.notes, self.title, self.types, self.rec)
             return None
         settled = self._settle()
         if isinstance(settled, ItemOutcome):
@@ -352,6 +353,8 @@ class _FileRun:
         elif existing is not None and not unchanged:
             ctx._answers_before[path] = frozenset()  # what the new file had stored is read again
             ctx._replaced_at_start[path] = True
+        # Against the disk, not the store: another job may have stored the replacement already.
+        if notes.sent_for not in (None, (st.st_size, st.st_mtime_ns)):
             notes.forget_sent()
         probe = None
         stale_rules = (
@@ -790,9 +793,11 @@ class _FileRun:
             raise FileReplacedError(path)
         replaced = ctx._replaced_at_start.get(path, self.existing is not None and not self.unchanged)
         rows = []
-        # A worker holds a GPU or CPU worker previews need: when this job retries a write Plex's busy database refused,
-        # it waits for that database only briefly (the checking stage, holding no worker, waits as long as a job may).
-        brief_db_wait = self.local and ctx.may_promise_busy_retry(path)
+        # When this job retries a write Plex's busy database refused, a worker (previews need it) waits for that
+        # database only briefly, and so does a held file's rerun while it has holds left. The checking stage's first run
+        # and a held file's last wait as long as a job may.
+        held_again = ctx.busy_holds_taken(path) > 0 and ctx.busy_holds_left(path)
+        brief_db_wait = (self.local or held_again) and ctx.may_promise_busy_retry(path)
         for owner in owners:
             # Per-server publish state already tolerates a partial fan-out; a busy Plex DB can hold a write for 120 s
             # (``plex_db.locks.WORKER_BUSY_TIMEOUT_S`` with brief_db_wait).
@@ -841,7 +846,7 @@ class _FileRun:
         rows = keep_early_sends(notes, rows, decisions)
         outcome = file_outcome({r["status"] for r in rows})
         retry_in_s = hold_if_busy(ctx, self.path, title, rows)
-        counted = decided_groups(decisions) if outcome is not FileOutcome.FAILED else {}
+        counted = counted_groups(decisions, outcome)
         if retry_in_s is None:
             ctx.decided_by.add(counted)
         try:
@@ -862,8 +867,8 @@ class _FileRun:
             outcome = FileOutcome.FAILED
         if retry_in_s is not None:
             # The next run keeps what this one wrote as written, as a worker's read keeps an early publish.
-            keep_sent(notes, rows, decisions, summary)
-            notes.held_outcome, notes.held_groups = ItemOutcome(outcome.value, summary, rows), counted
+            keep_sent(notes, rows, decisions, summary, self.rec)
+            keep_held_result(notes, ItemOutcome(outcome.value, summary, rows), counted)
             ctx._run_notes[self.path] = notes.carried()
         return ItemOutcome(outcome.value, summary, rows, retry_in_s=retry_in_s)
 

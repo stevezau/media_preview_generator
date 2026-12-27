@@ -176,7 +176,7 @@ def end_as_held(ctx: PipelineContext, path: str, notes: RunNotes, *, why: str = 
 
     rows = [{**row, "message": at_end(row.get("message", ""))} for row in held.publisher_rows]
     message = at_end(held.message)
-    if why:
+    if why and path in ctx.busy_promised():
         logger.info("{}: {}; {}", title, why, RETRY_AT_END)
     if error:
         message = f"{error}; {message}"

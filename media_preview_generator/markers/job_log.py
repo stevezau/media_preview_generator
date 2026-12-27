@@ -146,6 +146,7 @@ class RunNotes:
         held_outcome: The result of the run the job held the file after (``retry_in_s`` cleared): the file's result
             until a later run has its own.
         held_groups: The held result's decided groups (``decided_groups``), counted if the file ends on it.
+        sent_for: The file's ``(size, mtime_ns)`` that ``sent_early`` and the held result belong to.
         logged: Whether the file's lines were written.
         held: ``(text, level)`` lines of the checking thread's stage not written yet: a file that ends with nothing new
             to send drops them (like an unchanged preview, which logs nothing), anything else writes them in order.
@@ -174,6 +175,7 @@ class RunNotes:
     early_summary: str = ""
     held_outcome: ItemOutcome | None = None
     held_groups: dict[MarkerType, str] = field(default_factory=dict)
+    sent_for: tuple[int, int] | None = None
     logged_sources: set[tuple[Source, str]] = field(default_factory=set)
     dropped: set[tuple[Source, str]] = field(default_factory=set)
     logged: bool = False
@@ -190,6 +192,7 @@ class RunNotes:
             early_summary=self.early_summary,
             held_outcome=self.held_outcome,
             held_groups=self.held_groups,
+            sent_for=self.sent_for,
         )
 
     def forget_sent(self) -> None:
@@ -200,6 +203,7 @@ class RunNotes:
         self.early_summary = ""
         self.held_outcome = None
         self.held_groups = {}
+        self.sent_for = None
 
     def answered(self, source: Source, origin: str = "") -> None:
         """Record that ``source`` answered (and the answer was stored) during this job.

@@ -348,8 +348,9 @@ class CheckMixin(DispatcherState):
                 outcome = None
             if outcome is None:
                 # No routing rules (``probe``): they are written for previews, and read the file.
-                released = tracker.file_state(item.canonical_path).released
-                self._queue_for_generation(tracker, item, item.canonical_path, probe=False, front=released)
+                with self._trackers_lock:  # the queue's front only moves under it (``take_queued``)
+                    released = tracker.file_state(item.canonical_path).released
+                    self._queue_for_generation(tracker, item, item.canonical_path, probe=False, front=released)
                 return
             if tracker.record_custom_check_result(item, outcome):
                 with self._trackers_lock:

@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
+from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.processing.types import ProcessableItem
 from tests.helpers.pools import counted_pool
@@ -271,3 +272,19 @@ def test_a_held_file_the_checking_stage_finishes_leaves_nothing_behind(make_disp
     assert tracker.wait(timeout=10)
     assert answers == []
     wait_for(lambda: not tracker.files and not tracker.node_limited)
+
+
+def test_a_released_file_goes_first_in_line_under_the_lock_takers_use(make_dispatcher, records):
+    dispatcher = make_dispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    queued: list[tuple[bool, bool]] = []
+    real = JobTracker.queue_item
+
+    def queue_item(self, item, *, front=False):
+        queued.append((front, dispatcher._trackers_lock._is_owned()))
+        return real(self, item, front=front)
+
+    with patch.object(JobTracker, "queue_item", queue_item):
+        tracker = _submit(dispatcher, _Runs(a=[_busy(), _done()]), "/m/a.mkv")
+        assert tracker.wait(timeout=10)
+
+    assert [locked for front, locked in queued if front] == [True]
