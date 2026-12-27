@@ -408,6 +408,8 @@ class TestConnectAndUse:
         route.fallback()
 
         expect(page.locator(".toast-body").last).to_contain_text("This app now opens Plex Lab's database")
+        # Bootstrap takes "show" away as soon as a dialog starts to close.
+        expect(page.locator("#addNodeModal")).to_have_class(re.compile(r"\bshow\b"))
         expect(page.locator("#addNodeChoice")).to_be_visible()
         assert len(servers.saved) == 1
 
