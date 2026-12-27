@@ -599,7 +599,7 @@ class TestPlexDatabaseSelector:
         expect(select).to_have_value("n-gone")
         expect(select.locator("option[value='n-gone']")).to_contain_text("not on the Nodes page")
         body = _save_and_read_put(authed_page, "plex-1")
-        assert body["markers"]["plex"]["agent"] == {"enabled": True, "node_id": "n-gone"}
+        assert "agent" not in body["markers"]["plex"], "the app keeps what a save leaves out"
 
     def test_a_saved_node_that_hasnt_answered_yet_keeps_its_name(self, authed_page: Page, app_url: str) -> None:
         # After a restart a node reports no roles until its first check answers.
@@ -622,7 +622,7 @@ class TestPlexDatabaseSelector:
         )
         expect(select).to_have_value("")
         body = _save_and_read_put(authed_page, "plex-1")
-        assert body["markers"]["plex"]["agent"] == {"enabled": False, "node_id": "n-off"}
+        assert "agent" not in body["markers"]["plex"], "the app keeps what a save leaves out"
 
     @pytest.mark.parametrize("agent", [None, {"enabled": True, "node_id": "n-pc"}], ids=["this-app", "node"])
     def test_add_a_node_opens_the_nodes_page_and_keeps_the_choice(
@@ -637,6 +637,47 @@ class TestPlexDatabaseSelector:
         assert new_page.url.endswith("/nodes#add-plex-db-plex-1")
         new_page.close()
         expect(authed_page.locator("#markersPlexDatabase")).to_have_value(chosen)
+
+    def _come_back(self, page: Page) -> None:
+        # The browser under test keeps every tab focused, so coming back to this one is said out loud.
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+    def test_a_node_chosen_from_the_link_shows_on_the_way_back_and_a_save_keeps_it(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        """The dialog left open kept its old choice, so its next Save switched the new node off again."""
+        page = authed_page
+        server = _plex_server()
+        _mock_server_page(page, server, _status(server, "ready", "", _plex_ready_details()))
+        NodesApi(page, _four_nodes())
+        _open_tab(page, app_url, server, tab="general")
+        select = page.locator("#markersPlexDatabase")
+        expect(select.locator("option[value='n-pc']")).to_be_attached(timeout=5000)
+        with page.context.expect_page() as opened:
+            page.locator("#markersAddPlexDbNode").click()
+        opened.value.close()
+        server["markers"]["plex"]["agent"] = {"enabled": True, "node_id": "n-pc"}
+
+        self._come_back(page)
+
+        expect(select).to_have_value("n-pc")
+        expect(page.locator("#editServerSave")).to_be_disabled()
+        body = _save_and_read_put(page, "plex-1")
+        assert "agent" not in body["markers"]["plex"]
+
+    def test_a_choice_changed_here_stays_on_the_way_back(self, authed_page: Page, app_url: str) -> None:
+        self._open(authed_page, app_url, {"enabled": True, "node_id": "n-pc"})
+        with authed_page.context.expect_page() as opened:
+            authed_page.locator("#markersAddPlexDbNode").click()
+        opened.value.close()
+        authed_page.locator("#markersPlexDatabase").select_option("")
+
+        with authed_page.expect_response(re.compile(r"/api/nodes$")):
+            self._come_back(authed_page)
+
+        expect(authed_page.locator("#markersPlexDatabase")).to_have_value("")
+        body = _save_and_read_put(authed_page, "plex-1")
+        assert body["markers"]["plex"]["agent"] == {"enabled": False, "node_id": None}
 
     def test_add_a_node_is_not_an_edit_of_the_server(self, authed_page: Page, app_url: str) -> None:
         """The select's input event reached the dialog: Save turned on and closing asked to discard nothing."""

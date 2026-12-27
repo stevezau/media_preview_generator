@@ -13,6 +13,7 @@ from media_preview_generator.nodes.server.plex_db import AGENT_VERSION
 from tests.e2e._navbar import WIDE_FONT
 from tests.e2e._nodes_page import (
     OVERFLOW_JS,
+    Held,
     NodesApi,
     _choose,
     _command,
@@ -274,7 +275,12 @@ class TestConnectAndUse:
             ("http://192.168.1.20:32400", "http://192.168.1.20:9494"),
             ("https://192-168-1-20.0123456789abcdef0123456789abcdef.plex.direct:32400", "http://192.168.1.20:9494"),
             ("http://host.docker.internal:32400", "http://host.docker.internal:9494"),
+            ("http://plex.lan:32400", "http://plex.lan:9494"),
+            ("http://nas:32400", "http://nas:9494"),
             ("http://localhost:32400", ""),
+            # A public address: the page doesn't offer to send the key there.
+            ("https://plex.example.com:32400", ""),
+            ("https://203-0-113-7.0123456789abcdef0123456789abcdef.plex.direct:32400", ""),
             ("", ""),
         ],
     )
@@ -289,8 +295,7 @@ class TestConnectAndUse:
 
     def test_it_is_added_and_used_for_the_server_the_link_named(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
-        markers = _plex_markers_on(library_ids=["2"], redetect="keep_plex")
-        second = _server("plex-2", "Cabin", url="http://cabin.lan:32400", markers=markers)
+        second = _server("plex-2", "Cabin", url="http://cabin.lan:32400")
         api, servers = _open(page, app_url, [_server(), second], path="/nodes#add-plex-db-plex-2")
         expect(page.locator("#addNodeUrl")).to_have_value("http://cabin.lan:9494")
         key = page.locator("#addNodeKey").input_value()
@@ -308,9 +313,8 @@ class TestConnectAndUse:
         assert api.bodies("POST", "/nodes") == [
             {"name": "plex-box", "url": "http://cabin.lan:9494", "key": key, "path_mappings": []}
         ]
-        # The rest of that server's Intro & Credits settings go back as they were.
-        plex = {**markers["plex"], "agent": {"enabled": True, "node_id": "n-new"}}
-        assert servers.saved == [("plex-2", {"markers": {**markers, "plex": plex}})]
+        # Only the choice is sent: the app keeps the rest of that server's settings as they are saved.
+        assert servers.saved == [("plex-2", {"markers": {"plex": {"agent": {"enabled": True, "node_id": "n-new"}}}})]
         # Opening the address again must not open the dialog again.
         expect(page).to_have_url(f"{app_url}/nodes")
 
@@ -331,14 +335,23 @@ class TestConnectAndUse:
         expect(authed_page.get_by_label("Use it for").locator("option")).to_have_text(["Near", "Choose later"])
         expect(authed_page.get_by_label("Use it for")).to_have_value("near")
 
+    @pytest.mark.parametrize(("machine", "chosen"), [("aa11", "near"), ("", "")], ids=["beside-near", "says-nothing"])
+    def test_the_wrong_plex_is_never_guessed(self, authed_page: Page, app_url: str, machine: str, chosen: str) -> None:
+        """The first server without a known id was picked, so its markers could go into another Plex's database."""
+        unknown, near = _server("unknown", "Unknown"), _server("near", "Near", server_identity="aa11")
+        api, _ = _open(authed_page, app_url, [unknown, near])
+        api.probe_answer = {"ok": True, "info": _plex_db_info(machine=machine)}
+        _connect(authed_page)
+        use = authed_page.get_by_label("Use it for")
+        expect(use.locator("option")).to_have_text(["Unknown", "Near", "Choose later"])
+        expect(use).to_have_value(chosen)
+
     def test_a_node_beside_a_plex_the_app_doesnt_have_says_so(self, authed_page: Page, app_url: str) -> None:
         api, servers = _open(authed_page, app_url, [_server(server_identity="bb22")])
         api.probe_answer = {"ok": True, "info": _plex_db_info(machine="aa11")}
         _connect(authed_page)
         expect(authed_page.locator("#addNodeServer")).to_be_hidden()
-        expect(authed_page.locator("#addNodeFor")).to_contain_text(
-            "None of your Plex servers is the Plex beside this node."
-        )
+        expect(authed_page.locator("#addNodeFor")).to_contain_text("No matching Plex server was found in this app.")
         authed_page.locator("#addNodeNext").click()
         expect(authed_page.locator("#addNodeModal")).to_be_hidden(timeout=5000)
         assert servers.saved == []
@@ -360,13 +373,65 @@ class TestConnectAndUse:
         said = authed_page.locator(".toast-body", has_text="That node isn't on the Nodes page any more.")
         expect(said).to_contain_text("The node is added: choose it in that server's Connection tab")
 
-    def test_a_name_in_use_gets_plex_added(self, authed_page: Page, app_url: str) -> None:
+    @pytest.mark.parametrize(
+        ("names", "name"),
+        [(["Plex-Box"], "plex-box (Plex)"), (["plex-box", "plex-box (Plex)"], "plex-box (Plex 2)")],
+    )
+    def test_a_name_in_use_gets_plex_added(self, authed_page: Page, app_url: str, names: list[str], name: str) -> None:
         """A worker node on the Plex machine has that machine's name already, and names can't repeat."""
-        api, _ = _open(authed_page, app_url, [], nodes=[_node("n-1", "Plex-Box")])
+        nodes = [_node(f"n-{i}", taken) for i, taken in enumerate(names)]
+        api, _ = _open(authed_page, app_url, [], nodes=nodes)
         _connect(authed_page)
         authed_page.locator("#addNodeNext").click()
         expect(authed_page.locator("#addNodeModal")).to_be_hidden(timeout=5000)
-        assert api.bodies("POST", "/nodes")[0]["name"] == "plex-box (Plex)"
+        assert api.bodies("POST", "/nodes")[0]["name"] == name
+
+    def test_a_node_already_added_is_told_its_new_key(self, authed_page: Page, app_url: str) -> None:
+        """The command replaced its key, so opening it from the list alone finds a node that refuses the app."""
+        api, _ = _open(authed_page, app_url, [_server()])
+        api.probe_answer["info"]["already_added"] = {"id": "n-1", "name": "attic"}
+        authed_page.locator("#addNodeConnect").click()
+        expect(authed_page.locator("#addNodeError")).to_contain_text(
+            "Copy NODE_KEY from the command into that node's Settings tab."
+        )
+        expect(authed_page.locator("#addNodeNext")).to_be_hidden()
+
+    def test_back_during_the_save_keeps_the_question_open(self, authed_page: Page, app_url: str) -> None:
+        page = authed_page
+        _, servers = _open(page, app_url, [_server()])
+        _connect(page)
+        held = Held(page, "POST", "/api/nodes")
+        page.locator("#addNodeNext").click()
+        route = held.wait(page)
+
+        page.locator("#addNodeBack").click()
+        route.fallback()
+
+        expect(page.locator(".toast-body").last).to_contain_text("This app now opens Plex Lab's database")
+        expect(page.locator("#addNodeChoice")).to_be_visible()
+        assert len(servers.saved) == 1
+
+    def test_it_is_added_once_and_the_window_waits_for_the_choice(self, authed_page: Page, app_url: str) -> None:
+        """The button worked again before the server was saved: a second click was told the node is already added, and
+        closing and opening the window meanwhile had the old save close the new one."""
+        page = authed_page
+        api, _ = _open(page, app_url, [_server()])
+        _connect(page)
+        held: list[Route] = []
+        page.route("**/api/servers/plex-1", lambda r: held.append(r) if r.request.method == "PUT" else r.fallback())
+        with page.expect_request(lambda r: r.method == "PUT"):
+            page.locator("#addNodeNext").click()
+        expect(page.locator("#addNodeNext")).to_be_disabled()
+        page.locator("#addNodeUrl").press("Enter")
+        page.keyboard.press("Escape")
+        expect(page.locator("#addNodeModal")).to_be_hidden(timeout=5000)
+        open_add_node(page)
+
+        held[0].fallback()
+
+        expect(page.locator(".toast-body").last).to_contain_text("This app now opens Plex Lab's database")
+        expect(page.locator("#addNodeModal")).to_be_visible()
+        assert len(api.bodies("POST", "/nodes")) == 1
 
     def test_a_refused_key_says_to_run_the_command_again(self, authed_page: Page, app_url: str) -> None:
         api, _ = _open(authed_page, app_url, [_server()])

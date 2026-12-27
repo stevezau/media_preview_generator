@@ -37,6 +37,7 @@ from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError
 from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerConfig, ServerType
+from scripts import node_release_check
 from tests.helpers.waiting import wait_for
 from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
 from tests.nodes import plex_db_harness
@@ -882,13 +883,13 @@ class TestTheImageStaysInStepWithTheApp:
         assert not remote.agent_too_old(plex_db_role.AGENT_VERSION)
         assert remote.AGENT_PROTOCOL in plex_db_role.PROTOCOLS
 
-    @pytest.mark.parametrize("document", ["docker-compose.yml", "README.md"])
+    @pytest.mark.parametrize("document", node_release_check.IMAGE_TAG_FILES)
     def test_the_image_tag_people_are_told_to_pull_is_the_version_the_agent_reports(self, document):
-        # AGENT_VERSION is the one place this number is decided. docker-compose.yml and README.md hand the user a
-        # copy of it, and the app refuses an agent whose version it doesn't accept — so a tag that drifts from the
-        # source sends people to an image that argues with the app they just configured.
-        text = (AGENT_DIR / document).read_text()
-        tags = set(re.findall(r"ghcr\.io/[\w.-]+/plex-marker-agent:(\S+)", text))
+        # AGENT_VERSION is the one place this number is decided. These files hand the user a copy of it, and the app
+        # refuses an agent whose version it doesn't accept — so a tag that drifts from the source sends people to an
+        # image that argues with the app they just configured.
+        text = (REPO_ROOT / document).read_text()
+        tags = set(re.findall(r"ghcr\.io/[\w.-]+/plex-marker-agent:([^\s']+)", text))
         assert tags, f"{document} should name the image tag the user is told to pull"
         assert tags == {plex_db_role.AGENT_VERSION}
 

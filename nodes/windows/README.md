@@ -49,6 +49,8 @@ Windows**. By hand:
 
 ## Add it in the app
 
+With the app's own command, click **Connect** on the same screen. Otherwise:
+
 1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter the address and the key the installer printed. The address is `http://<this PC>:9494`. For the app in Docker
    Desktop on the same PC, use `http://host.docker.internal:9494`.

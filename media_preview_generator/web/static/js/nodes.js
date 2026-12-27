@@ -1061,8 +1061,9 @@
         add.plexDb.clear();
     }
 
-    // Goes to a view the user picked, with nothing kept from the one before.
+    // Goes to a view the user picked, with nothing kept from the one before: an answer still on its way is for that one.
     function startAdd(view) {
+        add.opening++;
         const name = add.view === 'worker' ? add.pairing.typedName() : '';
         clearAdd();
         if (view === 'worker') add.pairing.start();
@@ -1094,9 +1095,9 @@
     }
 
     // The Plex servers this node can be used for, the likeliest one picked.
-    function offerServers(servers) {
+    function offerServers(servers, info) {
         add.servers = servers;
-        const first = window.PlexDbNode.firstChoice(servers, add.forServer);
+        const first = window.PlexDbNode.firstChoice(servers, add.forServer, info);
         const select = $('#addNodeServer');
         select.replaceChildren(...servers.map((server) => new Option(
             `${server.name || server.id}${window.PlexDbNode.usesNode(server) ? ' (uses another node now)' : ''}`, server.id)),
@@ -1105,7 +1106,7 @@
         select.classList.toggle('d-none', !servers.length);
         $('#addNodeServerHint').textContent = servers.length
             ? "This app opens that Plex's database through the node. You can change it in the server's Connection tab."
-            : "None of your Plex servers is the Plex beside this node. Add that Plex on the Servers page, then choose this node in its Connection tab.";
+            : "No matching Plex server was found in this app. Check the Servers page, then choose this node in that server's Connection tab.";
     }
 
     function endProbe() {
@@ -1117,7 +1118,6 @@
 
     // view: the kind of node, when the link that opened the dialog already says it. serverId: the Plex it is for.
     function openAdd(view = 'choice', serverId = '') {
-        add.opening++;
         $('#addNodeFinish').disabled = false;
         add.paired = null;
         add.node = null;
@@ -1227,7 +1227,10 @@
         if (twin) {
             add.probe = null;
             $('#addNodeProbe').classList.add('d-none');
-            addError(alreadyAddedText(twin.name));
+            // The command gave it the key made for a new node, so the saved node's key is the old one.
+            addError(add.view === 'plexdb'
+                ? `This node is already added as "${twin.name}", and the command gave it a new key. Copy NODE_KEY from the command into that node's Settings tab.`
+                : alreadyAddedText(twin.name));
             showAdd();
             return;
         }
@@ -1235,7 +1238,7 @@
         const nameEl = $('#addNodeName');
         if (!nameEl.value.trim()) nameEl.value = suggestedName(add.probe, url);
         renderProbe(add.probe);
-        offerServers(servers);
+        offerServers(servers, add.probe);
         const onConnect = document.activeElement === btn;
         showAdd();
         if (onConnect) $('#addNodeNext').focus();
@@ -1257,22 +1260,28 @@
         return own && !/^[0-9a-f]{12,64}$/.test(own) ? own : hostOf(url);
     }
 
-    function nameTaken(name) {
-        return page.nodes.some((n) => String(n.name || '').toLowerCase() === name.toLowerCase());
+    // The name, or that name with "(Plex)" when another node has it: the Plex database screen has no Name field, and a
+    // worker node on the same machine has the machine's name already.
+    function freeName(name) {
+        const taken = new Set(page.nodes.map((n) => String(n.name || '').toLowerCase()));
+        let free = name;
+        for (let n = 1; taken.has(free.toLowerCase()); n++) free = `${name} (Plex${n > 1 ? ` ${n}` : ''})`;
+        return free;
     }
 
     async function saveNewNode() {
+        const btn = $('#addNodeNext');
+        if (btn.disabled) return;
         const url = $('#addNodeUrl').value.trim();
         const typed = $('#addNodeName').value.trim() || suggestedName(add.probe, url);
-        // The Plex database screen has no Name field, and a worker node on the same machine may have that name.
-        const name = add.view === 'plexdb' && nameTaken(typed) ? `${typed} (Plex)` : typed;
+        const name = add.view === 'plexdb' ? freeName(typed) : typed;
         const body = { name, url, key: $('#addNodeKey').value.trim(), path_mappings: [] };
-        const btn = $('#addNodeNext');
         btn.disabled = true;
         const opening = add.opening;
         const probe = add.probe;
         const server = add.servers.find((s) => String(s.id) === $('#addNodeServer').value);
         const r = await api('POST', '/api/nodes', body);
+        const used = r.ok && server ? await useNodeFor(server, r.data) : '';
         const current = opening === add.opening;
         if (current) enable(btn);
         if (!r.ok) {
@@ -1283,7 +1292,6 @@
         }
         replaceNode(r.data);
         if (body.key === add.plexDb.key()) add.plexDb.used();
-        const used = server ? await useNodeFor(server, r.data) : '';
         // With the dialog closed there is no step 2: the node's Media tab suggests the folders.
         if (!current || !infoRoles(probe).includes(ROLE_WORKER)) {
             if (current) hideModalSafely($('#addNodeModal'));
@@ -2037,8 +2045,7 @@
         if (settingsPicker) settingsPicker.addEventListener('change', () => { window.location.href = settingsPicker.value; });
         add.pairing = window.NodePairing.create($('#addNodePair'), { onConnected: nodeConnected });
         detail.linking = window.NodePairing.create($('#nodeLinkPanel'), { onConnected: nodeLinked });
-        const plexDbHost = $('#addNodePlexDbCommand');
-        add.plexDb = window.PlexDbNode.create(plexDbHost, { version: plexDbHost.dataset.version });
+        add.plexDb = window.PlexDbNode.create($('#addNodePlexDbCommand'));
         add.editor = createMappingEditor($('#addNodeMappings'), { getNodeId: async () => add.node && add.node.id });
         detail.editor = createMappingEditor($('#nodeMediaEditor'), {
             getNodeId: async () => page.openId,

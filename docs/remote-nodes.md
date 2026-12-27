@@ -57,7 +57,7 @@ no work.
 5. Under **Use it for**, pick your Plex server, then click **Add node**. You can change it later in
    **Servers → your Plex → Edit → Connection → Plex database**.
 
-To install it another way, then [add it by its address](#add-a-node-by-address):
+You can also install it one of these ways, then [add it by its address](#add-a-node-by-address):
 
 - **Docker Compose:** use the [compose file](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md).
 - **Windows, with Plex as a service or started before anyone signs in:** download `PlexDbNode-windows.zip` from the
@@ -72,13 +72,14 @@ To install it another way, then [add it by its address](#add-a-node-by-address):
 
 ## Add a node by address
 
-For a Plex database node that already runs, a container with [both roles](guides.md#one-node-with-both-roles), or a worker node you
-started without `APP_URL`. The app calls the node, so the node's port must be reachable from the app.
+For a Plex database node that already runs, a container with [both roles](guides.md#one-node-with-both-roles), or a
+worker node you started without `APP_URL`. The app calls the node, so the node's port must be reachable from the app.
 
 1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter a name, the node's address (`http://gpu-box:9494`) and its key, then click **Connect**. A node without
    `NODE_KEY` prints its key once in its log (`docker logs media-preview-node`).
 3. For a node that opens Plex's database, pick your Plex server under **Use it for**.
+4. Click **Add node**, or **Next: where it sees your media** for a node that is also a worker.
 
 If a new worker node can't reach the app but the app can reach it, start it with the command from **Add node**, changed:
 leave out `APP_URL` and `NODE_CODE`, and add `-p 9494:9494`. Then add it by its address.
