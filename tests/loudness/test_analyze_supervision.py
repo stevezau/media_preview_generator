@@ -9,6 +9,7 @@ import pytest
 
 from media_preview_generator.loudness import analyze
 from media_preview_generator.subprocesses import supervise
+from tests.helpers.processes import is_running
 from tests.helpers.waiting import wait_for
 from tests.loudness.fake_ffmpeg import fake_ffmpeg
 
@@ -21,14 +22,6 @@ def _cancel_once(monkeypatch, tmp_path, body: str) -> float:
     with pytest.raises(analyze.LoudnessCancelled):
         analyze.run(ffmpeg, "/m/a.mkv", 1, duration_ms=None, nice_level=0, cancel_check=(tmp_path / "child").exists)
     return time.monotonic() - started
-
-
-def _running(pid: int) -> bool:
-    try:
-        with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
 
 
 def test_ffmpeg_doesnt_read_the_apps_terminal(tmp_path):
@@ -54,7 +47,7 @@ def test_a_cancel_kills_ffmpegs_whole_process_group(monkeypatch, tmp_path):
     _cancel_once(monkeypatch, tmp_path, body)
 
     pid = int((tmp_path / "child").read_text())
-    wait_for(lambda: not _running(pid), what=f"process {pid} of the group to end after the cancel")
+    wait_for(lambda: not is_running(pid), what=f"process {pid} of the group to end after the cancel")
 
 
 def test_output_held_outside_the_group_is_left_to_finish_without_holding_the_caller(monkeypatch, tmp_path):
