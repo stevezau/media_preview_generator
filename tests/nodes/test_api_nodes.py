@@ -1884,9 +1884,10 @@ class TestTheReference:
 
 
 class TestRunningFiles:
-    """``NODE_ROW.running``: the files the node's workers hold, from the Dashboard's worker rows."""
+    """``running``: the files the workers of a node, or of this app's own machine, hold, from the Dashboard's worker
+    rows."""
 
-    def test_only_this_nodes_busy_workers_in_slot_order(self, client, nodes):
+    def test_only_each_machines_busy_workers_in_slot_order(self, client, nodes):
         from media_preview_generator.web.job_models import WorkerStatus
         from media_preview_generator.web.jobs import get_job_manager
 
@@ -1900,7 +1901,7 @@ class TestRunningFiles:
             WorkerStatus(worker_id=2, current_file="/data/a.mkv", current_title="A (2020)", progress_percent=3, **busy),
             # A title that is only the path again.
             WorkerStatus(worker_id=5, current_file="/data/c.mkv", current_title="/data/c.mkv", **busy),
-            # Not this node's, nor with a file.
+            # Another node's, this app's own, and with no file.
             WorkerStatus(worker_id=1, current_file="/data/x.mkv", status="processing", node={"id": "other"}),
             WorkerStatus(worker_id=3, current_file="/data/y.mkv", status="processing"),
             WorkerStatus(worker_id=6, status="processing", node=here),
@@ -1910,6 +1911,7 @@ class TestRunningFiles:
             manager.update_worker_status(f"w{row.worker_id}", row)
         try:
             running = _row(client, node_id)["running"]
+            on_this_app = client.get("/api/nodes").get_json()["this_app"]["running"]
         finally:
             manager.clear_worker_statuses()
 
@@ -1918,6 +1920,7 @@ class TestRunningFiles:
             {"title": "b.mkv", "kind": "intro_credits", "percent": 80.5},
             {"title": "c.mkv", "kind": "intro_credits", "percent": 0.0},
         ]
+        assert on_this_app == [{"title": "y.mkv", "kind": "", "percent": 0.0}]
 
     def test_none(self, client, nodes):
         assert _add(client).get_json()["running"] == []

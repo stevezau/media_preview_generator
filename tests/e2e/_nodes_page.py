@@ -44,6 +44,7 @@ THIS_APP = {
     "gpus": [{"device": "cuda:0", "name": "RTX 4090", "type": "NVIDIA", "status": "ok", "error": None}],
     "cpu": {"cores": 16},
     "busy": 1,
+    "running": [],
     "used_by": {"groups": [{"id": "g-local", "name": "Local GPU"}]},
 }
 

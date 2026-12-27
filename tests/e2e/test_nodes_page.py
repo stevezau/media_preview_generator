@@ -717,6 +717,27 @@ class TestPauseAndRunningFiles:
         # The lines say what runs, so the line under the chips keeps only who uses the machine.
         expect(card.locator(".nd-use")).to_have_text("Worker group: GPUs")
 
+    def test_this_apps_card_lists_its_files_like_a_nodes(self, authed_page: Page, app_url: str) -> None:
+        authed_page.clock.install()
+        api = NodesApi(authed_page, [_node("n-1", "box")])
+        api.this_app.update(busy=6, running=_files(10, 20, 30, 40, 50, 60))
+        authed_page.goto(f"{app_url}/nodes")
+
+        card = authed_page.locator(".nd-this-app")
+        expect(card.locator(".nd-run")).to_have_count(4)
+        expect(card.locator(".nd-run-title").first).to_have_text("Film 1")
+        expect(card.locator(".nd-running")).to_contain_text("and 2 more")
+        expect(card.locator(".nd-use")).to_have_text("Worker group: Local GPU")
+
+        # Its files alone make the page read sooner, and a new percentage leaves the card's link in place.
+        link = card.locator(".nd-workers")
+        link.evaluate("(el) => { el.dataset.same = 'yes'; }")
+        api.this_app["running"] = _files(55)
+        authed_page.clock.run_for(3_500)
+        expect(card.locator(".nd-run")).to_have_count(1)
+        expect(card.locator(".nd-run-pct")).to_have_text("55%")
+        expect(link).to_have_attribute("data-same", "yes")
+
     def test_a_paused_node_still_finishing_shows_its_files(self, authed_page: Page, app_url: str) -> None:
         node = _node("n-1", "box", "disabled", enabled=False, running=_files(50))
         _open_nodes(authed_page, app_url, [node])
