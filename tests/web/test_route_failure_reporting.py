@@ -96,7 +96,7 @@ class TestNodeAccessWithHandWrittenRows:
         )
         tested = MagicMock(return_value={"libraries": []})
         monkeypatch.setattr(api_nodes, "run_test_access", tested)
-        monkeypatch.setattr(api_nodes, "make_client", lambda url, key: MagicMock())
+        monkeypatch.setattr(api_nodes, "client_for", lambda record: MagicMock())
         monkeypatch.setattr(api_nodes, "get_registry", MagicMock())
 
         resp = client.post("/api/nodes/n1/test-access", headers=AUTH, json={})

@@ -17,6 +17,7 @@ from ..plex_db.errors import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
     RETRY_SOON,
+    AgentUnreachableError,
     Capability,
     DatabaseBusyError,
     ItemNotFoundError,
@@ -35,6 +36,7 @@ from .outcomes import (
     LOOKUP_FAILED,
     NOT_IN_LIBRARY,
     PLEX_DB_BUSY,
+    PLEX_DB_NODE_AWAY,
     PLEX_PASS_UNKNOWN,
     READ_BACK_FAILED,
     REPLACED_OWN,
@@ -116,9 +118,9 @@ def _one_version_shows_other_times(cfg: ServerConfig, item_row: ItemPublishState
 def _previous_on_item(item_row: ItemPublishStateRow | None, publisher: MarkerPublisher) -> list[Marker] | None:
     """What this app last left on the server item, from any file (None = unknown).
 
-    Plex serves one set per item across its versions, so this is the item's record, not the file's. After a failed
-    write it is still exact for an atomic publisher (Plex: one transaction); the Jellyfin plugin may have stored data
-    before its error, so there it is unknown, and a publisher then clears what it can prove is ours.
+    Plex serves one set per item across its versions, so this is the item's record, not the file's. It is still exact
+    after a write that changed nothing. The Jellyfin plugin may have stored data before its error, and a Plex database
+    node's answer can be lost after it wrote: then it is unknown, and a publisher clears what it can prove is ours.
     """
     if item_row is None:
         return []
@@ -396,6 +398,8 @@ class _ServerPublish:
                 _busy_wording(ctx, report.message, path),
                 reason_code=PLEX_DB_BUSY,
             )
+        if report.details.get("node_waits"):
+            return self._not_written(ServerStatus.WAITING, report.message, reason_code=PLEX_DB_NODE_AWAY)
         if not report.ready:
             return self._not_written(ServerStatus.SKIPPED, report.message or report.state.value)
         if plex_pass_unknown(report):
@@ -593,7 +597,12 @@ class _ServerPublish:
                 # The server stopped being able to take markers (DB moved, Plex down, schema changed): check it again.
                 # Per-item failures carry no state and say nothing about the server.
                 ctx._capabilities.pop(cfg.id, None)
-            store.set_item_publish_state(cfg.id, item_id, None, "failed")
+            unchanged = publisher.atomic_writes or exc.nothing_written
+            store.set_item_publish_state(cfg.id, item_id, None, "not_written" if unchanged else "failed")
+            if isinstance(exc, AgentUnreachableError):
+                return self._not_written(
+                    ServerStatus.WAITING, str(exc), item_id=attempted_item, reason_code=PLEX_DB_NODE_AWAY
+                )
             # A database locked past the wait is usually free again within minutes: the job retries the file, and
             # only then does the row say so.
             busy = PLEX_DB_BUSY if isinstance(exc, DatabaseBusyError) else None

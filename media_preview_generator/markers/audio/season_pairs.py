@@ -19,7 +19,7 @@ from .fingerprint import cached_fingerprint, points_of
 from .matcher import IntroCandidate, IntroSegment, Run
 from .season_clock import RETIMED_TO, SeasonClock, clock_by_audio, heard_in, season_clock, speeds_pair_version
 from .season_matching import season_pair_runs, slow_to_match
-from .season_members import fingerprint_failed_lately, identity_of, previous_season_points
+from .season_members import fingerprint_failed_lately, identity_of, previous_season_points, remember_failure
 
 if TYPE_CHECKING:
     from ..pipeline_context import PipelineContext
@@ -345,8 +345,7 @@ class EndPictures:
         # this worker's node can't see: other workers would skip it for a day.
         if failure.gpu_attempt or failure.not_visible:
             return
-        now = self._ctx.now()
-        self._ctx.store.record_end_picture_failure(identity_of(rec), now, forget_before=now - END_PICTURE_RETRY)
+        remember_failure(self._ctx, self._ctx.store.record_end_picture_failure, identity_of(rec), END_PICTURE_RETRY)
 
     def _measure(
         self, key: EndPictureKey, segment: IntroSegment, partner: FileRecord, offset_s: float, *, cards: bool

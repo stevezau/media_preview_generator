@@ -146,14 +146,15 @@ Other machines that run work, added on the **Nodes** page and stored in `setting
 | `id` | Set by the app. Worker group members (`node`) and Plex servers (`markers.plex.agent.node_id`) refer to it. |
 | `node_uid` | The id the machine reported last. Set by the app, not posted. A Plex database node with another id refuses requests and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
-| `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. |
-| `key` | The node's `NODE_KEY`, or the key it made on first start. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
-| `enabled` | Boolean. A node that is off is never checked and gets no work. |
+| `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. Empty for a node that calls the app. |
+| `connects` | `node` for a worker node that calls the app, `address` for any other node. Set by the app, not posted. |
+| `key` | The node's `NODE_KEY`, or the key it made on first start. The app makes it for a node that calls the app. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
+| `enabled` | Boolean. A paused node (`false`) is never checked and gets no work. |
 | `path_mappings` | Up to 50 rows of `{"app_prefix", "node_prefix"}`: a folder as this app sees it (starts with `/`) and the same folder as the node sees it. |
 | `added_at` | When the node was added. |
 
-`nodes_revision` goes up by one on every change. A node used by a worker group member or a Plex server can't be removed
-(`409`, naming what uses it).
+`nodes_revision` goes up by one on every change. A node a Plex server uses as its Plex database node can't be removed
+(`409`, naming the server).
 
 ### A node's own settings
 
@@ -164,9 +165,11 @@ Environment variables of the node's container: this app's image started with `MO
 |---|---|---|
 | `MODE` | | `node` starts the app's image as a node. |
 | `NODE_NAME` | the hostname | The name the node reports. Add node suggests it. |
+| `APP_URL` | | Worker role only: the app's address, for example `http://192.168.1.10:8080`. The node calls the app there and listens only on `127.0.0.1`. |
+| `NODE_CODE` | | The code from **Add node**, needed the first time with `APP_URL`. A code already used is ignored. |
 | `NODE_ROLES` | `worker` | `worker`, `plex_db`, or both: `worker,plex_db`. |
-| `NODE_KEY` | made on first start | The key the app sends: 16-200 printable ASCII characters, no spaces. Without it the node makes one, keeps it in `/config/node.json` and prints it once in its log. |
-| `NODE_HOST` | `0.0.0.0` | Listen address inside the container. `::` listens on IPv6 only. |
+| `NODE_KEY` | made on first start | For a node added by address: the key the app sends, 16-200 printable ASCII characters, no spaces. Without it the node makes one, keeps it in `/config/node.json` and prints it once in its log. |
+| `NODE_HOST` | `0.0.0.0` | Listen address inside the container. `::` listens on IPv6 only. Not used with `APP_URL`. |
 | `NODE_PORT` | `9494` | Listen port inside the container. Change the published port (`-p`) to match. |
 | `NODE_TEMP_DIR` | `/tmp/mpg-node` | Where a worker node makes a folder for each file it is sent. Use a bigger or faster disk, or a volume in a read-only container. |
 | `FILE__<NAME>` | | Sets `<NAME>` to the contents of the file it names (a Docker secret), for example `FILE__NODE_KEY=/run/secrets/node_key`. |
@@ -341,6 +344,7 @@ your sign-in sends the user name in another header (Authentik: `X-authentik-user
   must not add the secret on paths it lets through without sign-in.
 - The app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
 - Webhooks, the CSRF token and the access token for scripts work as usual (see [Authentication](#authentication)).
+- [Reverse proxy](guides.md#reverse-proxy) lists the paths to let through without your proxy's sign-in.
 - Set `AUTH_PROXY_LOGOUT_URL`, or **Sign out** leaves you signed in at the proxy, which signs you straight back in.
 
 ### External authentication (AUTH_METHOD=external)
@@ -518,7 +522,7 @@ Per-file outcomes, in the job's Files panel and progress breakdown:
 |---|---|---|
 | `markers_published` | Markers written | The job changed what at least one server shows. |
 | `markers_up_to_date` | Up to date | Every enabled server already showed these markers. |
-| `markers_waiting` | Waiting | A server hasn't indexed the file yet, or Plex didn't answer its Plex Pass check. |
+| `markers_waiting` | Waiting | A server hasn't indexed the file yet, Plex didn't answer its Plex Pass check, or the Plex database node is down or paused. |
 | `markers_none` | No markers found | Nothing found or confirmed. The server row says why. |
 | `markers_no_owners` | No server with Intro & Credits on | No such server holds this file. |
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
@@ -1096,17 +1100,24 @@ Each entry in `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, 
 
 ### Nodes endpoints
 
-A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `roles`, `legacy`, `platform`, `gpus`,
-`cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups", "servers"}`), `to_fix`
-(`{"must_fix", "recommended"}`) and `edit_tag`. It never holds the key.
+A `NODE_ROW` has `id`, `name`, `url`, `connects`, `last_called`, `enabled`, `state`, `reason`, `version`, `roles`,
+`legacy`, `platform`, `gpus`, `cpu`, `busy`, `last_seen`, `checking`, `path_mappings`, `used_by` (`{"groups",
+"servers"}`), `to_fix` (`{"must_fix", "recommended"}`), `edit_tag`, `workers` and `running`. It never holds the key.
+`enabled` is `false` for a paused node. `workers` has a `{"device", "count"}` for each GPU with workers and for the CPU,
+whose `device` is `null`. `running` lists the files its workers hold, each `{"title", "kind", "percent", "device",
+"on_cpu"}`; `on_cpu` is `true` while a GPU worker does its file on the CPU, because its GPU couldn't. `connects` is
+`node` for one that calls the app, `address` for one the app calls. `last_called` is when a node last called, in seconds
+since the epoch, or `null`. In `used_by`, a group's `only_node` is `true` when all its devices are on this node.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `busy`, `used_by`). |
+| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `workers` and `running`). |
 | POST | `/api/nodes/probe` | `{"url", "key"}`, plus `id` to reuse a saved key with `****`. Reports what answers there; saves nothing. |
 | POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. `400` for a bad field, `409` if already added. |
-| PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. A new `url` needs the key again. With `edit_tag`, `409` if the node changed since you read it. |
-| DELETE | `/api/nodes/{id}` | Remove it. `409` with `used_by` while a worker group or Plex server uses it. |
+| PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. Without `key`, or with `****`, the saved key stays. A node that calls the app takes no `url` or `key` (`400`). With `edit_tag`, `409` if the node changed since you read it. |
+| DELETE | `/api/nodes/{id}` | Remove it and take it out of its worker groups. A group with no other device is removed too. `409` with `used_by` while a Plex server uses it. `warning` when the workers couldn't be refreshed. |
+| POST | `/api/nodes/pairing` | Make a one-time code, for a new node or for `{"node_id"}`. `201` with `id`, `code`, `expires_at`, `version`, `released`, `commit`, `puid`, `pgid`. `commit` is empty when the app doesn't know its full commit. |
+| GET | `/api/nodes/pairing/{id}` | What became of a code: `state` (`waiting`, `refused`, `connected` or `expired`), `kind`, `message`, `node_id`, `name`, `gpu`, `was_here`. |
 | POST | `/api/nodes/check` | Check every enabled node in the background. `202`; rows show `checking` until done. |
 | POST | `/api/nodes/{id}/check` | Check one node the same way. |
 | POST | `/api/nodes/{id}/rescan-gpus` | Detect its GPUs again. Returns the row. `502` if it can't be asked. |
@@ -1116,6 +1127,18 @@ A `NODE_ROW` has `id`, `name`, `url`, `enabled`, `state`, `reason`, `version`, `
 | GET | `/api/nodes/{id}/log` | `{"lines": [{time, level, message}]}`, oldest first. `?lines=` 1-2000, default 200. `502` if it can't be read. |
 
 An unknown `id` is `404`.
+
+A worker node that calls the app uses these. `/api/node-link/pair` takes the code from **Add node** with no sign-in, and
+returns the node's key. The others take that key, as `Authorization: Bearer <key>`, with `X-MPG-Link-Node: <node id>`.
+The access token doesn't open them.
+
+| Method | Endpoint | What the node does |
+|---|---|---|
+| POST | `/api/node-link/pair` | Trades a code for its own key. |
+| POST | `/api/node-link/next` | Asks for work. The app holds the request for up to 10 seconds. |
+| POST | `/api/node-link/answer/{message_id}` | Sends an answer back, in pieces. |
+| POST | `/api/node-link/bye` | Says it is stopping. |
+| POST | `/api/node-link/enabled` | `{"link", "enabled"}` pauses (`false`) or resumes its own node. Answers `{"enabled"}`. |
 
 ### Processing state (Pause all)
 
@@ -1666,7 +1689,7 @@ These need the access token unless marked "No token needed".
 | POST | `/api/jobs/cancel-bulk` | `{"job_ids": [...]}`, 1 to 500. Returns `cancelled` and `skipped` (`id`, `reason`: `not_found`, `not_active (<status>)`). |
 | POST | `/api/jobs/clear` | Delete finished jobs: `{"statuses": [...]}` (default all finished) or `{"job_ids": [...]}`, not both. Returns `cleared`; with `job_ids` also `removed` and `skipped` (`not_found`, `not_finished (<status>)`, `retry_in_progress`). |
 | GET | `/api/jobs/stats` | `total`, `pending`, `running`, `completed`, `failed`, `cancelled`. |
-| GET | `/api/jobs/workers` | `workers`: type, state, current item, `group_id`, `group_name`, `group_resource`, `retiring`, `job_id`, `current_file`, `job_kind`, `paused`, `node` (`{"id", "name"}` or `null`), `node_state`, `node_cause`. |
+| GET | `/api/jobs/workers` | `workers`: type, state, current item, `group_id`, `group_name`, `group_resource`, `device`, `retiring`, `job_id`, `current_file`, `job_kind`, `paused`, `node` (`{"id", "name"}` or `null`), `node_state`, `node_cause`. |
 | POST | `/api/workers/add` and `/api/workers/remove` | `{"worker_type": "CPU"\|"GPU", "count": N, "group_id", "member_id"}`. Changes a saved group. `409` when more than one group member matches. Busy workers finish their file first. |
 | POST | `/api/jobs/{id}/workers/add` and `/api/jobs/{id}/workers/remove` | The same, only while that job runs (`400` otherwise). |
 
@@ -1674,7 +1697,7 @@ These need the access token unless marked "No token needed".
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/library-health` | `servers` (cached results), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
+| GET | `/api/library-health` | `servers` (cached results; every cell has `older`, and `intro` and `credits` cells `redo_running`), `servers_configured`, `running`, `last_error`, `next_nightly_at`, `nightly_enabled`, `path_job_limit`. |
 | POST | `/api/library-health/check` | Check every server. `202` `{"started", "progress"}`; `started` is `false` if one is running. |
 | POST | `/api/library-health/cancel` | Stop the check. `{"cancelled": bool}`. |
 | GET | `/api/library-health/files` | A library's to-do files. `server_id`, `library_id` and `feature` (`previews`, `chapters`, `loudness`, `voice`, `intro`, `credits`) are required; optional `q` (200 characters), `offset`, `limit` (default 100, max 500), `not_showing` (`1`, `0`). Returns `total`, `files` (`path`, `title`). `400` for a bad value. |
@@ -1689,7 +1712,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/results-versions` | `features`: `key`, `label`, `count`, `since`, `line`, `offer`, `show`, `enabled`. |
-| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. `202` `{"job_ids"}`. `400` when the feature is off everywhere, `404` for an unknown one. |
+| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. For `intro_credits`, an optional `{"server_id", "library_id"}` redoes one library. `202` `{"job_ids"}`. `400` when the feature is off everywhere or the library can't be redone, `404` for an unknown feature. |
 | POST | `/api/results-versions/{feature}/keep` | Keep them. `{"ok": true}`, `404` for an unknown feature. |
 
 ### Pause schedule
@@ -1745,13 +1768,13 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | GET | `/api/system/media-servers` | `servers` (`id`, `name`, `type`, `enabled`, `url`, `status`, `error`, `server_id`), `cached`, `ttl`. `status`: `connected`, `unreachable`, `unauthorised`, `disabled`, `misconfigured`. |
 | GET | `/api/system/vulkan` | `device`, plus `warning` (HTML) when Dolby Vision Profile 5 previews will have wrong colors. |
 | GET | `/api/system/vulkan/debug` | Plain-text report to attach to GitHub issues. |
-| GET | `/api/system/config-health` | `config` (whether the folder is writable, and advisories) and `media_mount_issues`. |
+| GET | `/api/system/config-health` | `config`: whether the config folder is writable, and advisories. |
 | POST | `/api/system/config-health/dismiss` | Hide one advisory for good. `{"kind"}`. |
 | POST | `/api/system/rescan-gpus` | Detect GPUs again. `gpus`, `gpu_check_unfinished`, `gpu_check_error`. |
 | GET | `/api/system/version` | `current_version`, `latest_version` (may be `null`), `update_available`, `install_type`, `label`, `state` (`update`, `current`, `unreleased`, `unknown`). |
 | GET | `/api/system/browse` | Sub-folders of `?path=` (default `/`). `?include_files=1` adds videos, `?show_hidden=1` dot entries. System folders are refused (`403`). |
 | GET | `/api/system/notifications` | `notifications`. |
-| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `400` for an unknown id. |
+| POST | `/api/system/notifications/{id}/dismiss` | Until the next restart. `media_mount_unhealthy` also comes back when a folder has a new problem. `400` for an unknown id. |
 | POST | `/api/system/notifications/{id}/dismiss-permanent` | For good. `400` for an unknown id or a card that only dismisses until restart: `media_mount_unhealthy`, `library_health_check_failed`, `results_versions`, `gpu_keeps_failing_<device>`, `credits_on_cpu_<device>`, `node:<id>:<kind>`. |
 | POST | `/api/system/notifications/reset-dismissed` | Bring dismissed ones back. |
 | GET | `/api/system/whats-new` | `{has_new, entries}`: release notes since you last looked. |
@@ -1765,7 +1788,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 Wrong access tokens and webhook secrets are limited per client address: 10 a minute in token headers, 10 on webhooks,
 5 on the sign-in page and 10 on `POST /api/auth/login`; and 60 a minute per network connection (such as a reverse
 proxy). Over a limit, even the right one gets `429` until the minute is up, except a webhook with the right webhook
-secret. Right ones never count.
+secret and a worker node with its own key. Right ones never count. Wrong codes and keys from worker nodes are limited too.
 
 These endpoints are limited on every call, per client address:
 

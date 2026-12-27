@@ -25,6 +25,9 @@ activity to a Plex on another machine.
 
 ## Install
 
+The app writes the command for you, with a key in it: **Settings → Nodes → Add node → Open Plex's database**. To use
+Compose instead:
+
 1. Make a folder for the node and put [`docker-compose.yml`](docker-compose.yml) in it.
 2. Create a `.env` file beside it:
 
@@ -51,14 +54,16 @@ docker run -d --name plex-marker-agent --restart unless-stopped \
   -v plex-db-node-config:/config \
   -p 9494:9494 \
   --security-opt no-new-privileges:true --cap-drop ALL \
-  ghcr.io/stevezau/plex-marker-agent:1.3.2
+  ghcr.io/stevezau/plex-marker-agent:1.3.3
 ```
 
 ## Add it in the app
 
-1. Open **Settings → Nodes → Add node**.
+With the app's own command, click **Connect** on the same screen. Otherwise:
+
+1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter the address (`http://<this-machine>:9494`) and the same key.
-3. Open **Servers → your Plex → Edit → Connection → Plex database** and choose the node.
+3. Click **Connect**, pick your Plex under **Use it for**, then click **Add node**.
 
 You can do this while Intro & Credits is off. Chapter thumbnails have their own checkbox on the server's **Processing**
 tab and need neither the marker confirmation nor Plex Pass.

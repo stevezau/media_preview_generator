@@ -78,6 +78,7 @@ def idle_worker_statuses() -> list[dict]:
                 "member_id": policy["member_id"],
                 "group_name": policy["name"],
                 "group_resource": policy["resource"],
+                "device": policy["device"] if policy["resource"] == "gpu" else None,
                 "retiring": False,
             }
             if node and hardware is not None:

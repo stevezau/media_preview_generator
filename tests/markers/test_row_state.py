@@ -9,7 +9,7 @@ from media_preview_generator.markers.decision_rules import RowState
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_files import FileIdentity
 
-# The sentences releases before the column stored, word for word.
+# The sentences 5.6.1 and older stored, word for word. Those rows have no id, so these never change.
 SENTENCES = {
     "made_for_earlier_file": "Made for an earlier file at this path (the file was replaced since); not a second opinion",
     "staleness_unknown": "Plex couldn't tell yet whether these markers were made for this file; asked again",

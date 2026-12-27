@@ -53,6 +53,7 @@ TABLES = [
     webhook_batching._import_file_events,
     webhook_history.webhook_history,
     notifications._SESSION_DISMISSED,
+    notifications._LAST_MOUNT_ISSUES,
 ]
 
 

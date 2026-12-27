@@ -887,6 +887,10 @@ def test_item_publish_state_matrix(store):
     assert (row.markers, row.status) == ((intro, credits), "failed") and row.version > written_version
     assert store.published_to_item("plex-1", "42") is True
 
+    # A write that changed nothing says nothing about what an earlier, half-done one left.
+    store.set_item_publish_state("plex-1", "42", None, "not_written")
+    assert store.get_item_publish_state("plex-1", "42") == row
+
     failed_version = row.version
     store.set_item_publish_state("plex-1", "42", [], "written")
     row = store.get_item_publish_state("plex-1", "42")
@@ -1115,7 +1119,7 @@ class TestUndeliveredLocks:
 
     @pytest.mark.parametrize(
         ("status", "listed"),
-        [("failed", True), ("skipped", True), ("waiting", False), ("written", False)],
+        [("failed", True), ("skipped", True), ("waiting", True), ("written", False)],
         ids=lambda v: str(v),
     )
     def test_a_locked_file_is_listed_for_the_servers_whose_last_publish_did_not_land(self, store, status, listed):

@@ -117,6 +117,31 @@ def supports_job(policy: dict, kind: str) -> bool:
     )
 
 
+def on_node(group: dict, node_id: str) -> list[bool]:
+    """For each of a saved group's devices, whether it is on the node (one written by hand may be no device at all)."""
+    return [isinstance(member, dict) and member.get("node") == node_id for member in group.get("members") or []]
+
+
+def without_node(groups: list[dict], node_id: str) -> list[dict]:
+    """The groups with the node's devices taken out. A group whose devices were all on that node is left out, as a
+    group can't be saved without a device.
+
+    Args:
+        groups: The groups as saved. Whatever isn't on the node stays exactly as it is, job types this version doesn't
+            know included.
+        node_id: The node going away.
+    """
+    left = []
+    for group in groups:
+        here = on_node(group, node_id)
+        if not any(here):
+            left.append(group)
+        elif not all(here):
+            kept = [member for member, gone in zip(group["members"], here, strict=True) if not gone]
+            left.append({**group, "members": kept})
+    return left
+
+
 def member_policies(groups: list[dict]) -> list[dict]:
     """One flat policy per member, shaped like a v21 group plus its owners.
 

@@ -15,6 +15,7 @@ import base64
 import math
 import os
 import re
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -34,12 +35,28 @@ APP_INSTANCE_HEADER = "X-MPG-App-Instance"
 # address never writes into its Plex what was meant for this node's (agent protocol 2, ``plex_db.remote``).
 NODE_UID_HEADER = "X-MPG-Node-Uid"
 
+# A node's own file in its config folder: ``id`` and ``key`` among others (``nodes/server/identity.py`` writes it, the
+# tray beside the node reads it).
+IDENTITY_FILE = "node.json"
+
 # The port a node listens on unless it is told another one (NODE_PORT).
 DEFAULT_PORT = 9494
 
 ROLE_WORKER = "worker"
 ROLE_PLEX_DB = "plex_db"
 ROLES = (ROLE_WORKER, ROLE_PLEX_DB)
+
+
+def split_http_address(url: str) -> urllib.parse.SplitResult | None:
+    """The parts of an http(s) address with a host and a usable port, or None when ``url`` isn't one."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port  # Raises ValueError when it isn't a number from 0 to 65535.
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname or port == 0:
+        return None
+    return parts if url.isprintable() and not any(ch.isspace() for ch in url) else None
 
 
 def node_version(info: dict) -> str:
@@ -120,6 +137,12 @@ ROUTE_GPUS_RESCAN = "/v1/gpus/rescan"
 ROUTE_ACCESS_CHECK = "/v1/access-check"
 ROUTE_TASKS = "/v1/tasks"
 ROUTE_LOG = "/v1/log"
+# What the node's own machine asks it (the node's key opens them); the app never asks, and they aren't served over a
+# link.
+ROUTE_STATUS = "/v1/status"
+ROUTE_PAUSE = "/v1/pause"
+# Set by the node on every request it runs for the app over a link.
+LINK_HEADER = "X-MPG-Node-Link"
 
 # Task statuses.
 STATUS_RUNNING = "running"

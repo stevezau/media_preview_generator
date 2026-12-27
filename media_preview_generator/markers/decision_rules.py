@@ -182,6 +182,8 @@ class RowState(StrEnum):
     """What a stored answer (an ``evidence`` row) says about itself, when code asks it.
 
     ``phrase`` is the row's whole ``detail``, which the Inspector shows. A row is in at most one state.
+
+    Never reword a phrase: rows stored before 5.7.0 have no state id and are known by this sentence alone.
     """
 
     phrase: str

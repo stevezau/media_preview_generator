@@ -12,8 +12,8 @@
 #
 # 2. Start it: docker compose up -d
 #
-# 3. In the app, add the node (Settings → Nodes → Add node) with http://<this-host>:9494 and the same key. Then
-#    choose it in Servers → your Plex → Edit → Connection → Plex database.
+# 3. In the app, open Settings → Nodes → Add node → Connect by address instead, and enter http://<this-host>:9494 and
+#    the same key. Click Connect, pick your Plex under "Use it for", then click Add node.
 #
 # PLEX_CONFIG has no default: leave it out and compose stops with a message naming it. Without NODE_KEY the node makes
 # a key and prints it once in `docker logs`. PUID/PGID fall back to 1000:1000; set them if Plex runs as anyone else,
@@ -23,7 +23,7 @@
 # stays. The node only has to be new enough for the app: the app says when it needs an update.
 services:
   plex-marker-agent:
-    image: ghcr.io/stevezau/plex-marker-agent:1.3.2
+    image: ghcr.io/stevezau/plex-marker-agent:1.3.3
     container_name: plex-marker-agent
     restart: unless-stopped
     # The user that owns Plex's database: the PUID/PGID Plex's own container runs as. The node can't write the

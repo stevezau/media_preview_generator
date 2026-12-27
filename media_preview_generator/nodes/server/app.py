@@ -9,19 +9,24 @@ from __future__ import annotations
 
 import os
 import platform
+import time
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from flask import Blueprint, Flask, jsonify, request, send_file
 from loguru import logger
 from werkzeug.exceptions import HTTPException
 
 from ... import __version__
-from ...utils import node_temp_root
+from ...utils import get_config_dir, node_temp_root
 from .. import protocol
+from ..link.wire import PLEX_DB_NODE, clean_app_url
 from ..protocol import OpFn
 from . import access, identity, nodelog, tasks
+
+if TYPE_CHECKING:
+    from .link import LinkRunner
 
 # The app's largest requests are tens of KB (a Test access batch with its mapping rows, a film's chapter rows).
 # waitress (``wsgi``) and Flask both refuse a larger body before anything is parsed.
@@ -51,6 +56,12 @@ class NodeServerState:
     tasks: tasks.TaskTable
     worker_info: Any = None
     plex_db: Any = None  # plex_db.PlexDbRole, imported only when the role is on
+    link: LinkRunner | None = None  # on a node that calls the app
+    asked_at: float | None = None  # when the app last sent a request with the key (time.monotonic)
+
+    def note_asked(self) -> None:
+        """The app sent a request with the key."""
+        self.asked_at = time.monotonic()
 
     def close(self, wait_s: float = 0.0) -> None:
         """Stop the background threads and cancel every task.
@@ -107,7 +118,7 @@ def env_from_files(environ: MutableMapping[str, str] | None = None) -> None:
 
 
 def _resolve_roles(roles: list[str] | None) -> list[str]:
-    raw = roles if roles is not None else (os.environ.get("NODE_ROLES", "").strip() or protocol.ROLE_WORKER).split(",")
+    raw = roles if roles is not None else identity.named_roles(os.environ)
     chosen: list[str] = []
     for role in (str(r).strip() for r in raw):
         if not role:
@@ -165,6 +176,19 @@ def _plex_config_dir() -> str:
     return folder
 
 
+def _check_link_settings(config_dir: str | None) -> None:
+    """What a node that calls the app needs before it starts.
+
+    Raises:
+        SystemExit: ``APP_URL`` isn't an address, or there is no code and the node hasn't paired yet.
+    """
+    url, problem = clean_app_url(os.environ["APP_URL"])
+    if url is None:
+        raise SystemExit(problem)
+    if not os.environ.get("NODE_CODE", "").strip() and identity.load_link(config_dir or get_config_dir()) is None:
+        raise SystemExit("APP_URL needs NODE_CODE the first time. Open Add node in the app and copy a new command.")
+
+
 def create_node_app(
     *,
     config_dir: str | None = None,
@@ -191,8 +215,8 @@ def create_node_app(
 
     Raises:
         SystemExit: A ``FILE__`` variable naming a file it can't read, an unknown role, a bad key, an unreadable
-            node.json, the worker role without a temp folder it can make, or the Plex database role without
-            ``PLEX_CONFIG_DIR``.
+            node.json, the worker role without a temp folder it can make, the Plex database role without
+            ``PLEX_CONFIG_DIR``, or an ``APP_URL`` that isn't an address or has never been given a code.
     """
     env_from_files()
     chosen_roles = _resolve_roles(roles)
@@ -203,7 +227,10 @@ def create_node_app(
     # Only the worker role runs tasks: a Plex database node needs no temp folder (it may run with --read-only; the
     # server keeps answers waiting for the app in memory, wsgi.OUTBUF_OVERFLOW_BYTES).
     temp_root = _worker_temp_root() if worker else None
-    me = identity.load_identity(config_dir, key=key)
+    linked = identity.links_to_app(os.environ, chosen_roles)
+    if linked:
+        _check_link_settings(config_dir)
+    me = identity.load_identity(config_dir, key=key, announce_key=not linked)
     node_block = {
         "id": me.id,
         "name": me.name,
@@ -219,6 +246,8 @@ def create_node_app(
     app.json.sort_keys = False  # type: ignore[attr-defined]  # DefaultJSONProvider has it; the base class does not
 
     log_buffer = nodelog.install()
+    if not linked and os.environ.get("APP_URL", "").strip():
+        logger.error("{} APP_URL is ignored.", PLEX_DB_NODE)
     if worker and ops is None:
         from .ops import OPS, load_op_code
 
@@ -249,7 +278,9 @@ def create_node_app(
     if plex_config_dir is not None:
         from . import plex_db
 
-        state.plex_db = plex_db.register_plex_db(app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id)
+        state.plex_db = plex_db.register_plex_db(
+            app, plex_config_dir=plex_config_dir, key=me.key, node_uid=me.id, on_asked=state.note_asked
+        )
 
     logger.info(
         "Node {} ({}) ready: version {}, roles {}, key from {}",
@@ -291,6 +322,12 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         if not identity.key_accepted(request.headers.get("Authorization", ""), key_bytes, wrong_keys, caller):
             # No reason given. The node block that comes with it is what /v1/health answers without a key.
             return refuse(protocol.KIND_AUTH, 401)
+        if request.path in (protocol.ROUTE_STATUS, protocol.ROUTE_PAUSE):
+            # This machine's own questions: not the app asking, and the app's switch isn't flipped through itself.
+            if request.headers.get(protocol.LINK_HEADER):
+                return refuse(protocol.KIND_REQUEST, 403, "This node only answers that on its own machine")
+        else:
+            state.note_asked()
         asked = request.headers.get(protocol.PROTOCOL_HEADER, "").strip()
         if protocol.whole_number(asked) != protocol.NODE_PROTOCOL:
             return refuse(
@@ -321,7 +358,47 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         body: dict[str, Any] = {"stopping": table.stopping}
         if state.plex_db is not None:
             body["agent"] = state.plex_db.agent_block()
+        if state.link is not None:
+            body["app"] = state.link.status()
         return answer(body)
+
+    @bp.get(protocol.ROUTE_STATUS)
+    def status() -> Any:
+        """What this node is doing, for the person at its machine."""
+        app_block = None
+        if state.link is not None:
+            enabled = state.link.enabled
+            app_block = {**state.link.status(), "paused": None if enabled is None else not enabled}
+        asked_at = state.asked_at
+        return answer(
+            {
+                "name": state.identity.name,
+                "version": __version__,
+                "roles": state.roles,
+                "stopping": table.stopping,
+                "running": table.running(),
+                "app": app_block,
+                "asked_s": None if asked_at is None else round(time.monotonic() - asked_at, 1),
+            }
+        )
+
+    @bp.post(protocol.ROUTE_PAUSE)
+    def pause() -> Any:
+        body = json_body()
+        paused = body.get("paused") if body is not None else None
+        if type(paused) is not bool:
+            return refuse(protocol.KIND_REQUEST, 400, 'The request body must be {"paused": true or false}')
+        if state.link is None:
+            return refuse(
+                protocol.KIND_REQUEST, 409, "This node is added by its address. Pause it in the app, on the Nodes page."
+            )
+        from .link_app import AppProblem
+
+        try:
+            enabled = state.link.set_enabled(not paused)
+        except AppProblem as problem:
+            return refuse(protocol.KIND_FAILED, 502, str(problem))
+        return answer({"paused": not enabled})
 
     @bp.get(protocol.ROUTE_INFO)
     def info() -> Any:

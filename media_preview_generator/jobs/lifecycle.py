@@ -555,6 +555,7 @@ def worker_cards(jm: JobManager) -> Callable[[list], None]:
                     member_id=w.get("member_id"),
                     group_name=w.get("group_name"),
                     group_resource=w.get("group_resource"),
+                    device=w.get("device"),
                     retiring=bool(w.get("retiring", False)),
                     status=w["status"],
                     job_id=w.get("job_id"),

@@ -249,7 +249,7 @@ def test_an_offline_nodes_line_doesnt_say_other_devices_keep_working_when_none_d
         ("update_needed", "Node update needed", "bad"),
         ("no_ffmpeg", "Node FFmpeg missing", "bad"),
         ("temp_problem", "Node temp folder problem", "bad"),
-        ("disabled", "Node turned off", "warn"),
+        ("disabled", "Node paused", "warn"),
     ],
 )
 def test_a_worker_cards_node_state_has_the_nodes_pages_name_and_colour(

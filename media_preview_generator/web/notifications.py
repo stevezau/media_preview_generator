@@ -86,6 +86,8 @@ def is_session_only_dismissal(notification_id_value: str) -> bool:
 
 _SESSION_DISMISSED: set[str] = set()
 _SESSION_DISMISSED_LOCK = threading.Lock()
+# The media folders with a problem when last asked, as (path, issue). ``_SESSION_DISMISSED_LOCK`` guards it.
+_LAST_MOUNT_ISSUES: set[tuple[str, str]] = set()
 
 
 def _session_is_dismissed(notification_id: str) -> bool:
@@ -115,6 +117,7 @@ def reset_session() -> None:
     """Clear all session-only dismissals."""
     with _SESSION_DISMISSED_LOCK:
         _SESSION_DISMISSED.clear()
+        _LAST_MOUNT_ISSUES.clear()
 
 
 def _vulkan_failures() -> list[tuple[dict[str, Any], Any]]:
@@ -391,42 +394,63 @@ def dismiss_switched_off_worker_groups() -> None:
         sm.set("worker_groups_switched_off", [{**r, "dismissed": True} for r in records if isinstance(r, dict)])
 
 
-def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
-    """Dashboard banner when a configured media mount looks unmounted.
+# Per ``media_mount_issues`` issue: what the card says of one folder, of several, and what to do about it.
+_MOUNT_ISSUE_TEXT = {
+    "not_answering": ("isn't answering", "aren't answering", "Check the share or disk on the host."),
+    "empty": (
+        "is empty inside the container",
+        "are empty inside the container",
+        "Mount the share, then restart the container.",
+    ),
+    "missing": (
+        "doesn't exist inside the container",
+        "don't exist inside the container",
+        "Check the volume mount and the path mapping on the Servers page.",
+    ),
+}
 
-    Mirrors the startup WARNING (``app._warn_unhealthy_media_mounts``)
-    into the bell dropdown so the operator sees the problem in the UI,
-    not just the log. An ``empty`` mount is the stale-bind-mount
-    signature: jobs don't find files that exist on the host.
+
+def _undismiss_mounts_card_for(issues: set[tuple[str, str]]) -> None:
+    """Show a dismissed media folder card again when a folder has a problem it didn't have when last asked."""
+    with _SESSION_DISMISSED_LOCK:
+        if issues - _LAST_MOUNT_ISSUES:
+            _SESSION_DISMISSED.discard(MEDIA_MOUNT_UNHEALTHY_ID)
+        _LAST_MOUNT_ISSUES.clear()
+        _LAST_MOUNT_ISSUES.update(issues)
+
+
+def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
+    """The card naming each media folder this app can't use, and what to do about it.
+
+    An ``empty`` folder is the stale bind mount signature: jobs don't find files that exist on the host.
     """
     from ..config import media_mount_issues
 
     issues = media_mount_issues(settings_manager.get_settings_manager().get("media_servers", []))
+    _undismiss_mounts_card_for({(issue["path"], issue["issue"]) for issue in issues})
     if not issues:
         return None
 
-    from markupsafe import escape
-
-    said = {
-        "empty": "exists but is empty (volume not mounted?)",
-        "missing": "does not exist",
-        "not_answering": "isn't answering (share or disk offline or stalled?)",
-    }
-    rows = "".join(f"<li><code>{escape(i['path'])}</code>: {said[i['issue']]}</li>" for i in issues)
-    body = (
-        "<p class='mb-1'>One or more configured media paths look unusable inside this container. "
-        "Files on these disks will show as Not found even when they exist on the host:</p>"
-        f"<ul class='mb-1'>{rows}</ul>"
-        "<p class='mb-0 small text-muted'>The volume is usually not mounted (a stale bind mount or an "
-        "unmounted network share). Mount the share, then recreate the container, or use slave bind-mount propagation "
-        "on the media volume. Check the path mappings in Edit server, Path mappings tab.</p>"
-    )
+    folders: dict[str, list[str]] = {}
+    for issue in issues:
+        folders.setdefault(issue["issue"], []).append(issue["path"])
+    lines = []
+    for kind, paths in folders.items():
+        one, several, fix = _MOUNT_ISSUE_TEXT[kind]
+        names = " and ".join(filter(None, [", ".join(paths[:-1]), paths[-1]]))
+        lines.append(f"{names} {one if len(paths) == 1 else several}. {fix}")
+    lines.append("Jobs for files there wait or fail until this is fixed.")
     return {
         "id": MEDIA_MOUNT_UNHEALTHY_ID,
         "severity": "warning",
-        "title": "Media mount looks unmounted",
-        "body_html": body,
+        "title": "Can't read a media folder" if len(issues) == 1 else f"Can't read {len(issues)} media folders",
+        "body_html": "<p class='mb-0'>If the share is mounted on the host, the container started before it was. To let it pick "
+        "up later mounts without a restart, give the media volume slave bind-mount propagation.</p>"
+        if "empty" in folders
+        else "",
+        "sections": [{"text": line} for line in lines],
         "dismissable": True,
+        "dismiss_title": "Hide until a folder has a new problem",
         "source": "media_mount_health",
     }
 

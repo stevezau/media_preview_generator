@@ -32,15 +32,17 @@ class TestRecordingAnIdAnotherNodeHas:
         assert [node["node_uid"] for node in sm.nodes] == ["uid-machine", own]
 
 
-def test_a_saved_id_that_changes_while_a_new_one_is_settled_wins_over_it():
-    """The key typed again, or a restore, while a check was still deciding whether to take the node's new id."""
+@pytest.mark.parametrize("change", [{"node_uid": "uid-restored"}, {"url": "http://moved:9494"}], ids=["id", "address"])
+def test_a_node_that_changes_while_its_new_id_is_settled_wins_over_it(change):
+    """The key typed again, a restore or a new address, while a check was still deciding whether to take the node's new
+    id: the answer came from what was saved before."""
     nodes = Nodes(record(node_uid="uid-1"))
     settle = nodes.registry._new_uid_confirmed
     settled = []
 
     def changed_meanwhile(node_id, saved, outcome):
         settled.append(settle(node_id, saved, outcome))
-        nodes.change(node_uid="uid-restored")
+        nodes.change(**change)
         nodes.registry.views()
         return settled[-1]
 

@@ -68,7 +68,13 @@ from media_preview_generator.markers.job_log import (
     type_phrase,
     worker_completed_line,
 )
-from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus
+from media_preview_generator.markers.outcomes import (
+    NOT_IN_LIBRARY,
+    PLEX_DB_NODE_AWAY,
+    PLEX_PASS_UNKNOWN,
+    FileOutcome,
+    ServerStatus,
+)
 from media_preview_generator.markers.pipeline_context import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
 from media_preview_generator.markers.store_rows import EvidenceRow
@@ -1113,7 +1119,7 @@ class TestASourceOfferedAgain:
         # Plex's stored answer, read by an older reader, is dropped without ever contacting Plex this run: its line
         # says "dropped now", not "asked now" (which would claim a contact that never happened).
         assert (
-            f"{EPISODE} · Checking Plex's own markers… not used (read by an older version; it shows this app's markers "
+            f"{EPISODE} · Checking Plex's own markers… not used (read by an earlier version; it shows this app's markers "
             "now; dropped now)" in messages
         )
         # Intro is undecided again (only one online source, unconfirmed): IntroDB is asked for real, and its own
@@ -1664,11 +1670,14 @@ class TestSentLine:
             (_server(ServerStatus.WAITING, reason_code=NOT_IN_LIBRARY),
              "Not in Plex's library yet (waiting for it to add the file)"),
             (_server(ServerStatus.WAITING, reason_code=PLEX_PASS_UNKNOWN), "Waiting (couldn't confirm Plex Pass)"),
+            (_server(ServerStatus.WAITING, message="nas is paused on the Nodes page. Resume it there to continue.",
+                     reason_code=PLEX_DB_NODE_AWAY),
+             "Waiting: nas is paused on the Nodes page. Resume it there to continue."),
             (_server(ServerStatus.WAITING, (INTRO_M,), message="Waiting for the other versions"),
              "Intro 0:41–1:12; waiting for the other versions"),
         ],
         ids=["up-to-date", "nothing", "kept-own", "kept-instead-of-ours", "failed", "skipped", "not-in-library",
-             "plex-pass-unknown", "waiting"],
+             "plex-pass-unknown", "node-away", "waiting"],
     )  # fmt: skip
     def test_one_line_per_server(self, result, expected):
         assert server_result_line(result) == f"[Plex] {expected}"

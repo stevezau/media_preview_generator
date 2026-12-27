@@ -323,13 +323,13 @@ class FileResultsMixin(JobManagerBase):
         return deduped
 
     def _delete_file_results(self, job_id: str) -> None:
-        """Remove file results and durable loudness continuation. Caller must hold _lock."""
-        from ..audio_jobs.ledger import delete_ledger
+        """Remove a job's file results and its ledger. Caller must hold _lock."""
+        from ..jobs.ledger import delete_ledger
 
         try:
             delete_ledger(self.config_dir, job_id)
         except OSError as exc:
-            logger.warning("Could not remove loudness continuation for {}: {}", job_id, exc)
+            logger.warning("Could not remove the saved progress of job {}: {}", job_id, exc)
         path = self._file_results_path(job_id)
         try:
             if os.path.isfile(path):

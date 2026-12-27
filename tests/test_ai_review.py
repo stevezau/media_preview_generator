@@ -1341,6 +1341,16 @@ class TestReleaseGate:
 
 
 class TestWorkflow:
+    def test_a_rerun_shares_no_concurrency_group_with_the_override(self):
+        """In one group it would cancel the owner's override, or take its place in the queue."""
+        concurrency = workflow()["concurrency"]
+
+        assert concurrency["group"] == (
+            "ai-review-${{ github.event.pull_request.number }}-"
+            "${{ github.run_attempt == '1' && 'new' || github.run_id }}"
+        )
+        assert concurrency["cancel-in-progress"] == "${{ github.event.action != 'labeled' }}"
+
     def test_the_workflow_finds_its_comment_by_the_marker_the_script_writes(self):
         assert ai_review.COMMENT_MARKER in WORKFLOW_PATH.read_text()
 

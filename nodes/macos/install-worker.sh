@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-# Install a worker node for this macOS user, start it now and at every login, and print the address and key to paste
-# into the app. usage() is the --help text. It sources _common.sh and micromamba.pins and reads worker-env.lock, which must sit next to it.
+# Install a worker node for this macOS user and start it now and at every login. With --app the node calls the app, and
+# goes on doing so after an update without it; else this prints the address and key to paste into the app. usage() is the --help text. It sources _common.sh
+# and micromamba.pins and reads worker-env.lock, which must sit next to it.
 #
 # Docker on a Mac can't reach the GPU, so the node runs natively and FFmpeg decodes with VideoToolbox. A pinned
 # micromamba builds a private conda-forge Python environment from worker-env.lock (every package with its URL and
@@ -11,8 +12,8 @@ umask 077
 # (fetched by its tag's commit) and its models go into the environment, and a launchd agent (no admin needed) runs it.
 # It mounts nothing: the user mounts the media and maps it in the app.
 #
-# macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an
-# update keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-lock-sha256) matches the lock next
+# macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an update
+# keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-lock-sha256) matches the lock next
 # to this script, and only replaces the app in it. Everything is downloaded and built while the old node runs: the
 # release and its dependencies become wheels (and, when the environment is rebuilt, a throwaway one proves the solve and
 # fills micromamba's cache). Then the node stops for the install and starts again.
@@ -27,19 +28,29 @@ umask 077
 # $install_dir/update-in-progress exists: a later run restores the rollback copies only when it finds that file, and
 # deletes them otherwise.
 #
-# MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the install fail once the node is stopped and the new app is installed. It is
-# test-only and the only test switch in this script: macos-worker-node.yml sets it to prove the rollback, and users
-# never do.
+# The menu bar icon is the release's own download, added once the node answers. Nothing about it fails the install.
+#
+# Test-only switches, set by macos-worker-node.yml and never by users. MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the
+# install fail once the node is stopped and the new app is installed, to prove the rollback.
+# MPG_WORKER_TEST_SOURCE=<git checkout> installs that checkout's HEAD in place of the release's download, and
+# MPG_WORKER_TEST_ICON=<zip> that icon.
 
 usage() {
     cat <<'EOF'
-Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode, start
-it now and at every login of this user, and print the address and key to paste into the app
-(Settings → Nodes → Add node). Run it again with another --version to update the node: its key stays.
+Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode and
+start it now and at every login of this user. Settings → Nodes → Add node in the app writes the command for you.
 
---allow-firewall lets other machines reach the node when the macOS firewall is on (asks for your password once).
+To update the node, use the new version's installer: New command on the node's Settings tab in the app writes the
+command. For a node added by address, download the installer's files again. The node keeps its settings.
 
-Usage: ./install-worker.sh --version X.Y.Z [--port 9494] [--allow-firewall]
+--commit is for an app that runs a dev build: the full commit it was built from. Add node writes it for you.
+--app and --code make the node connect to the app. A first install without them prints the node's address and key to
+type into the app. --name is the name the app shows. --allow-firewall lets other machines reach the node when the macOS firewall
+is on (asks for your password once). The node gets a menu bar icon, ~/Applications/Media Preview Node.app;
+--no-icon leaves it out.
+
+Usage: ./install-worker.sh --version X.Y.Z [--commit SHA] [--app URL --code CODE] [--name NAME] [--port 9494]
+                           [--allow-firewall] [--no-icon]
 EOF
 }
 
@@ -103,31 +114,80 @@ version_at_least() {
 }
 
 version=""
+commit=""
 port=9494
 allow_firewall=false
+with_icon=true
+app_url=""
+code=""
+node_name=""
+# How long the node has to connect to the app once it runs.
+link_wait_s=60
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version) version="${2:?--version needs X.Y.Z}"; shift 2 ;;
+        --commit) commit="${2:?--commit needs the commit of a dev build}"; shift 2 ;;
         --port) port="${2:?--port needs a number}"; shift 2 ;;
         --allow-firewall) allow_firewall=true; shift ;;
+        --no-icon) with_icon=false; shift ;;
+        --app) app_url="${2:?--app needs the address of the app}"; shift 2 ;;
+        --code) code="${2:?--code needs the code from Add node}"; shift 2 ;;
+        --name) node_name="${2:?--name needs a name}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
-        *) fail "Unknown option $1. Run $0 --help for the options." ;;
+        *) fail "Unknown option ${1%%=*}. Run $0 --help for the options." ;;
     esac
 done
 
 require_mac "This installs the macOS worker node. For Linux, use the Docker image with MODE=node." "worker node" \
     "Run this as the macOS user who will run the node, without sudo."
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z."
+# check_version: a release by its version alone, a dev build by its version and commit. A dev build counts on from the
+# release before it, so the oldest supported version says nothing about one.
+check_version() {
+    if [[ -n "$commit" ]]; then
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "--commit must be a full commit. Copy the whole command from Add node."
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+)?(\+[A-Za-z0-9.]+)?$ ]] \
+            || fail "--version must be the app's version. Copy the whole command from Add node."
+        return 0
+    fi
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z. A dev build" \
+        "needs --commit too: copy the whole command from Add node."
+    version_at_least "$version" "$min_version" \
+        || fail "This installer supports app version $min_version and later. For an older app, update the app first."
+}
+check_version
 # opencv-python-headless in uv.lock has no ready-made build for older macOS, so pip compiles it from source.
 macos="$(sw_vers -productVersion)"
 (( ${macos%%.*} >= prebuilt_macos )) || echo "This Mac has macOS $macos. Before macOS $prebuilt_macos the install has to" \
     "compile OpenCV: it takes much longer and needs Xcode's command line tools (xcode-select --install)."
-version_at_least "$version" "$min_version" \
-    || fail "This installer supports app version $min_version and later. For an older app, update the app first."
 require_port "$port"
 port="$((10#$port))"
+
+# plist_value <key path> <plist or JSON file>: nothing when the file or the key isn't there.
+plist_value() {
+    local _value
+    _value="$(plutil -extract "$1" raw -o - "$2" 2>/dev/null)" || return 0
+    printf '%s' "$_value"
+}
+
+# check_link_options: --app and --code as the node takes them. Neither message repeats the code.
+check_link_options() {
+    local _url='^[Hh][Tt][Tt][Pp][Ss]?://[^[:space:]/?#@]+(/[^[:space:]?#]*)?$'
+    local _code='^[2-9A-HJKMNP-TV-Z]{8}$' _plain
+    if [[ -n "$app_url" ]]; then
+        while [[ "$app_url" == */ ]]; do app_url="${app_url%/}"; done
+        [[ "$app_url" =~ $_url ]] || fail "--app must be the app's http(s) address, like http://192.168.1.10:8080"
+    fi
+    [[ -n "$code" ]] || return 0
+    [[ -n "$app_url" ]] || fail "--code needs --app, the app's address. Copy the whole command from Add node."
+    _plain="$(printf '%s' "$code" | tr -d ' -' | tr '[:lower:]' '[:upper:]')"
+    [[ "$_plain" =~ $_code ]] || fail "--code isn't a code from the app. It looks like XXXX-XXXX: copy the whole command from Add node."
+}
+check_link_options
+if [[ -n "$app_url" && -z "$code" && -z "$(plist_value app.key "$config_dir/node.json")" ]]; then
+    fail "This node hasn't connected to the app before, so --app needs --code. Copy the whole command from Add node."
+fi
 
 # download <seconds> <curl arguments...>
 download() {
@@ -210,6 +270,26 @@ tag_commit() {
     rm -f "$_file"
     [[ "$_object" =~ ^commit\ ([0-9a-f]{40})$ ]] || return 1
     echo "${BASH_REMATCH[1]}"
+}
+
+# find_source: sets git_sha and source_url. By commit where it can: a tag moved later then can't change what this
+# installs.
+find_source() {
+    local _status=0
+    if [[ -n "$commit" ]]; then
+        git_sha="$commit"
+    else
+        git_sha="$(tag_commit)" || _status=$?
+    fi
+    [[ "$_status" -ne 2 ]] || fail "Couldn't find version $version. Check that it is the app's version."
+    if [[ "$_status" -ne 0 ]]; then
+        git_sha=""
+        source_url="$archive_url/refs/tags/$version.tar.gz"
+        echo "Warning: couldn't look up version $version's commit on GitHub, so this installs it by its tag, and the app" \
+            "can't tell when this node needs an update." >&2
+        return 0
+    fi
+    source_url="$archive_url/$git_sha.tar.gz"
 }
 
 mkdir -p "$install_dir"
@@ -305,6 +385,15 @@ if [[ -f "$agent" ]]; then
     old_python="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
     old_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$agent" 2>/dev/null || true)"
 fi
+
+# keep_link_settings: what this run wasn't given stays as the login item has it.
+keep_link_settings() {
+    [[ -n "$app_url" ]] || app_url="$(plist_value EnvironmentVariables.APP_URL "$agent")"
+    [[ -n "$code" ]] || kept_code="$(plist_value EnvironmentVariables.NODE_CODE "$agent")"
+    [[ -n "$node_name" ]] || node_name="$(plist_value EnvironmentVariables.NODE_NAME "$agent")"
+}
+kept_code=""
+keep_link_settings
 old_real_python="$(real_python "$old_python" || true)"
 listed_before=false
 firewall_lists "$old_real_python" && listed_before=true
@@ -423,22 +512,18 @@ else
 fi
 
 echo "Downloading Media Preview Generator $version."
-# By the commit the tag points at, so a tag moved later can't change what this installs.
-if git_sha="$(tag_commit)"; then
-    source_url="$archive_url/$git_sha.tar.gz"
-else
-    [[ $? -ne 2 ]] || fail "Couldn't find version $version. Check that it is the app's version."
-    git_sha=""
-    source_url="$archive_url/refs/tags/$version.tar.gz"
-    echo "Warning: couldn't look up version $version's commit on GitHub, so this installs it by its tag, and the app" \
-        "can't tell when this node needs an update." >&2
-fi
+find_source
 mkdir -p "$src_dir/source"
-download_file "$source_url" "$src_dir/source.tar.gz" "version $version" \
-    "Couldn't find version $version. Check that it is the app's version."
-tar -xzf "$src_dir/source.tar.gz" -C "$src_dir/source" --strip-components=1 \
-    || fail "Couldn't unpack version $version's download. Run the installer again."
-rm -f "$src_dir/source.tar.gz"
+if [[ -n "${MPG_WORKER_TEST_SOURCE:-}" ]]; then
+    git -C "$MPG_WORKER_TEST_SOURCE" archive HEAD | tar -x -C "$src_dir/source" \
+        || fail "Couldn't copy $MPG_WORKER_TEST_SOURCE."
+else
+    download_file "$source_url" "$src_dir/source.tar.gz" "version $version" \
+        "Couldn't find version $version. Check that it is the app's version."
+    tar -xzf "$src_dir/source.tar.gz" -C "$src_dir/source" --strip-components=1 \
+        || fail "Couldn't unpack version $version's download. Run the installer again."
+    rm -f "$src_dir/source.tar.gz"
+fi
 # Built here into wheels that the real environment installs from without the network.
 build_wheels "$src_dir/source" "$wheels" || fail "Couldn't build version $version."
 app_wheel=("$wheels"/media_preview_generator-*.whl)
@@ -477,6 +562,12 @@ $(plist_env_entry PYTHONNOUSERSITE 1)
 $(plist_env_entry CONFIG_DIR "$config_dir")
 $(plist_env_entry NODE_TEMP_DIR "$temp_dir")
 $(plist_env_entry NODE_PORT "$port")"
+[[ -z "$app_url" ]] || extra+="
+$(plist_env_entry APP_URL "$app_url")"
+[[ -z "${code:-$kept_code}" ]] || extra+="
+$(plist_env_entry NODE_CODE "${code:-$kept_code}")"
+[[ -z "$node_name" ]] || extra+="
+$(plist_env_entry NODE_NAME "$node_name")"
 [[ -z "$git_sha" ]] || extra+="
 $(plist_env_entry GIT_SHA "$git_sha")"
 for line in ${model_env[@]+"${model_env[@]}"}; do
@@ -488,7 +579,8 @@ extra+="
     </dict>
     <key>StandardOutPath</key><string>$(xml "$log_dir/node.out.log")</string>
     <key>StandardErrorPath</key><string>$(xml "$log_dir/node.err.log")</string>
-    <key>Nice</key><integer>10</integer>"
+    <key>Nice</key><integer>10</integer>
+$icon_association"
 # caffeinate keeps the Mac from idle sleep while the node runs.
 write_agent "$src_dir/$label.plist" "$label" "$install_dir" Standard "$extra" \
     /usr/bin/caffeinate -i "$env_dir/bin/python" -m media_preview_generator.nodes.server.wsgi
@@ -565,10 +657,81 @@ fi
 # micromamba's download cache goes too.
 "$micromamba" clean --no-rc --no-env -a -y -q >/dev/null 2>&1 || true
 
-print_connection "worker node" "$port" "$key"
-if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
-    echo
-    echo "The node moved from port $old_port to $port. In the app, change its address under Settings → Nodes."
+# add_icon: the release's menu bar icon. A release that has none, or any failure, leaves the node as it is.
+add_icon() {
+    local _zip="${MPG_WORKER_TEST_ICON:-}"
+    local _url="https://github.com/$repo/releases/download/$version/$icon_zip_name"
+    if [[ -z "$_zip" ]]; then
+        _zip="$src_dir/$icon_zip_name"
+        local _status
+        # The app is trusted as the rest of the release is: HTTPS, from this repository's release.
+        if ! _status="$(download 120 -o "$_zip" -w '%{http_code}' "$_url" 2>/dev/null)"; then
+            if [[ "${_status: -3}" == 404 ]]; then
+                echo "Version $version has no menu bar icon. The node runs without it."
+            else
+                echo "Couldn't download the menu bar icon. The node runs without it. To add it, run the installer again."
+            fi
+            return 0
+        fi
+    fi
+    if install_icon "$_zip"; then
+        echo "Added Media Preview Node to the menu bar."
+    else
+        echo "Couldn't add the menu bar icon. The node runs without it. Run the installer again to add it." >&2
+    fi
+}
+[[ "$with_icon" != true ]] || add_icon
+
+# link_status: the node's own word on its connection to the app, from its health answer: the state (connecting,
+# connected or refused) on the first line, then what is wrong, if anything. Nothing when the node doesn't say.
+link_status() {
+    curl -fsS --max-time 2 "$health" 2>/dev/null | "$env_dir/bin/python" -I -c '
+import json, sys
+try:
+    app = json.load(sys.stdin)["app"]
+    print(app["state"])
+    print(app.get("problem") or "")
+except (ValueError, KeyError, TypeError, AttributeError):
+    pass
+'
+}
+
+# report_link: waits up to link_wait_s for the node to be connected to the app, and says how it went. A refusal is final.
+report_link() {
+    local _deadline=$((SECONDS + link_wait_s)) _status _state="" _problem=""
+    echo "Connecting to $app_url."
+    while true; do
+        _status="$(link_status || true)"
+        _state="${_status%%$'\n'*}"
+        _problem=""
+        [[ "$_status" != *$'\n'* ]] || _problem="${_status#*$'\n'}"
+        [[ "$_state" != connected && "$_state" != refused ]] || break
+        (( SECONDS < _deadline )) || break
+        sleep 1
+    done
+    if [[ "$_state" == connected ]]; then
+        echo
+        echo "Connected to $app_url"
+        [[ -z "$_problem" ]] || echo "$_problem"
+        echo "The worker node is running and starts at every login of $(id -un)."
+        return 0
+    fi
+    echo >&2
+    echo "The worker node is installed, but it didn't connect to $app_url." >&2
+    [[ -z "$_problem" ]] || echo "The node says: $_problem" >&2
+    echo "Check that this Mac can open $app_url, then copy a new command from Add node in the app and run it." >&2
+    echo "The node's log: $log_dir/node.err.log" >&2
+    return 1
+}
+
+if [[ -n "$app_url" ]]; then
+    report_link || exit 1
+else
+    print_connection "worker node" "$port" "$key"
+    if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
+        echo
+        echo "The node moved from port $old_port to $port. In the app, change its address under Settings → Nodes."
+    fi
 fi
 if [[ "$keep_env" != true && "$env_was_there" == true ]]; then
     echo
@@ -577,4 +740,4 @@ if [[ "$keep_env" != true && "$env_was_there" == true ]]; then
 fi
 echo
 echo "Mount your media on this Mac (Finder or SMB), then map each library's folder to it on the node's Media tab."
-firewall_hint "$allow_firewall"
+[[ -n "$app_url" ]] || firewall_hint "$allow_firewall"

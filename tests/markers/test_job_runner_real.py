@@ -14,6 +14,8 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome, KindHandlers
 from media_preview_generator.jobs import admission, group_runtime, lifecycle
+from media_preview_generator.jobs.dispatcher import reset_dispatcher
+from media_preview_generator.jobs.ledger import ledger_path
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.markers import job_runner, pipeline, pipeline_publish, pipeline_server_markers, triggers
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
@@ -31,6 +33,7 @@ from media_preview_generator.web.job_models import JobStatus, is_user_visible_jo
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import groups_from_legacy
+from tests.helpers.processes import is_running
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import FakeRegistry, ready_publisher, ready_publisher_for, server_config
 from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS, patched_publisher_for
@@ -1191,15 +1194,6 @@ time.sleep(60)  # the test kills the process; this only bounds a leak
 """
 
 
-def _running(pid: int) -> bool:
-    """Whether a process is alive (a zombie isn't: it has stopped decoding)."""
-    try:
-        with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return False
-
-
 class _Hold:
     """Holds the first thread that reaches it, once armed, until the test releases it: a step that doesn't look at the
     job's cancel meanwhile (an ffprobe, the worker picking the file up, a text detection helper starting)."""
@@ -1340,7 +1334,7 @@ class TestACancelStopsTheFileWheneverItLands:
         lab.hold.released.set()
         (bin_dir / "stop").touch()
         for pid, _argv in started():
-            if _running(pid):
+            if is_running(pid):
                 os.kill(pid, signal.SIGKILL)
         wait_for(lambda: not TestCreditTextOnTheWorkers._worker().is_busy, timeout=15)
         store.close()
@@ -1381,7 +1375,7 @@ class TestACancelStopsTheFileWheneverItLands:
             lambda: not worker.is_busy, timeout=5, what=lambda: f"the file ran on after the cancel: {lab.started()}"
         )
         assert len(lab.started()) == decodes, lab.started()
-        assert not [pid for pid, _argv in lab.started() if _running(pid)], "a decode outlived the cancel"
+        assert not [pid for pid, _argv in lab.started() if is_running(pid)], "a decode outlived the cancel"
         assert lab.snapshot() == stored  # no answer, fingerprint, end picture or decision stored after the cancel
         assert lab.publisher.write.call_count == 0
         assert job.status is JobStatus.CANCELLED
@@ -1421,7 +1415,7 @@ class TestACancelStopsTheFileWheneverItLands:
         # The request is still busy (a helper starting takes 10-14 s): the decode must already be gone, not wait for it.
         def check():
             wait_for(
-                lambda: not [pid for pid, _argv in lab.started() if _running(pid)],
+                lambda: not [pid for pid, _argv in lab.started() if is_running(pid)],
                 timeout=3,
                 what="the decode ran on while text detection was busy",
             )
@@ -1507,3 +1501,77 @@ class TestStopDuringAFile:
             assert [revived.id for revived in restored.requeue_interrupted_jobs()] == [job.id]
         finally:
             restored.close()
+
+
+class TestRestartOfALargeJob:
+    """A job remembers every file it finished, not only those its Files panel lists."""
+
+    FILES = [f"/m/{name}.mkv" for name in "abcde"]
+
+    @pytest.fixture
+    def checked(self, engine, monkeypatch):
+        """The files the job looked at, in order. The app stops while it looks at ``checked.stop_at``."""
+        looked_at: list[str] = []
+
+        def check_fn(item, *, cancel_check=None):
+            if not shutdown.is_shutting_down():
+                looked_at.append(item.canonical_path)
+            if item.canonical_path == state.stop_at:
+                shutdown.request_shutdown()
+            if shutdown.is_shutting_down():
+                return ItemOutcome("failed", "ffmpeg exited 255: received signal 15", [])
+            return ItemOutcome("markers_published", "", [])
+
+        state = SimpleNamespace(files=looked_at, stop_at=None)
+        handlers = KindHandlers(
+            check_fn=check_fn,
+            process_fn=lambda item, **kw: ItemOutcome("failed", "unexpected worker stage"),
+            outcome_keys=("markers_published", "failed"),
+        )
+        monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 1)
+        monkeypatch.setattr(job_runner, "build_multi_server_registry", lambda: MagicMock())
+        monkeypatch.setattr(
+            job_runner,
+            "build_context",
+            lambda **kw: MagicMock(decided_by=DecidedByTally(), **{"take_missing.return_value": 0}),
+        )
+        monkeypatch.setattr(job_runner, "kind_handlers", lambda ctx: handlers)
+        monkeypatch.setattr(
+            job_runner, "build_items", lambda cfg, **kw: ([ProcessableItem(path, "") for path in self.FILES], [], {})
+        )
+        monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
+        return state
+
+    def _restart(self, engine, monkeypatch) -> JobManager:
+        """A new job manager over the same config folder, as the next start makes; it revives the job."""
+        engine.jm.close()
+        reset_dispatcher()
+        shutdown._shutting_down = False
+        jm = engine.jm = JobManager(config_dir=engine.jm.config_dir)
+        for module in (job_runner, lifecycle, triggers):
+            monkeypatch.setattr(module, "get_job_manager", lambda: jm)
+        monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda *a, **k: jm)
+        jm.requeue_interrupted_jobs()
+        return jm
+
+    def test_each_restart_carries_on_where_the_job_stopped(self, engine, checked, monkeypatch):
+        job_id = triggers.create_intro_credits_job(library_name="TV", priority=3, source="manual").id
+        record = ledger_path(engine.jm.config_dir, job_id)
+
+        for stop_at, looked_at in [("/m/c.mkv", self.FILES[:3]), ("/m/e.mkv", self.FILES[2:])]:
+            checked.files.clear()
+            checked.stop_at = stop_at
+            job_runner.run_intro_credits_job(job_id)
+            assert checked.files == looked_at
+            assert record.exists()
+            jm = self._restart(engine, monkeypatch)
+        checked.files.clear()
+        checked.stop_at = None
+        job_runner.run_intro_credits_job(job_id)
+
+        assert checked.files == ["/m/e.mkv"]
+        job = jm.get_job(job_id)
+        assert job.status is JobStatus.COMPLETED
+        assert job.progress.outcome["markers_published"] == len(self.FILES)
+        assert not record.exists()

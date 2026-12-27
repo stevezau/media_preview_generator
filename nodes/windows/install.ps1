@@ -10,6 +10,9 @@
     what lets it open Plex's database), starts it, and prints the address and key to paste into the app (Settings ->
     Nodes -> Add node). Run it again to update the node: its key stays.
 
+    It also adds the "Media Preview Node" icon to the notification area: it starts at this user's sign-in, and the
+    Start menu has a shortcut of that name.
+
     With NODE_KEY set in this session, the node uses that key and keeps it in its node.json: the logon entry starts the
     node without this session's environment. A key the node can't use is refused before anything changes.
 
@@ -32,6 +35,9 @@
     Start the node when Windows starts, before anyone signs in, still as this user: for a Plex that runs as a service
     or starts at boot. A scheduled task replaces the logon entry (asks for elevation once; no password is stored).
     Run this again without it to go back to the logon entry.
+
+.PARAMETER NoIcon
+    Leave out the notification area icon and its Start menu shortcut, and remove them if they are there.
 #>
 [CmdletBinding()]
 param(
@@ -39,7 +45,8 @@ param(
     [int]$Port = 9494,
     [string]$PlexConfigDir,
     [switch]$AddFirewallRule,
-    [switch]$AtStartup
+    [switch]$AtStartup,
+    [switch]$NoIcon
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -102,6 +109,8 @@ if ($HadTask) {
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Wait-TaskStopped
 }
+# The icon holds files in the folder too.
+Stop-OwnTray
 Get-OwnNode | Stop-Process -Force
 Start-Sleep -Milliseconds 500
 
@@ -218,6 +227,33 @@ if ($answered -ne $nodeId) {
         "this again with -Port and a free port."
 }
 
+# Last, with the node already proven: nothing about the icon can leave the node uninstalled or stopped.
+try {
+    Remove-TrayEntries
+    if (-not $NoIcon) {
+        if (-not (Test-Path -LiteralPath $TrayExe)) { throw "MediaPreviewNode.exe is missing. Download the node again." }
+        Set-ItemProperty -Path $RunKey -Name $TrayRunValue -Value ('{0} --port {1}' -f (ConvertTo-Argument $TrayExe), $Port)
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($TrayShortcut)
+        $shortcut.TargetPath = $TrayExe
+        $shortcut.Arguments = "--start --port $Port"
+        $shortcut.WorkingDirectory = $InstallDir
+        $shortcut.Save()
+        # An elevated icon couldn't be stopped by a later normal update: from an elevated prompt it goes through
+        # Explorer, and without one it waits for the next sign-in.
+        $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+        $elevatedHere = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if ($elevatedHere) {
+            if (Get-Process -Name explorer -ErrorAction SilentlyContinue) {
+                Start-Process -FilePath "explorer.exe" -ArgumentList (ConvertTo-Argument $TrayShortcut)
+            }
+        } else {
+            Start-Process -FilePath $TrayExe -ArgumentList "--port $Port" -WorkingDirectory $InstallDir
+        }
+    }
+} catch {
+    Write-Warning "The node is installed, but its notification area icon isn't: $($_.Exception.Message) Run install.ps1 again."
+}
+
 $address = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
     Select-Object -First 1 -ExpandProperty IPAddress
@@ -232,7 +268,7 @@ if ($BootTask) {
 }
 "  Address: http://${address}:$Port"
 "  Key:     $key"
-"Paste both into the app: Settings > Nodes > Add node."
+"Paste both into the app: Settings > Nodes > Add node > Connect by address instead."
 if ($failure) {
     Write-Warning "The administrator step didn't run: $failure"
     if ($AtStartup -and -not $KeptTask) {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 
 from playwright.sync_api import Locator, Page, Route, expect
@@ -22,6 +23,10 @@ CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then
 NODE_REMOVED = "This node was removed in another tab."
 
 
+# The codes the fake hands out, one per POST /api/nodes/pairing.
+PAIR_CODES = ["K7QF-29XM", "M3TD-84HW", "P9BN-52KC", "R4VS-67JD"]
+
+
 KEY_REFUSED = {
     "id": "node_key",
     "label": "The node refused this app's key",
@@ -39,8 +44,8 @@ KEY_ACCEPTED = {"id": "node_key", "label": "The node accepts this app's key", "o
 THIS_APP = {
     "gpus": [{"device": "cuda:0", "name": "RTX 4090", "type": "NVIDIA", "status": "ok", "error": None}],
     "cpu": {"cores": 16},
-    "busy": 1,
-    "used_by": {"groups": [{"id": "g-local", "name": "Local GPU"}]},
+    "workers": [{"device": "cuda:0", "count": 2}, {"device": None, "count": 1}],
+    "running": [],
 }
 
 
@@ -65,6 +70,8 @@ def _node(node_id: str, name: str, state: str = "ready", **overrides) -> dict:
         "gpus": [],
         "cpu": {"cores": 8, "load1": 0.4, "ram_total": 32e9, "ram_available": 20e9},
         "busy": 0,
+        "workers": [],
+        "running": [],
         "last_seen": time.time() - 3,
         "path_mappings": [],
         "used_by": {"groups": [], "servers": []},
@@ -89,8 +96,13 @@ def _four_nodes() -> list[dict]:
             gpus=[{"type": "NVIDIA", "device": "cuda:0", "name": "Quadro P5000", "status": "ok"}],
             cpu={"cores": 24, "load1": 3.1, "ram_total": 64e9, "ram_available": 40e9},
             busy=2,
+            workers=[{"device": "cuda:0", "count": 3}, {"device": None, "count": 2}],
+            running=[
+                {"title": "Film 1", "kind": "previews", "percent": 12.4, "device": "cuda:0"},
+                {"title": "Show S01E02", "kind": "intro_credits", "percent": 80.6, "device": "cuda:0"},
+            ],
             path_mappings=[{"app_prefix": "/data/Movies", "node_prefix": "/mnt/nas/Movies"}],
-            used_by={"groups": [{"id": "g1", "name": "GPU box"}], "servers": []},
+            used_by={"groups": [{"id": "g1", "name": "GPU box", "only_node": False}], "servers": []},
         ),
         _node(
             "n-pc",
@@ -130,12 +142,22 @@ class NodesApi:
         self.delete_answer: tuple[int, dict] = (200, {"ok": True})
         self.rescan_answer: tuple[int, dict] | None = None
         self.suggest_answer: dict = {"path_mappings": [], "media_setup": {"servers": 1, "libraries": 1}}
-        # Make "list", "probe" or "health" answer with this status and body instead.
+        # Make "list", "probe", "health" or "pairing" answer with this status and body instead.
         self.failures: dict[str, tuple[int, dict]] = {}
         # Check again: how many list reads after it still say the nodes are being checked; the next shows what changed.
         self.check_reads = 0
         self.after_check: dict[str, dict] = {}
         self._checking = 0
+        # Pairing: what the next code carries besides its own id and code, and what asking about it answers.
+        self.pair_fields: dict = {
+            "version": APP_VERSION,
+            "released": True,
+            "commit": "",
+            "puid": 1000,
+            "pgid": 1000,
+        }
+        self.pair_state: dict = _pair_state("waiting")
+        self.pair_count = 0
         page.route("**/api/nodes**", self._handle)
 
     def bodies(self, method: str, suffix: str) -> list:
@@ -173,6 +195,15 @@ class NodesApi:
         if parts == ["nodes", "check"]:
             self._checking = self.check_reads + 1
             return _fulfill_json(route, self._list(checking=True), 202)
+        if parts == ["nodes", "pairing"]:
+            code = PAIR_CODES[self.pair_count % len(PAIR_CODES)]
+            self.pair_count += 1
+            answer = {"id": f"pair-{self.pair_count}", "code": code, "expires_at": time.time() + 1800}
+            return _fulfill_json(route, {**answer, **self.pair_fields}, 201)
+        if parts[:2] == ["nodes", "pairing"]:
+            # Only the newest code: a page still asking after an older one must not see this one's node connect.
+            newest = parts[2:] == [f"pair-{self.pair_count}"] and request.method == "GET"
+            return _fulfill_json(route, self.pair_state if newest else _pair_state("expired"))
         if parts == ["nodes", "probe"]:
             return _fulfill_json(route, self.probe_answer)
         if parts == ["nodes"] and request.method == "POST":
@@ -202,7 +233,8 @@ class NodesApi:
             return _fulfill_json(route, answer, status)
         action = parts[2]
         if action == "check":
-            return _fulfill_json(route, node)
+            self._checking = self.check_reads + 1
+            return _fulfill_json(route, {**node, "checking": True}, 202)
         if action == "rescan-gpus":
             if self.rescan_answer:
                 status, answer = self.rescan_answer
@@ -218,6 +250,12 @@ class NodesApi:
         if action == "log":
             return _fulfill_json(route, self.log_answer)
         return _fulfill_json(route, {"error": "unexpected"}, 404)
+
+
+def _pair_state(state: str, **fields) -> dict:
+    """``GET /api/nodes/pairing/<id>`` as the app answers it."""
+    empty = {"kind": "", "message": "", "node_id": "", "name": "", "gpu": "", "was_here": False}
+    return {"state": state, **empty, **fields}
 
 
 def _log(time_of_day: str, message: str, level: str = "INFO") -> dict:
@@ -265,9 +303,14 @@ def _open_nodes(page: Page, app_url: str, nodes: list[dict], path: str = "/nodes
     return api
 
 
-def _open_node(page: Page, node_id: str) -> Locator:
+def _card_button(page: Page, node_id: str, act: str) -> Locator:
+    """A button on the node's card: ``edit``, ``remove``, ``fix``, ``check`` or ``health`` (the "to fix" count)."""
+    return page.locator(f'#node-{node_id} [data-act="{act}"]')
+
+
+def _open_node(page: Page, node_id: str, act: str = "edit") -> Locator:
     watch_modal_shown(page, "nodeModal")
-    page.locator(f"#node-{node_id} .nd-open").click()
+    _card_button(page, node_id, act).click()
     expect_modal_shown(page, "nodeModal")
     return page.locator("#nodeModal")
 
@@ -300,3 +343,45 @@ class Held:
                 return self.route
             page.wait_for_timeout(50)
         raise AssertionError("request never sent")
+
+
+def _command(panel: Locator) -> str:
+    return panel.locator(".np-cmd-text").text_content() or ""
+
+
+def _choose(panel: Locator, label: str) -> None:
+    panel.locator(".np-kind label", has_text=label).click()
+
+
+def _words(script: str, tmp_path) -> list[str]:
+    """The words bash hands the first command of ``script``, which is replaced by one that prints them."""
+    result = subprocess.run(
+        ["bash", "-c", script], cwd=tmp_path, env={"PATH": "/usr/bin:/bin", "HOME": "/nowhere"}, capture_output=True
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    return result.stdout.decode().split("\0")[:-1]
+
+
+def _docker_words(command: str, tmp_path) -> list[str]:
+    return _words('docker() { printf "%s\\0" "$@"; }\n' + command, tmp_path)
+
+
+def _syntax_ok(command: str) -> None:
+    result = subprocess.run(["bash", "-n"], input=command.encode(), capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+
+
+# What sticks out of the page, or is cut off, inside the element the selector names.
+OVERFLOW_JS = """(root) => {
+    const bad = [];
+    for (const el of document.querySelector(root).querySelectorAll('*')) {
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height || el.closest('.visually-hidden') || el.matches('.btn-check')) continue;
+        const style = getComputedStyle(el);
+        const cut = style.overflowX !== 'visible' && el.scrollWidth > el.clientWidth + 1 && !el.matches('input, pre');
+        if (box.right > window.innerWidth + 0.5 || box.left < -0.5 || cut) {
+            bad.push(`${el.tagName}.${el.className} ${Math.round(box.left)}..${Math.round(box.right)}`);
+        }
+    }
+    return bad;
+}"""

@@ -11,7 +11,7 @@ import os
 import threading
 import time
 import unicodedata
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
@@ -49,6 +49,8 @@ CHECK_BATCH = 30
 # read in the kernel where no timeout reaches it, so each library is read on its own thread and one that isn't done
 # by then is reported as timed out; the request answers with what the others found.
 SAMPLE_BUDGET_S = 20.0
+# Where the command Add node gives mounts the media folder (``node_pairing.js``).
+COMMAND_MEDIA = "/media"
 # The longest Add node waits to learn which library folders this app can open, before it suggests rows.
 SUGGEST_BUDGET_S = 3.0
 
@@ -627,3 +629,34 @@ def default_mappings_for(servers: list[dict], *, budget_s: float = SUGGEST_BUDGE
         kept.append(root)
     # Saving more rows than this is refused, so a pre-fill past it would fail the first save.
     return [{"app_prefix": root, "node_prefix": root} for root in sorted(kept)[:MAX_MAPPINGS]]
+
+
+def suggested_mappings_for(client: NodeClient, servers: list[dict]) -> list[dict[str, str]]:
+    """:func:`default_mappings_for`, with each row's node folder where the node has it: at the app's own path, or in
+    the media folder of the command Add node gives (``/data/media/TV`` is ``/media/TV`` there).
+
+    A row whose folder the node has in neither, or that two rows would share, keeps the app's path.
+    """
+    rows = default_mappings_for(servers)
+    if not rows:
+        return []
+    places = {row["app_prefix"]: _places_on_node(row["app_prefix"]) for row in rows}
+    folders = list(dict.fromkeys(place for found in places.values() for place in found))
+    # The node lists the folder a missing file would be in, so a file nobody has tells which folders are there.
+    files = [{"path": f"{folder}/.mpg-no-such-file"} for folder in folders]
+    try:
+        _results, there = _check(client, [PathMapping(folder, folder) for folder in folders], files)
+    except NodeError as exc:
+        logger.debug("Couldn't ask the node which library folders it has: {}", exc)
+        return rows
+    on_node = {root: next((place for place in found if place in there), root) for root, found in places.items()}
+    shared = {folder for folder, count in Counter(on_node.values()).items() if count > 1}
+    return [
+        {"app_prefix": root, "node_prefix": root if folder in shared else folder} for root, folder in on_node.items()
+    ]
+
+
+def _places_on_node(root: str) -> list[str]:
+    """Where a node may have the app's folder ``root``, likeliest first."""
+    parts = [part for part in root.split("/") if part]
+    return [root, *("/".join([COMMAND_MEDIA, *parts[start:]]) for start in range(len(parts)))]

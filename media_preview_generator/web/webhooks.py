@@ -143,7 +143,7 @@ def authenticate_webhook(f):
 
     # Read by create_app's CSRF setup: a receiver checks its own secret and never reads the browser session, so it
     # needs no CSRF token (Radarr, Sonarr and Plex couldn't send one).
-    decorated_function.is_webhook_receiver = True
+    decorated_function.checks_own_credential = True
     return decorated_function
 
 

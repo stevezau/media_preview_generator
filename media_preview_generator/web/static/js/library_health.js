@@ -36,6 +36,8 @@
         announced: null,
         filesSeq: 0,
         filterTimer: null,
+        // Libraries whose redo is being asked for; their Redo buttons stay disabled until the answer is drawn.
+        redoPosting: new Set(),
         // The dashboard's "Review & fix" links here with ?fix=<server_id>; open that dialog once the data arrives.
         pendingFix: new URLSearchParams(window.location.search).get('fix'),
     };
@@ -202,6 +204,22 @@
         return `<button type="button" class="${extraClass}" data-action="files" data-server="${escapeHtml(server.server_id)}" data-library="${escapeHtml(lib.library_id)}" data-feature="${feature}"${notShowing ? ' data-not-showing="1"' : ''}>${label}</button>`;
     }
 
+    function redoKey(serverId, libraryId) { return JSON.stringify([serverId, libraryId]); }
+
+    // The results an earlier version made. They work, so they are never part of "to do".
+    function olderLine(server, lib, cell) {
+        if (!cell.older) return '';
+        // The dot wraps only together with what follows it.
+        const line = function (action) {
+            return `<span class="lh-older">${n(cell.older)} from an earlier version <span class="lh-older-act">· ${action}</span></span>`;
+        };
+        if (cell.redo_running) return line('Redoing');
+        // The same name in both columns: one job redoes both.
+        const label = `Redo older Intro & Credits results in ${lib.name}`;
+        const disabled = state.redoPosting.has(redoKey(server.server_id, lib.library_id)) ? ' disabled' : '';
+        return line(`<button type="button" class="lh-redo" data-action="redo" data-server="${escapeHtml(server.server_id)}" data-library="${escapeHtml(lib.library_id)}" aria-label="${escapeHtml(label)}"${disabled}>Redo</button>`);
+    }
+
     function renderCell(server, lib, feature) {
         const cell = lib.cells && lib.cells[feature];
         // A column the last check didn't count yet (a feature turned on since): say so instead of a bare dash.
@@ -219,16 +237,18 @@
             const lastKnown = cell.todo > 0
                 ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>`
                 : `<span class="lh-na">${n(cell.done)} done</span>`;
-            return `${lastKnown}${failure}<span class="lh-note">Numbers from the last check that worked</span>`;
+            return `${lastKnown}${olderLine(server, lib, cell)}${failure}<span class="lh-note">Numbers from the last check that worked</span>`;
         }
 
         const total = cell.total || 0;
         if (!total) return '<span class="lh-na">—</span>';
         const donePct = (cell.done / total) * 100;
         const nonePct = ((cell.nothing_found + (cell.cant_do || 0)) / total) * 100;
+        const older = olderLine(server, lib, cell);
+        // With older results and nothing to do, their line stands where "All checked" would.
         const head = cell.todo > 0
-            ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>`
-            : `<span class="lh-done"><i class="bi bi-check2" aria-hidden="true"></i> ${DONE_TEXT[feature]}</span>`;
+            ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>${older}`
+            : (older || `<span class="lh-done"><i class="bi bi-check2" aria-hidden="true"></i> ${DONE_TEXT[feature]}</span>`);
         const bar = `<div class="lh-bar" data-kind="${feature}" aria-hidden="true"><i class="lh-fill" style="width:${donePct.toFixed(2)}%"></i><i class="lh-hatch" style="width:${nonePct.toFixed(2)}%"></i></div>`;
         let note = '';
         const cantRead = cell.cant_do ? ` · ${n(cell.cant_do)} can't be read` : '';
@@ -441,6 +461,23 @@
         }
     }
 
+    async function startRedo(button) {
+        const serverId = button.dataset.server;
+        const libraryId = button.dataset.library;
+        const key = redoKey(serverId, libraryId);
+        state.redoPosting.add(key);
+        renderServers();
+        try {
+            await apiPost('/api/results-versions/intro_credits/redo', { server_id: serverId, library_id: libraryId });
+            showToast('Job started', 'See the Dashboard for progress.', 'success');
+            await refresh();
+        } catch (err) {
+            showFailure('start the redo', err);
+        }
+        state.redoPosting.delete(key);
+        renderServers();
+    }
+
     // ---------------------------------------------------------------- file list
 
     function splitPath(path) {
@@ -601,6 +638,7 @@
         else if (action === 'cancel') cancelCheck();
         else if (action === 'fix') openFix(button.dataset.server);
         else if (action === 'files') openFiles(button);
+        else if (action === 'redo') startRedo(button);
     }
 
     function init() {

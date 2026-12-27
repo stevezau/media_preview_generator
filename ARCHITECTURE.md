@@ -53,8 +53,10 @@ Inside `media_preview_generator/`, start here:
 - `loudness/` and `voice/` don't import each other. What they share is in `audio_jobs/`.
 - `library_health/`, `inspector/`, `search/`: the data behind those pages.
 - `results_versions/`: which version of a feature made a result, and the offer to redo older ones.
-- `nodes/`: the app's side of nodes; `server/` is the program a node runs. A Plex database node installs only a few
-  packages, so the modules it loads may import no others (`tests/nodes/test_plex_db_node_imports.py`).
+- `nodes/`: the app's side of nodes; `server/` is the program a node runs; `desktop/` is the Windows tray beside a
+  Plex database node, which talks to the node only over its local address and may not import `server/`. The Mac's menu
+  bar icon is `nodes/macos/icon/`. A Plex database node installs only a few packages, so the modules it loads may import
+  no others (`tests/nodes/test_plex_db_node_imports.py`).
 - `config/` loads settings into `Config`; `upgrade.py` migrates them; `allowed_paths.py` holds the folders a path from a
   browser or webhook may be in; `job_kinds.py` is the contract for job types other than previews.
 
@@ -87,6 +89,11 @@ Inside `media_preview_generator/`, start here:
   Jellyfin get every section. Emby holds one credits start per item and gets the first.
 - **Voice activity matches Plex's own detector**: the same model, audio filter and track choice, so Plex's subtitle sync
   works from it as from its own. When FFmpeg can't decode that track, another one is tried.
+- **A worker node may call the app** (`APP_URL`), so it needs no open port and its address may change. It trades a
+  one-time code for a key of its own, then holds a request open for messages and posts the answers back in pieces
+  (`nodes/link/`; on the node `nodes/server/link*.py`). The messages are the ordinary node calls, run on the node's own
+  routes, so the rest of the app can't tell the two kinds of node apart. Codes and waiting
+  messages live in memory, so the app has to stay one process. Plex database nodes are always called by address.
 - **Docker only for the app.** Worker nodes also run natively on macOS, and Plex database nodes on macOS or Windows.
 
 ## CI and branches

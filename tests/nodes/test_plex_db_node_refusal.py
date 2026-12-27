@@ -51,6 +51,15 @@ from tests.nodes.registry_harness import Harness, _info, check_now
 held = plex_db_refusal_harness.held
 node = plex_db_refusal_harness.node
 
+# A paused node, or one still to be checked, reads as one that doesn't answer: the job waits for it.
+WAITS = (AGENT_DISABLED, AGENT_UNREACHABLE)
+
+
+def _assert_says_nothing_was_sent(report: errors.CapabilityReport, refused: str) -> None:
+    """Every feature's report has the same keys, whichever of them its reader looks at."""
+    said = {key: report.details.get(key, False) for key in ("node_refused", "node_waits")}
+    assert said == {"node_refused": True, "node_waits": refused in WAITS}
+
 
 @pytest.mark.parametrize(("enabled", "refused"), CELLS)
 def test_markers(node, enabled, refused):
@@ -65,6 +74,7 @@ def test_markers(node, enabled, refused):
     assert report.state is Capability.AGENT_UNAVAILABLE
     assert report.message.startswith(MESSAGES[refused])
     assert report.details["agent"]["state"] == refused
+    _assert_says_nothing_was_sent(report, refused)
     session.post.assert_not_called()
     session.get.assert_not_called()
 
@@ -98,9 +108,9 @@ def test_loudness(node, tmp_path, monkeypatch, enabled, refused):
         assert db._remote._client.refusal() is None
         return
     report = loudness_capability(server, cfg)
-    # A node still to be checked reads as one that doesn't answer: the loudness job waits for it (job.py WAITING).
-    assert report.state is (Capability.UNREACHABLE if refused == AGENT_UNREACHABLE else Capability.AGENT_UNAVAILABLE)
+    assert report.state is (Capability.UNREACHABLE if refused in WAITS else Capability.AGENT_UNAVAILABLE)
     assert report.message.startswith(MESSAGES[refused])
+    _assert_says_nothing_was_sent(report, refused)
     sent.assert_not_called()
 
 
@@ -194,7 +204,7 @@ class TestTurnedOffAfterTheDatabaseWasOpened:
         with pytest.raises(PublishError) as caught:
             loudness_db.write_stream(db, 11, FIELDS, deadline=time.monotonic() + 5)
         assert str(caught.value).startswith(MESSAGES[AGENT_DISABLED])
-        assert caught.value.state is Capability.AGENT_UNAVAILABLE
+        assert caught.value.state is Capability.UNREACHABLE  # the job tries the file again (loudness/job.py)
         nothing_sent.assert_not_called()
 
     def test_library_health(self, node, nothing_sent, tmp_path):
@@ -371,15 +381,20 @@ class TestServerRepointedAfterTheDatabaseWasOpened:
         assert publisher._db._client.url == OTHER_NODE["url"]
 
 
-def test_a_node_still_to_be_checked_is_refused_as_not_answering_so_the_work_waits(node):
+@pytest.mark.parametrize(
+    ("enabled", "held", "state"),
+    [(True, AGENT_UNREACHABLE, AGENT_UNREACHABLE), (False, None, AGENT_DISABLED)],
+    ids=["still-to-be-checked", "paused"],
+)
+def test_a_node_checked_or_resumed_later_is_refused_as_not_answering_so_the_work_waits(node, enabled, held, state):
     """Each feature waits for a node that doesn't answer (loudness waits, chapters retry); a refusal fails the file."""
-    node(enabled=True, held=AGENT_UNREACHABLE)
+    node(enabled=enabled, held=held)
     session = MagicMock()
     db = plex_database(load_server(MARKERS, "plex"), path_provider=lambda: "/local/db", label="Home", session=session)
     with pytest.raises(AgentUnreachableError) as caught:
         db._client.post("/v1/item/read", {}, timeout=1)
-    assert str(caught.value).startswith(MESSAGES[AGENT_UNREACHABLE])
-    assert db._client.state == AGENT_UNREACHABLE
+    assert str(caught.value).startswith(MESSAGES[state])
+    assert db._client.state == state
     session.post.assert_not_called()
 
 
@@ -542,7 +557,8 @@ class TestARefusalLiftedWhileAJobRunsReachesItsNextFile:
         ctx = LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
         ctx._dbs[config.id] = RemoteLoudnessDb(MagicMock(), publisher._db, server_name="Plex")
         _db, why = ctx.db(config)
-        assert why and ctx._states[config.id] is Capability.AGENT_UNAVAILABLE
+        paused = REFUSALS[refusal] == AGENT_DISABLED  # the file waits; another refusal fails it
+        assert why and ctx._states[config.id] is (Capability.UNREACHABLE if paused else Capability.AGENT_UNAVAILABLE)
 
         _lift(harness, refusal)
 

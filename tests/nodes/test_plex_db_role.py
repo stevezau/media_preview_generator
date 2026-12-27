@@ -37,6 +37,7 @@ from media_preview_generator.plex_db.errors import Capability, DatabaseBusyError
 from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerConfig, ServerType
+from scripts import node_release_check
 from tests.helpers.waiting import wait_for
 from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
 from tests.nodes import plex_db_harness
@@ -225,6 +226,25 @@ class TestTheGuards:
         monkeypatch.setenv("PLEX_CONFIG_DIR", str(tmp_path / "plex"))
         app = create_node_app(config_dir=str(tmp_path / "node"), roles=["plex_db"])
         assert "/v1/ping" in {rule.rule for rule in app.url_map.iter_rules()}
+
+    def test_the_apps_plex_database_requests_count_as_the_app_asking(self, tmp_path, monkeypatch):
+        """The Windows icon reads this: it said the app hadn't asked yet while the app wrote to Plex's database."""
+        from media_preview_generator.nodes import protocol
+        from media_preview_generator.nodes.server.app import create_node_app
+
+        monkeypatch.setenv("PLEX_CONFIG_DIR", str(tmp_path / "plex"))
+        app = create_node_app(config_dir=str(tmp_path / "node"), roles=["plex_db"], key=TOKEN)
+        client = app.test_client()
+        key = {"Authorization": f"Bearer {TOKEN}"}
+
+        def asked_s():
+            headers = {**key, protocol.PROTOCOL_HEADER: str(protocol.NODE_PROTOCOL)}
+            return client.get("/v1/status", headers=headers).get_json()["asked_s"]
+
+        assert client.get("/v1/ping", headers={"Authorization": "Bearer nope"}).status_code == 401
+        assert asked_s() is None
+        assert client.get("/v1/ping", headers={**key, remote.PROTOCOL_HEADER: "1"}).status_code == 200
+        assert asked_s() is not None
 
     def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_even_with_the_right_one(self, agent):
         from media_preview_generator.nodes.server import identity
@@ -863,13 +883,13 @@ class TestTheImageStaysInStepWithTheApp:
         assert not remote.agent_too_old(plex_db_role.AGENT_VERSION)
         assert remote.AGENT_PROTOCOL in plex_db_role.PROTOCOLS
 
-    @pytest.mark.parametrize("document", ["docker-compose.yml", "README.md"])
+    @pytest.mark.parametrize("document", node_release_check.IMAGE_TAG_FILES)
     def test_the_image_tag_people_are_told_to_pull_is_the_version_the_agent_reports(self, document):
-        # AGENT_VERSION is the one place this number is decided. docker-compose.yml and README.md hand the user a
-        # copy of it, and the app refuses an agent whose version it doesn't accept — so a tag that drifts from the
-        # source sends people to an image that argues with the app they just configured.
-        text = (AGENT_DIR / document).read_text()
-        tags = set(re.findall(r"ghcr\.io/[\w.-]+/plex-marker-agent:(\S+)", text))
+        # AGENT_VERSION is the one place this number is decided. These files hand the user a copy of it, and the app
+        # refuses an agent whose version it doesn't accept — so a tag that drifts from the source sends people to an
+        # image that argues with the app they just configured.
+        text = (REPO_ROOT / document).read_text()
+        tags = set(re.findall(r"ghcr\.io/[\w.-]+/plex-marker-agent:([^\s']+)", text))
         assert tags, f"{document} should name the image tag the user is told to pull"
         assert tags == {plex_db_role.AGENT_VERSION}
 

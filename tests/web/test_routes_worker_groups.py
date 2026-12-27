@@ -264,6 +264,7 @@ class TestIdleWorkerRowsPerMember:
             ("off", "c1", "CPU", "CPU Worker 1", 1),
         ]
         assert all(r["group_resource"] == ("gpu" if r["worker_type"] == "GPU" else "cpu") for r in rows)
+        assert [r["device"] for r in rows] == ["cuda:0", "cuda:0", None]
 
     def test_member_with_missing_gpu_gets_no_rows_but_cpu_member_does(self, app):
         from media_preview_generator.jobs.idle_workers import idle_worker_statuses

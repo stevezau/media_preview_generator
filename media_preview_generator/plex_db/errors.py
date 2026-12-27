@@ -48,8 +48,11 @@ class CapabilityReport:
 class PublishError(Exception):
     """A publisher call failed; ``state`` says which capability problem caused it (if any).
 
-    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write.
+    From ``write``: with ``atomic_writes`` nothing changed on the server; otherwise it may hold a partial write, unless
+    ``nothing_written`` says the error proves it doesn't.
     """
+
+    nothing_written = False
 
     def __init__(self, message: str, *, state: Capability | None = None) -> None:
         super().__init__(message)
@@ -66,6 +69,18 @@ class DatabaseBusyError(PublishError):
     Nothing was written. Such a lock is usually let go within minutes, so a job tries the file again a few minutes
     later (``outcomes.PLEX_DB_BUSY``) instead of leaving it failed until Check servers' next day. Its message ends its
     first clause with ``NEXT_RUN``, which a job that does retry the file words as ``RETRY_SOON``.
+    """
+
+
+class AgentError(PublishError):
+    """The node couldn't be used (unreachable, wrong key, wrong version) — not a failure of the database itself."""
+
+
+class AgentUnreachableError(AgentError):
+    """The node didn't answer at all (down, restarting, unplugged): a later attempt may well succeed.
+
+    Its state stays ``AGENT_UNAVAILABLE``, which the Edit tab and Setup Health explain; a feature that waits for a
+    database it can't reach (loudness) tells this one apart from a refusal by its type.
     """
 
 
@@ -304,10 +319,15 @@ def raise_unless_ready(report: CapabilityReport) -> None:
 
     Raises:
         DatabaseBusyError: The check gave up on a busy database, so the caller tries again later.
+        AgentUnreachableError: The work waits for the Plex database node (down, paused or still to be checked).
         PublishError: The check found another problem, whose state it carries.
     """
     if not report.ready:
-        failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
+        failure = PublishError
+        if report.details.get("db_busy"):
+            failure = DatabaseBusyError
+        elif report.details.get("node_waits"):
+            failure = AgentUnreachableError
         raise failure(report.message, state=report.state)
 
 

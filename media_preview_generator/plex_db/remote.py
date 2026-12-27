@@ -35,6 +35,8 @@ from ..nodes.client import answer_pieces, new_session
 from ..nodes.protocol import KIND_PROTOCOL, KIND_WRONG_NODE, NODE_UID_HEADER, only_older, relayed_text
 from .database import LIBRARY_HEALTH_CAPABILITY, LOUDNESS_CAPABILITY, VOICE_CAPABILITY, LocalPlexDb, PlexDatabase
 from .errors import (
+    AgentError,
+    AgentUnreachableError,
     Capability,
     CapabilityReport,
     ChapterCode,
@@ -123,6 +125,9 @@ MAX_ROWS_MEMORY_BYTES = 1024 * 1024 * 1024
 # one item, a check or 50 read-back items (the largest item of that library: 13 KB).
 MAX_SMALL_ANSWER_BYTES = 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
+# What a node answers when it ran nothing, or its one transaction didn't commit. Anything else (a proxy's 502, no
+# answer) leaves open whether a write went through.
+_REFUSALS = frozenset({400, 401, 404, 409, 429})
 # Node states the Edit tab badges (``capability().details["agent"]["state"]``).
 AGENT_CONNECTED = "connected"
 AGENT_UNREACHABLE = "unreachable"
@@ -130,7 +135,7 @@ AGENT_REJECTED = "rejected"
 AGENT_INCOMPATIBLE = "incompatible"
 # A node answers, but it doesn't have the Plex database role turned on.
 AGENT_NO_ROLE = "no_role"
-# The app refuses to send anything (``node_refusal``): the node is turned off, or the server's node record is gone.
+# The app refuses to send anything (``node_refusal``): the node is paused, or the server's node record is gone.
 AGENT_DISABLED = "disabled"
 AGENT_NO_NODE = "no_node"
 # The node reports a new id this app can't tie to the server's Plex (``NodeRegistry.plex_db_hold``).
@@ -143,24 +148,29 @@ CHAPTERS_WAIT_FOR_THE_NODE = "Chapter thumbnails are tried again once it answers
 LIBRARY_HEALTH_WAITS_FOR_THE_NODE = "Library Health counts these once it answers again."
 
 
-class AgentError(PublishError):
-    """The node couldn't be used (unreachable, wrong key, wrong version) — not a failure of the database itself."""
-
-
-class AgentUnreachableError(AgentError):
-    """The node didn't answer at all (down, restarting, unplugged): a later attempt may well succeed.
-
-    Its state stays ``AGENT_UNAVAILABLE``, which the Edit tab and Setup Health explain; a feature that waits for a
-    database it can't reach (loudness) tells this one apart from a refusal by its type.
-    """
-
-
 class NodeRefusedError(AgentError):
-    """This app sent nothing: the node is turned off, its record is gone, or its new id is held (``node_refusal``).
+    """This app sent nothing: the node's record is gone, or its new id is held (``node_refusal``).
 
     The Nodes page or the registry's next check lifts it at any moment, so a check that ends in one is never reused for
     a job's next file (``details["node_refused"]``).
     """
+
+    nothing_written = True
+
+
+class NodeHeldError(NodeRefusedError, AgentUnreachableError):
+    """This app sent nothing, and the work waits as for a node that is down: the node is paused, or still to be checked
+    (``NodeRefusal.waits``)."""
+
+
+def unsent_details(exc: BaseException | None) -> dict[str, bool]:
+    """What a check that ended in ``exc`` tells its reader about the Plex database node.
+
+    ``node_waits``: the work waits for the node, which didn't answer, is paused or is still to be checked.
+    ``node_refused``: this app sent nothing, so the answer may change before the job's next file. A paused node is both.
+    """
+    details = {"node_waits": isinstance(exc, AgentUnreachableError), "node_refused": isinstance(exc, NodeRefusedError)}
+    return {key: True for key, applies in details.items() if applies}
 
 
 class NodeFullError(DatabaseBusyError):
@@ -865,7 +875,8 @@ class NodeRefusal:
     message: str
     state: Capability
     agent_state: str
-    # The node's id is still to be checked: the work waits, as for a node that doesn't answer, instead of failing.
+    # The work waits, as for a node that doesn't answer, instead of failing: the node is paused, or its id is still to
+    # be checked.
     waits: bool = False
 
 
@@ -898,11 +909,11 @@ def node_in_use(settings: NodeSettings) -> str | None:
 def node_refusal(settings: NodeSettings, live_node_id: Callable[[], str | None] | None = None) -> NodeRefusal | None:
     """Why the server's Plex database node mustn't be used now, or None when it may.
 
-    A node turned off on the Nodes page gets nothing, and neither does one that reports a new id this app can't tie
-    to the server's Plex (a different machine given the same key and address would write the wrong Plex's database)
-    until its key is typed again, nor one no check has heard give its id since this app started or since it last
-    didn't answer (that work waits for the check). The node's record and the registry are read on every call, so a
-    job that opened the database before the node was turned off is refused from its next request on.
+    A paused node gets nothing (the work waits for it to be resumed), and neither does one that reports a new id this
+    app can't tie to the server's Plex (a different machine given the same key and address would write the wrong
+    Plex's database) until its key is typed again, nor one no check has heard give its id since this app started or
+    since it last didn't answer (that work waits for the check). The node's record and the registry are read on every
+    call, so a job that opened the database before the node was paused is refused from its next request on.
 
     ``settings`` are the ones the database was opened with, so they name the node the server used then. A job also
     passes ``live_node_id``: a server re-pointed to another node, or to none, while the job runs gets a refusal that
@@ -930,10 +941,10 @@ def node_refusal(settings: NodeSettings, live_node_id: Callable[[], str | None] 
     name = name or "This server's Plex database node"
     if not enabled:
         return NodeRefusal(
-            f"{name} is turned off on the Nodes page, so this app doesn't read or write this Plex server's database "
-            "through it. Turn it on there to continue.",
+            f"{name} is paused on the Nodes page. Resume it there to continue.",
             Capability.AGENT_UNAVAILABLE,
             AGENT_DISABLED,
+            waits=True,
         )
     if node_id:
         from ..nodes.registry import get_registry
@@ -1181,8 +1192,8 @@ class AgentClient:
         self._refuse_early()
         uid = self._node_uid() if self._node_uid is not None else ""
         if self._address is not None:
-            # Read after the id: an edit of the address clears the id, so the other order could send a request with
-            # no id to the old address.
+            # Read after the id: typing the key again clears the id, often along with a new address, so the other
+            # order could send a request with no id to the old address.
             self._set_address(*self._address())
         url, token = self._target
         sent = AGENT_PROTOCOL_NODE_UID if uid else AGENT_PROTOCOL
@@ -1218,16 +1229,11 @@ class AgentClient:
                 f"{unreachable}".strip(),
                 state=Capability.AGENT_UNAVAILABLE,
             ) from exc
-        if response.status_code == 429:
-            # Too many wrong keys came from this app's address (maybe from something else sharing it): the node
-            # didn't compare this key, so it is a wait, not a refused key.
-            self.state = AGENT_UNREACHABLE
-            raise AgentUnreachableError(
-                f"The Plex database node {self.describe()} asks this app to wait: too many wrong keys came from "
-                f"this app's address. {unreachable}".strip(),
-                state=Capability.AGENT_UNAVAILABLE,
-            )
-        return self._read(response.status_code, payload, sent=sent, unreachable=unreachable)
+        try:
+            return self._read(response.status_code, payload, sent=sent, unreachable=unreachable)
+        except PublishError as exc:
+            exc.nothing_written = response.status_code in _REFUSALS
+            raise
 
     def _payload(
         self, response: Any, deadline: float, limit: int = MAX_SMALL_ANSWER_BYTES, *, rows: bool = False
@@ -1275,7 +1281,7 @@ class AgentClient:
         refusal = self.refusal()
         if refusal is not None:
             self.state = refusal.agent_state
-            error = AgentUnreachableError if refusal.waits else NodeRefusedError
+            error = NodeHeldError if refusal.waits else NodeRefusedError
             raise error(refusal.message, state=refusal.state)
 
     def _node_without_role(self) -> bool:
@@ -1314,6 +1320,15 @@ class AgentClient:
             self.version = version
         advertised_protocols = agent.get("protocols")
         protocols = advertised_protocols if isinstance(advertised_protocols, list) else []
+        if status_code == 429:
+            # Too many wrong keys came from this app's address (maybe from something else sharing it): the node
+            # didn't compare this key, so it is a wait, not a refused key.
+            self.state = AGENT_UNREACHABLE
+            raise AgentUnreachableError(
+                f"The Plex database node {self.describe()} asks this app to wait: too many wrong keys came from "
+                f"this app's address. {unreachable}".strip(),
+                state=Capability.AGENT_UNAVAILABLE,
+            )
         if status_code == 401:
             self.state = AGENT_REJECTED
             raise AgentError(
@@ -1457,17 +1472,13 @@ class RemotePlexDb(PlexDatabase):
     def _failed_check(self, exc: PublishError) -> CapabilityReport:
         """The report of a check the node couldn't run.
 
-        A node that stayed full is a busy database (``db_busy``), and one that didn't answer, or that is held until a
-        check hears its id (``node_refusal``), is work that waits for it (``node_waits``). One this app refuses
-        (``NodeRefusedError``: turned off, or a new id held until its key is typed again) is ``node_refused``. A job
-        reuses none of them for its next files: a check, or the user on the Nodes page, may lift it seconds later.
+        A node that stayed full is a busy database (``db_busy``); :func:`unsent_details` tells the rest. A job reuses
+        none of them for its next files: a check, or the user on the Nodes page, may lift it seconds later.
         """
         report = report_of_failure(exc, Capability.AGENT_UNAVAILABLE)
-        if isinstance(exc, AgentUnreachableError):
-            report = CapabilityReport(report.state, report.message, {**report.details, "node_waits": True})
-        elif isinstance(exc, NodeRefusedError):
-            report = CapabilityReport(report.state, report.message, {**report.details, "node_refused": True})
-        return self._with_agent(report)
+        return self._with_agent(
+            CapabilityReport(report.state, report.message, {**report.details, **unsent_details(exc)})
+        )
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
         """Ask the node to check the database file on its own machine.
@@ -1817,9 +1828,9 @@ def plex_database(
 
     Returns:
         A ``RemotePlexDb`` when the server has a Plex database node switched on, else a ``LocalPlexDb``. A node that
-        mustn't be used (``node_refusal``: there is none, its record is gone, or it is turned off) still gets a
-        ``RemotePlexDb``, which refuses every call: falling back to this app's own copy of the
-        folder would write a database Plex isn't reading.
+        mustn't be used (``node_refusal``: there is none, its record is gone, or it is paused) still gets a
+        ``RemotePlexDb``, which refuses every call: falling back to this app's own copy of the folder would write a
+        database Plex isn't reading.
     """
     if settings.agent_enabled:
         return RemotePlexDb(

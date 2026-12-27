@@ -33,6 +33,8 @@ uv lock                                           # after a dependency change in
 python scripts/check_prose.py                     # after changing words a user reads
 python scripts/generate_llms_full.py              # after changing docs/, and the tests that read it:
 pytest --no-cov -m docs -n 8                      # also after changing a top-level Markdown file or a README
+# before every push, about a minute: these fail most often on GitHub
+ruff check . && ruff format --check . && mypy && pytest --no-cov -m "docs or tooling" -n 8
 # after big e2e changes: CI splits them by these times
 pytest --no-cov -m e2e -n 8 --timeout=120 --store-durations --clean-durations --durations-path=.test_durations_e2e
 ```

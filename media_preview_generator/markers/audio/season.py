@@ -634,7 +634,7 @@ def detect_season_audio(
         DetectorUnavailableError: No chromaprint ffmpeg, this episode couldn't be fingerprinted, a fingerprint ffmpeg
             couldn't be started or earlier ones or ffprobes are still stuck on their files (the season stops there),
             another job frozen by its schedule's stop time holds this episode's fingerprint, an end-picture read stalled
-            or timed out, or cancelled.
+            or timed out, cancelled, or the app is stopping.
     """
     from ...nodes.executor import FileNotVisibleError, reading_other_file
     from ..pipeline_context import DetectorAnswer, DetectorUnavailableError
@@ -884,6 +884,9 @@ def detect_season_audio(
         if late_card is not None:
             candidates.append(late_card)
 
+    if is_shutting_down():
+        # The stop killed whatever was being read, and what can't be read is left out above: no answer from the rest.
+        raise DetectorUnavailableError("the app is stopping")
     # Every file read for the match (the previous season's included, which match_season adds to records) but one left
     # out for want of its retimed fingerprint: that one enters the signature as it is, so its fingerprint made later
     # makes this answer due.

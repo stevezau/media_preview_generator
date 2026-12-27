@@ -117,9 +117,9 @@ AGENT_STATES: dict[str, tuple[str, str, str]] = {
     ),
     # This app refused to send anything (``plex_db.remote.node_refusal``).
     "disabled": (
-        "The Plex database node is turned off",
-        "turned off",
-        "Turn it back on in the Nodes page, then run Intro & Credits again: nothing is written to Plex while it is off.",
+        "The Plex database node is paused",
+        "paused",
+        "Resume it on the Nodes page, then run Intro & Credits again: nothing is written to Plex while it is paused.",
     ),
     "no_node": (
         "This server's Plex database node isn't on the Nodes page",

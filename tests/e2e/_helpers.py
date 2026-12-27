@@ -962,6 +962,22 @@ def open_add_node(page: Page) -> Locator:
     return page.locator("#addNodeModal")
 
 
+def open_add_worker_node(page: Page) -> Locator:
+    """Open Add node on the command that sets up a worker node."""
+    modal = open_add_node(page)
+    modal.get_by_role("button", name="Help with the work").click()
+    expect(page.locator("#addNodePair")).to_be_visible()
+    return modal
+
+
+def open_add_node_by_address(page: Page) -> Locator:
+    """Open Add node on the address and key fields."""
+    modal = open_add_node(page)
+    page.locator("#addNodeByAddress").click()
+    expect(page.locator("#addNodeUrl")).to_be_focused()
+    return modal
+
+
 # Servers page
 
 

@@ -43,10 +43,13 @@ In the container, `DEV_RELOAD=true` turns on live reload.
 
 ## Checks
 
+Before every push, run the docs and tooling tests, `ruff` and `mypy`. They take about a minute and fail most often on
+GitHub.
+
 ```bash
 pytest                          # unit tests (skips gpu, e2e, integration and tooling)
 pytest tests/config/test_config.py -v   # one file
-pytest -m tooling --no-cov      # repo tooling and docs tests
+pytest -m "docs or tooling" --no-cov      # docs and repo tooling tests
 ruff check . --fix && ruff format .
 mypy                            # CI fails on any error
 python scripts/check_prose.py   # wording of anything users read

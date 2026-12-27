@@ -111,19 +111,31 @@ def _answer(root: Path, name: str, status: int, body: dict | None = None) -> Non
         (root / "stubs" / f"{name}.json").write_text(json.dumps(body))
 
 
-def _tag_commit(root: Path, token: str = "") -> object:
+def _on_github(root: Path, last_lines: str, token: str = "", commit: str = "") -> object:
     script = f"""set -euo pipefail
+fail() {{ echo "$*" >&2; exit 1; }}
 repo=example/app
+archive_url=https://github.com/example/app/archive
 version=5.4.0
+commit="{commit}"
 py="{sys.executable}"
 {function_source(INSTALLER, "download")}
 {function_source(INSTALLER, "json_object")}
 {function_source(INSTALLER, "api_get")}
 {function_source(INSTALLER, "tag_commit")}
-sha="$(tag_commit)" && echo "$sha"
+{function_source(INSTALLER, "find_source")}
+{last_lines}
 """
     env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "GITHUB_TOKEN": token}
     return run_bash(script, env=env)
+
+
+def _tag_commit(root: Path, token: str = "") -> object:
+    return _on_github(root, 'sha="$(tag_commit)" && echo "$sha"', token)
+
+
+def _find_source(root: Path, commit: str = "") -> object:
+    return _on_github(root, 'find_source; echo "$git_sha $source_url"', commit=commit)
 
 
 COMMIT = "a" * 40
@@ -155,6 +167,36 @@ def test_tag_commit_500_fails_without_saying_not_found(github):
     _answer(github, "5.4.0", 500)
     result = _tag_commit(github)
     assert result.returncode == 1
+
+
+ARCHIVE = "https://github.com/example/app/archive"
+
+
+def test_a_release_is_downloaded_by_its_tags_commit(github):
+    _answer(github, "5.4.0", 200, {"object": {"type": "commit", "sha": COMMIT}})
+    assert _find_source(github).stdout == f"{COMMIT} {ARCHIVE}/{COMMIT}.tar.gz\n"
+
+
+def test_a_dev_build_is_downloaded_by_its_own_commit_and_looks_no_tag_up(github):
+    _answer(github, "5.4.0", 200, {"object": {"type": "commit", "sha": COMMIT}})  # what a lookup would have found
+    commit = "c" * 40
+    result = _find_source(github, commit)
+    assert (result.returncode, result.stdout) == (0, f"{commit} {ARCHIVE}/{commit}.tar.gz\n")
+    assert not (github / "argv").exists()
+
+
+def test_a_version_github_does_not_have_stops_the_install(github):
+    _answer(github, "5.4.0", 404)
+    result = _find_source(github)
+    assert result.returncode == 1
+    assert result.stderr == "Couldn't find version 5.4.0. Check that it is the app's version.\n"
+
+
+def test_a_failed_lookup_falls_back_to_the_tag(github):
+    _answer(github, "5.4.0", 500)
+    result = _find_source(github)
+    assert result.stdout == f" {ARCHIVE}/refs/tags/5.4.0.tar.gz\n"
+    assert "can't tell when this node needs an update" in result.stderr
 
 
 def test_github_token_never_on_argv(github):
@@ -373,22 +415,3 @@ def test_recovery_removes_a_login_item_that_had_no_previous(tmp_path):
     install = _recovery(tmp_path, previous_agent=None)
     assert not (install / "agent.plist").exists()
     assert "recovery_stopped=false" in (tmp_path / "out").read_text()
-
-
-def test_the_main_body_404_fails_without_retries(tmp_path):
-    start = TEXT.index('if git_sha="$(tag_commit)"; then')
-    block = TEXT[start : TEXT.index('mkdir -p "$src_dir/source"')]
-    script = f"""set -euo pipefail
-source ./_common.sh
-version=9.9.9
-archive_url=https://example.invalid
-tag_commit() {{ return 2; }}
-download_file() {{ echo "download_file called" >&2; }}
-{block}
-echo reached
-"""
-    result = run_bash(script)
-    assert result.returncode == 1
-    assert result.stderr.strip() == "Couldn't find version 9.9.9. Check that it is the app's version."
-    assert "download_file" not in result.stderr
-    assert "reached" not in result.stdout

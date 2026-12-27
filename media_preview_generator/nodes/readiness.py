@@ -20,7 +20,7 @@ from typing import Any
 
 from ..markers.readiness import CRITICAL, RECOMMENDED, readiness_envelope, readiness_row
 from ..servers._readiness import has_no_critical_failure
-from ..worker_groups import WORKERS_URL
+from ..worker_groups import WORKERS_URL, on_node
 from . import protocol
 from .registry import (
     ACCESS_EMPTY,
@@ -131,8 +131,8 @@ def _connection(
         return [
             _note(
                 "node_disabled",
-                "Turned off: no work is sent",
-                explanation="Nothing is checked or sent to it until you turn it on.",
+                "Paused: no new work is sent",
+                explanation="Its checks run again when you click Resume on its card.",
             )
         ]
     if view.state == STATE_CONNECTING:
@@ -164,6 +164,8 @@ def _connection(
         label = f"This app can't read {view.name}'s answer"
     else:
         label = f"{view.name} isn't answering"
+    # A node that calls the app has no address to check.
+    fix = {"fix_tab": TAB_SETTINGS, "fix_label": "Check the address", "fix_field": FIELD_URL} if view.url else {}
     rows = [
         _row(
             "node_reachable",
@@ -172,9 +174,7 @@ def _connection(
             ok=reachable,
             explanation=_HEALTH_CHECKS,
             reason=None if reachable else view.reason,
-            fix_tab=TAB_SETTINGS,
-            fix_label="Check the address",
-            fix_field=FIELD_URL,
+            **fix,
         )
     ]
     if not reachable:
@@ -407,9 +407,8 @@ def _members_using(node_id: str, groups: object, resource: str | None = None, de
         1
         for group in groups
         if isinstance(group, dict)
-        for member in group.get("members") or []
-        if isinstance(member, dict)
-        and member.get("node") == node_id
+        for member, here in zip(group.get("members") or [], on_node(group, node_id), strict=True)
+        if here
         and (resource is None or member.get("resource") == resource)
         and (device is None or member.get("device") == device)
     )

@@ -28,6 +28,7 @@ from ..marker_types import FileIdentity, MarkerType, MediaIds, Source
 from ..media.ffprobe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ProbeStalledError, ProbeTimeoutError, probe_media
 from ..plex_db.locks import cancellable_waits
 from ..processing.types import ProcessableItem
+from ..shutdown import is_shutting_down
 from ..utils import log_swallowed
 from .audio.season_files import is_utf8_name
 from .audio.season_members import season_intro_chapter_limit
@@ -842,6 +843,10 @@ class _FileRun:
         if read_failure:
             # A failed file leads with why; a file whose other type was written keeps its result and adds the failure.
             summary = f"{read_failure}; {summary}" if outcome is FileOutcome.FAILED else f"{summary}; {read_failure}"
+        if notes.unanswered and is_shutting_down():
+            # The stop can have ended that read. A file that fails in a stop runs again on the next start, and one whose
+            # other markers were sent has to as well.
+            outcome = FileOutcome.FAILED
         return ItemOutcome(outcome.value, summary, rows)
 
 
@@ -849,8 +854,8 @@ class _FileRun:
 _UNUSED_SERVER_MARKERS = {
     RowState.UNUSABLE: "couldn't be used (unreadable, another cut, or its library hides a type in Plex)",
     RowState.PLUGINS_UNKNOWN: "not used (couldn't read its plugins)",
-    RowState.OURS_SHOWN: "not used (read by an older version; it shows this app's markers now)",
-    RowState.OURS_ON_ITEM: "not used (read by an older version; its item may show this app's markers now)",
+    RowState.OURS_SHOWN: "not used (read by an earlier version; it shows this app's markers now)",
+    RowState.OURS_ON_ITEM: "not used (read by an earlier version; its item may show this app's markers now)",
 }
 
 

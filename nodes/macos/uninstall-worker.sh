@@ -6,8 +6,8 @@ usage() {
     cat <<'EOF2'
 Remove the worker node for this macOS user: stop it, remove its login item and its firewall entry if
 install-worker.sh --allow-firewall added one, and delete its folder
-(~/Library/Application Support/MediaPreviewGenerator/WorkerNode: environment, FFmpeg, key and logs). Your media isn't
-touched.
+(~/Library/Application Support/MediaPreviewGenerator/WorkerNode: environment, FFmpeg, key and logs). The menu bar icon
+goes too, unless the Plex database node is installed. Your media isn't touched.
 
 Usage: ./uninstall-worker.sh
 EOF2
@@ -26,6 +26,7 @@ readonly label="dev.mediapreviewgenerator.workernode"
 readonly support="$HOME/Library/Application Support/MediaPreviewGenerator"
 readonly install_dir="$support/WorkerNode"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
+readonly database_agent="$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -53,5 +54,6 @@ if firewall_lists "$program"; then
 fi
 rm -rf "$install_dir"
 echo "Removed the worker node and its login item."
+remove_icon_unless "$database_agent"
 rmdir "$support" 2>/dev/null || true
 echo "Delete the node under Settings → Nodes in the app."

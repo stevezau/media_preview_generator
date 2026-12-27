@@ -117,6 +117,14 @@ def test_hidden_once_redone_after_since(world, monkeypatch, key):
     assert report.build_report(key).show is True
 
 
+@pytest.mark.parametrize("redone", [None, "2026-12-08T00:00:00+00:00"])
+def test_a_since_that_cant_be_read_is_still_offered(world, redone):
+    _seed(intro_credits={"since": "not a time", "redone": redone})
+
+    assert report.redo_offered("intro_credits") is True
+    assert report.build_report("intro_credits").show is True
+
+
 def test_no_offer_means_hidden(world):
     _seed(offers={"previews": None})
 

@@ -24,7 +24,7 @@ from playwright.sync_api import BrowserContext, Locator, Page, expect
 
 from media_preview_generator.plex_db.remote import MIN_AGENT_VERSION
 
-from ._helpers import _switch_tab, expect_modal_shown, open_add_node, serve_flask, watch_modal_shown
+from ._helpers import _switch_tab, expect_modal_shown, open_add_node_by_address, serve_flask, watch_modal_shown
 from ._mocks import save_evidence
 from .conftest import _capture_session_cookie, accept_app_confirm, reset_shared_backend
 
@@ -190,7 +190,7 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
 
     # Add node, step 1: the probe shows what the real node reports.
-    modal = open_add_node(page)
+    modal = open_add_node_by_address(page)
     probe = _connect(page, node_url, NODE_KEY)
     expect(probe).to_contain_text("same as this app")
     expect(probe).to_contain_text("Worker")
@@ -238,14 +238,13 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
     expect(row.locator(".nd-name")).to_have_text(NODE_NAME)
     page.locator("#nodesCheckNow").click()
     expect(row.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready", timeout=20000)
-    expect(row.locator(".nd-chips")).to_contain_text("NVIDIA RTX 4000 (fake)")
-    expect(row.locator(".nd-chips")).to_contain_text("idle")
-    expect(row.locator(".nd-status")).to_contain_text("seen")
+    expect(row.locator(".nd-dev-name").first).to_have_text("NVIDIA RTX 4000 (fake)")
+    expect(row.locator(".nd-work")).to_have_text("Not in a worker group yet.")
     save_evidence(page.locator(".nodes-page"), "real-nodes-page.png")
 
     # The node dialog: Overview.
     watch_modal_shown(page, "nodeModal")
-    row.locator(".nd-open").click()
+    row.locator('[data-act="edit"]').click()
     expect_modal_shown(page, "nodeModal")
     overview = page.locator("#nodeOverview")
     expect(overview).to_contain_text("✓ Ready")
@@ -295,14 +294,14 @@ def test_a_node_added_twice_is_named_at_connect(real_page: Page, real_app: str, 
     page = real_page
     page.goto(f"{real_app}/nodes")
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
-    open_add_node(page)
+    open_add_node_by_address(page)
     _connect(page, node_url, NODE_KEY)
     page.locator("#addNodeNext").click()
     expect(page.locator("#addNodeStep2")).to_be_visible()
     page.locator("#addNodeCancel").click()
     expect(page.locator("#nodeList .nd-row")).to_have_count(1)
 
-    open_add_node(page)
+    open_add_node_by_address(page)
     page.locator("#addNodeUrl").fill(node_url)
     page.locator("#addNodeKey").fill("not-the-key")
     page.locator("#addNodeConnect").click()
@@ -316,7 +315,7 @@ def test_a_node_added_twice_is_named_at_connect(real_page: Page, real_app: str, 
 
 def _open_node_settings(page: Page) -> None:
     watch_modal_shown(page, "nodeModal")
-    page.locator("#nodeList .nd-row .nd-open").first.click()
+    page.locator('#nodeList [data-act="edit"]').first.click()
     expect_modal_shown(page, "nodeModal")
     _node_tab(page, "settings")
 
@@ -328,7 +327,7 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
     tab_a = real_page
     tab_a.goto(f"{real_app}/nodes")
     expect(tab_a.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
-    open_add_node(tab_a)
+    open_add_node_by_address(tab_a)
     _connect(tab_a, node_url, NODE_KEY)
     tab_a.locator("#addNodeNext").click()
     expect(tab_a.locator("#addNodeStep2")).to_be_visible()
@@ -348,9 +347,8 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
     tab_a.locator("#nodeSettingsSave").click()
     expect(tab_a.locator("#nodeSettingsResult")).to_have_text("Saved", timeout=15000)
 
-    # Tab B still shows the old name; switching the node off there would save that name too.
+    # Tab B still shows the old name; saving there would put that name back.
     expect(tab_b.locator("#nodeSetName")).to_have_value(NODE_NAME)
-    tab_b.locator("label[for='nodeSetEnabled']").click()
     tab_b.locator("#nodeSettingsSave").click()
 
     expect(tab_b.locator("#nodeSettingsResult")).to_have_text(
@@ -363,11 +361,23 @@ def test_a_tab_opened_before_another_tabs_save_cant_undo_it(
     tab_b.goto(f"{real_app}/nodes")
     expect(tab_b.locator("#nodeList .nd-row .nd-name")).to_have_text("e2e-node-renamed", timeout=10000)
     _open_node_settings(tab_b)
-    tab_b.locator("label[for='nodeSetEnabled']").click()
+    tab_b.locator("#nodeSetName").fill("e2e-node-again")
     tab_b.locator("#nodeSettingsSave").click()
     expect(tab_b.locator("#nodeSettingsResult")).to_have_text("Saved", timeout=15000)
     (stored,) = tab_b.request.get(f"{real_app}/api/nodes").json()["nodes"]
-    assert (stored["name"], stored["enabled"]) == ("e2e-node-renamed", False)
+    assert (stored["name"], stored["enabled"]) == ("e2e-node-again", True)
+
+    # The card's Pause saves through the real app, and Resume puts it back.
+    tab_b.locator("#nodeModal .btn-close").first.click()
+    expect(tab_b.locator("#nodeModal")).to_be_hidden()
+    card = tab_b.locator("#nodeList .nd-row")
+    for press, chip, enabled in (("Pause", "Paused", False), ("Resume", None, True)):
+        card.get_by_role("button", name=f"{press} e2e-node-again").click()
+        if chip:
+            expect(card.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text(chip, timeout=15000)
+        expect(card.locator('[data-act="pause"]')).to_have_text("Resume" if not enabled else "Pause", timeout=15000)
+        (stored,) = tab_b.request.get(f"{real_app}/api/nodes").json()["nodes"]
+        assert stored["enabled"] is enabled
 
 
 @pytest.mark.e2e
@@ -379,7 +389,7 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect(page.locator("#nodeList")).to_contain_text("No nodes yet", timeout=10000)
 
     # A Plex database node: no media step, its database facts in the probe.
-    modal = open_add_node(page)
+    modal = open_add_node_by_address(page)
     probe = _connect(page, plex_db_node_url, NODE_KEY)
     expect(probe).to_contain_text("Plex database")
     expect(probe).not_to_contain_text("Worker")
@@ -388,12 +398,14 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     expect(probe).to_contain_text(str(tmp_path / "Plex Media Server"))
     expect(page.locator("#addNodeName")).to_have_value(PLEX_DB_NODE_NAME)
     expect(page.locator("#addNodeNext")).to_have_text("Add node")
+    # The one Plex server is offered, and saved with the node.
+    expect(page.locator("#addNodeServer")).to_have_value("plex-home")
     save_evidence(modal.locator(".modal-content"), "real-add-plex-db-node.png")
     page.locator("#addNodeNext").click()
     expect(modal).to_be_hidden(timeout=10000)
 
     # A Plex database node older than this app takes: refused, with the version it needs.
-    modal = open_add_node(page)
+    modal = open_add_node_by_address(page)
     _fill_and_connect(page, old_node_url, OLD_NODE_KEY)
     expect(page.locator("#addNodeError")).to_contain_text(
         f"is version 1.2.0; this app needs {MIN_AGENT_VERSION} or newer. Update the node.", timeout=30000
@@ -417,4 +429,7 @@ def test_plex_database_nodes_are_added_and_offered_to_the_plex_server(
     _switch_tab(page, "general")
     expect(page.locator("#markersPlexDatabase option")).to_have_text(
         ["Open it from this app", f"Through a Plex database node: {PLEX_DB_NODE_NAME}"], timeout=10000
+    )
+    expect(page.locator("#markersPlexDatabase option:checked")).to_have_text(
+        f"Through a Plex database node: {PLEX_DB_NODE_NAME}"
     )

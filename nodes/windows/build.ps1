@@ -54,4 +54,4 @@ Invoke-Checked $VenvPython @(
 
 $Out = Join-Path $Dist "PlexDbNode"
 $SizeMb = (Get-ChildItem $Out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
-"Built {0} ({1:N1} MB): PlexDbNode.exe (no console) and PlexDbNode-debug.exe (console)" -f $Out, $SizeMb
+"Built {0} ({1:N1} MB): PlexDbNode.exe (no console), PlexDbNode-debug.exe (console), MediaPreviewNode.exe (icon)" -f $Out, $SizeMb

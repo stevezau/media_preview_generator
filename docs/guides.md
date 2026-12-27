@@ -116,6 +116,7 @@ cancel or delete several at once. Cancelling a job that is waiting to retry canc
 | **Pause** in the **Workers** header | Stops all processing. No new jobs start (manual, scheduled or webhook), and files already running stop where they are and carry on when you resume. It survives restarts. |
 | **Resume** in the **Workers** header | Clears your manual pause. A [pause schedule](#pause-schedule) window can still hold processing until it ends. |
 | **Pause** / **Resume** on a job row | Pauses that job only, whatever its type. Its running files finish and no new ones start. A schedule's stop time or **Pause** in the Workers header still stops running files where they are. |
+| **Pause** / **Resume** on a node's card | Stops new files going to that node. See [Pausing a node](#pausing-a-node). |
 
 Holds you set by hand and holds a schedule sets are independent. Resuming by hand can't clear a schedule stop, and a
 schedule start can't clear a manual pause. **Resume** in the Workers header does not resume a job you paused on its own.
@@ -314,6 +315,10 @@ job covers the whole library.
 - A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
+- **N from an earlier version** under Intro or Credits counts results this app made before an update changed how it finds
+  them. **Redo** reads both intros and credits again for those files in that library. The number changes at the next
+  check, not when the redo ends. The nightly check never redoes them. Files where the server keeps its own marker aren't
+  in this number.
 - Checking only reads. **Check again** runs it, as does the [nightly check](#built-in-jobs).
 
 Without access to Plex's database (directly or through a
@@ -333,6 +338,9 @@ Two notices can appear here and in the bell:
 The app serves HTTP on port `8080`. A reverse proxy must forward WebSocket upgrade requests, which carry the
 [live updates](reference.md#websocket-events). A proxy with its own sign-in can
 [sign users in](reference.md#reverse-proxy-sign-in-auth_methodproxy) here too.
+
+If the proxy has its own sign-in, let `/api/webhooks/` and `/api/node-link/` through without it, or give Radarr, Sonarr
+and [worker nodes](remote-nodes.md) the app's direct address. Both check their own secret or key.
 
 #### Nginx
 
@@ -421,50 +429,92 @@ quick setup.
 
 ### Running a worker node
 
-On a Mac with Apple silicon, install the [macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md)
-natively to use its GPU. On other machines, use the app's own image, the same tag as the app, started with `MODE=node`:
+[Set up a worker node](remote-nodes.md#set-up-a-worker-node) has the steps. What the command from **Add node** does, and when to change it:
 
-```bash
-docker run -d --name media-preview-node -p 9494:9494 \
-  -e MODE=node -e NODE_NAME=gpu-box -e PUID=1000 -e PGID=1000 \
-  --device /dev/dri:/dev/dri \
-  -v /path/to/media:/media:ro -v /path/to/node/config:/config \
-  stevezzau/media_preview_generator:latest
-```
+- It mounts your **Media folder** at `/media`, read-only. **Add node** then looks for each library's folder there and
+  fills in the mappings. Correct any it couldn't find.
+- **Docker, NVIDIA** passes the GPU with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby Vision tone mapping needs
+  the second). **Docker, Intel or AMD** passes `--device /dev/dri:/dev/dri`. Without `/dev/dri` on the machine the
+  container doesn't start ("error gathering device information").
+- Over plain `http`, the node's key is sent unencrypted, and another machine that answers at the app's address can send
+  the node work. Give the app a fixed address, or use `https`.
+- If the app's `https` certificate is self-signed or from your own certificate authority, mount a file that has it into
+  the node's container and set `REQUESTS_CA_BUNDLE` to the file's path there. On a Mac, use the app's `http` address.
+- For Compose, use the file in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml).
+  Set `APP_URL` to the app's address and `NODE_CODE` to the code in the command.
+- About 20 worker nodes can call one app at once. With more, its pages get slow.
 
-- `NODE_NAME` is the name the app shows for it.
-- Mount your media read-only. If you mount it at the same path as in the app's container, the mappings **Add node** fills
-  in work unchanged.
-- Pass the GPU the same way you pass it to the app. For NVIDIA, use `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` (Dolby
-  Vision tone mapping needs the second). Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU. Without
-  `/dev/dri` the container doesn't start ("error gathering device information").
-- The node makes its own key and prints it once in `docker logs`. To pick your own, add `-e NODE_KEY=...` with a key from
-  `openssl rand -hex 24`, or put it in a file and set `FILE__NODE_KEY` to the file's path.
-- A compose file is in [`nodes/worker/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/worker/docker-compose.yml).
+### Media folders and node states
 
-### Adding a node
+On the node's **Media** tab, each row pairs a folder this app uses with the folder the node sees the same files at.
 
-1. Open **Settings → Nodes → Add node**, enter a name, the node's address (`http://machine:9494`) and its key, then click
-   **Connect**.
-2. Click **Next: where it sees your media**. For each library, enter the folder this app uses and the folder the node sees
-   the same files at, click **Test access**, then **Save**. You can change these later on the node's **Media** tab.
-   - **Test access** checks 3 real files per library for the same size and modified time (within 2 seconds).
-   - The node takes no files from a library with no mapping row.
-   - If a library's files are links into another folder, add a row for that folder too.
-3. In **Settings → Workers**, add the node's GPU or CPU to a worker group.
+- **Test access** checks 3 real files per library for the same size and modified time (within 2 seconds).
+- The node takes no files from a library with no mapping row.
+- If a library's files are links into another folder, add a row for that folder too.
 
 Only a **Ready** node gets work. The other states on its card are **Connecting…**, **Offline**, **Key refused**, **Update
 needed**, **FFmpeg missing**, **Temp folder problem**, **Access problem**, **GPU lost** (only that GPU's workers stop),
-**Added twice** (one machine at two addresses) and **Turned off**. Its **Setup Health** tab says what is wrong. Three
-files it can't see within 10 minutes pause it with **Access problem** until **Test access** passes (the app also re-checks
-every 5 minutes). If a node goes away mid-file, another worker takes the file.
+**Added twice** (one machine at two addresses) and **Paused**. Its **Setup Health** tab says what is wrong. Three
+files it can't see within 10 minutes stop new work to it: the card shows **Access problem** until **Test access** passes
+(the app also re-checks every 5 minutes). If a node goes away mid-file, another worker takes the file.
+
+### Pausing a node
+
+Click **Pause** on the node's card. It finishes the files it has, then takes no more. **Resume** gives it work again.
+
+A worker node's card, and **This app**, has a column for each GPU and one for the CPU. While files run there, each worker
+has a line: its file and how far it is, or **Free**. The icon is the job type, in the same colour as on the Dashboard.
+**on CPU** marks a file that the GPU couldn't do.
+
+Pausing a Plex database node also stops this app from reading and writing Plex's database through it. That starts at
+once and lasts until you resume it. Jobs that need the database try their files again a few times. Files still left
+after that wait for the next job that covers them.
+
+### The menu bar icon on a Mac<a id="menu-bar-icon"></a>
+
+The macOS installers add **Media Preview Node** to the menu bar, one icon for both kinds of node. It is in your home
+folder's `Applications`. The icon shows waiting (a triangle), working (a triangle with a dot), paused (two bars) or
+trouble (an exclamation mark).
+
+Click it to read what the node is doing. **Show log** opens the node's log and **Restart** starts the node again.
+**Quit** stops the icon and every node on this Mac until you next log in, or until you open **Media Preview Node**.
+
+A worker node that connects to the app also has **Open the app**, and **Pause** or **Resume**, which work like the
+[buttons on its card](#pausing-a-node).
+
+To leave the icon out, add `--no-icon` to the install command.
+
+### Moving a node to connect to the app
+
+A worker node added by address can call the app instead. It keeps its name, mappings and worker groups.
+
+1. Open the node's **Settings** tab and click **Let the node connect to this app**.
+2. On Docker, add the `APP_URL` and `NODE_CODE` it shows to the container's environment variables and recreate the
+   container. On a Mac, run the installer command it shows.
+
+For a node that already calls the app, **New command** on the same tab makes a new code. Use it to replace the machine,
+to update a Mac, or after the node lost its `/config`.
+
+### When the app's address changes
+
+Set `APP_URL` to the new address on each node and recreate its container. On a Mac, run
+`./install-worker.sh --version X.Y.Z --app http://NEW_ADDRESS:8080` in `~/mpg-node`, where the app's command put the
+installer (`X.Y.Z` is the app's version).
+No new code is needed. A node added by address needs nothing.
+
+### When a node's address changes
+
+A node that calls the app needs nothing. For one added by address, click **Edit** on its card, change **Address** and
+click **Save**.
 
 ### Updating a node
 
 When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
 work. Recreate the container with the same settings and keep its `/config`: `docker compose pull && docker compose up -d`,
 or `docker pull`, `docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again.
-Watchtower can do this too.
+Watchtower can do this too. On a Mac, click **New command** on the node's **Settings** tab and run what it shows: every version
+needs its own installer. For a Mac added by address,
+[download the installer's files again](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md#update).
 
 A Plex database node only has to be new enough, and its **Setup Health** says when it isn't. Follow the update steps for
 [Linux](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md),
@@ -474,8 +524,9 @@ holds the loudness undo record.
 
 ### Removing a node
 
-Open the node and click **Remove** on its **Settings** tab. First take it out of any worker group or Plex server that uses
-it. The node keeps running: stop and delete its container (`docker compose down`, or `docker rm -f media-preview-node`).
+Click **Remove** (the bin) on the node's card. The node leaves its worker groups, and a group with no other device is removed too. If a
+Plex server uses it, first choose something else under **Plex database** on that server's **Connection** tab. The node
+keeps running: stop and delete its container (`docker compose down`, or `docker rm -f media-preview-node`).
 
 A Plex database node's `/config` holds the undo record of its loudness writes (`loudness-writes.jsonl`; on Windows in
 `%LOCALAPPDATA%\MediaPreviewGenerator\node`, on macOS in `~/Library/Application Support/MediaPreviewGenerator/node`).
@@ -484,15 +535,13 @@ node with its `uninstall.ps1`, and on macOS with its `uninstall.sh`. Both keep t
 
 ### Plex on another machine
 
-Run a [Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex, add it under **Settings → Nodes**,
-then pick it in **Servers → your Plex → Edit → Connection → Plex database**. Plex on Windows or macOS needs one even when
-the app runs in Docker Desktop on the same computer.
+[Set up a Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex. Plex on Windows or macOS needs one
+even when the app runs in Docker Desktop on the same computer.
 
 ### One node with both roles
 
-On the machine that runs Plex, one container can be both the worker node and the Plex database node. Start the app's image
-as a worker node (above), then add `-e NODE_ROLES=worker,plex_db`, Plex's config folder and where it is inside the
-container:
+On the machine that runs Plex, one container can be both the worker node and the Plex database node. Start the app's
+image, the same tag as the app, with `MODE=node` and both roles:
 
 ```bash
 docker run -d --name media-preview-node -p 9494:9494 \
@@ -506,13 +555,14 @@ docker run -d --name media-preview-node -p 9494:9494 \
 - Keep `--device /dev/dri:/dev/dri` only for an Intel or AMD GPU.
 - Set `PUID` and `PGID` to the user Plex runs as. The node writes Plex's database as that user.
 - Don't mount Plex's config folder read-only.
-- Add it once under **Settings → Nodes**, then use it in a worker group and as your Plex's **Plex database**.
+- [Add it by its address](remote-nodes.md#add-a-node-by-address) once and pick your Plex under **Use it for**, then use it
+  in a worker group.
 
 ### A node behind a reverse proxy
 
-Send only this app's traffic to the node through the proxy. The node counts every request as coming from the proxy, so
-after too many wrong keys it holds back everyone behind it for a while, and it limits the connections open from one
-address.
+This is for a node added by address. Send only this app's traffic to the node through the proxy. The node counts every
+request as coming from the proxy, so after too many wrong keys it holds back everyone behind it for a while, and it
+limits the connections open from one address.
 
 If the node's https certificate is self-signed or from your own certificate authority, put a file in the app's container
 with the usual public authorities plus yours (for example your host's `/etc/ssl/certs/ca-certificates.crt` with your
@@ -841,8 +891,8 @@ A database that had no entry for a file is asked again after 14 to 28 days, by t
 regular re-checks, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**.
 
 After an update that improves detection, choose **Redo them** on the card in the bell, or **Redo** under **Settings → Intro &
-Credits** ([After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)). Locked markers stay
-unchanged.
+Credits**. **Redo** on [Library Health](#library-health) does one library. No redo changes a locked marker. See
+[After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone).
 
 When a file is replaced by one of the same length and no source finds a marker in the new one, the old marker stays.
 
@@ -922,15 +972,8 @@ If this app and Plex run on different machines, run a **Plex database node** nex
 Without it that Plex stays read-only for markers. On one machine you need a node only when Plex is installed on Windows or
 macOS and the app runs in Docker Desktop (see [Plex on another machine](#plex-on-another-machine)).
 
-1. Run the node as its README says: the Linux image in
-   [`nodes/plex-db/`](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
-   (`ghcr.io/stevezau/plex-marker-agent`), the
-   [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
-   [macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
-2. In the app, open **Settings → Nodes → Add node** and enter its address (for example `http://plex-host.lan:9494`) and key.
-   See [Adding a node](#adding-a-node).
-3. Open **Servers → your Plex → Edit → Connection → Plex database** and pick the node. The one-time database-write
-   confirmation still applies when you turn on Intro & Credits.
+[Set up a Plex database node](remote-nodes.md#set-up-a-plex-database-node) has the steps: **Add node** gives you the command
+to run beside Plex. The one-time database-write confirmation still applies when you turn on Intro & Credits.
 
 The node's card on the Nodes page shows its state. The app needs node version 1.3.0 or newer and says which side to update.
 **Not confirmed** on the server's **Connection** tab means the node reports a new id: type its key again on its Settings tab.
@@ -1141,6 +1184,7 @@ Set it in **Settings → Processing options → Thumbnails → HDR tone mapping*
 | Files fail with "isn't Jellyfin's config folder, or it isn't mounted" | Off-media trickplay is on and Jellyfin's config folder isn't mounted at the path on the server's **Connection** tab. | Mount Jellyfin's config folder read-write and check the path. |
 | `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. |
 | Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or busy workers. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness and voice activity need a CPU device. |
+| Notification **Can't read a media folder** | A share or disk is offline, wasn't mounted when the container started, or has hung for 30 seconds or more. Or a volume mount or [path mapping](reference.md#path-mappings) is wrong. | The card names each folder and what to check. It goes away once the folder can be read. |
 | Notification **Worker groups switched off** | A worker group in `settings.json` has a value this app can't use. | The card names the group and the problem. Add the group again under **Settings → Workers**. |
 | Job shows **Waiting to start** | Three other jobs are listing their files. | It starts when one finishes listing. High-priority jobs go first. Also check for Pause or a job pause. |
 | Job shows **Waiting for a free worker** | Every worker for this job type is busy, or the job is paused. | Wait, add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |

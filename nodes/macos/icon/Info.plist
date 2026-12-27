@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>dev.mediapreviewgenerator.nodeicon</string>
+    <key>CFBundleName</key><string>Media Preview Node</string>
+    <key>CFBundleDisplayName</key><string>Media Preview Node</string>
+    <key>CFBundleExecutable</key><string>MediaPreviewNode</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>0.0.0</string>
+    <key>CFBundleVersion</key><string>0.0.0</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <!-- A menu bar item only: no Dock icon and no window. -->
+    <key>LSUIElement</key><true/>
+    <!-- The node is asked over plain http on this Mac. -->
+    <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
