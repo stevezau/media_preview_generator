@@ -238,9 +238,8 @@ def test_a_worker_node_end_to_end(real_page: Page, real_app: str, node_url: str,
     expect(row.locator(".nd-name")).to_have_text(NODE_NAME)
     page.locator("#nodesCheckNow").click()
     expect(row.locator(".nd-status .pill:not(.nd-to-fix)")).to_have_text("✓ Ready", timeout=20000)
-    expect(row.locator(".nd-chips")).to_contain_text("NVIDIA RTX 4000 (fake)")
-    expect(row.locator(".nd-chips")).to_contain_text("idle")
-    expect(row.locator(".nd-status")).to_contain_text("seen")
+    expect(row.locator(".nd-dev-name").first).to_have_text("NVIDIA RTX 4000 (fake)")
+    expect(row.locator(".nd-work")).to_have_text("Not in a worker group yet.")
     save_evidence(page.locator(".nodes-page"), "real-nodes-page.png")
 
     # The node dialog: Overview.

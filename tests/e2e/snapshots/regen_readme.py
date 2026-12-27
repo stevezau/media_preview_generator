@@ -61,6 +61,7 @@ from playwright.sync_api import BrowserContext, Page, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from media_preview_generator.jobs.worker_naming import cpu_worker_label, gpu_worker_label, node_worker_label
+from media_preview_generator.web.worker_rows import THIS_APP, work_by_machine
 from tests.e2e.app_harness import login_cookie, running_app
 from tests.e2e.snapshots.readme_fixture import (
     APP_HOST,
@@ -300,6 +301,7 @@ def _fake_node_worker(worker_id: int, idle_entry: dict) -> dict:
         "member_id": "node-gpu",
         "group_name": "gpu-box workers",
         "group_resource": f"node:{FAKE_NODE_ID}:gpu:{FAKE_NODE_GPU['device']}",
+        "device": FAKE_NODE_GPU["device"],
         "retiring": False,
         "node": {"id": FAKE_NODE_ID, "name": FAKE_NODE_ID},
         "node_state": "ready",
@@ -326,6 +328,7 @@ def _fake_worker_statuses() -> list[dict]:
     """
     idle_entry = {
         "status": "idle",
+        "node": None,
         "current_title": "",
         "library_name": "",
         "progress_percent": 0,
@@ -371,6 +374,7 @@ def _fake_worker_statuses() -> list[dict]:
                     "member_id": member["id"],
                     "group_name": group["name"],
                     "group_resource": member["resource"],
+                    "device": member["device"],
                     "retiring": False,
                     **entry,
                 }
@@ -441,6 +445,8 @@ def _add_fake_node_group(data: dict) -> None:
 def _fake_nodes_body(app_version: str) -> dict:
     """``GET /api/nodes`` with two Ready nodes, shaped like ``_list_body()`` / ``_node_row()`` in ``api_nodes.py``."""
     now = datetime.now(UTC).timestamp()
+    # The Dashboard's own workers, so both pictures agree. A fake row has no path, only a title.
+    work = work_by_machine([{**row, "current_file": row["current_title"]} for row in _fake_worker_statuses()])
     common = {
         "enabled": True,
         "state": "ready",
@@ -463,6 +469,7 @@ def _fake_nodes_body(app_version: str) -> dict:
             "gpus": [FAKE_NODE_GPU],
             "cpu": {"cores": 12, "load1": 0.6, "ram_total": 33_500_000_000, "ram_available": 24_000_000_000},
             "busy": 1,
+            **work[FAKE_NODE_ID],
             "used_by": {"groups": [{"id": "node-gpu-group", "name": "gpu-box workers"}], "servers": []},
         },
         {
@@ -475,13 +482,16 @@ def _fake_nodes_body(app_version: str) -> dict:
             "gpus": [],
             "cpu": {"cores": 8, "load1": None, "ram_total": 17_100_000_000, "ram_available": 9_000_000_000},
             "busy": 0,
+            "workers": [],
+            "running": [],
             "used_by": {"groups": [], "servers": [{"id": "plex-home", "name": "Home Plex"}]},
         },
     ]
     this_app = {
         "gpus": [{k: gpu[k] for k in ("device", "name", "type", "status")} for gpu in FAKE_GPUS],
         "cpu": {"cores": 16},
-        "busy": len(BUSY_WORKER_SPECS),
+        "busy": len(work[THIS_APP]["running"]),
+        **work[THIS_APP],
         "used_by": {"groups": [{"id": g["id"], "name": g["name"]} for g in FAKE_WORKER_GROUPS]},
     }
     return {"nodes": nodes, "this_app": this_app, "app_version": app_version}

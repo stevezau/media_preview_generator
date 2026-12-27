@@ -49,6 +49,7 @@ NODE_ROW_KEYS = {
     "to_fix",
     "edit_tag",
     "running",
+    "workers",
 }
 GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "error": None}
 GPU_ON_CPU_TEXT = {**GPU, "credit_text": {"on_gpu": False, "reason": "Vulkan reports no hardware GPU"}}
@@ -1897,7 +1898,14 @@ class TestRunningFiles:
         here = {"id": node_id, "name": "nuc"}
         busy = {"status": "processing", "job_id": job.id, "node": here}
         rows = [
-            WorkerStatus(worker_id=4, current_file="/data/b.mkv", current_title="", progress_percent=80.5, **busy),
+            WorkerStatus(
+                worker_id=4,
+                current_file="/data/b.mkv",
+                progress_percent=80.5,
+                worker_type="GPU",
+                device="cuda:0",
+                **busy,
+            ),
             WorkerStatus(worker_id=2, current_file="/data/a.mkv", current_title="A (2020)", progress_percent=3, **busy),
             # A title that is only the path again.
             WorkerStatus(worker_id=5, current_file="/data/c.mkv", current_title="/data/c.mkv", **busy),
@@ -1910,17 +1918,37 @@ class TestRunningFiles:
         for row in rows:
             manager.update_worker_status(f"w{row.worker_id}", row)
         try:
-            running = _row(client, node_id)["running"]
-            on_this_app = client.get("/api/nodes").get_json()["this_app"]["running"]
+            row = _row(client, node_id)
+            this_app = client.get("/api/nodes").get_json()["this_app"]
         finally:
             manager.clear_worker_statuses()
 
-        assert running == [
-            {"title": "A (2020)", "kind": "intro_credits", "percent": 3.0},
-            {"title": "b.mkv", "kind": "intro_credits", "percent": 80.5},
-            {"title": "c.mkv", "kind": "intro_credits", "percent": 0.0},
+        assert row["running"] == [
+            {"title": "A (2020)", "kind": "intro_credits", "percent": 3.0, "device": None},
+            {"title": "b.mkv", "kind": "intro_credits", "percent": 80.5, "device": "cuda:0"},
+            {"title": "c.mkv", "kind": "intro_credits", "percent": 0.0, "device": None},
         ]
-        assert on_this_app == [{"title": "y.mkv", "kind": "", "percent": 0.0}]
+        # The free ones count too.
+        assert row["workers"] == [{"device": None, "count": 4}, {"device": "cuda:0", "count": 1}]
+        assert this_app["running"] == [{"title": "y.mkv", "kind": "", "percent": 0.0, "device": None}]
+        assert this_app["workers"] == [{"device": None, "count": 1}]
 
-    def test_none(self, client, nodes):
-        assert _add(client).get_json()["running"] == []
+    def test_with_no_job_the_saved_workers_count_as_free(self, client, nodes, monkeypatch):
+        """The page asks before any job made a worker, and must not say that a machine has none."""
+        from media_preview_generator.gpu import cache
+        from media_preview_generator.jobs import idle_workers
+
+        gpus = [{"device": "cuda:0", "name": "RTX 4090", "type": "NVIDIA", "status": "ok"}]
+        monkeypatch.setattr(cache, "ensure_gpu_cache", lambda: gpus)
+        monkeypatch.setattr(idle_workers, "ensure_gpu_cache", lambda: gpus)
+        members = [{**_member("m1"), "count": 3}, {**_member("m2"), "count": 2, "resource": "gpu", "device": "cuda:0"}]
+        _sm().set("worker_groups", [{"id": "g1", "name": "Local", "members": members}])
+
+        this_app = client.get("/api/nodes").get_json()["this_app"]
+
+        assert this_app["workers"] == [{"device": None, "count": 3}, {"device": "cuda:0", "count": 2}]
+        assert this_app["running"] == []
+
+    def test_a_node_without_workers_has_neither(self, client, nodes):
+        row = _add(client).get_json()
+        assert (row["workers"], row["running"]) == ([], [])

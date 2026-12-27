@@ -66,7 +66,7 @@ class TestInformationExposurePrevention:
             ),
             (
                 "/api/jobs/workers",
-                "api_workers.get_job_manager",
+                "api_workers.current_worker_rows",
                 "Internal memory error at 0xdeadbeef",
                 "0xdeadbeef",
                 "Couldn't load worker statuses",

@@ -44,6 +44,7 @@ def _cpu_row(worker, **busy) -> dict:
         "member_id": "m1",
         "group_name": "CPU workers",
         "group_resource": "cpu",
+        "device": None,
         "retiring": False,
         "worker_name": cpu_worker_label(1),
         "status": "idle",
@@ -127,6 +128,7 @@ class TestBuildWorkerStatusesContract:
 
             payload = dispatcher.build_worker_statuses()[0]
 
+            assert payload["device"] == "/dev/nvidia0"
             assert payload["fallback_active"] is True
             assert payload["fallback_reason"] == "GPU processing failed (exit code 255)"
             assert payload["fallback_title"] == "AV1 Clip 3 (2019)"

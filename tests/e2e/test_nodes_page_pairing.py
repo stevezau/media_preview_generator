@@ -33,7 +33,7 @@ from ._mocks import save_evidence
 
 APP = "http://192.168.1.10:8080"
 # The page rounds to the second, so a slow machine may read a few more than the 30 the node was made with.
-CALLED_BEFORE = re.compile(r"^Last called \d+s ago$")
+CALLED_BEFORE = re.compile(r"\bLast called \d+s ago\.")
 IMAGE = "stevezzau/media_preview_generator"
 MAC_RAW = "https://raw.githubusercontent.com/stevezau/media_preview_generator"
 LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost."
@@ -567,7 +567,7 @@ class TestWaiting:
 
 @pytest.mark.e2e
 class TestLinkedNode:
-    def test_its_card_says_connected_and_shows_no_address(self, authed_page: Page, app_url: str) -> None:
+    def test_its_card_says_when_it_last_called_once_it_stops_calling(self, authed_page: Page, app_url: str) -> None:
         offline_reason = "old hasn't called since 21:04. Check that it's on and can reach http://192.168.1.10:8080."
         _open_nodes(
             authed_page,
@@ -575,10 +575,10 @@ class TestLinkedNode:
             [_linked(), _linked("n-off", "old", "offline", reason=offline_reason)],
         )
         card = authed_page.locator("#node-n-pc")
-        expect(card.locator(".nd-url")).to_have_text("Connected")
-        expect(card).not_to_contain_text("seen")
+        # Ready says it is connected.
+        expect(card.locator(".nd-sub")).not_to_contain_text(re.compile("called|answered", re.I))
         off = authed_page.locator("#node-n-off")
-        expect(off.locator(".nd-url")).to_have_text(CALLED_BEFORE)
+        expect(off.locator(".nd-sub")).to_contain_text(CALLED_BEFORE)
         expect(off).to_contain_text(offline_reason)
 
     def test_settings_has_new_command_and_no_address_or_key(self, authed_page: Page, app_url: str) -> None:

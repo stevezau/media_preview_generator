@@ -7,7 +7,8 @@
     const POLL_MS = 10000;
     // While a card shows files running, so their percentages move.
     const RUNNING_POLL_MS = 3000;
-    const RUNNING_LINES_MAX = 4;
+    // Lines under one GPU or CPU; the rest are counted.
+    const DEVICE_LINES_MAX = 8;
     // Check again: the server checks in the background, so the list is read again every second until no node is
     // still being checked (a node that doesn't answer takes up to ~40 s), giving up after a minute.
     const CHECK_POLL_MS = 1000;
@@ -126,8 +127,11 @@
         return roles(node).includes(ROLE_PLEX_DB);
     }
 
-    function isWindows(node) {
-        return String((node.platform || {}).os || '').toLowerCase().startsWith('win');
+    // The system's name as people say it, when its icon stands for it: a node reports "Windows", "Darwin" or "Linux".
+    function systemName(node) {
+        const os = String((node.platform || {}).os || '').toLowerCase();
+        if (os.startsWith('win')) return 'Windows';
+        return os === 'darwin' ? 'macOS' : '';
     }
 
     function gpus(node) {
@@ -178,43 +182,11 @@
         return [named('Worker group', groups), named('Plex server', servers)].filter(Boolean).join(' · ');
     }
 
-    function notUsedText(node) {
-        if (isWorker(node)) return 'Not in a worker group yet';
-        return isPlexDb(node) ? 'Not used by a Plex server yet' : '';
-    }
-
     function roleChips(node) {
         let html = '';
         if (isWorker(node)) html += pill('role', 'Worker');
         if (isPlexDb(node)) html += pill('role', 'Plex database');
-        if (isWindows(node)) html += pill('off', 'Windows');
         return html;
-    }
-
-    function hardwareChips(node) {
-        let html = '';
-        gpus(node).forEach((gpu) => {
-            const failed = gpu.status && gpu.status !== 'ok';
-            const fullName = gpu.name || gpu.device || gpu.type || 'GPU';
-            // lspci names (Intel/AMD on Linux) carry the marketing name in their last [brackets]:
-            // "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)" is a UHD Graphics 770.
-            const brackets = fullName.match(/\[([^\]]+)\][^[]*$/);
-            const name = brackets ? brackets[1] : fullName;
-            const title = failed && gpu.error ? gpu.error : (name !== fullName ? fullName : '');
-            html += pill(failed ? 'warn' : 'off', failed ? `${name} · not working` : name, title ? { title } : null);
-        });
-        const cores = node.cpu && Number(node.cpu.cores);
-        if (cores) html += pill('off', `${cores} CPU`);
-        return html;
-    }
-
-    function versionLine(node) {
-        const bits = [];
-        if (node.version) bits.push(`v${node.version}`);
-        // A linked node's card says when it last called.
-        const seen = isLinked(node) ? '' : ago(node.last_seen);
-        if (seen) bits.push(`seen ${seen}`);
-        return bits.join(' · ');
     }
 
     // ---------- list ---------------------------------------------------------------------------------------------
@@ -222,7 +194,8 @@
     const page = { nodes: [], thisApp: null, appVersion: '', loaded: false, timer: null, loading: false, checking: false, openId: null, writes: 0, pausing: new Set() };
 
     function nodeIcon(node) {
-        if (isWindows(node)) return 'bi-windows';
+        const system = systemName(node);
+        if (system) return system === 'Windows' ? 'bi-windows' : 'bi-apple';
         if (!isWorker(node) && isPlexDb(node)) return 'bi-database';
         return 'bi-pc-display-horizontal';
     }
@@ -237,40 +210,134 @@
         return `<button type="button" class="pill ${tone} nd-to-fix" data-act="health" title="Open Setup Health" aria-label="${esc(node.name || node.id)}: ${text}">${text}</button>`;
     }
 
-    // One line under the chips: who uses the machine and what it is doing.
-    function useLine(usedBy, unused, busy) {
-        const bits = [usedByText(usedBy) || unused, busy].filter(Boolean);
-        return bits.length ? `<span class="nd-faint nd-use">${esc(bits.join(' · '))}</span>` : '';
+    // A list of the row that says what its workers do: "workers" or "running".
+    function work(row, key) {
+        return row && Array.isArray(row[key]) ? row[key] : [];
     }
 
-    // The files the workers of a node, or of this app's own machine, hold.
-    function running(row) {
-        return row && Array.isArray(row.running) ? row.running : [];
+    // lspci names (Intel/AMD on Linux) carry the marketing name in their last [brackets]:
+    // "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)" is a UHD Graphics 770.
+    function gpuModel(fullName) {
+        const brackets = fullName.match(/\[([^\]]+)\][^[]*$/);
+        return brackets ? brackets[1] : fullName;
     }
 
-    // One line per file a worker here holds: title, job type as the Dashboard names it, and how far it is.
-    function runningLines(node) {
-        const files = running(node);
-        const lines = files.slice(0, RUNNING_LINES_MAX).map((file) => {
-            const percent = Math.min(100, Math.max(0, Math.round(Number(file.percent) || 0)));
-            return `<div class="nd-run"><span class="nd-run-title" title="${esc(file.title)}">${esc(file.title)}</span>`
-                + `<span class="nd-faint nd-run-kind">${esc(window._jobKindLabel(file.kind))}</span>`
-                + `<span class="nd-run-pct">${percent}%</span>`
-                + `<span class="nd-run-bar" aria-hidden="true"><span style="width: ${percent}%"></span></span></div>`;
+    // Every GPU of a machine and its CPU (device null), each with its workers and the files they hold.
+    function devicesOf(row) {
+        const cores = Number((row.cpu || {}).cores) || 0;
+        const devices = gpus(row).map((gpu) => {
+            const fullName = gpu.name || gpu.device || gpu.type || 'GPU';
+            const failed = gpu.status && gpu.status !== 'ok';
+            return { device: gpu.device, icon: 'bi-gpu-card', name: gpuModel(fullName), fullName, failed, error: gpu.error || '' };
         });
-        const more = files.length - RUNNING_LINES_MAX;
-        if (more > 0) lines.push(`<div class="nd-faint">and ${more} more</div>`);
-        return lines.join('');
+        const cpu = cores ? `CPU, ${cores} ${cores === 1 ? 'core' : 'cores'}` : 'CPU';
+        devices.push({ device: null, icon: 'bi-cpu', name: cpu, fullName: cpu });
+        // A GPU that left the machine while its workers finish their files.
+        work(row, 'running').forEach(({ device }) => {
+            if (!devices.some((d) => d.device === device)) devices.push({ device, icon: 'bi-gpu-card', name: device, fullName: device });
+        });
+        return devices.map((d) => {
+            const files = work(row, 'running').filter((file) => file.device === d.device);
+            const workers = work(row, 'workers').find((entry) => entry.device === d.device);
+            return { ...d, files, count: Math.max(files.length, workers ? Number(workers.count) || 0 : 0) };
+        });
     }
 
-    // Filled apart from its card: percentages change at every read, and replacing the card with them would swap its
-    // buttons out from under a click.
-    function fillRunning(card, row) {
-        const out = $('.nd-running', card);
-        const lines = runningLines(row);
-        if (out._markup === lines) return;
-        out.innerHTML = lines;
-        out._markup = lines;
+    function fileLine(file) {
+        const kind = window._jobKind(file.kind);
+        const percent = Math.min(100, Math.max(0, Math.round(Number(file.percent) || 0)));
+        return `<li class="nd-run" data-kind="${esc(kind.key)}"><i class="bi ${kind.icon}" title="${esc(kind.label)}" aria-hidden="true"></i>`
+            + `<span class="nd-run-title" title="${esc(file.title)}">${esc(file.title)}<span class="visually-hidden">, ${esc(kind.label)}</span></span>`
+            + `<span class="nd-run-pct">${percent}%</span>`
+            + `<span class="nd-run-bar" aria-hidden="true"><span style="width: ${percent}%"></span></span></li>`;
+    }
+
+    // One column: a line per worker, so a card keeps its height while its workers go from file to file.
+    function deviceColumn({ icon, name, fullName, failed, error, files, count }) {
+        const busy = files.length;
+        const lines = files.slice(0, DEVICE_LINES_MAX).map(fileLine);
+        const more = busy - lines.length;
+        if (more) {
+            lines.push(`<li class="nd-faint">and ${more} more</li>`);
+        } else if (busy) {
+            const free = Math.min(count, DEVICE_LINES_MAX) - busy;
+            for (let i = 0; i < free; i++) lines.push('<li class="nd-run free"><span class="nd-run-title">Free</span><span class="nd-run-bar"></span></li>');
+        }
+        let use = 'No workers';
+        if (busy) use = `${busy} of ${count} busy`;
+        else if (failed) use = 'Not working';
+        else if (count) use = `${count} ${count === 1 ? 'worker' : 'workers'}, idle`;
+        return `<div class="nd-dev"><h3><i class="bi ${icon}" aria-hidden="true"></i><span class="nd-dev-name" title="${esc(fullName)}">${esc(name)}</span>`
+            + `<span class="nd-dev-use${failed ? ' warn' : ''}"${error ? ` title="${esc(error)}"` : ''}>${use}</span></h3>`
+            + `${lines.length ? `<ul>${lines.join('')}</ul>` : ''}</div>`;
+    }
+
+    // Every GPU and CPU of a machine that gives workers; of any other only those with files to finish.
+    function deviceColumns(row, givesWorkers) {
+        return devicesOf(row).filter((d) => givesWorkers || d.files.length).map(deviceColumn).join('');
+    }
+
+    function sentence(text) {
+        return /[.!?…]$/.test(text) ? text : `${text}.`;
+    }
+
+    // What the workers of a machine do, in a sentence.
+    function workText(row, idle) {
+        const files = work(row, 'running').length;
+        return files ? `${row.enabled === false ? 'Finishing' : 'Running'} ${files} ${files === 1 ? 'file' : 'files'}.` : idle;
+    }
+
+    function idleText(node) {
+        // A paused node's line says what that means instead.
+        if (!isWorker(node) || node.state === 'disabled') return '';
+        if (!((node.used_by || {}).groups || []).length) return 'Not in a worker group yet.';
+        return GIVES_WORKERS.includes(node.state) ? 'Nothing to do right now.' : 'Worker node.';
+    }
+
+    // The rest of the line under a node's name.
+    function factsText(node) {
+        const facts = [];
+        if (isPlexDb(node)) {
+            const servers = ((node.used_by || {}).servers || []).map(nameOf).filter(Boolean);
+            facts.push(servers.length ? `Opens Plex's database for ${servers.join(', ')}` : 'Not used by a Plex server yet');
+        }
+        if (node.state === 'disabled') {
+            facts.push(isWorker(node) ? 'Takes no new files until you resume it' : 'Not used until you resume it');
+        } else if (node.reason && !FIX_TAB[node.state]) {
+            // A problem's reason is in its strip.
+            facts.push(node.reason);
+        }
+        if (!factsAreCurrent(node) && node.state !== 'disabled') {
+            const seen = ago(node.last_seen);
+            if (isLinked(node)) facts.push(connectionText(node));
+            else if (seen) facts.push(`Last answered ${seen}`);
+        }
+        if (node.version) facts.push(`Version ${node.version}`);
+        return facts.map(sentence).join(' ');
+    }
+
+    // Filled apart from its card: files and percentages change at every read, and replacing the card with them would
+    // swap its buttons out from under a click.
+    function fillWork(card, text, columns) {
+        const line = $('.nd-work', card);
+        const devices = $('.nd-devs', card);
+        if (line.textContent !== text) line.textContent = text;
+        if (devices._markup === columns) return;
+        devices.innerHTML = columns;
+        devices._markup = columns;
+    }
+
+    // The part every machine's card has: its icon, name, chips, the line under them and its buttons.
+    function cardHead({ icon, system = '', name, badge = '', chips, facts, actions }) {
+        return `
+                <header class="nd-head">
+                    <span class="nd-ico" aria-hidden="true"${system ? ` title="${system}"` : ''}><i class="bi ${icon}"></i></span>
+                    <div class="nd-id">
+                        <div class="nd-title"><h2 class="nd-name" title="${name}">${name}</h2>${badge}<div class="nd-status">${chips}</div></div>
+                        <p class="nd-sub"><span class="nd-work" aria-live="off"></span> ${esc(facts)}</p>
+                    </div>
+                    <div class="nd-acts">${actions}</div>
+                </header>`;
     }
 
     function pauseButton(node, name) {
@@ -302,54 +369,45 @@
 
     function nodeRow(node) {
         const [tone, text] = stateOf(node);
-        const hardware = factsAreCurrent(node) ? hardwareChips(node) : '';
-        // A paused node's reason only repeats its chip; a problem's is in its strip.
-        const reason = node.reason && node.state !== 'disabled' && !FIX_TAB[node.state]
-            ? `<span class="nd-faint">${esc(node.reason)}</span>` : '';
-        const version = versionLine(node);
         const name = esc(node.name || node.id);
-        return `
-            <article class="card nd-row${node.enabled === false ? ' off' : ''}" id="node-${esc(node.id)}" data-id="${esc(node.id)}" data-state="${esc(node.state || '')}">
-                <div class="nd-ico" aria-hidden="true"><i class="bi ${nodeIcon(node)}"></i></div>
-                <div class="nd-id">
-                    <h2 class="nd-name" title="${name}">${name}</h2>
-                    <div class="nd-url" title="${esc(whereText(node))}">${esc(whereText(node))}</div>
-                </div>
-                <div class="nd-chips">${roleChips(node)}${hardware}${useLine(node.used_by, notUsedText(node), running(node).length ? '' : filesRunningText(node))}</div>
-                <div class="nd-status">${pill(tone, text)}${toFixButton(node)}${reason}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
-                <div class="nd-acts">
-                    ${pauseButton(node, name)}
+        const head = cardHead({
+            icon: nodeIcon(node),
+            system: systemName(node),
+            name,
+            chips: `${pill(tone, text)}${toFixButton(node)}`,
+            facts: factsText(node),
+            actions: `${pauseButton(node, name)}
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-act="edit" aria-label="Edit ${name}"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit</button>
-                    <button type="button" class="ibtn danger" data-act="remove" aria-label="Remove ${name}" title="Remove"><i class="bi bi-trash" aria-hidden="true"></i></button>
-                </div>
-                <div class="nd-running"></div>${problemStrip(node)}
+                    <button type="button" class="ibtn danger" data-act="remove" aria-label="Remove ${name}" title="Remove"><i class="bi bi-trash" aria-hidden="true"></i></button>`,
+        });
+        return `
+            <article class="card nd-row${node.enabled === false ? ' off' : ''}" id="node-${esc(node.id)}" data-id="${esc(node.id)}" data-state="${esc(node.state || '')}">${head}${problemStrip(node)}
+                <div class="nd-devs" aria-live="off"></div>
             </article>`;
     }
 
     // This app's own machine, shown like a node so every machine with workers is on the page. It isn't one: it has
     // no id, never goes to a /api/nodes/<id> route, and has nothing to open, edit or remove here.
-    function thisAppRow(app) {
-        const version = page.appVersion ? `v${page.appVersion}` : '';
+    function thisAppRow() {
         const mainTip = "The machine running this app. It keeps the queue and settings and runs its own workers. It can't be edited or removed here.";
+        const head = cardHead({
+            icon: 'bi-house-door',
+            name: 'This app',
+            badge: `<span class="pill role nd-main" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(mainTip)}">Main <i class="bi bi-info-circle" aria-hidden="true"></i></span>`,
+            chips: pill('ok', '✓ Running'),
+            facts: page.appVersion ? `Version ${page.appVersion}.` : '',
+            actions: '<a class="btn btn-sm btn-outline-secondary nd-workers" href="/settings#section-workers">Change workers</a>',
+        });
         return `
-            <article class="card nd-row nd-this-app" data-state="running">
-                <div class="nd-ico" aria-hidden="true"><i class="bi bi-house-door"></i></div>
-                <div class="nd-id">
-                    <h2 class="nd-name">This app <span class="pill role nd-main" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(mainTip)}">Main <i class="bi bi-info-circle" aria-hidden="true"></i></span></h2>
-                </div>
-                <div class="nd-chips">${hardwareChips(app)}${useLine(app.used_by, '', running(app).length ? '' : busyText(app.busy))}</div>
-                <div class="nd-status">${pill('ok', '✓ Running')}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
-                <div class="nd-acts">
-                    <a class="btn btn-sm btn-outline-secondary nd-workers" href="/settings#section-workers" aria-label="Workers settings for this app">Workers</a>
-                </div>
-                <div class="nd-running"></div>
+            <article class="card nd-row nd-this-app" data-state="running">${head}
+                <div class="nd-devs" aria-live="off"></div>
             </article>`;
     }
 
     function renderThisApp() {
         const host = $('#thisAppList');
         if (!host || !page.thisApp) return;
-        const html = thisAppRow(page.thisApp);
+        const html = thisAppRow();
         if (host._markup !== html) {
             const hadFocus = host.contains(document.activeElement);
             disposeTooltips(host);
@@ -358,7 +416,7 @@
             initTooltips(host);
             if (hadFocus) $('.nd-workers', host).focus();
         }
-        fillRunning(host, page.thisApp);
+        fillWork(host, workText(page.thisApp, 'Nothing to do right now.'), deviceColumns(page.thisApp, true));
     }
 
     function emptyState() {
@@ -397,7 +455,7 @@
                 if (held) ($(`[data-act="${held}"]`, fresh) || $('[data-act="edit"]', fresh)).focus();
                 el = fresh;
             }
-            fillRunning(el, node);
+            fillWork(el, workText(node, idleText(node)), deviceColumns(node, isWorker(node) && GIVES_WORKERS.includes(node.state)));
             if (el !== before) list.insertBefore(el, before);
             before = el.nextElementSibling;
         });
@@ -521,7 +579,7 @@
     // Set again after each read, at the pace what was read calls for; also before one, so a failed read is tried again.
     function schedulePoll() {
         clearTimeout(page.timer);
-        const wait = [page.thisApp, ...page.nodes].some((row) => running(row).length) ? RUNNING_POLL_MS : POLL_MS;
+        const wait = [page.thisApp, ...page.nodes].some((row) => work(row, 'running').length) ? RUNNING_POLL_MS : POLL_MS;
         page.timer = setTimeout(() => {
             schedulePoll();
             if (!document.hidden) loadNodes();

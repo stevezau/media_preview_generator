@@ -44,7 +44,8 @@ KEY_ACCEPTED = {"id": "node_key", "label": "The node accepts this app's key", "o
 THIS_APP = {
     "gpus": [{"device": "cuda:0", "name": "RTX 4090", "type": "NVIDIA", "status": "ok", "error": None}],
     "cpu": {"cores": 16},
-    "busy": 1,
+    "busy": 0,
+    "workers": [{"device": "cuda:0", "count": 2}, {"device": None, "count": 1}],
     "running": [],
     "used_by": {"groups": [{"id": "g-local", "name": "Local GPU"}]},
 }
@@ -71,6 +72,8 @@ def _node(node_id: str, name: str, state: str = "ready", **overrides) -> dict:
         "gpus": [],
         "cpu": {"cores": 8, "load1": 0.4, "ram_total": 32e9, "ram_available": 20e9},
         "busy": 0,
+        "workers": [],
+        "running": [],
         "last_seen": time.time() - 3,
         "path_mappings": [],
         "used_by": {"groups": [], "servers": []},
@@ -95,6 +98,11 @@ def _four_nodes() -> list[dict]:
             gpus=[{"type": "NVIDIA", "device": "cuda:0", "name": "Quadro P5000", "status": "ok"}],
             cpu={"cores": 24, "load1": 3.1, "ram_total": 64e9, "ram_available": 40e9},
             busy=2,
+            workers=[{"device": "cuda:0", "count": 3}, {"device": None, "count": 2}],
+            running=[
+                {"title": "Film 1", "kind": "previews", "percent": 12.4, "device": "cuda:0"},
+                {"title": "Show S01E02", "kind": "intro_credits", "percent": 80.6, "device": "cuda:0"},
+            ],
             path_mappings=[{"app_prefix": "/data/Movies", "node_prefix": "/mnt/nas/Movies"}],
             used_by={"groups": [{"id": "g1", "name": "GPU box", "only_node": False}], "servers": []},
         ),

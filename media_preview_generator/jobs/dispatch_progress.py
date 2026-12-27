@@ -249,6 +249,7 @@ class ProgressMixin(DispatcherState):
                 ffmpeg_started = worker.ffmpeg_started if has_task else False
                 current_phase = worker.current_phase if has_task else ""
                 group_id, group_name, group_resource = worker.group_id, worker.group_name, worker.group_resource
+                device = worker.gpu_device if worker.worker_type == "GPU" else None
                 fallback_active = worker.fallback_active
                 task_ended_at = worker.task_ended_at
                 fallback_title = worker.media_title or ""
@@ -288,6 +289,7 @@ class ProgressMixin(DispatcherState):
                     "member_id": member_id,
                     "group_name": group_name,
                     "group_resource": group_resource,
+                    "device": device,
                     "retiring": retiring,
                     "worker_name": display_name,
                     "status": "processing" if is_busy else "idle",
