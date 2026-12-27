@@ -330,12 +330,16 @@ def _in_app_time(ts: object, node_time: str) -> str:
         return node_time
 
 
-def _this_app() -> dict[str, Any]:
+def _this_app(running: list[dict[str, Any]]) -> dict[str, Any]:
     """The Nodes page's first row: this app's own machine, which isn't a node and is kept out of ``nodes``.
 
+    Args:
+        running: The files its own workers hold (``JobManager.files_by_node``).
+
     Returns:
-        ``{"gpus", "cpu": {"cores"}, "busy", "used_by": {"groups"}}``: the GPUs the Workers settings offer, the CPU
-        cores this app may use, the files its own workers are running and the worker groups with a member here.
+        ``{"gpus", "cpu": {"cores"}, "busy", "running", "used_by": {"groups"}}``: the GPUs the Workers settings offer,
+        the CPU cores this app may use, how many files its own workers are running, those files and the worker groups
+        with a member here.
     """
     from ...gpu.cache import ensure_gpu_cache
     from ...jobs import shared_pool
@@ -353,7 +357,13 @@ def _this_app() -> dict[str, Any]:
         for group in get_settings_manager().worker_groups
         if any(not member.get("node") for member in group["members"])
     ]
-    return {"gpus": gpus, "cpu": {"cores": available_cores()}, "busy": busy, "used_by": {"groups": groups}}
+    return {
+        "gpus": gpus,
+        "cpu": {"cores": available_cores()},
+        "busy": busy,
+        "running": running,
+        "used_by": {"groups": groups},
+    }
 
 
 def _list_body() -> dict[str, Any]:
@@ -364,7 +374,7 @@ def _list_body() -> dict[str, Any]:
         for record in get_settings_manager().nodes
         if record.get("id")
     ]
-    return {"nodes": rows, "this_app": _this_app(), "app_version": app_version()}
+    return {"nodes": rows, "this_app": _this_app(running.get("", [])), "app_version": app_version()}
 
 
 @api.route("/nodes", methods=["GET"])

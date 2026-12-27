@@ -21,6 +21,7 @@ from tests.nodes.stand_in_app import StandInApp
 INSTALLER = MACOS / "install-worker.sh"
 TEXT = INSTALLER.read_text(encoding="utf-8")
 CODE = "K7QF-29XM"
+BUILD = "0123456789abcdef" * 2 + "01234567"
 APP = "http://192.0.2.10:8080"
 
 pytestmark = needs_bash
@@ -62,10 +63,10 @@ def mac(tmp_path):
     return tmp_path
 
 
-def _install(mac: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _install(mac: Path, *args: str, version: str = "99.0.0") -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "HOME": str(mac / "home"), "PATH": f"{mac / 'bin'}:{os.environ['PATH']}"}
     return subprocess.run(
-        ["bash", str(INSTALLER), "--version", "99.0.0", *args],
+        ["bash", str(INSTALLER), "--version", version, *args],
         capture_output=True,
         text=True,
         env=env,
@@ -109,6 +110,27 @@ def test_a_code_without_an_address_is_refused(mac):
 
 def test_an_address_without_a_code_is_refused_until_the_node_is_paired(mac):
     _refused(mac, _install(mac, "--app", APP), "so --app needs --code")
+
+
+@pytest.mark.parametrize(
+    ("version", "args", "message"),
+    [
+        ("5.5.1.dev2755", [], "A dev build needs --commit too"),
+        ("5.5.1.dev2755", ["--commit", "0123456"], "--commit must be a full commit"),
+        ("5.5.1.dev2755", ["--commit", "main"], "--commit must be a full commit"),
+        ("5.5.1/../x", ["--commit", BUILD], "--version must be the app's version"),
+        ("5.5.0", [], "supports app version 5.6.0 and later"),
+    ],
+    ids=["no-commit", "short-commit", "branch", "bad-version", "too-old"],
+)
+def test_a_version_it_cannot_install_stops_before_any_download(mac, version, args, message):
+    _refused(mac, _install(mac, *args, version=version), message)
+
+
+@pytest.mark.parametrize("version", ["5.5.1.dev2755", "5.7.0.dev3+g415a1014", "0.0.0.dev0"])
+def test_a_dev_build_with_its_commit_reaches_the_download(mac, version):
+    result = _install(mac, "--commit", BUILD, version=version)
+    assert (mac / "downloads").exists(), result.stderr
 
 
 def test_a_mistyped_option_is_named_without_its_value(mac):

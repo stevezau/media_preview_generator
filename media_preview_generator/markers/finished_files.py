@@ -29,8 +29,8 @@ _SETTLED_OUTCOMES = frozenset(
 
 
 class FinishedFiles:
-    """Every file one job finished, on disk until the job ends. Never raises: without it, a restarted job only looks
-    at more files again."""
+    """Every file one job finished, on disk until the job ends. A disk or database error is logged, not raised: without
+    this record, a restarted job only looks at more files again."""
 
     def __init__(self, config_dir: str, job_id: str) -> None:
         self._config_dir = config_dir
@@ -43,7 +43,7 @@ class FinishedFiles:
             self._give_up(exc)
 
     def add(self, path: str, outcome: str, servers: list[dict] | None) -> None:
-        """Save how a file ended.
+        """Save how a file ended. A failed or waiting result is saved too: it replaces an earlier finished one.
 
         Args:
             path: The file.

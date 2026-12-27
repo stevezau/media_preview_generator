@@ -509,7 +509,8 @@ click **Save**.
 When you update the app, update every worker node to the same image tag. Until then it says **Update needed** and gets no
 work. Recreate the container with the same settings and keep its `/config`: `docker compose pull && docker compose up -d`,
 or `docker pull`, `docker stop media-preview-node && docker rm media-preview-node` and the same `docker run` again.
-Watchtower can do this too. On a Mac, run the installer again with the new `--version`.
+Watchtower can do this too. On a Mac, run the installer again with the new `--version`. If the app runs the `dev` image,
+click **New command** on the node's **Settings** tab instead and run what it shows.
 
 A Plex database node only has to be new enough, and its **Setup Health** says when it isn't. Follow the update steps for
 [Linux](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md),

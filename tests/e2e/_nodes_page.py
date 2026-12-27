@@ -44,6 +44,7 @@ THIS_APP = {
     "gpus": [{"device": "cuda:0", "name": "RTX 4090", "type": "NVIDIA", "status": "ok", "error": None}],
     "cpu": {"cores": 16},
     "busy": 1,
+    "running": [],
     "used_by": {"groups": [{"id": "g-local", "name": "Local GPU"}]},
 }
 
@@ -141,7 +142,13 @@ class NodesApi:
         self.after_check: dict[str, dict] = {}
         self._checking = 0
         # Pairing: what the next code carries besides its own id and code, and what asking about it answers.
-        self.pair_fields: dict = {"version": APP_VERSION, "released": True, "puid": 1000, "pgid": 1000}
+        self.pair_fields: dict = {
+            "version": APP_VERSION,
+            "released": True,
+            "commit": "",
+            "puid": 1000,
+            "pgid": 1000,
+        }
         self.pair_state: dict = _pair_state("waiting")
         self.pair_count = 0
         page.route("**/api/nodes**", self._handle)

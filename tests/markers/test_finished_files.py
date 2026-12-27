@@ -1,6 +1,5 @@
 """What a job keeps about the files it finished, and what a restart makes of it."""
 
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -116,17 +115,16 @@ def test_a_record_that_cannot_be_opened_is_one_warning(tmp_path, loguru_caplog):
     assert len(warnings) == 1 and "Couldn't save which files job j1 finished" in warnings[0]
 
 
-def test_a_full_disk_is_one_warning_and_the_job_goes_on(finished, monkeypatch, loguru_caplog):
-    def full(self, path, payload):
-        raise sqlite3.OperationalError("database or disk is full")
-
-    monkeypatch.setattr(JobLedger, "save", full)
+def test_a_full_disk_is_one_warning_and_the_job_goes_on(finished, loguru_caplog):
+    finished.add("/m/before.mkv", PUBLISHED, None)
+    finished._ledger._conn.execute("PRAGMA max_page_count=1")  # SQLite's own limit gives the error a full disk gives
 
     for name in ("a", "b"):
-        finished.add(f"/m/{name}.mkv", PUBLISHED, None)
+        finished.add(f"/m/{name * 9000}.mkv", PUBLISHED, None)
 
     warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1 and "database or disk is full" in warnings[0]
+    assert [row["file"] for row in finished.rows()] == ["/m/before.mkv"]
 
 
 def test_a_name_sqlite_cannot_store_leaves_the_other_files_saved(finished):
@@ -134,3 +132,10 @@ def test_a_name_sqlite_cannot_store_leaves_the_other_files_saved(finished):
     finished.add("/m/good.mkv", PUBLISHED, None)
 
     assert [row["file"] for row in finished.rows()] == ["/m/good.mkv"]
+
+
+@pytest.mark.parametrize("job_id", ["", "../settings", "a/b", "j1.sqlite3", None])
+def test_a_job_id_that_could_leave_the_folder_is_refused(tmp_path, job_id):
+    """The ID becomes a file name, and that file is deleted when the job ends."""
+    with pytest.raises(ValueError, match="Invalid job ID"):
+        ledger_path(tmp_path, job_id)

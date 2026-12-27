@@ -243,8 +243,9 @@
         return bits.length ? `<span class="nd-faint nd-use">${esc(bits.join(' · '))}</span>` : '';
     }
 
-    function running(node) {
-        return Array.isArray(node.running) ? node.running : [];
+    // The files the workers of a node, or of this app's own machine, hold.
+    function running(row) {
+        return row && Array.isArray(row.running) ? row.running : [];
     }
 
     // One line per file a worker here holds: title, job type as the Dashboard names it, and how far it is.
@@ -260,6 +261,16 @@
         const more = files.length - RUNNING_LINES_MAX;
         if (more > 0) lines.push(`<div class="nd-faint">and ${more} more</div>`);
         return lines.join('');
+    }
+
+    // Filled apart from its card: percentages change at every read, and replacing the card with them would swap its
+    // buttons out from under a click.
+    function fillRunning(card, row) {
+        const out = $('.nd-running', card);
+        const lines = runningLines(row);
+        if (out._markup === lines) return;
+        out.innerHTML = lines;
+        out._markup = lines;
     }
 
     function pauseButton(node, name) {
@@ -326,11 +337,12 @@
                 <div class="nd-id">
                     <h2 class="nd-name">This app <span class="pill role nd-main" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${esc(mainTip)}">Main <i class="bi bi-info-circle" aria-hidden="true"></i></span></h2>
                 </div>
-                <div class="nd-chips">${hardwareChips(app)}${useLine(app.used_by, '', busyText(app.busy))}</div>
+                <div class="nd-chips">${hardwareChips(app)}${useLine(app.used_by, '', running(app).length ? '' : busyText(app.busy))}</div>
                 <div class="nd-status">${pill('ok', '✓ Running')}${version ? `<span class="nd-faint nd-version">${esc(version)}</span>` : ''}</div>
                 <div class="nd-acts">
                     <a class="btn btn-sm btn-outline-secondary nd-workers" href="/settings#section-workers" aria-label="Workers settings for this app">Workers</a>
                 </div>
+                <div class="nd-running"></div>
             </article>`;
     }
 
@@ -338,13 +350,15 @@
         const host = $('#thisAppList');
         if (!host || !page.thisApp) return;
         const html = thisAppRow(page.thisApp);
-        if (host._markup === html) return;
-        const hadFocus = host.contains(document.activeElement);
-        disposeTooltips(host);
-        host.innerHTML = html;
-        host._markup = html;
-        initTooltips(host);
-        if (hadFocus) $('.nd-workers', host).focus();
+        if (host._markup !== html) {
+            const hadFocus = host.contains(document.activeElement);
+            disposeTooltips(host);
+            host.innerHTML = html;
+            host._markup = html;
+            initTooltips(host);
+            if (hadFocus) $('.nd-workers', host).focus();
+        }
+        fillRunning(host, page.thisApp);
     }
 
     function emptyState() {
@@ -383,14 +397,7 @@
                 if (held) ($(`[data-act="${held}"]`, fresh) || $('[data-act="edit"]', fresh)).focus();
                 el = fresh;
             }
-            // Filled apart from the row: percentages change at every read, and replacing the row with them would swap
-            // its buttons out from under a click.
-            const lines = runningLines(node);
-            const out = $('.nd-running', el);
-            if (out._markup !== lines) {
-                out.innerHTML = lines;
-                out._markup = lines;
-            }
+            fillRunning(el, node);
             if (el !== before) list.insertBefore(el, before);
             before = el.nextElementSibling;
         });
@@ -514,7 +521,7 @@
     // Set again after each read, at the pace what was read calls for; also before one, so a failed read is tried again.
     function schedulePoll() {
         clearTimeout(page.timer);
-        const wait = page.nodes.some((node) => running(node).length) ? RUNNING_POLL_MS : POLL_MS;
+        const wait = [page.thisApp, ...page.nodes].some((row) => running(row).length) ? RUNNING_POLL_MS : POLL_MS;
         page.timer = setTimeout(() => {
             schedulePoll();
             if (!document.hidden) loadNodes();

@@ -22,7 +22,7 @@ _FOLDER = "job_loudness_resume"
 def ledger_path(config_dir: str | Path, job_id: str) -> Path:
     """The ledger file of a job."""
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id):
-        raise ValueError("Invalid resume job ID")
+        raise ValueError("Invalid job ID")
     return Path(config_dir) / _FOLDER / f"{job_id}.sqlite3"
 
 
