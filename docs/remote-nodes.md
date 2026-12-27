@@ -40,7 +40,7 @@ One container on the Plex machine can be [both](guides.md#one-node-with-both-rol
 
 On a Mac with Apple silicon, choose **Mac**. The command installs the
 [macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md), which
-can use the GPU. It needs a released version of the app.
+can use the GPU.
 
 Update every worker node to the same version whenever you update the app. Until then it says **Update needed** and gets
 no work.

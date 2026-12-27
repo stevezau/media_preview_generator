@@ -1114,7 +1114,7 @@ node. `running` lists the files its workers hold, each `{"title", "kind", "perce
 | POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. `400` for a bad field, `409` if already added. |
 | PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. Without `key`, or with `****`, the saved key stays. A node that calls the app takes no `url` or `key` (`400`). With `edit_tag`, `409` if the node changed since you read it. |
 | DELETE | `/api/nodes/{id}` | Remove it and take it out of its worker groups. A group with no other device is removed too. `409` with `used_by` while a Plex server uses it. `warning` when the workers couldn't be refreshed. |
-| POST | `/api/nodes/pairing` | Make a one-time code, for a new node or for `{"node_id"}`. `201` with `id`, `code`, `expires_at`, `version`, `released`, `puid`, `pgid`. |
+| POST | `/api/nodes/pairing` | Make a one-time code, for a new node or for `{"node_id"}`. `201` with `id`, `code`, `expires_at`, `version`, `released`, `commit`, `puid`, `pgid`. `commit` is empty when the app doesn't know its full commit. |
 | GET | `/api/nodes/pairing/{id}` | What became of a code: `state` (`waiting`, `refused`, `connected` or `expired`), `kind`, `message`, `node_id`, `name`, `gpu`, `was_here`. |
 | POST | `/api/nodes/check` | Check every enabled node in the background. `202`; rows show `checking` until done. |
 | POST | `/api/nodes/{id}/check` | Check one node the same way. |

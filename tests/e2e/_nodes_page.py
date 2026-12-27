@@ -142,7 +142,13 @@ class NodesApi:
         self.after_check: dict[str, dict] = {}
         self._checking = 0
         # Pairing: what the next code carries besides its own id and code, and what asking about it answers.
-        self.pair_fields: dict = {"version": APP_VERSION, "released": True, "puid": 1000, "pgid": 1000}
+        self.pair_fields: dict = {
+            "version": APP_VERSION,
+            "released": True,
+            "commit": "",
+            "puid": 1000,
+            "pgid": 1000,
+        }
         self.pair_state: dict = _pair_state("waiting")
         self.pair_count = 0
         page.route("**/api/nodes**", self._handle)

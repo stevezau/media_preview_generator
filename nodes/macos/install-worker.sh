@@ -41,13 +41,14 @@ Install a worker node for this macOS user into ~/Library/Application Support/Med
 start it now and at every login of this user. Settings → Nodes → Add node in the app writes the command for you.
 Run it again with another --version to update the node: its connection and key stay.
 
+--commit is for an app that runs a dev build: the full commit it was built from. Add node writes it for you.
 --app and --code make the node connect to the app. A first install without them prints the node's address and key to
 type into the app. --name is the name the app shows. --allow-firewall lets other machines reach the node when the macOS firewall
 is on (asks for your password once). The node gets a menu bar icon, ~/Applications/Media Preview Node.app;
 --no-icon leaves it out.
 
-Usage: ./install-worker.sh --version X.Y.Z [--app URL --code CODE] [--name NAME] [--port 9494] [--allow-firewall]
-                           [--no-icon]
+Usage: ./install-worker.sh --version X.Y.Z [--commit SHA] [--app URL --code CODE] [--name NAME] [--port 9494]
+                           [--allow-firewall] [--no-icon]
 EOF
 }
 
@@ -111,6 +112,7 @@ version_at_least() {
 }
 
 version=""
+commit=""
 port=9494
 allow_firewall=false
 with_icon=true
@@ -123,6 +125,7 @@ link_wait_s=60
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version) version="${2:?--version needs X.Y.Z}"; shift 2 ;;
+        --commit) commit="${2:?--commit needs the commit of a dev build}"; shift 2 ;;
         --port) port="${2:?--port needs a number}"; shift 2 ;;
         --allow-firewall) allow_firewall=true; shift ;;
         --no-icon) with_icon=false; shift ;;
@@ -137,13 +140,25 @@ done
 require_mac "This installs the macOS worker node. For Linux, use the Docker image with MODE=node." "worker node" \
     "Run this as the macOS user who will run the node, without sudo."
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z."
+# check_version: a release by its version alone, a dev build by its version and commit. A dev build counts on from the
+# release before it, so the oldest supported version says nothing about one.
+check_version() {
+    if [[ -n "$commit" ]]; then
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "--commit must be a full commit. Copy the whole command from Add node."
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+)?(\+[A-Za-z0-9.]+)?$ ]] \
+            || fail "--version must be the app's version. Copy the whole command from Add node."
+        return 0
+    fi
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z. A dev build" \
+        "needs --commit too: copy the whole command from Add node."
+    version_at_least "$version" "$min_version" \
+        || fail "This installer supports app version $min_version and later. For an older app, update the app first."
+}
+check_version
 # opencv-python-headless in uv.lock has no ready-made build for older macOS, so pip compiles it from source.
 macos="$(sw_vers -productVersion)"
 (( ${macos%%.*} >= prebuilt_macos )) || echo "This Mac has macOS $macos. Before macOS $prebuilt_macos the install has to" \
     "compile OpenCV: it takes much longer and needs Xcode's command line tools (xcode-select --install)."
-version_at_least "$version" "$min_version" \
-    || fail "This installer supports app version $min_version and later. For an older app, update the app first."
 require_port "$port"
 port="$((10#$port))"
 
@@ -253,6 +268,26 @@ tag_commit() {
     rm -f "$_file"
     [[ "$_object" =~ ^commit\ ([0-9a-f]{40})$ ]] || return 1
     echo "${BASH_REMATCH[1]}"
+}
+
+# find_source: sets git_sha and source_url. By commit where it can: a tag moved later then can't change what this
+# installs.
+find_source() {
+    local _status=0
+    if [[ -n "$commit" ]]; then
+        git_sha="$commit"
+    else
+        git_sha="$(tag_commit)" || _status=$?
+    fi
+    [[ "$_status" -ne 2 ]] || fail "Couldn't find version $version. Check that it is the app's version."
+    if [[ "$_status" -ne 0 ]]; then
+        git_sha=""
+        source_url="$archive_url/refs/tags/$version.tar.gz"
+        echo "Warning: couldn't look up version $version's commit on GitHub, so this installs it by its tag, and the app" \
+            "can't tell when this node needs an update." >&2
+        return 0
+    fi
+    source_url="$archive_url/$git_sha.tar.gz"
 }
 
 mkdir -p "$install_dir"
@@ -475,16 +510,7 @@ else
 fi
 
 echo "Downloading Media Preview Generator $version."
-# By the commit the tag points at, so a tag moved later can't change what this installs.
-if git_sha="$(tag_commit)"; then
-    source_url="$archive_url/$git_sha.tar.gz"
-else
-    [[ $? -ne 2 ]] || fail "Couldn't find version $version. Check that it is the app's version."
-    git_sha=""
-    source_url="$archive_url/refs/tags/$version.tar.gz"
-    echo "Warning: couldn't look up version $version's commit on GitHub, so this installs it by its tag, and the app" \
-        "can't tell when this node needs an update." >&2
-fi
+find_source
 mkdir -p "$src_dir/source"
 if [[ -n "${MPG_WORKER_TEST_SOURCE:-}" ]]; then
     git -C "$MPG_WORKER_TEST_SOURCE" archive HEAD | tar -x -C "$src_dir/source" \

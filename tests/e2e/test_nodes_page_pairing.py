@@ -32,7 +32,7 @@ CALLED_BEFORE = re.compile(r"^Last called \d+s ago$")
 IMAGE = "stevezzau/media_preview_generator"
 MAC_RAW = "https://raw.githubusercontent.com/stevezau/media_preview_generator"
 LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost."
-NO_MAC = "The Mac installer needs a released version. This app is a dev build, so it can't use a Mac node."
+NO_MAC = "The Mac installer needs a released version or the dev image. This app is neither, so it can't use a Mac node."
 GPU_ARGS = {
     "nvidia": ["--gpus", "all", "-e", "NVIDIA_DRIVER_CAPABILITIES=all"],
     "intel-amd": ["--device", "/dev/dri:/dev/dri"],
@@ -279,7 +279,27 @@ class TestCommand:
         _open_nodes(authed_page, app_url, [])
         assert authed_page.evaluate("(href) => window.NodePairing.addressFrom(href)", href) == expected
 
-    def test_a_dev_build_uses_the_dev_image_and_no_mac(self, authed_page: Page, app_url: str) -> None:
+    def test_a_dev_build_uses_the_dev_image_and_its_commit_on_a_mac(
+        self, authed_page: Page, app_url: str, tmp_path
+    ) -> None:
+        commit = "0123456789" * 4
+        api = _open_nodes(authed_page, app_url, [])
+        api.pair_fields = {**api.pair_fields, "version": "5.7.0.dev3", "released": False, "commit": commit}
+        open_add_node(authed_page)
+        panel = _panel(authed_page)
+        panel.get_by_label("This app is at").fill(APP)
+        expect(panel.locator(".np-cmd-text")).to_contain_text(f"{IMAGE}:dev")
+
+        _choose(panel, "Mac")
+        expect(panel.locator(".np-cmd-text")).to_contain_text("install-worker.sh --version")
+
+        command = _command(panel)
+        _syntax_ok(command)
+        assert f'curl -fsSLO "{MAC_RAW}/{commit}/nodes/macos/$f"' in command
+        words = ["--version", "5.7.0.dev3", "--commit", commit, "--app", APP, "--code", "K7QF-29XM"]
+        assert _installer_words(command, tmp_path) == words
+
+    def test_a_build_with_no_known_commit_has_no_mac(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
         api.pair_fields = {**api.pair_fields, "version": "5.7.0.dev3+g415a1014", "released": False}
         open_add_node(authed_page)

@@ -63,15 +63,21 @@ class TestMakingACode:
 
         body = resp.get_json()
         assert resp.status_code == 201
-        assert sorted(body) == ["code", "expires_at", "id", "pgid", "puid", "released", "version"]
+        assert sorted(body) == ["code", "commit", "expires_at", "id", "pgid", "puid", "released", "version"]
         assert wire.clean_code(body["code"])
         assert (body["version"], body["released"], body["puid"], body["pgid"]) == (APP_VERSION, True, 99, 100)
         assert body["expires_at"] > 1_700_000_000
 
-    def test_a_dev_build_is_not_released(self, user, monkeypatch):
+    @pytest.mark.parametrize(
+        ("build", "commit"), [("0123456789" * 4, "0123456789" * 4), ("0123456", "")], ids=["full", "short"]
+    )
+    def test_a_dev_build_names_its_commit_when_it_knows_all_of_it(self, user, monkeypatch, build, commit):
         monkeypatch.setattr(api_node_pairing, "app_version", lambda: "5.7.1.dev3")
+        monkeypatch.setattr(protocol, "build_sha", lambda: build)
 
-        assert user.post("/api/nodes/pairing").get_json()["released"] is False
+        body = user.post("/api/nodes/pairing").get_json()
+
+        assert (body["released"], body["commit"]) == (False, commit)
 
     @pytest.mark.parametrize(("body", "status"), [({"node_id": "nope"}, 404), ({"node_id": 5}, 400), ([1], 400)])
     def test_refuses_what_it_cannot_make_one_for(self, user, body, status):

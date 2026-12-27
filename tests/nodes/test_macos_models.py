@@ -34,11 +34,11 @@ def test_version_at_least_refuses(version):
 def test_the_installer_refuses_an_older_app(version, installs):
     text = INSTALLER.read_text(encoding="utf-8")
     minimum = re.search(r'^readonly min_version="[^"]+"\n', text, re.M)
-    guard = re.search(r'^version_at_least "\$version" "\$min_version" \\\n.*\n', text, re.M)
-    assert minimum and guard
+    assert minimum
     script = (
         'set -euo pipefail\nfail() { echo "$*"; exit 1; }\n'
-        f"{function_source(INSTALLER, 'version_at_least')}{minimum.group(0)}version={version}\n{guard.group(0)}"
+        f"{function_source(INSTALLER, 'version_at_least')}{function_source(INSTALLER, 'check_version')}"
+        f'{minimum.group(0)}commit=""\nversion={version}\ncheck_version\n'
     )
 
     result = run_bash(script)

@@ -24,7 +24,7 @@
     const MOVE_KINDS = ['docker', 'mac'];
 
     const LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost.";
-    const NO_MAC = "The Mac installer needs a released version. This app is a dev build, so it can't use a Mac node.";
+    const NO_MAC = "The Mac installer needs a released version or the dev image. This app is neither, so it can't use a Mac node.";
 
     // One word of a shell command: quoted unless every character is plain to the shell.
     function shellWord(value) {
@@ -64,15 +64,18 @@
         return lines.join(' \\\n  ');
     }
 
+    // A dev build has no tag: its installer and its files come from the commit it was built from.
     function macCommand(v) {
         const name = v.name ? ` --name ${shellWord(v.name)}` : '';
+        const commit = v.released ? '' : ` --commit ${shellWord(v.commit)}`;
+        const ref = encodeURIComponent(v.released ? v.version : v.commit);
         return [
             'mkdir -p ~/mpg-node && cd ~/mpg-node',
             `for f in ${MAC_FILES}; do`,
-            `  curl -fsSLO "${MAC_RAW}/${encodeURIComponent(v.version)}/nodes/macos/$f"`,
+            `  curl -fsSLO "${MAC_RAW}/${ref}/nodes/macos/$f"`,
             'done',
             'chmod +x *.sh',
-            `./install-worker.sh --version ${shellWord(v.version)} --app ${shellWord(v.app)} --code ${shellWord(v.code)}${name}`,
+            `./install-worker.sh --version ${shellWord(v.version)}${commit} --app ${shellWord(v.app)} --code ${shellWord(v.code)}${name}`,
         ].join('\n');
     }
 
@@ -201,6 +204,7 @@
                 code: code && code.code,
                 version: code && code.version,
                 released: code && code.released,
+                commit: code && code.commit,
                 puid: code && code.puid,
                 pgid: code && code.pgid,
             };
@@ -272,7 +276,7 @@
             if (refs.folder) refs.folder.wrap.classList.toggle('d-none', mac);
             const problem = addressProblem(v.app);
             refs.app.note.textContent = problem || 'Filled in from your browser.';
-            const macBlocked = mac && panel.code !== null && !panel.code.released;
+            const macBlocked = mac && panel.code !== null && !panel.code.released && !panel.code.commit;
             refs.noMac.classList.toggle('d-none', !macBlocked);
             refs.status.classList.toggle('d-none', macBlocked);
             const ready = !problem && !macBlocked && panel.code !== null && !panel.error;
