@@ -238,3 +238,46 @@ console.log(JSON.stringify(scheduleLibraryLabel({json.dumps(schedule)})));
 )
 def test_format_duration_counts_hours_minutes_and_seconds(seconds, text):
     assert _run(f"{_function('formatDuration')}\nconsole.log(JSON.stringify(formatDuration({seconds})));") == text
+
+
+@pytest.mark.parametrize(
+    ("progress", "text"),
+    [
+        ({"processed_items": 12, "total_items": 3000}, "12 of 3,000 files"),
+        ({"total_items": 2}, "0 of 2 files"),
+        ({"processed_items": 0, "total_items": 1}, ""),
+        ({"processed_items": 5, "total_items": 0}, ""),
+        (None, ""),
+    ],
+)
+def test_the_count_under_a_jobs_bar_names_its_files_and_is_left_out_for_one_file(progress, text: str) -> None:
+    snippet = f"""
+{_function("countNoun")}
+{_function("_queueFilesText")}
+console.log(JSON.stringify(_queueFilesText({json.dumps(progress)})));
+"""
+    assert _run(snippet) == text
+
+
+@pytest.mark.parametrize(
+    ("job", "text"),
+    [
+        ({"progress": {"current_item": "0/1 completed", "processed_items": 0, "total_items": 1}}, ""),
+        (
+            {"progress": {"current_item": "Checking existing previews… 3/10", "processed_items": 3, "total_items": 10}},
+            "Checking existing previews",
+        ),
+        (
+            {"config": {"resource_wait": {"reason": "No free GPU"}}, "progress": {"current_item": "Starting 2 files…"}},
+            "No free GPU",
+        ),
+        ({}, ""),
+    ],
+)
+def test_a_jobs_activity_is_its_wait_or_step_without_the_count(job: dict, text: str) -> None:
+    snippet = f"""
+{_function("_dedupeActivityCount")}
+{_function("_jobActivity")}
+console.log(JSON.stringify(_jobActivity({json.dumps(job)})));
+"""
+    assert _run(snippet) == text

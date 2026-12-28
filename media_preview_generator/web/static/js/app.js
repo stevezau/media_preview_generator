@@ -942,9 +942,9 @@ async function loadLibraries() {
     }
 }
 
-// The bar line already shows "processed / total"; a backend step message that ends with the same numbers
-// ("Checking Plex loudness… 382/124896", "2340/126811 completed") would print them twice. Only a trailing
-// count that equals the displayed one is removed, so other status text is left as the backend wrote it.
+// A job's bar, percentage or "12 of 3,000 files" already shows its progress; a backend step message that ends with the
+// same numbers ("Checking Plex loudness… 382/124896", "0/1 completed") would say it twice. Only a trailing count that
+// equals the job's own is removed, so other status text is left as the backend wrote it.
 function _dedupeActivityCount(text, processed, total) {
     const shownProcessed = Number(processed) || 0;
     const shownTotal = Number(total) || 0;
@@ -955,6 +955,20 @@ function _dedupeActivityCount(text, processed, total) {
     return match[1].replace(/[\s…·.:—–-]+$/, '').trim(); // prose-ok: matches backend text
 }
 window._dedupeActivityCount = _dedupeActivityCount;
+
+// "12 of 3,000 files", under a job's bar; a job waiting for a retry adds "checked". Empty for one file: its percentage
+// says it all.
+function _queueFilesText(progress, suffix = '') {
+    const total = Number(progress?.total_items) || 0;
+    return total > 1 ? `${Number(progress.processed_items || 0).toLocaleString()} of ${countNoun(total, 'file')}${suffix}` : '';
+}
+
+// What a job is doing or waiting for, without the count that is shown beside it.
+function _jobActivity(job) {
+    const progress = job.progress || {};
+    const text = job.config?.resource_wait?.reason || progress.current_item;
+    return _dedupeActivityCount(text, progress.processed_items, progress.total_items) || '';
+}
 
 // Pending rows already say "Pending" in the Status column, so the Progress cell shows only a short reason; the
 // backend text stays untouched and is carried in the title. Unknown reasons lose just the "Queued: " prefix, or the older dash form.
@@ -972,9 +986,8 @@ window._queueReasonShort = _queueReasonShort;
 // ``detail`` then holds the whole sentence.
 function _queuePhase(job) {
     const progress = job.progress || {};
-    const activity = job.config?.resource_wait?.reason
-        || (['running', 'pending'].includes(job.status) ? progress.current_item : '');
-    const text = _dedupeActivityCount(activity, progress.processed_items, progress.total_items) || '';
+    const unfinished = ['running', 'pending'].includes(job.status) || job.config?.resource_wait?.reason;
+    const text = unfinished ? _jobActivity(job) : '';
     const notStarted = job.status === 'pending' && !Number(progress.processed_items) && !(Number(progress.percent) > 0);
     return text && notStarted ? { text: _queueReasonShort(text), detail: text } : { text, detail: '' };
 }
@@ -2496,9 +2509,7 @@ function updateJobQueue(force) {
             const label = remaining > 0 ? `${waitWord} ${_formatCountdown(remaining)}` : doneWord;
             progressCell = `<span class="text-warning small" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${waitWord}" data-countdown-done="${doneWord}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isActiveRetryChain) {
-            const processed = Number(job.progress.processed_items) || 0;
-            const total = Number(job.progress.total_items) || 0;
-            const checked = total ? `<span class="queue-phase text-body-secondary" data-queue-checked>${processed.toLocaleString()} / ${total.toLocaleString()} checked</span>` : '';
+            const checked = `<span class="queue-phase text-body-secondary" data-queue-checked>${_queueFilesText(job.progress, ' checked')}</span>`;
             const chapterRetry = (job.publishers || []).some(publisher => Number(publisher.retryable_counts?.published_chapters_failed) > 0);
             const retryLabel = job.paused || markersPause ? 'Retry paused'
                 : job.status === 'running' ? 'Retry in progress' : 'Waiting to retry';
@@ -2512,7 +2523,7 @@ function updateJobQueue(force) {
                 ? `<span class="small text-body-secondary">Pending${total ? ` · ${countNoun(total, 'file')}` : ''}</span>`
                 : hasProgress
                 ? `<div class="mini"><div class="progress queue-progress" data-status="${escapeHtml(job.status)}"${markersPause ? ' data-held="true"' : ''}><div class="progress-bar" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="transform: scaleX(${Math.min(100, Math.max(0, Number(progress))) / 100})"></div></div><span class="mini-pct" data-queue-percent>${progress}%</span></div>
-                    <div class="queue-items" data-queue-items>${processed.toLocaleString()} / ${total ? total.toLocaleString() : '?'}</div>`
+                    <div class="queue-items" data-queue-items>${_queueFilesText(job.progress)}</div>`
                 : `<span class="small text-body-secondary">${job.status === 'pending' ? 'Pending' : job.status === 'running' ? 'Starting…' : 'No progress recorded'}</span>`;
 
         }
@@ -2542,18 +2553,18 @@ function updateJobQueue(force) {
                 </td>
                 <td class="queue-status" data-label="Status">${statusBadge}${retryLabel}</td>
                 <td class="queue-priority" data-label="Priority">${priorityCell}</td>
-                <td class="queue-progress-cell" data-label="Progress">${progressCell}${phase.text ? phaseEl.outerHTML : ''}</td>
+                <td class="queue-progress-cell" data-label="Progress">${progressCell}${phaseEl.outerHTML}</td>
                 <td class="queue-created text-body-secondary" data-label="Created"><time datetime="${escapeHtml(job.created_at)}" title="${escapeHtml(formatDate(job.created_at))}">${created}</time></td>
                 <td class="queue-actions" data-label="Actions">${actionButtons}</td>
             </tr>`;
         const detailActions = `<div class="job-detail-actions"><button class="btn dash-btn-sm" onclick="openJobDetails('${escapeHtml(job.id)}')"><i class="bi bi-file-text" aria-hidden="true"></i>Open logs and files</button></div>`;
         const filesBlock = `<section class="job-detail-files">${_markersFilesBlock(job)}</section>`;
         const publishersBlock = _renderPublishersBlock(job);
-        const currentItem = job.progress?.current_item;
+        const activityText = _jobActivity(job);
         const started = job.started_at ? `<span>Started <b>${escapeHtml(formatDate(job.started_at))}</b>${job.status === 'running' ? ` · Job elapsed <b data-elapsed-since="${escapeHtml(job.started_at)}">${formatElapsed(job.started_at)}</b>` : ''}${job.completed_at ? ` · Finished <b>${escapeHtml(formatDate(job.completed_at))}</b>` : ''}</span>` : '';
         const nextEligible = wait?.next_eligible ? `<p class="small mb-0">Next eligible: ${escapeHtml(formatDate(wait.next_eligible))}</p>` : '';
-        const activity = currentItem || started || wait?.reason
-            ? `<section class="job-current-activity"><h3 class="job-detail-heading">${['running', 'pending'].includes(job.status) ? 'Current activity' : 'Last activity'}</h3>${currentItem || wait?.reason ? `<p class="mb-1 queue-full-path">${escapeHtml(wait?.reason || currentItem)}</p>` : ''}${nextEligible}${started ? `<div class="small text-body-secondary">${started}</div>` : ''}${detailActions}</section>` : `<section class="job-current-activity">${detailActions}</section>`;
+        const activity = activityText || started
+            ? `<section class="job-current-activity"><h3 class="job-detail-heading">${['running', 'pending'].includes(job.status) ? 'Current activity' : 'Last activity'}</h3><p class="mb-1 queue-full-path">${escapeHtml(activityText)}</p>${nextEligible}${started ? `<div class="small text-body-secondary">${started}</div>` : ''}${detailActions}</section>` : `<section class="job-current-activity">${detailActions}</section>`;
         const error = job.error ? `<section class="job-detail-error"><h3 class="job-detail-heading text-danger-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>Error</h3><p class="mb-0 queue-full-path">${escapeHtml(job.error)}</p></section>` : '';
         html += `<tr id="job-detail-${escapeHtml(job.id)}" class="${isFilesExpanded ? '' : 'd-none'} job-files-detail" aria-hidden="${isFilesExpanded ? 'false' : 'true'}">
             <td colspan="8" class="job-expanded-cell"><div class="job-expanded-content">
@@ -2671,15 +2682,15 @@ function updateJobProgress(jobId, progress, publishers) {
         const label = row.querySelector('[data-queue-percent]');
         if (label) label.textContent = pct.toFixed(1) + '%';
         const count = row.querySelector('[data-queue-items]');
-        if (count) count.textContent = `${Number(job.progress.processed_items || 0).toLocaleString()} / ${job.progress.total_items ? Number(job.progress.total_items).toLocaleString() : '?'}`;
+        if (count) count.textContent = _queueFilesText(job.progress);
         const checked = row.querySelector('[data-queue-checked]');
-        if (checked) checked.textContent = `${Number(job.progress.processed_items || 0).toLocaleString()} / ${Number(job.progress.total_items || 0).toLocaleString()} checked`;
+        if (checked) checked.textContent = _queueFilesText(job.progress, ' checked');
         const phase = row.querySelector('.queue-phase:not([data-queue-checked])');
         if (phase) _fillQueuePhase(phase, _queuePhase(job));
     }
     const detail = document.getElementById('job-detail-' + jobId);
     const activity = detail?.querySelector('.job-current-activity p');
-    if (activity) activity.textContent = job.config?.resource_wait?.reason || job.progress.current_item || '';
+    if (activity) activity.textContent = _jobActivity(job);
     const results = document.getElementById('queue-publishers-' + jobId);
     if (results) {
         const html = _renderPublishersBlock(job);

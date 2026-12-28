@@ -120,7 +120,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             items: List of :class:`ProcessableItem` instances.
             config: Configuration for processing these items.
             registry: Live :class:`ServerRegistry` — publishers fan out via this.
-            library_name: Library name for log prefixes.
+            library_name: What the app log calls the job's files.
             callbacks: Dict with keys: progress_callback, worker_callback,
                 on_item_complete, cancel_check, pause_check, freeze_check.
             priority: Dispatch priority (1=high, 2=normal, 3=low).
@@ -138,7 +138,6 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             items=items,
             config=config,
             registry=registry,
-            library_name=library_name,
             callbacks=callbacks,
             priority=priority,
             kind=kind,

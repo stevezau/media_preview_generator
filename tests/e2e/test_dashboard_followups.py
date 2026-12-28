@@ -331,25 +331,25 @@ class TestExpandedJobRowLayout:
 
 @pytest.mark.e2e
 class TestQueueColumns:
-    def _job(self, message: str) -> dict:
+    def _job(self, message: str, *, processed: int = 382, total: int = 124896, status: str = "running") -> dict:
         return {
             "id": "12345678-aaaa-4bbb-8ccc-1234567890ab",
-            "status": "running",
+            "status": status,
             "library_name": "Movies",
             "created_at": datetime.now(UTC).isoformat(),
             "progress": {
                 "percent": 0,
-                "processed_items": 382,
-                "total_items": 124896,
+                "processed_items": processed,
+                "total_items": total,
                 "current_item": message,
             },
             "config": {},
         }
 
-    def _open(self, page: Page, app_url: str, message: str, width: int = 1440) -> None:
+    def _open(self, page: Page, app_url: str, message: str, width: int = 1440, **job_fields: object) -> None:
         mock_dashboard_defaults(page)
         mock_worker_groups(page)
-        job = self._job(message)
+        job = self._job(message, **job_fields)
         page.route("**/api/jobs?**", lambda r: _fulfill_json(r, {"jobs": [job], "total": 1, "page": 1}))
         page.set_viewport_size({"width": width, "height": 900})
         page.goto(app_url + "/")
@@ -381,7 +381,7 @@ class TestQueueColumns:
     ) -> None:
         self._open(authed_page, app_url, "Checking Plex loudness 382/124896")
         cell = authed_page.locator(".job-row .queue-progress-cell")
-        expect(cell.locator(".queue-items")).to_have_text("382 / 124,896")
+        expect(cell.locator(".queue-items")).to_have_text("382 of 124,896 files")
         expect(cell.locator(".queue-phase")).to_have_text("Checking Plex loudness")
         assert "124896" not in cell.inner_text()
 
@@ -390,8 +390,42 @@ class TestQueueColumns:
     ) -> None:
         self._open(authed_page, app_url, "1 file waiting for another GPU · 382/124896 completed")
         cell = authed_page.locator(".job-row .queue-progress-cell")
-        expect(cell.locator(".queue-items")).to_have_text("382 / 124,896")
+        expect(cell.locator(".queue-items")).to_have_text("382 of 124,896 files")
         expect(cell.locator(".queue-phase")).to_have_text("1 file waiting for another GPU")
+
+    def test_a_one_file_job_shows_only_its_bar_until_there_is_something_to_say(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        self._open(authed_page, app_url, "0/1 completed", processed=0, total=1)
+        cell = authed_page.locator(".job-row .queue-progress-cell")
+        expect(cell.locator("[data-queue-percent]")).to_be_visible()
+        assert cell.inner_text().strip() == "0.0%"
+
+        # Read in the same task as the event: the page's own queue read redraws the row from the first message.
+        drawn = authed_page.evaluate(
+            """() => {
+                updateJobProgress('12345678-aaaa-4bbb-8ccc-1234567890ab',
+                    { current_item: 'Checking existing previews\u2026 0/1' });
+                return document.querySelector('.job-row .queue-progress-cell').innerText.split("\\n").map(t => t.trim()).filter(Boolean);
+            }"""
+        )
+        assert drawn == ["0.0%", "Checking existing previews"]
+
+    @pytest.mark.parametrize(("status", "heading"), [("running", "Current activity"), ("completed", "Last activity")])
+    def test_job_details_do_not_repeat_the_count_as_an_activity(
+        self, authed_page: Page, app_url: str, status: str, heading: str
+    ) -> None:
+        self._open(authed_page, app_url, "Checking existing previews\u2026 3/10", processed=3, total=10, status=status)
+        authed_page.locator(".job-row .job-details-toggle").first.click()
+        activity = authed_page.locator(".job-files-detail .job-current-activity")
+        expect(activity).to_contain_text(heading)
+        expect(activity.locator("p.queue-full-path")).to_have_text("Checking existing previews")
+
+        job = self._job("Checking existing previews\u2026 3/10", processed=3, total=10, status=status)
+        window = authed_page.evaluate(
+            "job => { _renderModalContext(job); return document.querySelector('.ov-cur').textContent; }", job
+        )
+        assert window == f"{heading}Checking existing previews"
 
     def test_dedupe_strips_only_a_trailing_count_equal_to_the_shown_one(self, authed_page: Page, app_url: str) -> None:
         cases = {
