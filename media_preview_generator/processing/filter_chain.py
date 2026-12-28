@@ -22,6 +22,13 @@ DV5_PATH_APPLE_VIDEOTOOLBOX = "videotoolbox_dv5_apple"
 # their pixels alone. HDR chains read the real tag and never get it.
 SDR_TRANSFER_FILTER = "setparams=color_trc=bt709"
 
+# Output options for a run that writes one picture per interval with ``build_fps_filter``, where a picture's place in
+# the sequence is its time. When a video's size changes part-way, or any setting that makes a GPU decoder start again,
+# FFmpeg rebuilds the filter chain and the new fps filter counts from 0 s again. By default FFmpeg keeps pictures up to
+# two places late, so repeats got in and every later picture was up to two intervals late. Pictures come exactly one
+# place apart, so anything half a place late is a repeat.
+DROP_REPEATED_PICTURES = ("-frame_drop_threshold", "0.5")
+
 # jellyfin-ffmpeg's tonemap_opencl / tonemap_cuda options for Dolby Vision Profile 5. No ``peak``, so each frame's peak
 # comes from its RPU (L1 max), as libplacebo does: an override (``peak=100`` and anything lower all mean 1000 nits)
 # made thumbnails about half as bright as libplacebo's. ``tradeoff=0`` because the filters' low-power mode (auto-on

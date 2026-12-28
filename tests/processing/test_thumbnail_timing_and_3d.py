@@ -27,6 +27,7 @@ from media_preview_generator.processing.filter_chain import (
     build_dv5_vf,
     build_fps_filter,
 )
+from tests.helpers.changing_video import make_video_that_changes_size
 from tests.helpers.ffmpeg_runs import (
     EXPECTED,
     INTERVAL_S,
@@ -131,6 +132,25 @@ class TestThumbnailsStartAtZero:
 
         assert_published(outcome, 1)
         assert _brightness(tmp_path / "frames" / outcome.frames_left[0]) < 12
+
+
+class TestVideoThatChangesPartWay:
+    """FFmpeg rebuilds its filter chain when the video's size or, on a GPU, any of its settings change.
+
+    The rebuilt fps filter starts again at 0 s, and FFmpeg let up to two of its repeated pictures through, so every
+    later thumbnail was up to two intervals late.
+    """
+
+    @needs_ffmpeg
+    def test_every_thumbnail_still_shows_its_own_time(self, ffmpeg_run, tmp_path, mock_config):
+        make_video_that_changes_size(tmp_path / "movie.mkv", cuts_s=(0, 25, 35, 60), luma="T*4")
+
+        outcome = _real_run(ffmpeg_run, mock_config, duration_s=60)
+
+        # Brightness is 4 × seconds, so neighbouring thumbnails are 40 apart.
+        brightness = [_brightness(tmp_path / "frames" / name) for name in outcome.frames_left]
+        assert [round(value / 40) for value in brightness] == [0, 1, 2, 3, 4, 5], brightness
+        assert_published(outcome, 6)
 
 
 class TestSideDataTwiceDetection:
