@@ -17,6 +17,7 @@ from PIL import Image, ImageStat
 from media_preview_generator.inspector import frames
 from media_preview_generator.inspector.frames import FramesBusyError, FramesError, exact_frames
 from media_preview_generator.media.ffprobe import ffprobe_path_for
+from tests.helpers.changing_video import make_video_that_changes_size
 
 FFMPEG = "/usr/bin/ffmpeg"
 REAL_FFMPEG = shutil.which("ffmpeg")
@@ -208,6 +209,16 @@ class TestRealPictures:
         shown = [_brightness(jpeg) / (24 * 255 / 219) for _, jpeg in got]
         for (label_ms, _), seconds in zip(got, shown, strict=True):
             assert abs(seconds - label_ms / 1000) < 0.2, shown
+
+    def test_frames_keep_their_labels_when_the_video_changes_part_way(self, cache, tmp_path):
+        clip = tmp_path / "clip.ts"
+        make_video_that_changes_size(clip, cuts_s=(0, 3, 5, 9), luma="16+T*24")
+
+        got = exact_frames(str(clip), start_ms=0, count=8, width=160, ffmpeg=REAL_FFMPEG)
+
+        assert [t for t, _ in got] == [n * 1000 for n in range(8)]
+        shown = [_brightness(jpeg) / (24 * 255 / 219) for _, jpeg in got]
+        assert [round(seconds) for seconds in shown] == list(range(8)), shown
 
 
 class TestFailures:

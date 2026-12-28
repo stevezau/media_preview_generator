@@ -66,6 +66,7 @@ from .ffmpeg_exits import (
 )
 from .ffmpeg_output import clean_output_images, parse_ffmpeg_progress_line, save_ffmpeg_failure_log
 from .filter_chain import (
+    DROP_REPEATED_PICTURES,
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
@@ -851,7 +852,7 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, read_without_sei: boo
     if settings.frame_args is not None:
         args += settings.frame_args.output_args(threads)
     else:
-        args += [f"{settings.output_folder}/img-%06d.jpg"]
+        args += [*DROP_REPEATED_PICTURES, f"{settings.output_folder}/img-%06d.jpg"]
     return _Command(args, hw_decode_active, uses_vulkan)
 
 
