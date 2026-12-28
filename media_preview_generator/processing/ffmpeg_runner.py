@@ -80,6 +80,12 @@ if TYPE_CHECKING:
 ACTIVE_TIMEOUT_LINE = "[media_preview_generator] FFmpeg exceeded its active attempt time limit"
 PROCESS_EXIT_PENDING_LINE = "[media_preview_generator] FFmpeg did not exit after termination; cleanup is pending"
 DIAGNOSTIC_LIMIT_LINE = "[media_preview_generator] FFmpeg exceeded the chapter diagnostic output limit"
+
+# A thumbnail's place in the sequence is its time. When a video's size changes part-way, or any setting that makes a GPU
+# decoder start again, FFmpeg rebuilds the filter chain and the new fps filter counts from 0 s again. By default FFmpeg
+# keeps pictures up to two places late, so repeats got in and every later thumbnail was up to two intervals late.
+# Thumbnails come exactly one place apart, so anything half a place late is a repeat.
+DROP_REPEATED_THUMBNAILS = ("-frame_drop_threshold", "0.5")
 # For a run with a stderr cap: how much is read at a time, how many of the last lines are kept, and how many lines that
 # decide the run's verdict are kept besides them (this module's own marker lines are always kept).
 _CAPPED_READ_BYTES = 64 * 1024
@@ -851,7 +857,7 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, read_without_sei: boo
     if settings.frame_args is not None:
         args += settings.frame_args.output_args(threads)
     else:
-        args += [f"{settings.output_folder}/img-%06d.jpg"]
+        args += [*DROP_REPEATED_THUMBNAILS, f"{settings.output_folder}/img-%06d.jpg"]
     return _Command(args, hw_decode_active, uses_vulkan)
 
 

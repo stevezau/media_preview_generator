@@ -79,6 +79,23 @@ def _make_video_after_audio(path: Path, duration_s: float, offset_s: float = 0.0
     assert float(start["video"]) > float(start["audio"]), starts
 
 
+def _make_video_that_changes_size_twice(path: Path) -> None:
+    """A real 60 s video whose brightness is 4 × its time in seconds; its frame size changes at 25 s and at 35 s."""
+    joined = b""
+    for start_s, end_s, size in ((0, 25, "64x36"), (25, 35, "128x72"), (35, 60, "64x36")):
+        done = subprocess.run(
+            [FFMPEG, "-nostdin", "-loglevel", "error", "-f", "lavfi",
+             "-i", f"nullsrc=s={size}:r=25:d={end_s - start_s},geq=lum='(T+{start_s})*4':cb=128:cr=128",
+             "-c:v", "mpeg2video", "-q:v", "2", "-bf", "0", "-muxdelay", "0", "-output_ts_offset", str(start_s),
+             "-f", "mpegts", "-"],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )  # fmt: skip
+        joined += done.stdout
+    path.write_bytes(joined)
+
+
 def _brightness(path: Path) -> float:
     with Image.open(path) as image:
         return ImageStat.Stat(image.convert("L")).mean[0]
@@ -131,6 +148,25 @@ class TestThumbnailsStartAtZero:
 
         assert_published(outcome, 1)
         assert _brightness(tmp_path / "frames" / outcome.frames_left[0]) < 12
+
+
+class TestVideoThatChangesPartWay:
+    """FFmpeg rebuilds its filter chain when the video's size or, on a GPU, any of its settings change.
+
+    The rebuilt fps filter starts again at 0 s, and FFmpeg let up to two of its repeated pictures through, so every
+    later thumbnail was up to two intervals late.
+    """
+
+    @needs_ffmpeg
+    def test_every_thumbnail_still_shows_its_own_time(self, ffmpeg_run, tmp_path, mock_config):
+        _make_video_that_changes_size_twice(tmp_path / "movie.mkv")
+
+        outcome = _real_run(ffmpeg_run, mock_config, duration_s=60)
+
+        # Brightness is 4 × seconds, so neighbouring thumbnails are 40 apart.
+        brightness = [_brightness(tmp_path / "frames" / name) for name in outcome.frames_left]
+        assert [round(value / 40) for value in brightness] == [0, 1, 2, 3, 4, 5], brightness
+        assert_published(outcome, 6)
 
 
 class TestSideDataTwiceDetection:
