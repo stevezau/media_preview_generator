@@ -55,6 +55,7 @@ from ...processing.ffmpeg_exits import (
     gpu_lacks_the_format,
     hwaccel_in,
     input_video_stream,
+    side_data_twice_fix,
     video_has_no_decoder,
     video_is_damaged,
 )
@@ -373,6 +374,24 @@ def decode_command(
     command += ["-copyts", "-i", path, "-an", "-sn", "-dn", "-fps_mode", "passthrough",
                 "-vf", f"{video_filter},showinfo", "-f", "rawvideo", "-"]  # fmt: skip
     return command, decode.active
+
+
+def _without_sei(command: list[str], drop_sei_bsf: str) -> list[str]:
+    """``command`` (:func:`decode_command`) reading the video without its SEI (``side_data_twice_fix``).
+
+    An open-GOP H.264 encode marks its keyframes in the SEI, so ``-skip_frame nokey`` would keep only the first one:
+    every frame is decoded instead and the I pictures are kept.
+    """
+    again = list(command)
+    if "-bsf:V:0" in again:  # the packets it drops are counted from the file's own
+        again[again.index("-bsf:V:0") + 1] += f",{drop_sei_bsf}"
+    else:
+        again[again.index("-ss") : again.index("-ss")] = ["-bsf:V:0", drop_sei_bsf]
+    if "nokey" in again:
+        at = again.index("nokey")
+        del again[at - 1 : at + 1]
+        again[again.index("-vf") + 1] = "select=eq(pict_type\\,I)," + again[again.index("-vf") + 1]
+    return again
 
 
 def _parse_pts(value: bytes, offset_s: float) -> float | None:
@@ -722,6 +741,8 @@ def run_decode(
 ) -> list[Row]:
     """Run one decode and read its text boxes chunk by chunk.
 
+    A video ffmpeg refuses for its side data (``side_data_twice_fix``) is decoded again at once without its SEI.
+
     Args:
         command: From :func:`decode_command`.
         hw_active: Decode runs on the GPU (a failure is then a :class:`GpuDecodeError`).
@@ -934,7 +955,18 @@ def run_decode(
     if misdecoded is not None:
         raise GpuDecodeError(misdecoded, fallback_kind=FALLBACK_CODEC)
     if returncode != 0:
-        lines = [line for line in stderr.decode("utf-8", "replace").splitlines() if not SAYS_NOTHING_RE.search(line)]
+        lines = stderr.decode("utf-8", "replace").splitlines()
+        drop_sei_bsf = side_data_twice_fix(returncode, lines)
+        # Never after a frame was read: ``detect_boxes`` may keep what it was given.
+        if drop_sei_bsf is not None and not boxes and drop_sei_bsf not in ",".join(command):
+            logger.debug("{} stores its 3D layout or rotation twice; reading it again without the stream's copy", name)
+            return run_decode(
+                _without_sei(command, drop_sei_bsf), hw_active=hw_active, detect_boxes=detect_boxes,
+                pts_offset_s=pts_offset_s, cancel_check=cancel_check, timeout_s=timeout_s, chunk_frames=chunk_frames,
+                name=name, scale=scale, pause_check=pause_check, progress_callback=progress_callback,
+                window_start_s=window_start_s, window_length_s=window_length_s, with_colour=with_colour,
+            )  # fmt: skip
+        lines = [line for line in lines if not SAYS_NOTHING_RE.search(line)]
         logger.debug("ffmpeg exited {} decoding {}; its last lines: {}", returncode, name, "\n".join(lines[-8:]))
         unstarted = setpriv_could_not_start(returncode, lines)
         if unstarted is not None:
