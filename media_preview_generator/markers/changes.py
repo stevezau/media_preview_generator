@@ -70,6 +70,12 @@ class Change:
 EVERYTHING = Change(everything=True)
 
 
+def code_version(version: int, step: int) -> int:
+    """The code's part of an answer's version: a detector stores a setting of the user's above it, in multiples of
+    ``step`` (credit text's window), or 0 for none."""
+    return version % step if step else version
+
+
 def can_change(
     changes: Mapping[int, Change],
     stored: int,

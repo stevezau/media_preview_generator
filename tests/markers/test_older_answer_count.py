@@ -242,7 +242,7 @@ def test_the_files_come_back_in_a_few_rows_however_many_they_are(tmp_path, monke
     older = versions.older_answer_paths(store.db_path, load_global({}))
 
     assert older == {MarkerType.INTRO: set(), MarkerType.CREDITS: paths}
-    assert len(rows) < 20
+    assert len([row for row in rows if str(row[-1]).startswith("[")]) == 1  # the others name a table's columns
 
 
 def test_the_query_and_the_store_agree_on_what_found_nothing(tmp_path):

@@ -24,7 +24,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
 from ..utils import log_swallowed
 from .audio.season_members import frame_rate_of
-from .changes import can_change
+from .changes import can_change, code_version
 from .credits.detector_due import readable_end_from_reason
 from .decide_agreement import file_clock_may_matter
 from .decide_model import DecisionStatus, TypeDecision
@@ -249,7 +249,7 @@ def answer_counts_as_current(ctx: PipelineContext, rec: FileRecord, spec: LocalD
     step = spec.version_step
     if step and stored // step != current // step:
         return False
-    stored_code, current_code = (stored % step, current % step) if step else (stored, current)
+    stored_code, current_code = code_version(stored, step), code_version(current, step)
     if stored_code > current_code:
         return True
     if ctx.force:

@@ -153,7 +153,7 @@ def the_roll(path: str, read: Callable[..., CreditsTextResult], *, after_end: bo
         # Its start walked back (1 fps rows) into the answer's own stretch: the scene the answer ended on is not where
         # the larger reading's run begins, so it is no roll after that scene (OMG 2 (2023): 90 s later still, and late).
         return found
-    return larger.through(Step.LARGER_FRAMES)
+    return larger.through(*(found.steps or ()))
 
 
 def read_credits(

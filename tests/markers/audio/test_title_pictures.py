@@ -26,7 +26,7 @@ from media_preview_generator.markers.audio.title_text import NameShown
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.media.ffprobe import MediaProbe
 from media_preview_generator.servers.base import ServerType
-from tests.markers.audio.helpers import DUR, Audio, season_spec
+from tests.markers.audio.helpers import DUR, Audio, saved_steps, season_spec
 from tests.markers.audio.season_helpers import (
     SIX,
     _answers,
@@ -190,10 +190,6 @@ def _job(store, path, pictures, *, words=lambda _path: [], force=False, points=N
     return audio
 
 
-def _steps(store, path) -> frozenset[str] | None:
-    return store.get_detector_steps(store.get_file(path).id, Source.SEASON_AUDIO)
-
-
 def _needs_worker(store, path) -> bool:
     ctx = _context(store, path)
     return season.season_audio_needs_worker(store.get_file(path), ctx)
@@ -222,7 +218,7 @@ class TestTheSeasonStep:
         audio = _job(store, paths[0], film(at, 9.0))
         assert _intro(store, paths[0]) == [(100, 109)]
         assert _decide(store, paths[0])[MarkerType.INTRO].rule is Rule.KNOWN_PICTURES
-        assert "pictures" in _steps(store, paths[0])
+        assert "pictures" in saved_steps(store, paths[0])
         # Its own from a minute before the earliest to a minute after the last, a minute at a time; then theirs.
         assert audio.decoded == [
             (paths[0], 0.0, 60.0, False),

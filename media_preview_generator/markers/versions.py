@@ -22,7 +22,7 @@ from loguru import logger
 from ..marker_types import SEASON_AUDIO_SOURCES, MarkerType, Source
 from ..sqlite_maintenance import open_readonly
 from .audio.season_files import SEASON_AUDIO_ANSWER_VERSION, SEASON_AUDIO_CHANGES
-from .changes import Change, can_change, steps_from_text
+from .changes import Change, can_change, code_version, steps_from_text
 from .credits.detector_due import CREDITS_TEXT_CHANGES, CREDITS_TEXT_VERSION, WINDOW_VERSION_STEP
 from .ownership import paths_with_markers
 from .settings import GlobalMarkersSettings
@@ -56,8 +56,7 @@ class AnswerVersion:
 
     def is_older(self, stored: int) -> bool:
         """Whether a stored version is an earlier one of the code. A window part (``version_step``) doesn't count."""
-        code, current = self._code_versions(stored)
-        return code < current
+        return code_version(stored, self.version_step) < code_version(self.version, self.version_step)
 
     def is_worth_a_redo(self, stored: int, steps: str | None, *, found_nothing: bool) -> bool:
         """Whether a version since ``stored`` can change an answer.
@@ -67,13 +66,8 @@ class AnswerVersion:
             steps: Its steps as stored (``changes.steps_to_text``).
             found_nothing: Whether it found nothing.
         """
-        code, current = self._code_versions(stored)
+        code, current = code_version(stored, self.version_step), code_version(self.version, self.version_step)
         return can_change(self.changes, code, current, steps_from_text(steps), found_nothing=found_nothing)
-
-    def _code_versions(self, stored: int) -> tuple[int, int]:
-        """The code's part of a stored version, and of the version now."""
-        step = self.version_step
-        return (stored % step, self.version % step) if step else (stored, self.version)
 
     def older_sql(self, column: str) -> tuple[str, list[int]]:
         """:meth:`is_older` for a column of stored versions, as an SQL condition and its parameters."""
@@ -93,7 +87,7 @@ def answer_versions() -> tuple[AnswerVersion, ...]:
     """
     return (
         AnswerVersion(
-            "credits_text",
+            Source.CREDITS_TEXT.value,
             frozenset({Source.CREDITS_TEXT}),
             frozenset({MarkerType.CREDITS}),
             CREDITS_TEXT_VERSION,
@@ -102,7 +96,7 @@ def answer_versions() -> tuple[AnswerVersion, ...]:
             version_step=WINDOW_VERSION_STEP,
         ),
         AnswerVersion(
-            "season_audio",
+            Source.SEASON_AUDIO.value,
             SEASON_AUDIO_SOURCES,
             frozenset({MarkerType.INTRO}),
             SEASON_AUDIO_ANSWER_VERSION,

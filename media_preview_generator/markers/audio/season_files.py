@@ -43,7 +43,8 @@ def season_answer_version(season_version: int, check_version: int) -> int:
 
 
 SEASON_AUDIO_ANSWER_VERSION = season_answer_version(SEASON_AUDIO_VERSION, end_picture.CHECK_VERSION)
-# What each version above can change (``changes``): a redo reads only those files.
+# What each version above can change (``changes``): a redo reads only those files. It is all that makes an older answer
+# due on a redo (``season.season_audio_due`` only holds it).
 SEASON_AUDIO_CHANGES: dict[int, Change] = {4022: EVERYTHING}
 # How many files of the previous season are asked for an episode alone in its season (their hint was right for 48 of 82
 # such episodes, wrong for 10), and the most episodes of a season compared, the nearest by number: a cost limit, as a

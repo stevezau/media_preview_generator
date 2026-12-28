@@ -27,7 +27,7 @@ from media_preview_generator.markers.decide_model import (
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.executor import Placement, placed_on
-from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise
+from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise, saved_steps
 from tests.markers.audio.season_helpers import episode_files, season_context
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import _run
@@ -317,10 +317,6 @@ def _publish(store, path, **kwargs):
     return decision.status is DecisionStatus.DECIDED, decision.reason
 
 
-def _steps(store, path) -> frozenset[str] | None:
-    return store.get_detector_steps(store.get_file(path).id, Source.SEASON_AUDIO)
-
-
 def _opening(store, path) -> Candidate:
     (found,) = store.get_evidence(store.get_file(path).id)
     assert found.source is Source.SEASON_AUDIO
@@ -341,13 +337,13 @@ class TestTheDetector:
         assert _opening(store, episodes[0]).shows_name is shown
         ((path, end_s, _how),) = audio.read
         assert path == episodes[0] and end_s == pytest.approx(14.0, abs=0.3)
-        assert _steps(store, episodes[0]) == {"show_name"}
+        assert saved_steps(store, episodes[0]) == {"show_name"}
 
     def test_an_opening_long_enough_to_count_alone_isnt_read(self, store, episodes):
         with Audio(points=_points(24.0), words=LOGO) as audio:
             assert _publish(store, episodes[0]) == (True, "single source (season_audio)")
         assert audio.read == [] and _opening(store, episodes[0]).shows_name is None
-        assert _steps(store, episodes[0]) == frozenset()
+        assert saved_steps(store, episodes[0]) == frozenset()
 
     @pytest.mark.parametrize(("force", "reads"), [(False, 1), (True, 2)])
     @pytest.mark.parametrize("words", [NAME, LOGO])
