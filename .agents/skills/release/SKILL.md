@@ -53,7 +53,7 @@ CI caches the image's system packages, and Dependabot doesn't raise them. On a b
 - raise `ARG JELLYFIN_FFMPEG_VERSION` if `jellyfin-ffmpeg8` has a newer release, with `ffmpeg_version` and its sha256 in
   `nodes/macos/install-worker.sh`.
 
-After the owner merges either PR, start again from step 1.
+After either PR is merged, start again from step 1.
 
 ## 3. Notes and version
 

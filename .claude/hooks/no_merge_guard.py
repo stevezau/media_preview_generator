@@ -1,58 +1,48 @@
 #!/usr/bin/env python3
-"""PreToolUse (Bash and GitHub MCP tools): refuse a command that merges a pull request or pushes to a protected branch.
+"""PreToolUse (Bash and GitHub MCP tools): agents merge into `dev` only, and leave what is the owner's to the owner.
 
-This is a speed bump, not a security boundary. A determined command (an alias, a script file, a different binary)
-gets past it, and it is deliberately over-broad on strings: it searches the whole command text, so
-`echo "git push origin main" > notes.txt` is denied too. The boundary is server side: the repository ruleset and
-the required `ai-review (dev)` and `ai-review (main)` checks.
+This is a speed bump, not a security boundary: an alias, a script file, a shell function, curl or a variable that holds
+the whole command gets past it. The boundary is server side: the repository rulesets and the required `ai-review (dev)`
+and `ai-review (main)` checks. It is over-broad on strings: text in quotes or a heredoc is read as commands too (it may
+be for `sh -c`), so `echo "git push origin main" > notes.txt` is denied. Write such text with the Edit or Write tool.
 
-Denied (exit 2, one line on stderr): `gh pr merge` (the words `gh`, `pr`, `merge` in order in one command, with global
-flags between them; text inside a quoted argument doesn't count) and `gh pr review` (`review` is the first word after
-`pr` that isn't a flag, so `gh pr list --search review` passes).
+A command is read the way a shell reads it (`ShellText`), so quotes, `$(...)`, backticks, comments, redirects and
+heredocs neither hide a call nor end it early, and each call is judged on its own.
 
-Every `gh api graphql` call is refused, read or write, in any spelling (`graphql`, `/graphql`, `graphql/`, a full
-URL): agents use `gh pr view`, `gh issue view` and REST, and a query string can't be checked for a mutation.
+Denied (exit 2, one line on stderr):
 
-Every other `gh api` write is refused too: `gh api` is an allowlist that fails closed. A write the guard can't fully
-parse is refused: an unknown flag, a short-flag cluster with an unknown letter, no endpoint or more than one (the
-words of a `bash -c "... && ..."` body that shlex can't split come out as loose words, so a write there is refused), a
-path segment that isn't `[\\w.-]+` (or `{owner}` or `{repo}`), or a `#`, `%`, `$` or backtick in the path. Reads
-(an effective GET: no method other than GET, no field flag without an explicit GET since gh turns fields into a POST,
-no `--input`) are not held to that strictness, so `$REPO` in a path, a full URL or `-H 'Accept: ...'` passes. The
-writes that pass: POST on an issue's or a pull request's comments (and a review comment's replies); PATCH or DELETE
-on an issue comment; PATCH on a pull request when every field is `title` or `body` (agents edit pull request text
-this way because `gh pr edit` is broken here). Contents, refs, reviews, labels, check runs and merges are refused. So
-are `gh alias set` and `gh alias import`, and a variable as the command word before `api`.
-
-Out of scope, and the reason this stays a speed bump: string matching can't see shell expansion, so
-`$(...)`, a script file or a different binary gets past it, and so do a gh alias written straight into gh's
-config.yml, a shell function that wraps gh, any other gh write command (repo delete, secret set, workflow run,
-`pr close`, `pr edit --base`, release create) and curl to api.github.com. The GitHub ruleset and the `ai-review`
-checks are the boundary.
-
-Also denied: applying the `ai-review-override` label (any letter case); `git push` that
-forces, mirrors, prunes, pushes all branches, uses a wildcard refspec, names a protected branch (dev, main, master)
-as the destination, or names no branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the
-command hides the branch.
-
-An MCP tool (the settings matcher is `mcp__.*`) whose name ends in `merge_pull_request`,
-`pull_request_review_write` or `delete_repository` is denied under any server. Otherwise it is checked here only
-when its name, casefolded, contains `github` or its server segment (between `mcp__` and the next `__`) is `gh`; any
-other MCP tool exits 0 at once. Such a call is denied when the name ends in `push_files`, `create_or_update_file` or
-`delete_file`, or when a label field of its input holds the override label (a body or comment that only mentions it is
-allowed). The label walk is key-based, so a known gap remains: the label inside a
-JSON string under another key.
+- `gh pr merge`, unless the whole command is `gh pr merge <number>` with only `--merge`, `--squash`, `--auto` or
+  `--delete-branch`, and GitHub says the pull request goes into `dev`. Nothing may stand beside it, or it could change
+  the repository or the base after the base was read.
+- `gh pr review`, and the `ai-review-override` label in any letter case, anywhere in a command that also says "label".
+- `gh api` writes that merge, review, change rulesets or branch protection, write files, refs or releases (a release
+  makes its tag), or delete a repository; and a write whose endpoint, or whose labels, can't be seen here. Every other
+  write passes, and so does every read.
+- `gh api graphql`, unless its query can be seen here and holds no mutation. A query in a file, a pipe or a variable
+  can't: put it in `-f query='...'` or a heredoc.
+- `gh alias set` and `gh alias import`, which can hide any of these.
+- `git push` that forces, mirrors, prunes, pushes all branches, uses a wildcard refspec, names a protected branch (dev,
+  main, master) as the destination, or names no branch (or `HEAD`) while the current branch is protected or a `cd`
+  earlier in the command hides the branch.
+- An MCP tool (the settings matcher is `mcp__.*`) whose name ends in `merge_pull_request`, `pull_request_review_write`
+  or `delete_repository`, on any server. On a server named for GitHub (or `gh`), also `push_files`,
+  `create_or_update_file` and `delete_file`, and a label field that holds the override label. A body that only mentions
+  the label passes; a label inside a JSON string under another key is a known gap.
+- A command that takes longer than `DEADLINE_SECONDS` to check, because a hook that times out blocks nothing.
 
 Everything else exits 0. A missing or odd payload fails open.
 """
 
 from __future__ import annotations
 
+import functools
 import re
-import shlex
+import signal
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import unquote
 
 from _hooklib import read_payload
 
@@ -62,36 +52,163 @@ MCP_WRITE_TOOLS = ("push_files", "create_or_update_file", "delete_file")
 # Denied on any server: the same tool under another prefix (a plugin's) is the same write.
 MCP_ANY_SERVER_TOOLS = ("merge_pull_request", "pull_request_review_write", "delete_repository")
 PROTECTED = {"dev", "main", "master"}
+# Both are shorter than the hook's own timeout in .claude/settings.json.
+DEADLINE_SECONDS = 8
+BASE_LOOKUP_SECONDS = 6
+
 FORCE_FLAGS = {"-f", "--force", "--force-if-includes", "--mirror", "--all"}
 VALUE_OPTIONS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 # git global options that take their value as the next word.
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
-# A command segment ends at one of these. Quotes are not boundaries, so `sh -c '...'` and `$(...)` are searched too.
-SEPARATORS = re.compile(r"[;&|\n`()]+")
-GH_PR_MERGE = re.compile(r"\bgh\b.*?\bpr\b.*?\bmerge\b")
-GH_API_GRAPHQL = re.compile(r"(?:^|/)graphql/?(?:\?.*)?$", re.I)
-# `gh api` flags (pflag): these letters take a value, the rest of the word or the next word; `i` takes none.
-GH_API_SHORT_WITH_VALUE = set("XfFHqtp")
-GH_API_SHORT_FLAGS = {"i"}
-GH_API_LONG_WITH_VALUE = {
-    "--method", "--field", "--raw-field", "--header", "--jq", "--template", "--hostname", "--cache", "--preview",
-    "--input",
-}  # fmt: skip
-GH_API_LONG_FLAGS = {"--paginate", "--slurp", "--include", "--silent", "--verbose"}
-GH_API_FIELD_FLAGS = {"f", "F", "--field", "--raw-field"}
-GH_API_SEGMENT = re.compile(r"[\w.-]+|\{owner\}|\{repo\}")
-REPO_PATH = r"repos/[^/]+/[^/]+/"
-# The writes agents make through `gh api`, by method: comments and review-comment replies.
-GH_API_ALLOWED_WRITES = {
-    "POST": re.compile(REPO_PATH + r"(?:issues/\d+/comments|pulls/\d+/comments(?:/\d+/replies)?)", re.I),
-    "PATCH": re.compile(REPO_PATH + r"issues/comments/\d+", re.I),
-    "DELETE": re.compile(REPO_PATH + r"issues/comments/\d+", re.I),
-}
-GH_API_PULL_REQUEST = re.compile(REPO_PATH + r"pulls/\d+", re.I)
-GH_API_PULL_REQUEST_TEXT_FIELDS = {"title", "body"}
 # `cd x && git push origin HEAD` pushes whatever branch x has, which can't be known here.
 DIRECTORY_CHANGE = re.compile(r"(?<![\w./-])(?:cd|pushd)\s")
 QUOTES = re.compile(r"[\"']")
+
+MERGE_COMMAND = re.compile(r"gh[ \t]+pr[ \t]+merge[ \t]+(\d+)(?:[ \t]+--(?:merge|squash|auto|delete-branch))*")
+GH_VALUE_OPTIONS = {"-R", "--repo", "--hostname"}
+GH_API_SHORT_OPTIONS = {
+    "X": "--method", "f": "--raw-field", "F": "--field", "H": "--header", "q": "--jq", "t": "--template",
+    "p": "--preview",
+}  # fmt: skip
+GH_API_VALUE_OPTIONS = {*GH_API_SHORT_OPTIONS.values(), "--input", "--cache", "--hostname"}
+# A write to an endpoint with one of these as a path segment is the owner's.
+OWNER_ONLY_SEGMENTS = {
+    "merge", "merges", "merge-upstream", "reviews", "rulesets", "branches", "protection", "contents", "git", "releases",
+}  # fmt: skip
+WHOLE_REPOSITORY = re.compile(r"(?:.*/)?repos/[^/]+(?:/[^/]+)?")
+# How a query that only reads starts; one that starts with a variable could be anything.
+GRAPHQL_READ = re.compile(r"\s*(?:query\b|fragment\b|\{\s*[\w.])")
+
+# Stands in a word for what only the shell knows: a variable, `$(...)` or backticks.
+HIDDEN = "\0"
+EXPANSION = r"\$\w+ | \$\{[^}$`]*\}? | \$[@*\#?$!-]"
+IN_DOUBLE_QUOTES = re.compile(
+    rf"""(?P<quote>") | \\(?P<escaped>["$`\\\n]) | (?P<open>\$\(|`) | (?P<hidden>{EXPANSION})
+    | (?P<text>[^"$`\\]+|.)""",
+    re.S | re.X,
+)
+UNQUOTED = re.compile(
+    rf"""\$?'(?P<single>[^']*)' | (?P<quote>\$?") | \\(?P<escaped>.) | (?P<open>\$\(|[(`]) | (?P<close>\))
+    | (?P<hidden>{EXPANSION}) | (?P<redirect>&>>?|<<<|<<-?|>>|[<>]&|>\||[<>]) | (?P<end>[;&|\n])
+    | (?P<space>[^\S\n]+) | (?P<comment>(?<![^\s;&|()`])\#[^\n]*) | (?P<text>[^\s\\'"$`;&|()<>\#]+|.)""",
+    re.S | re.X,
+)
+
+
+class Frame:
+    """What is being read at one level: the command itself, or a `$(...)`, `(...)` or backtick part of it."""
+
+    def __init__(self, opener: str = "") -> None:
+        self.opener = opener
+        self.quoted = False
+        self.words: list[str] = []
+        self.word: list[str] | None = None  # the pieces of the word being read, None between words
+        self.redirect = ""  # the operator whose target is the next word
+
+    def add(self, piece: str) -> None:
+        if self.word is None:
+            self.word = []
+        self.word.append(piece)
+
+
+class ShellText:
+    """Shell text split into `commands`, each a list of unquoted words; those in `$(...)` and backticks are included.
+
+    Text that isn't valid shell never fails: a quote that is never closed counts as a plain character. A redirect's
+    target and a heredoc's body are commands of one word, so that text fed to a shell is checked like `sh -c '...'`.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.position = 0
+        self.commands: list[list[str]] = []
+        self.heredocs: list[str] = []  # the delimiters of heredocs whose body starts on the next line
+        self.frames = [Frame()]
+        while self.position < len(text):
+            self.read_piece()
+        for frame in self.frames:
+            self.end_command(frame)
+
+    def read_piece(self) -> None:
+        frame = self.frames[-1]
+        # Always matches: the last alternative takes any one character.
+        match = (IN_DOUBLE_QUOTES if frame.quoted else UNQUOTED).match(self.text, self.position)
+        self.position = match.end()
+        kind = match.lastgroup
+        piece = match[kind]
+        if kind in ("text", "single"):
+            frame.add(piece)
+        elif kind == "escaped":
+            if piece != "\n":  # a backslash at the end of a line joins it to the next
+                frame.add(piece)
+        elif kind == "hidden":
+            frame.add(HIDDEN)
+        elif kind == "quote":
+            frame.quoted = not frame.quoted
+            frame.add("")
+        elif kind == "close" or (piece == "`" and frame.opener == "`"):
+            self.end_command(frame)
+            if frame.opener and (piece == "`") == (frame.opener == "`"):
+                self.frames.pop()
+        elif kind == "open":
+            if piece != "(":
+                frame.add(HIDDEN)
+            self.frames.append(Frame(piece))
+        elif kind == "redirect":
+            if frame.word and "".join(frame.word).isdigit():
+                frame.word = None  # the 2 of `2>file`
+            self.end_word(frame)
+            frame.redirect = piece
+        elif kind == "space":
+            self.end_word(frame)
+        elif kind == "end":
+            self.end_command(frame)
+            if piece == "\n":
+                self.read_heredocs()
+
+    def end_word(self, frame: Frame) -> None:
+        if frame.word is None:
+            return
+        word = "".join(frame.word)
+        frame.word = None
+        if not frame.redirect:
+            frame.words.append(word)
+        elif frame.redirect in ("<<", "<<-"):
+            self.heredocs.append(word)
+        else:
+            self.commands.append([word])
+        frame.redirect = ""
+
+    def end_command(self, frame: Frame) -> None:
+        self.end_word(frame)
+        frame.redirect = ""
+        if frame.words:
+            self.commands.append(frame.words)
+            frame.words = []
+
+    def read_heredocs(self) -> None:
+        for delimiter in self.heredocs:
+            end = re.compile(rf"^\t*{re.escape(delimiter)}$", re.M).search(self.text, self.position)
+            self.commands.append([self.text[self.position : end.start() if end else None]])
+            self.position = end.end() if end else len(self.text)
+        self.heredocs = []
+
+
+def is_command(word: str, name: str) -> bool:
+    """True for `name` and `/usr/bin/name`, and for `$GH` when `name` is gh."""
+    return word.rsplit("/", 1)[-1] == name or (name == "gh" and word == HIDDEN)
+
+
+def calls(words: list[str], name: str) -> Iterator[list[str]]:
+    """The arguments of each `name` in one command's words (`xargs git push`, `GH_PAGER= gh pr ...`).
+
+    The first reads to the end. A later one is text far more often than a call and reads to the next `name`: if each
+    read to the end, a long repetitive command would take quadratic time.
+    """
+    starts = [index for index, word in enumerate(words) if is_command(word, name)]
+    for number, start in enumerate(starts):
+        end = starts[number + 1] if 0 < number < len(starts) - 1 else len(words)
+        yield words[start + 1 : end]
 
 
 def destination(refspec: str) -> str:
@@ -103,15 +220,19 @@ def destination(refspec: str) -> str:
     return dest.removeprefix("refs/").removeprefix("heads/")
 
 
-def current_branch(directory: str) -> str | None:
-    """The checked-out branch in `directory`, or None when git can't say."""
+def output_of(command: list[str], cwd: str, seconds: float) -> str | None:
+    """What `command` prints, or None when it fails, is missing or takes longer than `seconds`."""
     try:
-        done = subprocess.run(
-            ["git", "-C", directory, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=10
-        )
-    except (OSError, subprocess.SubprocessError):
+        done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=seconds)
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return done.stdout.strip() if done.returncode == 0 else None
+
+
+@functools.cache
+def current_branch(directory: str) -> str | None:
+    """The checked-out branch in `directory`, or None when git can't say."""
+    return output_of(["git", "rev-parse", "--abbrev-ref", "HEAD"], directory, DEADLINE_SECONDS)
 
 
 def push_problem(global_options: list[str], arguments: list[str], cwd: str, moved: bool = False) -> str | None:
@@ -167,211 +288,154 @@ def push_problem(global_options: list[str], arguments: list[str], cwd: str, move
     return None
 
 
-def git_push(words: list[str], cwd: str, moved: bool) -> str | None:
-    """Check each `git ... push` in one command's words."""
-    for index, word in enumerate(words):
-        if not is_command(word, "git"):
-            continue
-        rest = words[index + 1 :]
-        position = 0
-        while position < len(rest) and rest[position].startswith("-"):
-            position += 2 if rest[position] in GIT_VALUE_OPTIONS else 1
-        if position < len(rest) and rest[position] == "push":
-            if problem := push_problem(rest[:position], rest[position + 1 :], cwd, moved):
-                return problem
-    return None
-
-
-def is_command(word: str, name: str) -> bool:
-    """True for `name`, `/usr/bin/name` and `\\name`."""
-    return word.lstrip("\\").rsplit("/", 1)[-1] == name
-
-
-def gh_pr_merge_or_review(words: list[str]) -> str | None:
-    """`merge` when `gh`, `pr` and `merge` appear in that order; `review` when `review` is the first non-flag word
-    after `pr`, so a search for the word doesn't count."""
-    for index, word in enumerate(words):
-        if is_command(word, "gh"):
-            rest = words[index + 1 :]
-            if "pr" not in rest:
-                continue
-            after = rest[rest.index("pr") + 1 :]
-            if "merge" in after:
-                return "merge"
-            args = iter(after)
-            for arg in args:
-                if arg in ("-R", "--repo"):
-                    next(args, None)
-                elif not arg.startswith("-"):
-                    if arg == "review":
-                        return "review"
-                    break
+def git_problem(rest: list[str], cwd: str, moved: bool) -> str | None:
+    """Why `git` with these arguments is refused, or None."""
+    position = 0
+    while position < len(rest) and rest[position].startswith("-"):
+        position += 2 if rest[position] in GIT_VALUE_OPTIONS else 1
+    if position < len(rest) and rest[position] == "push":
+        return push_problem(rest[:position], rest[position + 1 :], cwd, moved)
     return None
 
 
 class ApiCall:
-    """One `gh api` call's words, read like gh does (pflag). `unparsed` says why the guard can't read it."""
+    """One `gh api` call's words, read like gh does (pflag)."""
 
     def __init__(self, words: list[str]) -> None:
-        self.method: str | None = None
-        self.field_keys: list[str] = []
-        self.field_values: list[str] = []
-        self.has_input = False
-        self.positionals: list[str] = []
-        self.unparsed: str | None = None
-        args = iter(words)
-        for word in args:
+        self.method = ""
+        self.input = ""
+        self.fields: list[tuple[str, str]] = []
+        self.endpoints: list[str] = []  # gh takes one; a second is checked too
+        rest = iter(words)
+        for word in rest:
             if word == "--":
-                self.positionals.extend(args)
+                self.endpoints.extend(rest)
             elif word.startswith("--"):
-                self.long_option(word, args)
-            elif word.startswith("-") and len(word) > 1:
-                self.short_cluster(word, args)
+                name, equals, value = word.partition("=")
+                if name in GH_API_VALUE_OPTIONS:
+                    self.option(name, value if equals else next(rest, ""))
+            elif word.startswith("-"):
+                self.short_options(word, rest)
             else:
-                self.positionals.append(word)
+                self.endpoints.append(word)
+
+    def short_options(self, word: str, rest: Iterator[str]) -> None:
+        """`-i`, `-X PUT`, `-XPUT`, `-X=PUT` or `-iXPUT`: a letter that takes a value takes the rest of the word."""
+        for position, letter in enumerate(word[1:], 2):
+            if letter in GH_API_SHORT_OPTIONS:
+                self.option(GH_API_SHORT_OPTIONS[letter], word[position:].removeprefix("=") or next(rest, ""))
+                return
 
     def option(self, name: str, value: str) -> None:
-        if name in ("X", "--method"):
-            self.method = value
-        elif name in GH_API_FIELD_FLAGS:
-            key, _, field = value.partition("=")
-            self.field_keys.append(key)
-            self.field_values.append(field)
+        if name == "--method":
+            self.method = value.upper()
         elif name == "--input":
-            self.has_input = True
-
-    def long_option(self, word: str, args) -> None:
-        name, equals, value = word.partition("=")
-        if name in GH_API_LONG_FLAGS:
-            return
-        if name not in GH_API_LONG_WITH_VALUE:
-            self.unparsed = f"the flag {name}"
-        else:
-            self.option(name, value if equals else next(args, ""))
-
-    def short_cluster(self, word: str, args) -> None:
-        for position, letter in enumerate(word[1:], 1):
-            if letter in GH_API_SHORT_WITH_VALUE:
-                self.option(letter, word[position + 1 :] or next(args, ""))
-                return
-            if letter not in GH_API_SHORT_FLAGS:
-                self.unparsed = f"the flag {word}"
-                return
+            self.input = value
+        elif name in ("--field", "--raw-field"):
+            key, _, text = value.partition("=")
+            self.fields.append((key, text))
 
     @property
     def writes(self) -> bool:
-        return self.verb != "GET" or self.has_input
-
-    @property
-    def verb(self) -> str:
-        return (self.method or ("POST" if self.field_keys or self.has_input else "GET")).upper()
-
-    @property
-    def endpoint(self) -> str | None:
-        """The endpoint, or None when there isn't exactly one."""
-        return self.positionals[0] if len(self.positionals) == 1 else None
+        """gh sends a POST when there is a field or a body and no method."""
+        return self.method not in ("GET", "HEAD") if self.method else bool(self.fields or self.input)
 
 
-def endpoint_problem(endpoint: str) -> str | None:
-    """Why the guard can't trust this endpoint's path, or None. Every segment must be a plain name."""
-    if re.search(r"[#$`\\]", endpoint):
-        return "a character in the path it can't read"
-    path = endpoint.partition("?")[0].strip("/")
-    if "%" in path:
-        return "a percent escape in the path"
-    segments = path.split("/")
-    if not all(GH_API_SEGMENT.fullmatch(segment) and segment not in (".", "..") for segment in segments):
-        return "a path segment it can't read"
+def graphql_problem(call: ApiCall, command: str) -> str | None:
+    """Why this GraphQL call is refused, or None. `command` is the whole command, where a heredoc's text is."""
+    queries = [value for key, value in call.fields if key == "query"]
+    stdin = call.input == "-" or "@-" in queries
+    shown = [query for query in queries if query != "@-"]
+    if "mutation" in ("".join(shown) + (command if stdin else "")).casefold():
+        return "a GraphQL mutation"
+    if not call.fields and not call.input:
+        return None
+    readable = "<<" in command if stdin else bool(shown) and not call.input
+    if not readable or not all(GRAPHQL_READ.match(query) for query in shown):
+        return "a GraphQL query it can't read (put it in -f query='...' or a heredoc)"
     return None
 
 
-def gh_api_write_problem(words: list[str]) -> str | None:
-    """Why this `gh api` call (the words after `api`) is refused, or None when it is allowed."""
+def api_problem(words: list[str], command: str) -> str | None:
+    """Why `gh api` with these arguments is refused, or None. `command` is the whole command."""
     call = ApiCall(words)
-    if call.unparsed:
-        return f"a gh api call with {call.unparsed}, which the guard can't read"
-    if any(GH_API_GRAPHQL.search(word) for word in call.positionals):
-        return "a gh api graphql call"
-    # An explicit GET sends fields as query parameters; only a body from a file can still write.
+    paths = [unquote(re.split(r"[?#]", endpoint)[0]).strip("/").casefold() for endpoint in call.endpoints]
+    if any(path.rpartition("/")[2] == "graphql" for path in paths):
+        return graphql_problem(call, command)
     if not call.writes:
         return None
-    raw = call.endpoint
-    if raw is None:
-        return "a gh api write with no single endpoint"
-    if problem := endpoint_problem(raw):
-        return f"a gh api write with {problem}"
-    endpoint = raw.partition("?")[0].strip("/")
-    verb = call.verb
-    allowed = GH_API_ALLOWED_WRITES.get(verb)
-    if allowed and allowed.fullmatch(endpoint):
-        return None
-    if verb == "PATCH" and not call.has_input and GH_API_PULL_REQUEST.fullmatch(endpoint):
-        if set(call.field_keys) <= GH_API_PULL_REQUEST_TEXT_FIELDS:
-            return None
-    return f"a gh api {verb} to {endpoint}: agents may write only comments and a pull request's title or body"
-
-
-def gh_api(words: list[str]) -> str | None:
-    """Check each `gh api` call, and `gh alias` edits, in one command's words."""
-    for index, word in enumerate(words):
-        if word.startswith("$") and words[index + 1 : index + 2] == ["api"]:
-            return "a gh api call through a shell variable"
-        if not is_command(word, "gh"):
-            continue
-        rest = iter(words[index + 1 :])
-        for arg in rest:
-            if arg in ("-R", "--repo", "--hostname"):
-                next(rest, None)
-            elif not arg.startswith("-"):
-                if arg == "api":
-                    return gh_api_write_problem(list(rest))
-                if arg == "alias" and next(rest, "") in ("set", "import"):
-                    return "a gh alias, which can hide a gh api write"
-                break
+    if not any(re.search(r"\w", path) for path in paths):
+        return "a gh api write to an endpoint it can't read"
+    for path in paths:
+        segments = path.split("/")
+        if taken := OWNER_ONLY_SEGMENTS.intersection(segments):
+            return f"a gh api write to {min(taken)}"
+        if call.method == "DELETE" and WHOLE_REPOSITORY.fullmatch(path):
+            return "deleting a repository"
+        if segments[-1] == "labels" and call.input and not (call.input == "-" and "<<" in command):
+            return "a gh api write of labels it can't read (pass them with -f or in a heredoc)"
     return None
 
 
-def segment_problem(segment: str, cwd: str, depth: int, moved: bool) -> str | None:
-    """What one command segment does that the owner reserves, or None."""
-    try:
-        words = shlex.split(segment)
-    except ValueError:
-        # A quote opened or closed in another segment (`bash -lc "cd x && git push ..."`): search the text, and drop
-        # the quotes for the push check.
-        if GH_PR_MERGE.search(segment):
-            return "gh pr merge"
-        plain = QUOTES.sub("", segment).split()
-        if verb := gh_pr_merge_or_review(plain):
-            return f"gh pr {verb}"
-        return gh_api(plain) or git_push(plain, cwd, moved)
-    if verb := gh_pr_merge_or_review(words):
-        return f"gh pr {verb}"
-    if problem := gh_api(words) or git_push(words, cwd, moved):
-        return problem
-    if depth < 3:
-        # A word with spaces is a command inside a string: `sh -c 'git push origin main'`.
-        for word in words:
-            if " " in word and (problem := command_problem(word, cwd, depth + 1, moved)):
+def subcommand(rest: list[str]) -> tuple[str, list[str]]:
+    """The first of gh's arguments that isn't an option, and what follows it."""
+    args = iter(rest)
+    for arg in args:
+        if arg in GH_VALUE_OPTIONS:
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg, list(args)
+    return "", []
+
+
+def gh_problem(rest: list[str], command: str) -> str | None:
+    """Why `gh` with these arguments is refused, or None. `command` is the whole command."""
+    name, rest = subcommand(rest)
+    if name == "api":
+        return api_problem(rest, command)
+    action = subcommand(rest)[0]
+    if name == "pr" and action == "merge":
+        return "a merge that isn't `gh pr merge <number> --merge` as the whole command"
+    if name == "pr" and action == "review":
+        return "gh pr review"
+    if name == "alias" and action in ("set", "import"):
+        return "a gh alias, which can hide a merge"
+    return None
+
+
+def text_problem(text: str, command: str, cwd: str, depth: int = 0, moved: bool = False) -> str | None:
+    """Why the shell text `text`, a part of `command`, is refused, or None."""
+    moved = moved or bool(DIRECTORY_CHANGE.search(text))
+    for words in ShellText(text).commands:
+        for rest in calls(words, "gh"):
+            if problem := gh_problem(rest, command):
                 return problem
+        for rest in calls(words, "git"):
+            if problem := git_problem(rest, cwd, moved):
+                return problem
+        # A word with spaces can be a command inside a string: `sh -c 'git push origin main'`.
+        for word in words:
+            if depth < 3 and re.search(r"\s", word):
+                if problem := text_problem(word, command, cwd, depth + 1, moved):
+                    return problem
     return None
 
 
-def command_problem(command: str, cwd: str, depth: int = 0, moved: bool = False) -> str | None:
-    moved = moved or bool(DIRECTORY_CHANGE.search(command))
-    for segment in SEPARATORS.split(command):
-        if problem := segment_problem(segment, cwd, depth, moved):
-            return problem
-    return None
+def merge_problem(number: str, cwd: str) -> str | None:
+    """Why merging pull request `number` is refused, or None when it goes into dev."""
+    view = ["gh", "pr", "view", number, "--json", "baseRefName", "--jq", ".baseRefName"]
+    base = output_of(view, cwd, BASE_LOOKUP_SECONDS)
+    return None if base == "dev" else f"a merge of #{number} into {base or 'a branch GitHub did not name'}"
 
 
 def blocked(command: str, cwd: str) -> str | None:
     """What this command would do that the owner reserves, or None."""
-    command = command.replace("\\\n", " ")
-    text = QUOTES.sub("", command)
-    folded = text.casefold()
+    if merge := MERGE_COMMAND.fullmatch(command.replace("\\\n", "").strip()):
+        return merge_problem(merge[1], cwd)
+    folded = QUOTES.sub("", command).casefold()
     if OVERRIDE_LABEL in folded and "label" in folded:
-        return "the ai-review-override label"
-    return command_problem(command, cwd)
+        return f"the {OVERRIDE_LABEL} label"
+    return text_problem(command, command, cwd)
 
 
 def names_override_label(value: object, in_label: bool = False) -> bool:
@@ -389,11 +453,16 @@ def names_override_label(value: object, in_label: bool = False) -> bool:
 
 def deny(what: str) -> int:
     print(
-        f"Blocked {what}. Merging, reviews, force pushes, pushes to dev or main, and the {OVERRIDE_LABEL} label are "
-        "the owner's. Push a branch and open a PR. scripts/merge_low_risk.py merges a low-risk one.",
+        f"Blocked {what}. Merges into main, reviews, force pushes, pushes to dev or main, and the {OVERRIDE_LABEL} "
+        "label are the owner's. Push a branch and open a PR. Once the owner asks for the merge, run "
+        "`gh pr merge <number> --merge` on its own.",
         file=sys.stderr,
     )
     return 2
+
+
+def out_of_time(*_: object) -> None:
+    sys.exit(deny("a command that takes too long to check"))
 
 
 def main() -> int:
@@ -420,4 +489,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, out_of_time)
+    signal.alarm(DEADLINE_SECONDS)
     sys.exit(main())

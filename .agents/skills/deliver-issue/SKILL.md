@@ -25,9 +25,10 @@ file on every dispatch.
    round two, stop and hand it to the owner.
 8. **Draft PR** against `dev`, linking the issue and the plan, and listing each finding with what was done about it. Mark it
    ready once the change is proven: `ai-review` skips drafts.
-9. **Gate: the owner reads and merges**, in the GitHub UI, unless the change is low risk. When every check is green and
+9. **Gate: the owner reads, then merges or tells you to**, unless the change is low risk. When every check is green and
    nothing is left to fix, run `python3 scripts/merge_low_risk.py <number>`: it merges a low-risk change, or says why the
-   owner has to. Never push `dev` or `main`.
+   owner has to decide. Once the owner asks for the merge, run `gh pr merge <number> --merge` on its own. Never push `dev`
+   or `main`.
 10. **Stop it recurring.** For each confirmed finding, propose the check, test, hook or rule that would have caught it. It
     ships as its own PR if the owner agrees.
 

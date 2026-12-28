@@ -18,7 +18,6 @@
       "Read(.env)",
       "Read(.env.*)",
       "Read(./secrets/**)",
-      "Bash(gh pr merge *)",
       "Bash(gh pr review *)",
       "mcp__github__merge_pull_request",
       "mcp__github__pull_request_review_write",
