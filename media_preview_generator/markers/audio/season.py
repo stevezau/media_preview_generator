@@ -156,10 +156,10 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         current = with_other_seasons(current, COMPLETED if completed else looked_for_with(ctx, rec, view))
     if stored == current:
         return _listened_since(ctx, rec, view, listened) or (not failed_at and contradicted_since(ctx, rec))
-    if ctx.force or ctx.redo_older:
+    if ctx.force:
         return True
-    # A run by an earlier version of this detector over the same season files is held like its answer: only a redo
-    # (or a changed season) reads it again.
+    # A run by an earlier version of this detector over the same season files is held like its answer, whose version
+    # says whether a redo reads it again (``pipeline_facts.answer_counts_as_current``).
     return not any(
         view.signature(rec.canonical_path, version=v) == of_the_season
         for v in range(1, season_files.SEASON_AUDIO_VERSION)
@@ -168,9 +168,10 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
 
 def _listened_since(ctx: PipelineContext, rec: FileRecord, view: SeasonView, listened: str | None) -> bool:
     """Whether what is listed to listen to changed since the answer. One made before anything was listened to (None)
-    is only due on a redo: an upgrade never redoes finished files by itself."""
+    is only due on a forced run: an upgrade never redoes finished files by itself, and its version is older, so a redo
+    reads it for that."""
     if listened is None:
-        return (ctx.force or ctx.redo_older) and bool(listed_spots(ctx, rec))
+        return ctx.force and bool(listed_spots(ctx, rec))
     return listened != listened_mark(ctx, rec, view)
 
 
@@ -773,7 +774,7 @@ def detect_season_audio(
     if cancel_check and cancel_check():
         # A sibling's fingerprint cancelled part way is left out like a failed one: no answer without it.
         raise DetectorUnavailableError("cancelled")
-    if matching is not None and matching.previous:
+    if previous_files:
         steps.add(Step.PREVIOUS_SEASON)
     phase("Matching season audio…")
     candidates: list[Candidate] = []

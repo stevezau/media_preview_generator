@@ -1165,9 +1165,7 @@ class _Late:
 
     def due(self, number: int = 1, *, later: timedelta = timedelta(), **context) -> bool:
         path = self.paths[number - 1]
-        redo = context.pop("redo_older", False)
         ctx = _context(self.store, path, **context)
-        ctx.redo_older = redo
         now = ctx.now() + later
         ctx.now = lambda: now
         return season.season_audio_due(self.store.get_file(path), ctx)
@@ -1529,8 +1527,9 @@ class TestListeningWhereListed:
         season_.lists(1, at_s=(603.0, 690.0))
         assert season_.due() is True
 
-    @pytest.mark.parametrize(("context", "due"), [({}, False), ({"redo_older": True}, True), ({"force": True}, True)])
-    def test_an_answer_from_before_listings_were_listened_to_waits_for_a_redo(self, late, context, due):
+    @pytest.mark.parametrize(("context", "due"), [({}, False), ({"force": True}, True)], ids=["normal", "forced"])
+    def test_an_answer_from_before_listings_were_listened_to_is_held(self, late, context, due):
+        """Its version is an older one, so a redo of older results reads it."""
         season_ = late(_whole(_everywhere(100.0)))
         season_.detect()
         rec = season_.store.get_file(season_.paths[0])

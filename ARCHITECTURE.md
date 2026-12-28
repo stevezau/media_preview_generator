@@ -82,7 +82,7 @@ Inside `media_preview_generator/`, start here:
 - **An upgrade never redoes finished work by itself.** Redoing a large library can take nights, so when a release improves
   a feature's results the app offers **Redo** or **Keep**. Raise the feature's version only when its
   results change; `results_versions/registry.py` says where each one is. A new version of an Intro & Credits detector also
-  names the steps it changed (`markers/changes.py`), so a redo reads only the files that went through them. A redo never
+  says which answers it can change (`markers/changes.py`), so a redo reads only those files. A redo never
   replaces locked markers, or chapter images and loudness that Plex made.
 - **A wrong skip is worse than a missing one.** Detection rules are general: nothing is tuned to one file, show or library.
 - **An intro is the title sequence**, with the theme montage before its card when that montage is the same in every

@@ -7,7 +7,7 @@ import re
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 from ..marker_types import Candidate, Marker, MarkerType, MediaIds, Source
 from .decide_chapters import story_chapter_ms
@@ -205,6 +205,9 @@ class EvidenceRow:
     fetched_at: str
     label: str = ""
     state: RowState | None = None
+
+    #: :attr:`found_nothing` in SQL, for an ``evidence`` row ``e``: neither kind has an end after its start.
+    FOUND_NOTHING_SQL: ClassVar[str] = "e.start_ms IS e.end_ms"
 
     @property
     def found_nothing(self) -> bool:

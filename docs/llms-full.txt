@@ -3532,7 +3532,7 @@ Intro & Credits jobs have `kind` `intro_credits` and share the queue, priorities
 | `file_paths` | array of strings | Files or folders instead of libraries. |
 | `follows_job_id` | string or `null` | The Recently added preview job this one follows. |
 | `force` | bool | Re-detect decided files, asking every source again. |
-| `redo_older` | bool | Redo only what an earlier version of this app made. |
+| `redo_older` | bool | Redo only what an earlier version of this app made and this version can change. |
 | `server_id` | string | Publish to this server only. |
 | `retry_attempt` | int | Which retry (from 1). |
 | `verify` | bool | A [delayed check](https://mediapreviewgenerator.dev/guides/#checking-the-servers-still-show-them) of replaced files. |
@@ -4742,7 +4742,7 @@ See [After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/results-versions` | `features`: `key`, `label`, `count`, `since`, `line`, `offer`, `show`, `enabled`. |
-| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. For `intro_credits`, an optional `{"server_id", "library_id"}` redoes one library. `202` `{"job_ids"}`. `400` when the feature is off everywhere or the library can't be redone, `404` for an unknown feature. |
+| POST | `/api/results-versions/{feature}/redo` | Redo only the older results (for `intro_credits`, those this version can change). For `intro_credits`, an optional `{"server_id", "library_id"}` redoes one library. `202` `{"job_ids"}`. `400` when the feature is off everywhere or the library can't be redone, `404` for an unknown feature. |
 | POST | `/api/results-versions/{feature}/keep` | Keep them. `{"ok": true}`, `404` for an unknown feature. |
 
 ### Pause schedule
@@ -5048,9 +5048,9 @@ When you start a job, choose **Regenerate all** instead of **Missing only**.
 
 ### After an upgrade, will files be redone?
 
-No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** redoes only the older results. For Intro & Credits, it reads only the files the upgrade can change. **Keep** leaves them, until a later upgrade improves results again.
+No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** redoes only the older results (for Intro & Credits, only those the upgrade can change). **Keep** leaves them, until a later upgrade improves results again.
 
-The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on, until a redo of every library finishes without errors. A redo of one library from [Library Health](https://mediapreviewgenerator.dev/guides/#library-health) leaves the line in place.
+The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while there are older results to redo and the feature is on, until a redo of every library finishes without errors. A redo of one library from [Library Health](https://mediapreviewgenerator.dev/guides/#library-health) leaves the line in place.
 
 **Regenerate preview** and **Re-detect Intro & Credits** in the Inspector always use the newest version. Locked markers, Plex's own chapter images and Plex's own loudness analysis are never redone.
 

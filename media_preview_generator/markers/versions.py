@@ -26,6 +26,7 @@ from .changes import Change, can_change, steps_from_text
 from .credits.detector_due import CREDITS_TEXT_CHANGES, CREDITS_TEXT_VERSION, WINDOW_VERSION_STEP
 from .ownership import paths_with_markers
 from .settings import GlobalMarkersSettings
+from .store_rows import EvidenceRow
 
 if TYPE_CHECKING:
     from ..servers.base import ServerConfig
@@ -192,11 +193,9 @@ def _worth_a_redo(conn: sqlite3.Connection, answer: AnswerVersion) -> list[str]:
     # A markers.db no build with steps has opened yet has no column for them.
     has_steps = any(row[1] == "steps" for row in conn.execute("PRAGMA table_info(detector_runs)"))
     steps = "(SELECT steps FROM detector_runs r WHERE r.file_id = v.file_id AND r.source = ?)" if has_steps else "NULL"
-    # Credit text's answer that a credits chapter sits on story starts at the file's end: it found no credits
-    # (``store_rows.EvidenceRow.found_nothing``).
     found_nothing = (
-        "NOT EXISTS (SELECT 1 FROM evidence e WHERE e.file_id = v.file_id AND e.origin = '' "
-        f"AND e.source IN ({_marks(sources)}) AND e.start_ms IS NOT NULL AND e.start_ms IS NOT f.duration_ms)"
+        f"NOT EXISTS (SELECT 1 FROM evidence e WHERE e.file_id = v.file_id AND e.source IN ({_marks(sources)}) "
+        f"AND NOT ({EvidenceRow.FOUND_NOTHING_SQL}))"
     )
     # A row per kind of answer: each row costs a turn of the GIL, so a row per file takes a minute while jobs run.
     kinds = conn.execute(

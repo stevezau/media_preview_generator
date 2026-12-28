@@ -236,6 +236,7 @@ def find_credits(
             if at_online_start is not None:
                 found = at_online_start.through(*(found.steps or ()))
                 break
+            found = found.through(Step.LARGER_FRAMES)  # read there too before it found nothing
     if read_text is None:
         return found
     own_titles = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)

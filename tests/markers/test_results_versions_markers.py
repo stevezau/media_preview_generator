@@ -22,8 +22,10 @@ from media_preview_generator.markers.changes import Change, Step
 from media_preview_generator.markers.credits import detector_due
 from media_preview_generator.markers.decide_chapters import chapter_over_story
 from media_preview_generator.markers.pipeline_context import DetectorAnswer, LocalDetectorSpec
+from media_preview_generator.markers.pipeline_facts import answer_counts_as_current
 from media_preview_generator.markers.settings import load_global
 from media_preview_generator.servers.base import ServerType
+from tests.markers.audio.helpers import season_spec
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
 from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run, detector_answer, store_file
@@ -274,7 +276,7 @@ def test_a_redo_reads_exactly_the_files_the_page_counts(store, episode, version,
     )
 
 
-def test_a_season_answer_from_the_season_before_found_something(store, tmp_path, monkeypatch):
+def test_a_season_answer_from_the_season_before_found_something(store, episode, tmp_path, monkeypatch):
     """It is stored under a source of its own; the other one's empty row is no "found nothing"."""
     now = versions.SEASON_AUDIO_ANSWER_VERSION
     monkeypatch.setitem(versions.SEASON_AUDIO_CHANGES, now, Change(found_nothing=True, unrecorded=False))
@@ -285,8 +287,12 @@ def test_a_season_answer_from_the_season_before_found_something(store, tmp_path,
         store.replace_detector_answer(rec.id, answers, version=now - 1, run=(Source.SEASON_AUDIO, "fake"))
 
     older = versions.older_answer_paths(store.db_path, load_global({}))
+    redo = _ctx_for(store, episode, spec=season_spec(), redo_older=True)
 
     assert older == {T.INTRO: {str(tmp_path / "b.mkv")}, T.CREDITS: set()}
+    for name, held in (("a.mkv", True), ("b.mkv", False)):
+        rec = store.get_file(str(tmp_path / name))
+        assert answer_counts_as_current(redo, rec, season_spec(), Source.SEASON_AUDIO) is held
 
 
 def test_the_steps_are_saved_with_the_answer(store, episode):
