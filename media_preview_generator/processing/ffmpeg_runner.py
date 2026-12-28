@@ -62,6 +62,7 @@ from .ffmpeg_exits import (
     is_signal_killed,
     side_data_twice_fix,
     without_metadata_tags,
+    without_sei_args,
 )
 from .ffmpeg_output import clean_output_images, parse_ffmpeg_progress_line, save_ffmpeg_failure_log
 from .filter_chain import (
@@ -844,7 +845,7 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, drop_sei_bsf: str | N
     if drop_sei_bsf is not None:
         # The first video stream, the one ``side_data_twice_fix`` read the codec of. FFmpeg maps the largest one,
         # so a file with two real video streams of different codecs could be left as it was and fail again.
-        args += ["-bsf:V:0", drop_sei_bsf]
+        args += without_sei_args(drop_sei_bsf)
     if settings.frame_args is not None:
         args += settings.frame_args.seek_args()
     args += ["-i", settings.video_file, "-an", "-sn", "-dn", "-q:v", str(config.thumbnail_quality), "-vf", vf]

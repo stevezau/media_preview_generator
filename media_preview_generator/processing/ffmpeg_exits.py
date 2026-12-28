@@ -144,7 +144,8 @@ NO_DECODER_SUMMARY = "This file's video can't be decoded by any device (unknown 
 # an SEI.
 _SIDE_DATA_TWICE_LINE = "Task finished with error code: -17 (File exists)"
 # Codec -> the filter that drops its SEI NAL units before the decoder, and with them the stream's copy.
-_DROP_SEI_BSF = {"h264": "filter_units=remove_types=6", "hevc": "filter_units=remove_types=39"}
+DROP_H264_SEI = "filter_units=remove_types=6"
+_DROP_SEI_BSF = {"h264": DROP_H264_SEI, "hevc": "filter_units=remove_types=39"}
 
 # A container tag as FFmpeg's stream listing prints it: the key padded to 16 columns (or longer, unpadded) before
 # ": ", or the bare ": " that continues a multi-line value.
@@ -718,21 +719,31 @@ def gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None,
     return _decoded_in_software(stderr_lines, hwaccel) and not _detect_hwaccel_runtime_error(stderr_lines_all)
 
 
+def without_sei_args(packet_filters: str) -> list[str]:
+    """The input options that read a video through ``packet_filters``, which drop its SEI (``side_data_twice_fix``).
+
+    H.264's SEI also says where an open-GOP encode can be joined: without it a read that starts part-way through the
+    file gives no picture at all, unless the decoder is told to hand them on.
+    """
+    return ["-bsf:V:0", packet_filters, "-flags", "+output_corrupt"]
+
+
 def side_data_twice_fix(rc: int, stderr_lines: list[str]) -> str | None:
     """How to read a video whose frames FFmpeg refused for carrying the same side data twice (issues #408, #589).
 
     A video whose 3D layout or rotation is both in the container and in an SEI gives each frame two entries, and
     FFmpeg's filter thread ends with "File exists" on every device. Read without the SEI the frames carry the
-    container's entry alone and decode fine: the runner (``create_ffmpeg_runner``) reruns it that way at once, and
-    every later run too.
+    container's entry alone and decode fine, so each reader runs it again that way at once: the preview runner
+    (``create_ffmpeg_runner``), which then reads the file so for good, and the credits decode
+    (``frames.reading_side_data_once``) and the Inspector (``inspector.frames``), which find out on each read.
 
     Args:
         rc: The run's exit code.
         stderr_lines: The run's stderr, with FFmpeg's listing of the input.
 
     Returns:
-        The bitstream filter that drops the SEI, for such a run of an H.264 or HEVC video; None otherwise, and when
-        the listing is missing.
+        The bitstream filter that drops the SEI, for such a run of an H.264 or HEVC video (``without_sei_args`` takes
+        it); None otherwise, and when the listing is missing.
     """
     if rc == 0 or not any(line.lstrip().startswith("[vf#") and _SIDE_DATA_TWICE_LINE in line for line in stderr_lines):
         return None
