@@ -295,6 +295,29 @@ class TestOnPanels:
         planes = [self.panel(1), footage(2), self.panel(3, names=False), self.panel(4)]
         assert final_scene.on_panels(planes, [self.NAMES, (), (), self.NAMES]) == [True, False, False, True]
 
+    def test_drawings_boxed_as_names_beside_a_panel_dont_end_it(self) -> None:
+        # Bob's Burgers S08E01: the text detector boxes most of the small drawings beside the names.
+        drawings = ((180, 20, 300, 28), (180, 60, 300, 68), (180, 90, 300, 98))
+        planes = [self.panel(seed) for seed in range(3)]
+        assert final_scene.on_panels(planes, [self.NAMES, (*self.NAMES[:1], *drawings), self.NAMES]) == [True] * 3
+
+    def test_names_on_the_picture_after_a_cut_from_the_panel(self) -> None:
+        planes = [self.panel(1), footage(2), footage(3)]
+        assert final_scene.on_panels(planes, [self.NAMES] * 3) == [True, False, False]
+
+    def test_names_over_the_picture_between_black_bars(self) -> None:
+        # The bars are there in every shot: a caption in one is no reason to take the names after it for credits.
+        planes = [footage(seed) for seed in range(4)]
+        for plane in planes:
+            plane[:24] = plane[-24:] = 16
+        caption = ((100, 163, 200, 170),)
+        assert final_scene.on_panels(planes, [caption, self.NAMES, self.NAMES, ()]) == [True, False, False, False]
+
+    def test_names_on_a_new_panel_that_holds_the_old_one(self) -> None:
+        # The third second still has the first panel, not the wider one the second second's names stand on.
+        planes = [self.panel(1, edge=130), self.panel(2, edge=200), self.panel(3, edge=130, names=False)]
+        assert final_scene.on_panels(planes, [self.NAMES, self.NAMES, ()]) == [True, True, False]
+
     def test_no_names_before_the_first_is_no_panel(self) -> None:
         assert final_scene.on_panels([self.panel(names=False)], [()]) == [False]
 
@@ -324,10 +347,10 @@ class TestPanelStart:
         # How Not to Get Rid of a Body S01E02: an interview on black, then the rest of the story.
         assert final_scene.panel_start([self.PANEL] * 12 + [self.FOOTAGE] * 40) is None
 
-    @pytest.mark.parametrize("lost, expected", [(8, 0), (9, None)])
+    @pytest.mark.parametrize("lost, expected", [(7, 0), (8, None)])
     def test_the_panel_holds_for_most_of_what_is_left(self, lost: int, expected: int | None) -> None:
-        # The drawing beside Bob's Burgers' names crosses them now and then.
-        assert final_scene.panel_start([self.PANEL] * 12 + [self.FOOTAGE] * lost) == expected
+        # The logos after Bob's Burgers' names are no panel; the dark shots of Disaster Autopsy S01E04 are for 61%.
+        assert final_scene.panel_start([self.PANEL] * 13 + [self.FOOTAGE] * lost) == expected
 
     def test_one_second_on_a_plain_ground_starts_nothing(self) -> None:
         assert final_scene.panel_start([self.PANEL, self.FOOTAGE] + [self.PANEL] * 20) == 2
