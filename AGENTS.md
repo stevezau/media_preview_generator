@@ -9,12 +9,13 @@ gitignored `CLAUDE.local.md`.
 
 ## Limits
 
-- Agents never push to `dev` or `main`, and never touch a real media server or anyone's library. The owner merges in
-  the GitHub UI; "merge" in chat means "ready for me to merge". Every green push to `dev` ships the `:dev` image to
-  users.
-- The one merge an agent makes is `python3 scripts/merge_low_risk.py <number>`, on its own pull request, once every
-  check is green and nothing is left to fix. A refusal is final: don't split or reword a change to get past it. A
-  change to intro or credits detection first needs its results on real files, before and after, in the pull request.
+- Agents never push to `dev` or `main`, and never touch a real media server or anyone's library.
+- An agent merges into `dev` when the owner asks for that merge in chat, with `gh pr merge <number> --merge` as the
+  whole command. Every merge into `dev` ships the `:dev` image to users. The owner merges into `main`, in the GitHub UI.
+- The one merge an agent makes without asking is `python3 scripts/merge_low_risk.py <number>`, on its own pull request,
+  once every check is green and nothing is left to fix. When it refuses, the merge waits for the owner: don't split or
+  reword a change to get past it. A change to intro or credits detection first needs its results on real files, before
+  and after, in the pull request.
 - Try server behaviour on the test stack (`tests/integration/up.sh`).
 - Write into media libraries and server config folders only what `.claude/rules/library-safety.md` lists, at the paths
   it lists.
