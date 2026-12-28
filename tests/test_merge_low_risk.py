@@ -222,7 +222,7 @@ def test_the_detection_modules_reach_no_file_server_or_program():
     modules = detection_modules()
     names = {".".join(path.relative_to(REPO).with_suffix("").parts) for path in modules}
 
-    assert len(modules) == 13
+    assert len(modules) == 13, "a module was renamed, or DETECTION changed: a name that matches no file goes unnoticed"
     for path in modules:
         beyond = {
             (module, name)

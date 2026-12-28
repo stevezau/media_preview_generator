@@ -137,6 +137,7 @@ def pull_problems(pull: dict) -> list[str]:
 
 
 def run(*command: str) -> str:
+    """The command's output. Raises when it fails or hangs, which `main` turns into "waits for the owner"."""
     return subprocess.run(command, check=True, capture_output=True, text=True, timeout=120).stdout
 
 
