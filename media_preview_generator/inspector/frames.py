@@ -23,7 +23,12 @@ import time
 from loguru import logger
 
 from ..media.ffprobe import ffprobe_path_for, kill_and_collect
-from ..processing.filter_chain import SDR_TRANSFER_FILTER, build_fps_filter, build_hdr10_zscale_chain
+from ..processing.filter_chain import (
+    DROP_REPEATED_PICTURES,
+    SDR_TRANSFER_FILTER,
+    build_fps_filter,
+    build_hdr10_zscale_chain,
+)
 from ..utils import niced
 
 MAX_FRAMES = 14
@@ -187,6 +192,7 @@ def _command(ffmpeg: str, path: str, start_ms: int, count: int, vf: str, out_dir
             vf,
             "-frames:v",
             str(count),
+            *DROP_REPEATED_PICTURES,
             "-q:v",
             "5",
             "-f",

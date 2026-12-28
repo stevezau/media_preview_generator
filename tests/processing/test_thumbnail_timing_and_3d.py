@@ -27,6 +27,7 @@ from media_preview_generator.processing.filter_chain import (
     build_dv5_vf,
     build_fps_filter,
 )
+from tests.helpers.changing_video import make_video_that_changes_size
 from tests.helpers.ffmpeg_runs import (
     EXPECTED,
     INTERVAL_S,
@@ -77,23 +78,6 @@ def _make_video_after_audio(path: Path, duration_s: float, offset_s: float = 0.0
     ).stdout.split()
     start = dict(line.split(",") for line in starts)
     assert float(start["video"]) > float(start["audio"]), starts
-
-
-def _make_video_that_changes_size_twice(path: Path) -> None:
-    """A real 60 s video whose brightness is 4 × its time in seconds; its frame size changes at 25 s and at 35 s."""
-    joined = b""
-    for start_s, end_s, size in ((0, 25, "64x36"), (25, 35, "128x72"), (35, 60, "64x36")):
-        done = subprocess.run(
-            [FFMPEG, "-nostdin", "-loglevel", "error", "-f", "lavfi",
-             "-i", f"nullsrc=s={size}:r=25:d={end_s - start_s},geq=lum='(T+{start_s})*4':cb=128:cr=128",
-             "-c:v", "mpeg2video", "-q:v", "2", "-bf", "0", "-muxdelay", "0", "-output_ts_offset", str(start_s),
-             "-f", "mpegts", "-"],
-            check=True,
-            capture_output=True,
-            timeout=60,
-        )  # fmt: skip
-        joined += done.stdout
-    path.write_bytes(joined)
 
 
 def _brightness(path: Path) -> float:
@@ -159,7 +143,7 @@ class TestVideoThatChangesPartWay:
 
     @needs_ffmpeg
     def test_every_thumbnail_still_shows_its_own_time(self, ffmpeg_run, tmp_path, mock_config):
-        _make_video_that_changes_size_twice(tmp_path / "movie.mkv")
+        make_video_that_changes_size(tmp_path / "movie.mkv", cuts_s=(0, 25, 35, 60), luma="T*4")
 
         outcome = _real_run(ffmpeg_run, mock_config, duration_s=60)
 
