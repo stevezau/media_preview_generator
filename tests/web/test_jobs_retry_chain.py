@@ -180,7 +180,7 @@ class TestStateMachine:
         under Active instead of Queue.
 
         Production bug: every chain row in the DB had
-        ``current_item='[Webhook Targets] 1/1 completed'`` lingering
+        ``current_item='1/1 completed'`` lingering
         from the worker's last status push. Chains waiting on backoff
         appeared in Active until they fired again, confusing users
         ("why is it Active if it's waiting?"). Queue-side countdown
@@ -188,8 +188,8 @@ class TestStateMachine:
         """
         original = _seed_originating_job(jm)
         # Worker set a current_item during the firing — emulate.
-        jm.update_progress(original.id, current_item="[Webhook Targets] 1/1 completed")
-        assert jm.get_job(original.id).progress.current_item == "[Webhook Targets] 1/1 completed"
+        jm.update_progress(original.id, current_item="1/1 completed")
+        assert jm.get_job(original.id).progress.current_item == "1/1 completed"
 
         eta = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
         job = jm.upsert_retry_chain_job(
@@ -211,7 +211,7 @@ class TestStateMachine:
         but a stale ``current_item`` from the last firing would still
         render in the failed-row UI. Clear it for the same reason."""
         original = _seed_originating_job(jm)
-        jm.update_progress(original.id, current_item="[Webhook Targets] 1/1 completed")
+        jm.update_progress(original.id, current_item="1/1 completed")
 
         job = jm.upsert_retry_chain_job(
             basename="x",
