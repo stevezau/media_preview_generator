@@ -125,7 +125,7 @@ FROM linuxserver/ffmpeg:8.1.2-cli-ls76
 #
 # The FFmpeg version is pinned, so every build of a commit ships the same one. CI installs this version too, and the
 # macOS worker (nodes/macos/install-worker.sh) pins the same one. Dependabot can't raise an apt pin: raise it by hand.
-ARG JELLYFIN_FFMPEG_VERSION=8.1.3-2
+ARG JELLYFIN_FFMPEG_VERSION=8.1.4-1
 # The other packages aren't pinned, and CI caches this layer by its text: without a change here they stay as old as
 # the cached layer. The release skill sets the date, which rebuilds the layer with current packages.
 ARG APT_PACKAGES_DATE=2026-12-25

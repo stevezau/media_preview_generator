@@ -90,9 +90,9 @@ readonly pins="$here/micromamba.pins"
 source "$pins"
 readonly micromamba_version micromamba_url micromamba_sha256
 # jellyfin-ffmpeg's portable macOS arm64 build and the sha256 of its release download.
-readonly ffmpeg_version="8.1.3-2"
+readonly ffmpeg_version="8.1.4-1"
 readonly ffmpeg_url="https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v$ffmpeg_version/jellyfin-ffmpeg_${ffmpeg_version}_portable_macarm64-gpl.tar.xz"
-readonly ffmpeg_sha256="d898cc819e7c4e9219d6410ddbdaada0838f14bec6ff89e283639915394cb43f"
+readonly ffmpeg_sha256="351dd6c83ddf1645faf00e837160ee8f63f64b34722baf593aa10c84c6471d7f"
 readonly ffmpeg_root="$install_dir/ffmpeg"
 readonly ffmpeg_dir="$ffmpeg_root/$ffmpeg_version"
 # The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects, and
