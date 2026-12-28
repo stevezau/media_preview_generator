@@ -138,12 +138,13 @@ _GPU_DECODABLE_CODECS = {
 # H.264 profiles FFmpeg offers no VAAPI decoder for. NVDEC tries them and says it lacks the capabilities.
 _H264_SOFTWARE_ONLY_CHROMA = ("4:2:2", "4:4:4")
 NO_DECODER_SUMMARY = "This file's video can't be decoded by any device (unknown or protected codec)"
-# How FFmpeg's filter thread ends when a frame carries one kind of side data twice. A 3D MKV whose H.264 also holds a
-# frame-packing SEI does: its StereoMode header and the SEI each add a Stereo3D entry to every frame (FFmpeg 8.0.1 and
-# the app's 8.1.2, on the CPU, VAAPI and CUDA alike; exit 239).
+# How FFmpeg's filter thread ends when a frame carries one kind of side data twice (exit 239, on the CPU, VAAPI and CUDA
+# alike). A 3D MKV whose H.264 also holds a frame-packing SEI does: its StereoMode header and the SEI each add a
+# Stereo3D entry to every frame. From jellyfin-ffmpeg 8.1.4-1 so does a video whose rotation is in the container and in
+# an SEI.
 _SIDE_DATA_TWICE_LINE = "Task finished with error code: -17 (File exists)"
-# Drops H.264's SEI NAL units (type 6) before the decoder, and with them the stream's copy of the 3D layout.
-STRIP_H264_SEI_BSF = "filter_units=remove_types=6"
+# Codec -> the filter that drops its SEI NAL units before the decoder, and with them the stream's copy.
+_DROP_SEI_BSF = {"h264": "filter_units=remove_types=6", "hevc": "filter_units=remove_types=39"}
 
 # A container tag as FFmpeg's stream listing prints it: the key padded to 16 columns (or longer, unpadded) before
 # ": ", or the bare ": " that continues a multi-line value.
@@ -717,25 +718,26 @@ def gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None,
     return _decoded_in_software(stderr_lines, hwaccel) and not _detect_hwaccel_runtime_error(stderr_lines_all)
 
 
-def h264_side_data_twice(rc: int, stderr_lines: list[str]) -> bool:
-    """Whether FFmpeg refused an H.264 video's frames for carrying the same side data twice (issue #408).
+def side_data_twice_fix(rc: int, stderr_lines: list[str]) -> str | None:
+    """How to read a video whose frames FFmpeg refused for carrying the same side data twice (issues #408, #589).
 
-    A 3D MKV whose H.264 also holds a frame-packing SEI gives each frame two Stereo3D entries, and FFmpeg's filter
-    thread ends with "File exists" on every device. Read without the SEI (``STRIP_H264_SEI_BSF``) the frames carry the
-    header's entry alone and decode fine: the runner (``create_ffmpeg_runner``) reruns it that way at once, and every
-    later run too.
+    A video whose 3D layout or rotation is both in the container and in an SEI gives each frame two entries, and
+    FFmpeg's filter thread ends with "File exists" on every device. Read without the SEI the frames carry the
+    container's entry alone and decode fine: the runner (``create_ffmpeg_runner``) reruns it that way at once, and
+    every later run too.
 
     Args:
         rc: The run's exit code.
         stderr_lines: The run's stderr, with FFmpeg's listing of the input.
 
     Returns:
-        True for such a run of an H.264 video; False otherwise, and when the listing is missing.
+        The bitstream filter that drops the SEI, for such a run of an H.264 or HEVC video; None otherwise, and when
+        the listing is missing.
     """
     if rc == 0 or not any(line.lstrip().startswith("[vf#") and _SIDE_DATA_TWICE_LINE in line for line in stderr_lines):
-        return False
+        return None
     video = input_video_stream(stderr_lines)
-    return video is not None and video.codec == "h264"
+    return _DROP_SEI_BSF.get(video.codec) if video is not None else None
 
 
 def _vaapi_refused_high10(stderr_lines: list[str]) -> bool:
