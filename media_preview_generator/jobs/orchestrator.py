@@ -627,7 +627,7 @@ def _dispatch_processable_items(
     if progress_callback:
         try:
             carried = sum(int((carried_state or {}).get(key, 0)) for key in ("successful", "failed"))
-            progress_callback(carried, total + carried, f"Dispatching {total} item(s)…")
+            progress_callback(carried, total + carried, f"Starting {total} {'file' if total == 1 else 'files'}…")
         except Exception as exc:
             logger.debug("progress_callback raised on dispatch banner: {}", exc)
 
@@ -1711,7 +1711,7 @@ def _run_webhook_paths_phase(
     total_paths = len(paths)
 
     if progress_callback:
-        progress_callback(0, total_paths, f"Resolving {total_paths} webhook path(s) across configured servers…")
+        progress_callback(0, total_paths, "Finding the files on your servers…")
     owners_per_path: list[list] = []
 
     hints = getattr(config, "webhook_item_id_hints", None) or {}

@@ -760,9 +760,9 @@ class TestLibraryScanFlow:
         dispatch_calls = [
             call
             for call in progress.call_args_list
-            if call.args and call.args[1] == 2 and "Dispatching 2 item" in call.args[2]
+            if call.args and call.args[1] == 2 and call.args[2] == "Starting 2 files…"
         ]
-        assert dispatch_calls, "expected a 'Dispatching 2 item(s)' progress call with total=2"
+        assert dispatch_calls, "expected a 'Starting 2 files…' progress call with total=2"
 
 
 # ---------------------------------------------------------------------------
@@ -836,13 +836,13 @@ class TestWebhookFlow:
             run_processing(config, selected_gpus=[], progress_callback=progress)
 
         messages = [call.args[2] for call in progress.call_args_list if call.args]
-        assert any("Resolving 1 webhook path" in m for m in messages), messages
+        assert "Finding the files on your servers…" in messages
         dispatch_calls = [
             call
             for call in progress.call_args_list
-            if call.args and call.args[1] == 1 and "Dispatching 1 item" in call.args[2]
+            if call.args and call.args[1] == 1 and call.args[2] == "Starting 1 file…"
         ]
-        assert dispatch_calls, "expected a 'Dispatching 1 item(s)' dispatch tick"
+        assert dispatch_calls, "expected a 'Starting 1 file…' dispatch tick"
 
 
 # ---------------------------------------------------------------------------

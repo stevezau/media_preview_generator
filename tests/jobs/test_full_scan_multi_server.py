@@ -140,7 +140,7 @@ class TestMultiServerFullScan:
 
 class TestEnumerationStatusBanner:
     """Surface a "Querying {server} library…" status BEFORE each
-    server's enumeration walk and a "Dispatching N item(s)…" status the
+    server's enumeration walk and a "Starting N files…" status the
     moment enumeration finishes. Without these the progress bar sits at
     0/0 with no message for the 10–60s the Emby/Jellyfin library walk
     takes; users assume the job is stuck and cancel."""
@@ -216,12 +216,12 @@ class TestEnumerationStatusBanner:
                 label="full scan",
             )
 
-        # First emit must be the up-front Dispatching banner with (0, total).
+        # First emit must be the up-front banner with (0, total).
         assert progress_calls, "no progress messages emitted"
         first = progress_calls[0]
         assert first[0] == 0
         assert first[1] == 4
-        assert "Dispatching" in first[2]
+        assert first[2] == "Starting 4 files…"
 
 
 class TestFileResultEmissionFromMultiServerDispatch:
