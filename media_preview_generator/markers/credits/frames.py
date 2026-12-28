@@ -42,6 +42,7 @@ from ...media.ffprobe import (
 )
 from ...processing.ffmpeg_exits import (
     DAMAGED_VIDEO_SUMMARY,
+    DROP_H264_SEI,
     FALLBACK_CODEC,
     FALLBACK_HWACCEL,
     FALLBACK_IO_ERROR,
@@ -55,8 +56,10 @@ from ...processing.ffmpeg_exits import (
     gpu_lacks_the_format,
     hwaccel_in,
     input_video_stream,
+    side_data_twice_fix,
     video_has_no_decoder,
     video_is_damaged,
+    without_sei_args,
 )
 from ...processing.filter_chain import SDR_TRANSFER_FILTER
 from ...processing.hwaccel import hwaccel_decode_args
@@ -184,6 +187,16 @@ def gpu_failure_lines(exc: BaseException) -> tuple[str, ...]:
     return ()
 
 
+class SideDataTwiceError(FrameDecodeError):
+    """ffmpeg refused the video for its side data before a frame was read (``side_data_twice_fix``), on any device.
+
+    ``drop_sei_bsf`` is what :func:`decode_command` takes to read it: see :func:`reading_side_data_once`."""
+
+    def __init__(self, name: str, drop_sei_bsf: str) -> None:
+        super().__init__(f"{name} stores its 3D layout or rotation twice")
+        self.drop_sei_bsf = drop_sei_bsf
+
+
 class GpuReadNothingError(GpuDecodeError):
     """The GPU decode exited cleanly without a frame: the GPU missed them, or the file has none there (it ends before
     its stated length). The credit text detector reads the same file on the CPU to tell which, rather than blaming the
@@ -308,6 +321,7 @@ def decode_command(
     scale: int = 1,
     download_format: str | None = None,
     ffmpeg_threads: int | None = None,
+    drop_sei_bsf: str | None = None,
 ) -> tuple[list[str], bool]:
     """The ffmpeg command for one decode.
 
@@ -336,6 +350,9 @@ def decode_command(
         ffmpeg_threads: The GPU worker's own ``ffmpeg_threads`` (its GPU's entry in ``gpu_config``): ffmpeg's threads
             and filter threads, the flags previews put on a GPU worker's FFmpeg. None or 0, and any decode on the CPU
             (a CPU worker, or a GPU worker's CPU rerun), leave ffmpeg its own thread count, as previews do.
+        drop_sei_bsf: The filter that drops the stream's SEI (``SideDataTwiceError.drop_sei_bsf``). An open-GOP H.264
+            encode marks its keyframes there, so ``-skip_frame nokey`` would keep only the first one: a
+            ``keyframes_only`` decode of H.264 then decodes every frame and keeps the I pictures.
 
     Returns:
         The argv, and whether decode runs on the GPU.
@@ -348,12 +365,16 @@ def decode_command(
         video_filter = f"{_VAAPI_COPY},{video_filter}"
     if fps:
         video_filter = f"fps={fps},{video_filter}"
+    picks_i_pictures = keyframes_only and drop_sei_bsf == DROP_H264_SEI
+    if picks_i_pictures:
+        video_filter = f"select=eq(pict_type\\,I),{video_filter}"
     command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "info"]
     if gpu is not None and ffmpeg_threads is not None and ffmpeg_threads > 0:
         command += ["-threads", str(ffmpeg_threads), "-filter_threads", str(ffmpeg_threads)]
     command += decode.args
     if surfaces and gpu != "NVIDIA":
         command += ["-extra_hw_frames", str(EXTRA_HW_FRAMES)]
+    packet_filters = []
     drops = (["not(key)"] if drop_non_key else []) + ([f"mod(n\\,{keep_every})"] if keep_every else [])
     if drops:
         # An input bitstream filter (ffmpeg 7.1+) drops the packets between the demuxer and the decoder: thinned by a
@@ -362,9 +383,13 @@ def decode_command(
         # counts packets from the seek and ``key`` is the packet's keyframe flag; ``noise`` drops a packet whose
         # expression is non-zero, so ``+`` drops what either term drops. The comma is escaped from the filter list,
         # and with only ``drop`` set ``noise`` leaves every kept packet's bytes alone.
-        command += ["-bsf:V:0", "noise=drop=" + "+".join(drops)]
+        packet_filters.append("noise=drop=" + "+".join(drops))
+    if drop_sei_bsf is not None:
+        command += without_sei_args(",".join([*packet_filters, drop_sei_bsf]))
+    elif packet_filters:
+        command += ["-bsf:V:0", *packet_filters]
     if keyframes_only:
-        command += ["-skip_frame", "nokey"]
+        command += [] if picks_i_pictures else ["-skip_frame", "nokey"]
     elif skip_non_ref:
         command += ["-skip_frame", "noref"]
     command += ["-ss", f"{start_s:.3f}"]
@@ -758,6 +783,7 @@ def run_decode(
     Raises:
         DecodeCancelledError: Cancelled (ffmpeg is killed).
         GpuReadNothingError: The GPU decode exited cleanly without a frame.
+        SideDataTwiceError: ffmpeg refused the video for its side data before a frame was read.
         NoDecoderError: ffmpeg has no decoder for the file's video, on the GPU or the CPU.
         DamagedVideoError: The video is corrupt in the stretch read, on the GPU or the CPU.
         GpuDecodeError: The GPU decode exited non-zero, or was stopped at the decoder's verdict that the GPU can't
@@ -934,7 +960,11 @@ def run_decode(
     if misdecoded is not None:
         raise GpuDecodeError(misdecoded, fallback_kind=FALLBACK_CODEC)
     if returncode != 0:
-        lines = [line for line in stderr.decode("utf-8", "replace").splitlines() if not SAYS_NOTHING_RE.search(line)]
+        lines = stderr.decode("utf-8", "replace").splitlines()
+        drop_sei_bsf = side_data_twice_fix(returncode, lines)
+        if drop_sei_bsf is not None and not boxes:  # ``detect_boxes`` may keep what it was given
+            raise SideDataTwiceError(name, drop_sei_bsf)
+        lines = [line for line in lines if not SAYS_NOTHING_RE.search(line)]
         logger.debug("ffmpeg exited {} decoding {}; its last lines: {}", returncode, name, "\n".join(lines[-8:]))
         unstarted = setpriv_could_not_start(returncode, lines)
         if unstarted is not None:
@@ -1015,6 +1045,23 @@ def _with_ffmpegs_error(message: str, stderr_lines: list[str]) -> str:
     """``message`` with the error line ffmpeg ended on, whole (previews' ``extract_ffmpeg_error_summary``)."""
     error = extract_ffmpeg_error_summary(stderr_lines)
     return f"{message}: {error}" if error else message
+
+
+def reading_side_data_once(decode: Callable[[str | None], list[Row]], name: str) -> list[Row]:
+    """``decode(None)``, then ``decode(drop_sei_bsf)`` on the same device for a video ffmpeg refused for its side data.
+
+    Args:
+        decode: One decode with that ``drop_sei_bsf`` for :func:`decode_command`.
+        name: The file's name, for the log.
+
+    Raises:
+        Everything ``decode`` raises; :class:`SideDataTwiceError` only from its second run.
+    """
+    try:
+        return decode(None)
+    except SideDataTwiceError as exc:
+        logger.debug("{} stores its 3D layout or rotation twice; reading it again without the stream's copy", name)
+        return decode(exc.drop_sei_bsf)
 
 
 def decode_rows(
@@ -1101,12 +1148,17 @@ def _decode_window(
     name = os.path.basename(path)
     if cancel_check and cancel_check():
         raise DecodeCancelledError(f"cancelled before decoding {name}")
-    command, hw_active = decode_command(ffmpeg, path, start_s=start_s, length_s=length_s, scale=scale, **command_args)
-    return run_decode(command, hw_active=hw_active, detect_boxes=detect_boxes, cancel_check=cancel_check,
-                      pause_check=pause_check, timeout_s=timeout_s, pts_offset_s=start_time_s, name=name, scale=scale,
-                      chunk_frames=chunk_frames, progress_callback=progress_callback,
-                      window_start_s=start_s, with_colour=with_colour,
-                      window_length_s=_window_length_s(start_s, length_s, duration_s))  # fmt: skip
+
+    def decode(drop_sei_bsf: str | None) -> list[Row]:
+        command, hw_active = decode_command(ffmpeg, path, start_s=start_s, length_s=length_s, scale=scale,
+                                            drop_sei_bsf=drop_sei_bsf, **command_args)  # fmt: skip
+        return run_decode(command, hw_active=hw_active, detect_boxes=detect_boxes, cancel_check=cancel_check,
+                          pause_check=pause_check, timeout_s=timeout_s, pts_offset_s=start_time_s, name=name,
+                          scale=scale, chunk_frames=chunk_frames, progress_callback=progress_callback,
+                          window_start_s=start_s, with_colour=with_colour,
+                          window_length_s=_window_length_s(start_s, length_s, duration_s))  # fmt: skip
+
+    return reading_side_data_once(decode, name)
 
 
 def _window_length_s(start_s: float, length_s: float | None, duration_s: float | None) -> float | None:

@@ -38,6 +38,7 @@ from tests.helpers.ffmpeg_runs import (
     assert_failed,
     assert_published,
 )
+from tests.helpers.side_data_twice import make_3d_h264_mkv
 from tests.helpers.skips import needs_ffmpeg
 
 FFMPEG = shutil.which("ffmpeg")
@@ -245,7 +246,7 @@ def _reads_without_sei(args: list[str], bsf: str = DROP_H264_SEI) -> bool:
     if "-bsf:V:0" not in args:
         return False
     at = args.index("-bsf:V:0")
-    return args[at + 1] == bsf and at < args.index("-i")
+    return args[at + 1 : at + 4] == [bsf, "-flags", "+output_corrupt"] and at < args.index("-i")
 
 
 class TestAVideoWithSideDataTwiceIsReadAgainWithoutItsSei:
@@ -340,15 +341,7 @@ class TestAVideoWithSideDataTwiceIsReadAgainWithoutItsSei:
         """Keyframes every 2 s clear the keyframe-only fast path; open GOP needs the SEI's recovery points there."""
         from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 
-        made = subprocess.run(
-            [FFMPEG, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=60:s=64x36:r=5",
-             "-c:v", "libx264", "-x264-params", "keyint=10:open-gop=1:frame-packing=3",
-             "-metadata:s:v:0", "stereo_mode=left_right", str(tmp_path / "movie.mkv")],
-            capture_output=True,
-            timeout=60,
-        )  # fmt: skip
-        if made.returncode != 0:
-            pytest.skip("needs ffmpeg with libx264")
+        make_3d_h264_mkv(tmp_path / "movie.mkv")
         mock_config.ffmpeg_path = FFMPEG
 
         commands: list[list[str]] = []

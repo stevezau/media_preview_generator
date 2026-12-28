@@ -18,6 +18,7 @@ from media_preview_generator.inspector import frames
 from media_preview_generator.inspector.frames import FramesBusyError, FramesError, exact_frames
 from media_preview_generator.media.ffprobe import ffprobe_path_for
 from tests.helpers.changing_video import make_video_that_changes_size
+from tests.helpers.side_data_twice import make_3d_h264_mkv
 
 FFMPEG = "/usr/bin/ffmpeg"
 REAL_FFMPEG = shutil.which("ffmpeg")
@@ -219,6 +220,16 @@ class TestRealPictures:
         assert [t for t, _ in got] == [n * 1000 for n in range(8)]
         shown = [_brightness(jpeg) / (24 * 255 / 219) for _, jpeg in got]
         assert [round(seconds) for seconds in shown] == list(range(8)), shown
+
+    def test_a_video_whose_3d_layout_is_stored_twice_gives_the_same_pictures(self, cache, tmp_path):
+        clip, plain = tmp_path / "clip.mkv", tmp_path / "plain.mkv"
+        make_3d_h264_mkv(clip, seconds=20)
+        make_3d_h264_mkv(plain, seconds=20, stored_twice=False)
+
+        got = exact_frames(str(clip), start_ms=11_000, count=4, width=160, ffmpeg=REAL_FFMPEG)
+
+        assert [t for t, _ in got] == [11_000, 12_000, 13_000, 14_000]
+        assert got == exact_frames(str(plain), start_ms=11_000, count=4, width=160, ffmpeg=REAL_FFMPEG)
 
 
 class TestFailures:
