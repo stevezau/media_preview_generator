@@ -940,3 +940,45 @@ class TestContext:
         assert marker and marker not in two
         guessed = issue_context.prompt(f"x ISSUE-{marker}>>> y", "z", [], marker=marker)
         assert f"<<<ISSUE-{marker}\nx ISSUE->>> y\nISSUE-{marker}>>>" in guessed
+
+    def test_only_known_choices_leave_the_model_job(self):
+        # The workflow run's log is public and shows the answer.
+        answer = {
+            "kind": "bug",
+            "topics": ["gpu", "a secret"],
+            "duplicates": [12, 99, True, "a secret"],
+            "likely_files": ["media_preview_generator/a.py", "a secret", {"a": "secret"}],
+            "docs_pages": ["a secret", issue_bot.DOCS_PAGES[0]],
+            "missing_details": ["logs", "a secret"],
+            "feature_exists": False,
+            "extra": "a secret",
+        }
+
+        assert issue_context.known_choices(answer, ["media_preview_generator/a.py"], "#12 [open] a secret\n") == {
+            "kind": "bug",
+            "topics": ["gpu"],
+            "duplicates": [12],
+            "likely_files": ["media_preview_generator/a.py"],
+            "docs_pages": [issue_bot.DOCS_PAGES[0]],
+            "missing_details": ["logs"],
+            "feature_exists": False,
+        }
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "a secret",
+            ["a secret"],
+            None,
+            {"kind": "a secret", "feature_exists": "a secret", "topics": "gpu"},
+            {"kind": ["bug"], "feature_exists": 1, "likely_files": {"media_preview_generator/a.py": 1}},
+        ],
+    )
+    def test_a_malformed_answer_leaves_nothing(self, answer):
+        assert issue_context.known_choices(answer, ["media_preview_generator/a.py"], "") == {}
+
+    def test_a_list_longer_than_the_schema_allows_is_cut(self):
+        answer = {"duplicates": [1, 2, 3, 4, 5]}
+        others = "".join(f"#{n} [closed] x\n" for n in range(1, 6))
+
+        assert issue_context.known_choices(answer, [], others) == {"duplicates": [1, 2, 3]}

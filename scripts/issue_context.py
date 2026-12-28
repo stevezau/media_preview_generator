@@ -1,13 +1,16 @@
 """Builds the prompt for the issue bot's one model call on a new issue.
 
-The model gets no tools, so it can't read files, run commands or reach the network. Everything it sees is put into
+The model gets no tools, and triage.yml stops the CLI from putting a file that the issue mentions into the prompt, so
+it can't read files, run commands or reach the network. Everything it sees is put into
 the prompt here: the issue, the other issues' titles, the tracked application file names and the docs pages. It
 answers with structured choices only (see `SCHEMA`), and scripts/issue_bot.py validates each one and writes the
-reply from fixed sentences, so none of the model's words reach GitHub. Nothing secret is ever in the prompt.
+reply from fixed sentences, so none of the model's words reach GitHub. `answer` drops everything but known choices
+before that, because the run's log is public. Nothing secret is ever in the prompt.
 
 Usage (from .github/workflows/triage.yml, run at the repo root):
     issue_context.py prompt ISSUE_FILE OTHERS_FILE > prompt
     issue_context.py schema
+    issue_context.py answer ANSWER_FILE OTHERS_FILE > answer
 """
 
 from __future__ import annotations
@@ -144,17 +147,51 @@ def prompt(issue: str, others: str, files: list[str], marker: str | None = None)
     )
 
 
+def known_choices(answer: object, files: list[str], others: str) -> dict:
+    """The parts of the model's answer that were on offer in the prompt.
+
+    Args:
+        answer: The model's structured output. Anything malformed is dropped.
+        files: The application files the prompt listed.
+        others: The issue list the prompt showed, one `#number [state] title` per line.
+    """
+    if not isinstance(answer, dict):
+        return {}
+    kept: dict = {}
+    if isinstance(answer.get("kind"), str) and answer["kind"] in issue_bot.KIND_LABELS:
+        kept["kind"] = answer["kind"]
+    if isinstance(answer.get("feature_exists"), bool):
+        kept["feature_exists"] = answer["feature_exists"]
+    offered = {
+        "topics": issue_bot.TOPICS,
+        "duplicates": {int(number) for number in re.findall(r"^#(\d+) \[", others, re.MULTILINE)},
+        "likely_files": files,
+        "docs_pages": issue_bot.DOCS_PAGES,
+        "missing_details": issue_bot.MISSING_ASKS,
+    }
+    for name, choices in offered.items():
+        if isinstance(answer.get(name), list):
+            # type(), because True would otherwise read as issue #1.
+            known = [item for item in answer[name] if type(item) in (int, str) and item in choices]
+            kept[name] = known[: SCHEMA["properties"][name]["maxItems"]]
+    return kept
+
+
 def main(argv: list[str]) -> int:
-    """Print the prompt, or the schema (`schema`)."""
+    """Print the prompt, the schema (`schema`) or the checked answer (`answer`)."""
     if argv[1:] == ["schema"]:
         print(json.dumps(SCHEMA))
         return 0
-    if len(argv) != 4 or argv[1] != "prompt":
+    if len(argv) != 4 or argv[1] not in ("prompt", "answer"):
         print(__doc__, file=sys.stderr)
         return 2
-    issue = Path(argv[2]).read_text(encoding="utf-8")
+    given = Path(argv[2]).read_text(encoding="utf-8")
     others = Path(argv[3]).read_text(encoding="utf-8")
-    print(prompt(issue, others, file_index(Path.cwd())))
+    files = file_index(Path.cwd())
+    if argv[1] == "prompt":
+        print(prompt(given, others, files))
+    else:
+        print(json.dumps(known_choices(json.loads(given), files, others)))
     return 0
 
 
