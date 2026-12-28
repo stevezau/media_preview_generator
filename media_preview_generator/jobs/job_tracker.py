@@ -112,7 +112,6 @@ class JobTracker:
         items: List of :class:`ProcessableItem` instances.
         config: Config object for this job's processing.
         registry: Live :class:`ServerRegistry` — publishers fan out via this.
-        library_name: Library name for log prefixes.
         callbacks: Dict of per-job callback functions.
         priority: Dispatch priority (1=high, 2=normal, 3=low).
         kind: Job kind (``job_kinds.JOB_KINDS``).
@@ -129,7 +128,6 @@ class JobTracker:
         items: list,
         config: Config,
         registry: "ServerRegistry",
-        library_name: str = "",
         callbacks: dict[str, Any] | None = None,
         priority: int = PRIORITY_NORMAL,
         kind: str = JOB_KIND_PREVIEWS,
@@ -147,8 +145,6 @@ class JobTracker:
         self.config = config
         # None once the job is detached (parked).
         self.registry: Any = registry
-        self.library_name = library_name
-        self.library_prefix = f"[{library_name}] " if library_name else ""
 
         # Two-stage queues. Every submitted item
         # first lands in ``check_queue``, where the dispatcher's checking
@@ -489,15 +485,15 @@ class JobTracker:
         if completed is None:
             completed = self.completed
         if not self.work_started:
-            return f"{self.library_prefix}{WAITING_FOR_WORKER}"
+            return WAITING_FOR_WORKER
         held = len(self.held)
         if held and not (self.item_queue or self.check_queue or self.active_processing or self.active_checks):
             files = "file" if held == 1 else "files"
-            return f"{self.library_prefix}{held} {files} waiting to be tried again · {completed}/{self.total_items} completed"
+            return f"{held} {files} waiting to be tried again · {completed}/{self.total_items} completed"
         # A file waiting for a GPU has been checked already, so a job whose files all wait is past "Checking".
         if self.generation_started or self.required_gpu_waiting[0]:
             if self.node_wait:
-                return f"{self.library_prefix}{self.node_wait}"
+                return self.node_wait
             # The note goes first: the job card shows the count on its bar and drops a trailing "3/10 completed".
             waiting = ""
             if self.gpu_waiting:
@@ -507,9 +503,9 @@ class JobTracker:
             if count:
                 files = "file" if count == 1 else "files"
                 waiting += f"{count} {files} waiting for a GPU ({', '.join(reasons)}) · "
-            return f"{self.library_prefix}{waiting}{completed}/{self.total_items} completed"
+            return f"{waiting}{completed}/{self.total_items} completed"
         check_label = self.handlers.check_label if self.handlers else "Checking existing previews…"
-        return f"{self.library_prefix}{check_label} {completed}/{self.total_items}"
+        return f"{check_label} {completed}/{self.total_items}"
 
     def _push_outcome_snapshot(self, outcome: dict[str, int]) -> None:
         """Mirror the live per-file outcome breakdown onto the Job.
