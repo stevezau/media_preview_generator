@@ -942,9 +942,9 @@ async function loadLibraries() {
     }
 }
 
-// The bar line already shows "processed / total"; a backend step message that ends with the same numbers
-// ("Checking Plex loudness… 382/124896", "2340/126811 completed") would print them twice. Only a trailing
-// count that equals the displayed one is removed, so other status text is left as the backend wrote it.
+// A job's bar, percentage or "12 of 3,000 files" already shows its progress; a backend step message that ends with the
+// same numbers ("Checking Plex loudness… 382/124896", "0/1 completed") would say it twice. Only a trailing count that
+// equals the job's own is removed, so other status text is left as the backend wrote it.
 function _dedupeActivityCount(text, processed, total) {
     const shownProcessed = Number(processed) || 0;
     const shownTotal = Number(total) || 0;
