@@ -173,8 +173,10 @@ def _files_with_older_answers(db_path: str, answers: list[AnswerVersion]) -> dic
     try:
         conn = open_readonly(db_path)
         try:
+            # A markers.db no build with steps has opened yet has no column for them.
+            has_steps = any(row[1] == "steps" for row in conn.execute("PRAGMA table_info(detector_runs)"))
             for answer in answers:
-                for path in _worth_a_redo(conn, answer):
+                for path in _worth_a_redo(conn, answer, has_steps=has_steps):
                     for mtype in answer.types:
                         older[mtype].add(path)
         finally:
@@ -185,13 +187,11 @@ def _files_with_older_answers(db_path: str, answers: list[AnswerVersion]) -> dic
     return older
 
 
-def _worth_a_redo(conn: sqlite3.Connection, answer: AnswerVersion) -> list[str]:
+def _worth_a_redo(conn: sqlite3.Connection, answer: AnswerVersion, *, has_steps: bool) -> list[str]:
     """One detector's part of :func:`_files_with_older_answers`."""
     is_older, versions = answer.older_sql("v.version")
     sources = sorted(source.value for source in answer.sources)
     types = sorted(mtype.value for mtype in answer.types)
-    # A markers.db no build with steps has opened yet has no column for them.
-    has_steps = any(row[1] == "steps" for row in conn.execute("PRAGMA table_info(detector_runs)"))
     steps = "(SELECT steps FROM detector_runs r WHERE r.file_id = v.file_id AND r.source = ?)" if has_steps else "NULL"
     found_nothing = (
         f"NOT EXISTS (SELECT 1 FROM evidence e WHERE e.file_id = v.file_id AND e.source IN ({_marks(sources)}) "

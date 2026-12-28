@@ -500,7 +500,7 @@ Intro & Credits jobs have `kind` `intro_credits` and share the queue, priorities
 | `file_paths` | array of strings | Files or folders instead of libraries. |
 | `follows_job_id` | string or `null` | The Recently added preview job this one follows. |
 | `force` | bool | Re-detect decided files, asking every source again. |
-| `redo_older` | bool | Redo only what an earlier version of this app made and this version can change. |
+| `redo_older` | bool | Redo only what an earlier version of this app made and the installed version can change. |
 | `server_id` | string | Publish to this server only. |
 | `retry_attempt` | int | Which retry (from 1). |
 | `verify` | bool | A [delayed check](guides.md#checking-the-servers-still-show-them) of replaced files. |
@@ -1712,7 +1712,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/results-versions` | `features`: `key`, `label`, `count`, `since`, `line`, `offer`, `show`, `enabled`. |
-| POST | `/api/results-versions/{feature}/redo` | Redo only the older results (for `intro_credits`, those this version can change). For `intro_credits`, an optional `{"server_id", "library_id"}` redoes one library. `202` `{"job_ids"}`. `400` when the feature is off everywhere or the library can't be redone, `404` for an unknown feature. |
+| POST | `/api/results-versions/{feature}/redo` | Redo only the older results. For `intro_credits`, only those the installed version can change, and an optional `{"server_id", "library_id"}` redoes one library. `202` `{"job_ids"}`. `400` when the feature is off everywhere or the library can't be redone, `404` for an unknown feature. |
 | POST | `/api/results-versions/{feature}/keep` | Keep them. `{"ok": true}`, `404` for an unknown feature. |
 
 ### Pause schedule

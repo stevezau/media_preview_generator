@@ -14,7 +14,7 @@ from playwright.sync_api import Page, expect
 from ._backend import api
 from ._mocks import _fulfill_json, mock_dashboard_defaults, mock_worker_groups
 
-_INTRO_LINE = "12 files read by an earlier version of Intro & Credits can get better results."
+_INTRO_LINE = "12 files read by an earlier version of Intro & Credits may get better results."
 _PREVIEWS_LINE = "Previews made before 7 Dec 2026 use an earlier version."
 
 

@@ -106,8 +106,8 @@ def _line(key: str, label: str, count: int | None, since: datetime | None) -> st
         if not count:
             return ""
         if count == 1:
-            return "1 file read by an earlier version of Intro & Credits can get better results."
-        return f"{count:,} files read by an earlier version of Intro & Credits can get better results."
+            return "1 file read by an earlier version of Intro & Credits may get better results."
+        return f"{count:,} files read by an earlier version of Intro & Credits may get better results."
     if key == "loudness":
         if not count:
             return ""
