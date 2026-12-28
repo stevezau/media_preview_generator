@@ -167,6 +167,8 @@ jobs:
         include: ${{ fromJSON(needs.select.outputs.reviewers) }}
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      # The CLI replaces `@/some/file` in a prompt with that file's contents.
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1"
       DISABLE_TELEMETRY: "1"
       DISABLE_ERROR_REPORTING: "1"
     steps:
