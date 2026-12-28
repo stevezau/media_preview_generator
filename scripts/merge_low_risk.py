@@ -24,6 +24,8 @@ import ai_review  # noqa: E402
 
 REPO = "stevezau/media_preview_generator"
 OWNER = REPO.split("/")[0]
+# Who a commit may credit: the owner, and the agent in its co-author line.
+AUTHORS = {OWNER, "claude"}
 BASE = "origin/dev"
 MAX_LINES = 800
 FIELDS = "state,isDraft,isCrossRepository,baseRefName,headRefOid,author,mergeStateStatus,labels,commits"
@@ -34,7 +36,8 @@ RULE_FILES = ("scripts/merge_low_risk.py", "scripts/ai_review.py", ".claude/hook
 DOCS = re.compile(r"docs/(?:[\w-]+/)*[\w.-]+\.md|docs/llms-full\.txt|README\.md")
 # What a page can do beyond text: run a script in the reader's browser, or take over an address.
 NOT_TEXT = re.compile(
-    r"<\s*(?:script|iframe|object|embed|style|link|meta)\b|\bon\w+\s*=|javascript:|permalink\s*:", re.I
+    r"<\s*(?:script|iframe|object|embed|style|link|meta)\b|\bon\w+\s*=|javascript:|(?:permalink|redirect_(?:from|to))\s*:",
+    re.I,
 )
 # These only work out where an intro or the credits are, from values they are handed, so a mistake is a wrong skip
 # button. tests/test_merge_low_risk.py holds them to that: none may reach a file, a server or a program.
@@ -121,8 +124,11 @@ def pull_problems(pull: dict) -> list[str]:
         "it is a draft": pull["isDraft"],
         "it does not go into dev": pull["baseRefName"] != "dev",
         "it is not from the owner's account": pull["isCrossRepository"] or pull["author"]["login"] != OWNER,
-        # Someone else's work, pushed again from the owner's account. A commit's first author wrote it.
-        "it holds someone else's commit": any(each["authors"][0]["login"] != OWNER for each in pull["commits"]),
+        # Someone else's work can be pushed again from the owner's account.
+        "it holds someone else's commit": not {
+            author["login"] for commit in pull["commits"] for author in commit["authors"]
+        }
+        <= AUTHORS,
         f"it carries {ai_review.OVERRIDE_LABEL}": ai_review.OVERRIDE_LABEL in labels,
         # GitHub's word for up to date with dev, no conflict and every check green, the ones it doesn't require too.
         f"GitHub says {pull['mergeStateStatus']}, not CLEAN": pull["mergeStateStatus"] != "CLEAN",
@@ -141,10 +147,12 @@ def read_changes(commit: str) -> list[Change]:
     changes = []
     for path, added, deleted in ai_review.changed_files(BASE, commit):
         before, after = modes[path]
-        patch = (
-            ai_review.diff(BASE, commit, "--unified=0", "--no-renames", paths=(path,)) if DOCS.fullmatch(path) else ""
-        )
-        text = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+"))
+        text = ""
+        if DOCS.fullmatch(path):
+            # The options undo what a git setting or a NUL byte in the page would hide.
+            options = ("--unified=0", "--no-renames", "--text", "--no-color", "--no-ext-diff")
+            patch = ai_review.diff(BASE, commit, *options, paths=(path,))
+            text = "\n".join(line[1:] for line in patch.split("\n") if line.startswith("+"))
         changes.append(Change(path, before, after, added + deleted, text))
     return changes
 

@@ -154,6 +154,7 @@ class TestDiffProblems:
             "<img src=x onerror=alert(1)>",
             "[a](javascript:alert(1))",
             "permalink: /setup",
+            "redirect_from: /setup",
         ],
     )
     def test_a_page_that_adds_more_than_text_waits(self, added):
@@ -187,10 +188,11 @@ CONSTANTS = {
     f"{PKG}.markers.credits.frames": {"FRAME_H"},
     f"{PKG}.markers.store_rows": {"DecisionRow"},
 }
-# What `os`, `pathlib` and the builtins could still do. Reading the word list with gzip is fine.
+# What `os`, `pathlib`, `gzip`, `numpy` and the builtins could still do. Reading the word list with gzip is fine.
 REACHES_OUT = re.compile(
-    r"\bos\.(?!path\.\w)|(?<!gzip\.)\bopen\(|\b(?:exec|eval|__import__)\("
-    r"|\.(?:unlink|rename|rmdir|mkdir|touch|chmod|write_text|write_bytes|symlink_to|savez?|tofile)\("
+    r"\bos\.(?!path\.\w)|\bfrom os import|\bimport os as|\bgzip\.(?!open\(\w+, \"rt\")|(?<!gzip\.)\bopen\("
+    r"|\b(?:exec|eval|__import__)\(|\blogger\.add\(|\bPath\(.*\)\.replace\("
+    r"|\.(?:unlink|rename|rmdir|mkdir|touch|chmod|write_text|write_bytes|symlink_to|savetxt|savez?|tofile)\("
 )
 
 
@@ -281,6 +283,7 @@ class TestPullProblems:
             {"mergeStateStatus": "UNSTABLE"},
             {"mergeStateStatus": "DIRTY"},
             {"commits": [*pull()["commits"], {"authors": [{"login": "a-stranger"}, {"login": "stevezau"}]}]},
+            {"commits": [{"authors": [{"login": "stevezau"}, {"login": "a-stranger"}]}]},
             {"labels": [{"name": ai_review.OVERRIDE_LABEL.upper()}]},
         ],
         ids=str,
@@ -400,9 +403,18 @@ class TestMain:
     def add_a_script(self, origin):
         (origin / "docs/faq.md").write_text("before\n<script>x</script>\n")
 
+    def hide_a_script(self, origin):
+        # A NUL byte makes git call the page binary, and U+2028 ends a line for str.splitlines() but not for git.
+        (origin / "docs/faq.md").write_text("before\n\0\n\u2028<script>x</script>\n")
+
     @pytest.mark.parametrize(
         ("edit", "path"),
-        [("make_a_link", "docs/faq.md"), ("skip_a_test", "tests/test_there.py"), ("add_a_script", "docs/faq.md")],
+        [
+            ("make_a_link", "docs/faq.md"),
+            ("skip_a_test", "tests/test_there.py"),
+            ("add_a_script", "docs/faq.md"),
+            ("hide_a_script", "docs/faq.md"),
+        ],
     )
     def test_what_the_diff_holds_can_stop_the_merge(self, github, capsys, edit, path):
         getattr(self, edit)(github.origin)
