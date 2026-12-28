@@ -265,7 +265,7 @@ class CheckMixin(DispatcherState):
                 return
 
     def _queue_for_generation(
-        self, tracker: JobTracker, item: "ProcessableItem", probe_path: str, *, probe: bool = True
+        self, tracker: JobTracker, item: "ProcessableItem", probe_path: str, *, probe: bool = True, front: bool = False
     ) -> None:
         """Queue a checked preview file for the processing workers, unless its job was cancelled or finished meanwhile.
 
@@ -282,6 +282,7 @@ class CheckMixin(DispatcherState):
             probe_path: Where the file is: the check's path, which a sibling mount the file moved to can change.
             probe: Ask the routing rules. False after a check that raised: the file may be on a stalled mount, and
                 its worker reads it anyway.
+            front: Put it first in line; only with ``probe`` off.
         """
         can_route = probe and self._routing_can_matter(tracker.kind)
         requirement = file_requirement(probe_path, tracker.config) if can_route else None
@@ -289,7 +290,7 @@ class CheckMixin(DispatcherState):
         if tracker.is_cancelled() or tracker.done_event.is_set():
             return
         if requirement is None:
-            tracker.queue_item(item)
+            tracker.queue_item(item, front=front)
             return
         # The counts lock is taken after _trackers_lock, as in take_queued.
         with self._trackers_lock, tracker._counts_lock:
@@ -347,6 +348,10 @@ class CheckMixin(DispatcherState):
                 outcome = None
             if outcome is None:
                 # No routing rules (``probe``): they are written for previews, and read the file.
-                self._queue_for_generation(tracker, item, item.canonical_path, probe=False)
+                with self._trackers_lock:  # the queue's front only moves under it (``take_queued``)
+                    released = tracker.file_state(item.canonical_path).released
+                    self._queue_for_generation(tracker, item, item.canonical_path, probe=False, front=released)
                 return
-            tracker.record_custom_check_result(item, outcome)
+            if tracker.record_custom_check_result(item, outcome):
+                with self._trackers_lock:
+                    tracker.forget_file(item.canonical_path)

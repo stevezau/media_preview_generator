@@ -31,7 +31,7 @@ TONEMAP = (
     "zscale=p=bt709,tonemap=hable:desat=0,"
     "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
 )
-SDR_VF = f"{FPS},{SCALE}"
+SDR_VF = f"{FPS},setparams=color_trc=bt709,{SCALE}"
 HDR_VF = f"{FPS},{TONEMAP},{SCALE}"
 DV5_VF = build_dv5_vf(path_kind=DV5_PATH_LIBPLACEBO, tonemap_algorithm="hable", fps_value=0.2, base_scale=SCALE)
 

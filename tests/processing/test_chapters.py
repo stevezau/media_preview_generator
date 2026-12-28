@@ -368,7 +368,7 @@ def test_timestamp_grab_ffmpeg_command(tmp_path, chapter_config, monkeypatch):
             "-q:v",
             "4",
             "-vf",
-            "null,scale=w=1280:h=-2",
+            "null,setparams=color_trc=bt709,scale=w=1280:h=-2",
             "-map",
             "0:V:0",
             "-frames:v",

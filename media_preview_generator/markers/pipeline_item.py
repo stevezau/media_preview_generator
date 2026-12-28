@@ -7,19 +7,22 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from dataclasses import replace
+from typing import Any, cast
 
 from loguru import logger
 
 from ..job_kinds import ItemOutcome
 from ..marker_types import Candidate, MarkerType, MediaIds
-from ..plex_db.errors import NEXT_RUN, RETRY_SOON
+from ..plex_db.errors import NEXT_RUN, RETRY_AT_END, RETRY_SOON
 from ..processing.types import ProcessableItem
 from ..servers.base import different_title
 from ..utils import log_swallowed, redact_secrets
+from . import pipeline_context
 from .external_ids import ServerIdentity, server_identity
+from .job_log import RunNotes
 from .locks import FILE_RUN_LOCKS
-from .outcomes import FILE_BUSY, FileOutcome, ServerStatus
+from .outcomes import FILE_BUSY, PLEX_DB_BUSY, FileOutcome, ServerStatus
 from .pipeline_context import PipelineContext
 from .pipeline_facts import Owning, publisher_row, publishing_owners
 from .sources.server_markers import read_server_markers
@@ -130,22 +133,102 @@ def run_by_another_job(item: ProcessableItem, ctx: PipelineContext, *, retried: 
     owners = publishing_owners(item, ctx)
     if isinstance(owners, ItemOutcome):
         return owners
-    message = f"{FILE_BUSY_MESSAGE}; {RETRY_SOON if retried else NEXT_RUN}"
+    then = NEXT_RUN
+    if retried:
+        then = RETRY_SOON if ctx.busy_holds_left(path) else RETRY_AT_END
+    message = f"{FILE_BUSY_MESSAGE}; {then}"
     logger.info("{}: {}", os.path.basename(path), message)
     rows = [
         publisher_row(owner.config, "", ServerStatus.WAITING, message, path, reason_code=FILE_BUSY) for owner in owners
     ]
-    return ItemOutcome(FileOutcome.WAITING.value, message, rows)
+    outcome = ItemOutcome(FileOutcome.WAITING.value, message, rows)
+    retry_in_s = hold_if_busy(ctx, path, item.title or os.path.basename(path), rows) if retried else None
+    if retry_in_s is None:
+        return outcome
+    notes = ctx._run_notes.setdefault(path, RunNotes())
+    notes.held_outcome = notes.held_outcome or outcome
+    return replace(outcome, retry_in_s=retry_in_s)
 
 
-def forget_run(ctx: PipelineContext, path: str) -> None:
-    """Drop what the job kept about a file's run between its stages, once the file has its outcome."""
+def end_as_held(ctx: PipelineContext, path: str, notes: RunNotes, *, why: str = "", error: str = "") -> ItemOutcome:
+    """What a held file's rerun ends as when it has no result of its own: the held run's result
+    (``RunNotes.held_outcome``). The file is held again while it has holds left; else this is its last run, its retry
+    promise stands, and it is counted in ``decided_by``.
+
+    Args:
+        ctx: The job's context.
+        path: The file.
+        notes: The file's notes, with the held result.
+        why: Why the rerun has nothing of its own, for the job log.
+        error: Why the rerun couldn't read the file; a last run's message leads with it.
+
+    Returns:
+        The file's outcome.
+    """
+    held = cast(ItemOutcome, notes.held_outcome)
+    title = notes.title or os.path.basename(path)
+    retry_in_s = hold_if_busy(ctx, path, title, held.publisher_rows, why=why)
+    if retry_in_s is not None:
+        return replace(held, retry_in_s=retry_in_s)
+
+    def at_end(text: str) -> str:
+        return text.replace(RETRY_SOON, RETRY_AT_END)
+
+    rows = [{**row, "message": at_end(row.get("message", ""))} for row in held.publisher_rows]
+    message = at_end(held.message)
+    if why and path in ctx.busy_promised():
+        logger.info("{}: {}; {}", title, why, RETRY_AT_END)
+    if error:
+        message = f"{error}; {message}"
+    ctx.decided_by.add(notes.held_groups)
+    return ItemOutcome(held.outcome_key, message, rows)
+
+
+def hold_if_busy(ctx: PipelineContext, path: str, title: str, rows: list[dict], *, why: str = "") -> float | None:
+    """``PipelineContext.busy_hold`` for a run's rows, saying in the job log that the file is tried again.
+
+    Args:
+        ctx: The job's context.
+        path: The file.
+        title: How the log names it.
+        rows: The run's per-server rows.
+        why: What the log line says is in the way; "" reads it from the rows.
+
+    Returns:
+        ``ItemOutcome.retry_in_s`` for the run.
+    """
+    delay = ctx.busy_hold(path, rows)
+    if delay is not None:
+        codes = {row.get("reason_code") for row in rows}
+        why = why or ("Plex's database is busy" if PLEX_DB_BUSY in codes else FILE_BUSY_MESSAGE)
+        logger.info(
+            "{}: {}; trying again in {:g} min (try {} of {})",
+            title,
+            why,
+            delay / 60,
+            ctx.busy_holds_taken(path),
+            pipeline_context.BUSY_HOLDS,
+        )
+    return delay
+
+
+def forget_run(ctx: PipelineContext, path: str, *, held: bool = False) -> None:
+    """Drop what the job kept about a file's run between its stages, once the file has its outcome.
+
+    Args:
+        ctx: The job's context.
+        path: The file.
+        held: The file runs again in this job (``ItemOutcome.retry_in_s``): keep what a forced run already asked, what
+            it was skipped without, what it sent and what the file was when the job began.
+    """
+    ctx._fitted_logged.pop(path, None)
+    if held:
+        return
     ctx._refreshed.pop(path, None)
     ctx._pending_skips.pop(path, None)
     ctx._run_notes.pop(path, None)
     ctx._answers_before.pop(path, None)
     ctx._replaced_at_start.pop(path, None)
-    ctx._fitted_logged.pop(path, None)
 
 
 class FileReplacedError(Exception):

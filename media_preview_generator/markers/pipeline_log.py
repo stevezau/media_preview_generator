@@ -38,11 +38,12 @@ from .job_log import (
     worker_completed_line,
     write_line,
 )
-from .outcomes import FileOutcome, ServerStatus
+from .outcomes import FileOutcome, ServerStatus, file_outcome, has_busy_row
 from .pipeline_context import PipelineContext
 from .pipeline_currency import all_decided
 from .pipeline_facts import Owning
 from .pipeline_lookups import enabled_types
+from .source_counts import decided_groups
 from .store_rows import FileRecord
 from .titles import TITLE_CACHE
 from .titles import look_up as look_up_title
@@ -404,6 +405,7 @@ def publish_before_reading(
     notes: RunNotes,
     title: str,
     types: frozenset[MarkerType],
+    rec: FileRecord,
 ) -> ItemOutcome | None:
     """Decide and publish a file the other sources decided, then hand it to a worker for the read that may correct it.
 
@@ -413,6 +415,7 @@ def publish_before_reading(
         notes: The run's notes; its lines so far are written now, so the publish shows live and in order.
         title: How the log names the file.
         types: The types the file is checked for.
+        rec: The file.
 
     Returns:
         None (the worker's read follows), or the cancelled outcome.
@@ -422,14 +425,38 @@ def publish_before_reading(
     if isinstance(settled, ItemOutcome):
         return settled
     decisions, rows, _ = settled
-    ctx._note_finished(rows)
-    notes.early_rows = [r for r in rows if r["status"] == ServerStatus.WRITTEN.value]
-    notes.sent_early = {r["server_id"] for r in notes.early_rows}
-    notes.early_decided = _times_of(decisions)
-    notes.early_summary = decisions_summary(decisions, types, ())
+    rows = keep_early_sends(notes, rows, decisions)  # what an earlier run wrote stays written
+    ctx._note_finished(rows, counted=notes.sent_early)
+    summary = decisions_summary(decisions, types, ())
+    keep_sent(notes, rows, decisions, summary, rec)
+    # The read may never happen (another job holds the file, or it can't be read): a busy row is tried again then too.
+    if has_busy_row(rows) or notes.held_outcome is not None:
+        outcome = file_outcome({row["status"] for row in rows})
+        keep_held_result(notes, ItemOutcome(outcome.value, summary, rows), counted_groups(decisions, outcome))
     notes.published_first = True
     log_live(lambda: titled(title, published_first_line()), notes=notes)
     return None
+
+
+def counted_groups(decisions: dict[MarkerType, TypeDecision], outcome: FileOutcome) -> dict[MarkerType, str]:
+    """What a file with this outcome adds to the job's "Decided by" counts: nothing when it failed."""
+    return decided_groups(decisions) if outcome is not FileOutcome.FAILED else {}
+
+
+def keep_held_result(notes: RunNotes, result: ItemOutcome, groups: dict[MarkerType, str]) -> None:
+    """Note the file's latest result, which it ends with if no later run has one of its own (``end_as_held``)."""
+    notes.held_outcome, notes.held_groups = result, groups
+
+
+def keep_sent(
+    notes: RunNotes, rows: list[dict], decisions: dict[MarkerType, TypeDecision], summary: str, rec: FileRecord
+) -> None:
+    """Note what a file's publish wrote, for a later stage of the run to keep as written (``keep_early_sends``)."""
+    notes.sent_for = (rec.size, rec.mtime_ns)
+    notes.early_rows = [r for r in rows if r["status"] == ServerStatus.WRITTEN.value]
+    notes.sent_early = {r["server_id"] for r in notes.early_rows}
+    notes.early_decided = _times_of(decisions)
+    notes.early_summary = summary
 
 
 def detector_unanswered(reason: str) -> str:

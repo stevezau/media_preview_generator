@@ -29,6 +29,7 @@ from typing import Any
 
 from loguru import logger
 
+from ...memory_trim import start_memory_trim
 from ...utils import get_config_dir
 from ...worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 from ..link.wire import clean_app_url
@@ -511,6 +512,7 @@ def _serve(argv: list[str] | None) -> int:
         logger.error("The node didn't start: {}", exc)
         return 1
     state = app.extensions[EXTENSION]
+    start_memory_trim()
 
     try:
         server = create_node_server(app, host=args.host, port=args.port, threads=args.threads)

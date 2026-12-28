@@ -17,6 +17,11 @@ DV5_PATH_LIBPLACEBO = "libplacebo_dv5"
 DV5_PATH_NVIDIA_CUDA = "cuda_dv5_nvidia"
 DV5_PATH_APPLE_VIDEOTOOLBOX = "videotoolbox_dv5_apple"
 
+# For SDR chains, ahead of the scaler. Some videos switch part-way to a "reserved" transfer tag, which FFmpeg's scaler
+# refuses to convert, so the run stops there with half its frames. It only relabels frames (GPU surfaces too) and leaves
+# their pixels alone. HDR chains read the real tag and never get it.
+SDR_TRANSFER_FILTER = "setparams=color_trc=bt709"
+
 # jellyfin-ffmpeg's tonemap_opencl / tonemap_cuda options for Dolby Vision Profile 5. No ``peak``, so each frame's peak
 # comes from its RPU (L1 max), as libplacebo does: an override (``peak=100`` and anything lower all mean 1000 nits)
 # made thumbnails about half as bright as libplacebo's. ``tradeoff=0`` because the filters' low-power mode (auto-on

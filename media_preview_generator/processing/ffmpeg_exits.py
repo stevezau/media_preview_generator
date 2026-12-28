@@ -200,7 +200,7 @@ def gpu_lacks_the_format(stderr_lines: list[str], stderr_lines_all: list[str]) -
 
     Every GPU the app supports decodes 8-bit 4:2:0 H.264, so that failing points at the driver. Other formats (MPEG-1,
     DivX, 10-bit, 4:2:2) some GPUs just don't have a decoder for, unless a run also shows a driver error. FFmpeg's
-    generic set-up failure line after the decoder's own verdict isn't one, as in ``gpu_lacks_the_decoder``.
+    generic set-up failure line isn't one where ``gpu_lacks_the_decoder`` says so.
 
     Args:
         stderr_lines: The GPU run's stderr, with FFmpeg's listing of the input.
@@ -212,7 +212,7 @@ def gpu_lacks_the_format(stderr_lines: list[str], stderr_lines_all: list[str]) -
     """
     lines_all = stderr_lines_all
     verdicts = (*_GPU_LACKS_CODEC_VERDICTS, GPU_CANT_DECODE_VERDICT.lower())
-    if any(verdict in " ".join(lines_all).lower() for verdict in verdicts):
+    if any(verdict in " ".join(lines_all).lower() for verdict in verdicts) or _vaapi_refused_high10(stderr_lines):
         lines_all = [line for line in lines_all if _HWACCEL_INIT_FAILED not in line.lower()]
     if _detect_hwaccel_runtime_error(lines_all):
         return False
@@ -690,7 +690,7 @@ def gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None,
     """Whether a GPU run failed because the GPU has no decoder for the video: FFmpeg decoded it in software, without a
     word (ProRes, WMV, DivX 3 on NVIDIA, MPEG-2 4:2:2…) or after the decoder said the GPU lacks the codec or profile
     (``_GPU_LACKS_CODEC_VERDICTS``: VP8, H.264 High 10 or H.263 on NVIDIA, MPEG-4 part 2 on VAAPI…), and the GPU
-    scaler refused those frames.
+    scaler refused those frames. On H.264 High 10 VAAPI says it only at -loglevel debug (``_vaapi_refused_high10``).
 
     A normal hand-off to the CPU, and the same on every run: full-frame decode asks the same decoder.
 
@@ -710,7 +710,7 @@ def gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None,
     if rc == 0 or hwaccel is None or not any(_FRAMES_REFUSED_PHRASE in line for line in stderr_lines):
         return False
     stderr_text = " ".join(stderr_lines).lower()
-    if any(verdict in stderr_text for verdict in _GPU_LACKS_CODEC_VERDICTS):
+    if any(verdict in stderr_text for verdict in _GPU_LACKS_CODEC_VERDICTS) or _vaapi_refused_high10(stderr_lines):
         return not _detect_hwaccel_runtime_error(
             [line for line in stderr_lines_all if _HWACCEL_INIT_FAILED not in line.lower()]
         )
@@ -736,6 +736,27 @@ def h264_side_data_twice(rc: int, stderr_lines: list[str]) -> bool:
         return False
     video = input_video_stream(stderr_lines)
     return video is not None and video.codec == "h264"
+
+
+def _vaapi_refused_high10(stderr_lines: list[str]) -> bool:
+    """Whether VAAPI failed to set up the decoder for an H.264 High 10 video and the GPU scaler then refused the frames.
+
+    At -loglevel info FFmpeg names no verdict for a profile the driver lacks, only its generic set-up failure line.
+
+    Args:
+        stderr_lines: One FFmpeg run's stderr, with FFmpeg's listing of the input.
+
+    Returns:
+        True for such a run; a driver error on other lines is the caller's to look for.
+    """
+    video = input_video_stream(stderr_lines)
+    if video is None or video.codec != "h264" or "(High 10" not in video.line:
+        return False
+    return (
+        (video.pixel_format or "").endswith("10le")
+        and any(f"Failed setup for format vaapi: {_HWACCEL_INIT_FAILED}" in line for line in stderr_lines)
+        and any(_FRAMES_REFUSED_PHRASE in line for line in stderr_lines)
+    )
 
 
 def _decoded_in_software(stderr_lines: list[str], hwaccel: str | None) -> bool:

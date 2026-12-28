@@ -96,6 +96,12 @@ RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, LOOKUP_FAILED, PLEX_PASS_UNKNOWN
 PLEX_DB_BUSY = "plex_db_busy"
 
 
+def has_busy_row(rows: Iterable[dict]) -> bool:
+    """Whether one of a file's per-server rows waits for something that is let go within minutes: Plex's database, or
+    another job's run of the file. A job holds such a file and tries it again (``PipelineContext.busy_hold``)."""
+    return any(row.get("reason_code") in (PLEX_DB_BUSY, FILE_BUSY) for row in rows)
+
+
 # Skipped-file message for trailers and other extras (``external_ids.is_extra``).
 EXTRAS_NOT_CHECKED = "Extras aren't checked for markers"
 

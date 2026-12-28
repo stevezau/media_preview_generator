@@ -6,10 +6,12 @@ import json
 
 from media_preview_generator.marker_types import MarkerType, Source
 from media_preview_generator.markers import pipeline_lookups
-from media_preview_generator.markers.outcomes import ServerStatus
+from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, VERIFY_LATER, ServerStatus
 from media_preview_generator.markers.sources.online import LookupResult, Refusal
-from tests.markers.fakes import FakeRegistry
-from tests.markers.pipeline_helpers import _ctx
+from media_preview_generator.media.ffprobe import Chapter
+from media_preview_generator.servers.base import ServerType
+from tests.markers.fakes import FakeRegistry, ready_publisher
+from tests.markers.pipeline_helpers import INTRO_ONLY, _ctx, _probe, _registry, _run
 
 OUTCOME = {"markers_published": 1}
 
@@ -34,6 +36,7 @@ def _worked_job(store):
     ctx._note_finished([{"server_id": "p", "server_name": "Plex", "status": ServerStatus.WRITTEN.value}])
     ctx.note_missing()
     assert ctx.promise_busy_retry("/m/busy.mkv")
+    assert ctx.busy_hold("/m/busy.mkv", [{"reason_code": PLEX_DB_BUSY}])
     ctx._replaced_at_start["/m/replaced.mkv"] = True
     return ctx
 
@@ -49,6 +52,7 @@ def test_a_parked_job_keeps_every_count_and_promise(store):
 
     assert after.decided_by.snapshot() == {"intro": {"chapters": 1}, "credits": {"credits_text": 1}}
     assert after.busy_promised() == {"/m/busy.mkv"}
+    assert after.busy_holds_taken("/m/busy.mkv") == 1
     assert after._replaced_at_start == {"/m/replaced.mkv": True}
     assert after.summary_lines(OUTCOME) == before.summary_lines(OUTCOME) != _job(store).summary_lines(OUTCOME)
     warnings = pipeline_lookups.budget_exhausted_warnings(after)
@@ -80,6 +84,7 @@ def test_the_saved_names_stay_readable_by_a_job_parked_before_an_update(store):
         "sent",
         "missing",
         "busy_promised",
+        "busy_holds",
         "replaced_at_start",
     }
 
@@ -88,3 +93,17 @@ def test_a_checkpoint_without_the_counts_restores_to_a_fresh_job(store):
     after = _job(store)
     after.restore({})
     assert after.snapshot() == _job(store).snapshot()
+
+
+def test_a_resumed_files_first_stage_still_knows_the_file_was_replaced(store, media):
+    """The stage before the park stored the new file, so the resumed one can't tell on its own."""
+    registry = _registry(media, ServerType.PLEX)
+    publishers = {"plex-1": ready_publisher()}
+    probe = _probe((Chapter(0, 126_771, "Chapter 1"), Chapter(126_771, 157_068, "Intro"), Chapter(157_068, None, "")))
+    _run(_ctx(store, registry, settings_raw=INTRO_ONLY), media, publishers, probe=probe)
+    resumed = _ctx(store, registry, settings_raw=INTRO_ONLY)
+    resumed.restore({"replaced_at_start": {media: True}})
+
+    out, _ = _run(resumed, media, publishers, probe=probe)
+
+    assert [row.get(VERIFY_LATER) for row in out.publisher_rows] == [True]

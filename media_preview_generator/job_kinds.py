@@ -65,11 +65,14 @@ class ItemOutcome:
         outcome_key: Per-file outcome counted on the job (must be in the kind's ``outcome_keys``).
         message: Human-readable detail for the Files panel.
         publisher_rows: Per-server rows in the shape ``fold_publisher_rows_into_aggregate`` expects.
+        retry_in_s: Seconds after which the running job tries the file again. Nothing of this run is counted: only
+            the file's last run is.
     """
 
     outcome_key: str
     message: str = ""
     publisher_rows: list[dict] = field(default_factory=list)
+    retry_in_s: float | None = None
 
     @property
     def failed(self) -> bool:
