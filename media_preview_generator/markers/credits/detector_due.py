@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 # Stored with every answer. Bump it when a change to how credits are read can move an answer (the roll rule, the tail
 # lengths, the frame format, the models, which sections are found). A bump reads no file again by itself: older answers
 # are kept until the user redoes older results or forces a run.
-CREDITS_TEXT_VERSION = 18
+CREDITS_TEXT_VERSION = 19
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version
 # never equals Automatic's, and another window's answer is asked again.

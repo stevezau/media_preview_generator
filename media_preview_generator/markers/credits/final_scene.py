@@ -43,15 +43,18 @@ OPENING_CARDS_SHARE = 0.4
 ENDS_WITHIN_S = 15
 ENDS_PLAIN_SHARE = 0.6
 # Names on a panel stand on one shade: at least this share of the few pixels around the middle one of them is in it, and
-# so is at least PANEL_SHARE of the picture (a wall or a sleeve behind a caption is less). A second without names is
-# still the panel's when PANEL_HELD_SHARE of it keeps its shade. Measured on endings heard as talk: all 22 of Bob's
-# Burgers with their names beside a drawing are on a panel for at least 73% of their seconds, and 672 of 673 scenes with
-# names over them for at most 41%. A share around the names from 0.75 to 0.85, a panel from 0.1 to 0.2 and a held share
-# from 0.5 to 0.9 answer nearly the same.
+# so is at least PANEL_SHARE of the picture (a wall or a sleeve behind a caption is less). The panel lasts while
+# PANEL_HELD_SHARE of it keeps its shade and some of the boxed text, if any, stands on it: drawings beside the names are
+# often boxed too, and black bars stay through every cut while names lie on the picture between them. Credits stay on
+# their panel for at least PANEL_STAYS_SHARE of what is left. Measured on endings heard as talk: all 22 of Bob's Burgers
+# with their names beside a drawing pass (on a panel for at least 82% of their seconds), 43 of 51 other panels, and 1 of
+# 673 scenes with names over them. A held share of 0.75 answers the same; a stays share of 0.6 passes one more scene.
+# A subtitle that stays in a black bar while names lie on the picture still passes for a panel (none of the 673 does).
 GROUND_SHARE = 0.8
 _AROUND_PX = 3
 PANEL_SHARE = 0.15
 PANEL_HELD_SHARE = 0.8
+PANEL_STAYS_SHARE = 0.65
 # Someone speaks in at least this share of the scene's seconds. Names over a montage with music stay credits: almost all
 # of those hold under a tenth.
 MIN_SPEECH_SHARE = 0.3
@@ -194,6 +197,24 @@ def _in_shade(plane: np.ndarray, shade: int) -> np.ndarray:
     return np.abs(plane.astype(np.int16) - shade) <= _spread(shade)
 
 
+def _around(picture: np.ndarray, boxes: Sequence[Box]) -> list[np.ndarray]:
+    """The few pixels around each box that no text covers; a box with none is left out.
+
+    Args:
+        picture: A luma plane, or a mask of its size.
+        boxes: Where the second's text is, in the plane's own pixels.
+    """
+    text = np.zeros(picture.shape, dtype=bool)
+    for left, top, right, bottom in boxes:
+        text[top : bottom + 1, left : right + 1] = True
+    around = []
+    for left, top, right, bottom in boxes:
+        near = (slice(max(0, top - _AROUND_PX), bottom + _AROUND_PX + 1),
+                slice(max(0, left - _AROUND_PX), right + _AROUND_PX + 1))  # fmt: skip
+        around.append(picture[near][~text[near]])
+    return [pixels for pixels in around if pixels.size]
+
+
 def _panel_under(plane: np.ndarray, boxes: Sequence[Box]) -> _Panel | None:
     """The panel the names of one second stand on, or None when they lie on the picture.
 
@@ -201,15 +222,7 @@ def _panel_under(plane: np.ndarray, boxes: Sequence[Box]) -> _Panel | None:
         plane: The second's uint8 luma plane.
         boxes: Where its text is, in the plane's own pixels.
     """
-    text = np.zeros(plane.shape, dtype=bool)
-    for left, top, right, bottom in boxes:
-        text[top : bottom + 1, left : right + 1] = True
-    around = []
-    for left, top, right, bottom in boxes:
-        near = (slice(max(0, top - _AROUND_PX), bottom + _AROUND_PX + 1),
-                slice(max(0, left - _AROUND_PX), right + _AROUND_PX + 1))  # fmt: skip
-        around.append(plane[near][~text[near]])
-    around = [pixels for pixels in around if pixels.size]
+    around = _around(plane, boxes)
     if not around:
         return None
     shade = int(np.argmax(np.bincount(np.concatenate(around))))
@@ -217,6 +230,14 @@ def _panel_under(plane: np.ndarray, boxes: Sequence[Box]) -> _Panel | None:
     if area.mean() < PANEL_SHARE or np.median([_in_shade(pixels, shade).mean() for pixels in around]) < GROUND_SHARE:
         return None
     return _Panel(shade, area)
+
+
+def _lasts(panel: _Panel, plane: np.ndarray, boxes: Sequence[Box]) -> bool:
+    """Whether a later second still has the panel, with some of the second's text on it if there is any."""
+    left = panel.area & _in_shade(plane, panel.shade)
+    if left.sum() < PANEL_HELD_SHARE * panel.area.sum():
+        return False
+    return not boxes or any(pixels.mean() >= GROUND_SHARE for pixels in _around(left, boxes))
 
 
 def on_panels(planes: Sequence[np.ndarray], shown: Sequence[Sequence[Box]]) -> list[bool]:
@@ -231,10 +252,10 @@ def on_panels(planes: Sequence[np.ndarray], shown: Sequence[Sequence[Box]]) -> l
     seconds = []
     panel: _Panel | None = None
     for plane, boxes in zip(planes, shown, strict=False):
-        if boxes:
-            panel = _panel_under(plane, boxes)
-        elif panel is not None and _in_shade(plane, panel.shade)[panel.area].mean() < PANEL_HELD_SHARE:
-            panel = None
+        under = _panel_under(plane, boxes) if boxes else None
+        if under is None and panel is not None and _lasts(panel, plane, boxes):
+            under = panel
+        panel = under
         seconds.append(panel is not None)
     return seconds
 
@@ -250,7 +271,7 @@ def panel_start(on_panel: Sequence[bool]) -> int | None:
     """
     for second in range(max(1, len(on_panel) - ENDS_WITHIN_S + 1)):
         ahead = on_panel[second:]
-        if sum(ahead[:2]) == 2 and sum(ahead) >= ENDS_PLAIN_SHARE * len(ahead):
+        if sum(ahead[:2]) == 2 and sum(ahead) >= PANEL_STAYS_SHARE * len(ahead):
             return second
     return None
 
