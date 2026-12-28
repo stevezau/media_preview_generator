@@ -193,6 +193,23 @@ class ClaimMixin(DispatcherState):
         stuck = self.worker_pool.stuck_node_members(kind, excluded)
         return f"{failure}; no other worker can take it: {', '.join(stuck)}" if stuck else failure
 
+    def _hold_file(self, worker: Worker, tracker: JobTracker, item: "ProcessableItem", delay_s: float) -> None:
+        """Keep the file of a task that asked to run again (``Worker.last_task_held``), counting nothing of it but a
+        CPU fallback.
+
+        The file is held and ``active_processing`` drops together under ``_trackers_lock``, so a parking snapshot never
+        misses it.
+        """
+        with self._trackers_lock:
+            if worker.last_task_cpu_fallback:
+                record = tracker.file_record(item.canonical_path)
+                if not record.cpu_fallback_counted:
+                    record.cpu_fallback_counted = True
+                    with tracker._counts_lock:
+                        tracker.cpu_fallback_files += 1
+            tracker.hold(item, delay_s)
+            tracker.active_processing = max(0, tracker.active_processing - 1)
+
     def _merge_worker_outcome(self, worker: Worker, tracker: JobTracker) -> None:
         """Merge the latest outcome delta from a worker into the tracker.
 
@@ -207,7 +224,10 @@ class ClaimMixin(DispatcherState):
             for key, count in delta.items():
                 if count > 0 and key in tracker.outcome_counts:
                     tracker.outcome_counts[key] += count
-            if worker.last_task_cpu_fallback:
+            if (
+                worker.last_task_cpu_fallback
+                and not tracker.file_state(getattr(worker.current_item, "canonical_path", "")).cpu_fallback_counted
+            ):
                 tracker.cpu_fallback_files += 1
             if worker.last_task_slow_path_interval is not None:
                 tracker.slow_path_files += 1

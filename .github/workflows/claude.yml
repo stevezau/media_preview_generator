@@ -12,8 +12,8 @@ name: Claude
 # GitHub token stays reachable to any code a run executes; read-only runs therefore deny running code. The
 # action's git wrapper pushes only the agent/ branch it created, which starts no workflow. Rulesets keep the
 # app from pushing to dev, the release branch or release tags. The app's token sits in .git/config during the run,
-# so a hijacked run could merge a pull request; the owner reviews every pull request before it merges. It runs on
-# the owner's Claude subscription (CLAUDE_CODE_OAUTH_TOKEN).
+# so a hijacked run could merge a pull request with green checks. That publishes nothing: ci.yml publishes only the
+# owner's own push. It runs on the owner's Claude subscription (CLAUDE_CODE_OAUTH_TOKEN).
 #
 # On a pull request from a fork only "@claude review" runs, read-only, and only from a comment on the conversation
 # (the "Fork pull requests get review only" step says why).
@@ -49,6 +49,8 @@ jobs:
       id-token: write # the action trades it for the Claude app's token
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      # The CLI replaces `@/some/file` in a prompt with that file's contents.
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1"
       DISABLE_TELEMETRY: "1"
       DISABLE_ERROR_REPORTING: "1"
       # The box is small and the suite parallelises by default; four workers keep a test run from starving the job.

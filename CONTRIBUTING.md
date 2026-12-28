@@ -78,8 +78,8 @@ Open pull requests against `dev`.
 
 - Run the checks above and update the docs your change affects.
 - Describe the change, link the issue, and add screenshots for UI changes.
-- CI and an AI review check it, and the maintainer merges. A pull request from a fork gets its AI review when the
-  maintainer asks for it.
+- CI and an AI review check it, then the maintainer decides whether it goes in. A pull request from a fork gets its AI
+  review when the maintainer asks for it.
 
 ## Docs
 

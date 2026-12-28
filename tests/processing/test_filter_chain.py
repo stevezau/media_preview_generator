@@ -3,14 +3,17 @@
 import json
 import shutil
 import subprocess
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.processing import ffmpeg_runner
 from media_preview_generator.processing.ffmpeg_exits import (
     CodecNotSupportedError,
 )
 from media_preview_generator.processing.filter_chain import (
+    DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
@@ -48,7 +51,7 @@ class TestHdrVersusSdrFilterChain:
         "zscale=p=bt709,tonemap=hable:desat=0,"
         "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
     )
-    SDR_VF = f"{FPS},{SCALE}"
+    SDR_VF = f"{FPS},setparams=color_trc=bt709,{SCALE}"
     HDR_VF = f"{FPS},{TONEMAP},{SCALE}"
     DV5_VF = build_dv5_vf(path_kind=DV5_PATH_LIBPLACEBO, tonemap_algorithm="hable", fps_value=0.2, base_scale=SCALE)
 
@@ -92,6 +95,56 @@ class TestHdrVersusSdrFilterChain:
         vf = self._first_vf(mock_config, str(tmp_path), hdr_format=hdr_format, transfer=transfer)
 
         assert vf == expected_vf
+
+
+class TestSdrTransferTag:
+    """A video's frames can switch to a transfer tag FFmpeg's scaler refuses; SDR chains set it before the scale."""
+
+    TAG = "setparams=color_trc=bt709"
+    FPS = "fps=fps=0.2:round=up:start_time=0"
+    DEVICES = [
+        pytest.param(None, None, id="cpu"),
+        pytest.param("NVIDIA", "cuda", id="cuda"),
+        pytest.param("INTEL", "/dev/dri/renderD128", id="vaapi-intel"),
+        pytest.param("AMD", "/dev/dri/renderD129", id="vaapi-amd"),
+        pytest.param("APPLE", None, id="videotoolbox"),
+    ]
+
+    @pytest.mark.parametrize(("gpu", "device"), DEVICES)
+    def test_sdr_chains_set_transfer_before_scale(self, tmp_path, mock_config, gpu, device):
+        vf = generate(mock_config, str(tmp_path), gpu=gpu, device=device, hdr_format=None).vf
+
+        assert vf.startswith(f"{self.FPS},{self.TAG},scale"), vf
+        assert vf.count(self.TAG) == 1
+
+    @pytest.mark.parametrize(("gpu", "device"), DEVICES)
+    def test_the_dv_safe_retry_sets_it_too(self, gpu, device):
+        settings = SimpleNamespace(gpu=gpu, turn=None, fps_filter=self.FPS, base_scale=CPU_SCALE)
+
+        vf = ffmpeg_runner._assemble_vf(settings, device is not None, "sdr")
+
+        assert vf.startswith(f"{self.FPS},{self.TAG},scale"), vf
+
+    @pytest.mark.parametrize(("gpu", "device"), DEVICES)
+    def test_hdr10_chains_never_set_it(self, tmp_path, mock_config, gpu, device):
+        vf = generate(mock_config, str(tmp_path), gpu=gpu, device=device, hdr_format="SMPTE ST 2086").vf
+
+        assert "setparams" not in vf, vf
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            DV5_PATH_LIBPLACEBO,
+            DV5_PATH_VAAPI_VULKAN,
+            DV5_PATH_INTEL_OPENCL,
+            DV5_PATH_NVIDIA_CUDA,
+            DV5_PATH_APPLE_VIDEOTOOLBOX,
+        ],
+    )
+    def test_dv5_chains_never_set_the_sdr_transfer(self, kind):
+        vf = build_dv5_vf(path_kind=kind, tonemap_algorithm="hable", fps_value=0.2, base_scale=CPU_SCALE)
+
+        assert "color_trc=bt709" not in vf
 
 
 class TestGpuScaleOptimisation:
@@ -390,7 +443,8 @@ class TestRotatedVideo:
         args = self._command(mock_config, str(tmp_path), "NVIDIA", "cuda", matrix)
 
         assert args[args.index("-vf") + 1] == (
-            f"fps=fps=0.2:round=up:start_time=0,scale_cuda={box}:force_original_aspect_ratio=decrease:force_divisible_by=2:"
+            f"fps=fps=0.2:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda={box}:"
+            f"force_original_aspect_ratio=decrease:force_divisible_by=2:"
             f"format=nv12,hwdownload,format=nv12,{turn},{CPU_SCALE}"
         )
 

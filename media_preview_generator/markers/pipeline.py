@@ -98,21 +98,27 @@ from .pipeline_facts import (
     publishing_owners,
 )
 from .pipeline_item import (
+    FILE_BUSY_MESSAGE,
     FileReplacedError,
     ItemServers,
+    end_as_held,
     file_run_lock,
     forget_run,
+    hold_if_busy,
     is_holder_frozen,
     run_by_another_job,
 )
 from .pipeline_log import (
     built_line,
+    counted_groups,
     decisions_summary,
     detector_unanswered,
     early_outcome,
     emit,
     flush_held,
     keep_early_sends,
+    keep_held_result,
+    keep_sent,
     log_closing,
     log_failure,
     log_file,
@@ -144,7 +150,6 @@ from .pipeline_lookups import (
 from .pipeline_publish import publish_to
 from .pipeline_server_markers import kept_by_every_destination, refresh_server_markers
 from .progress import FileProgress
-from .source_counts import decided_groups
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.online import LookupResult, Refusal
 from .store_rows import FileRecord
@@ -291,7 +296,7 @@ class _FileRun:
             # nothing is published before the read, as it was before.
             later = decide_from_stored(ctx, self.rec, self.types, self.intro_limit)
             if all(later[t].status is DecisionStatus.DECIDED for t in self.deferred_types):
-                return publish_before_reading(self._settle, ctx, self.notes, self.title, self.types)
+                return publish_before_reading(self._settle, ctx, self.notes, self.title, self.types, self.rec)
             return None
         settled = self._settle()
         if isinstance(settled, ItemOutcome):
@@ -341,7 +346,16 @@ class _FileRun:
                 if unchanged
                 else frozenset()
             )
-            ctx._replaced_at_start[path] = existing is not None and not unchanged
+            # A parked job's restored True stays: the stage before the park already stored the new file.
+            ctx._replaced_at_start[path] = ctx._replaced_at_start.get(path, False) or (
+                existing is not None and not unchanged
+            )
+        elif existing is not None and not unchanged:
+            ctx._answers_before[path] = frozenset()  # what the new file had stored is read again
+            ctx._replaced_at_start[path] = True
+        # Against the disk, not the store: another job may have stored the replacement already.
+        if notes.sent_for not in (None, (st.st_size, st.st_mtime_ns)):
+            notes.forget_sent()
         probe = None
         stale_rules = (
             unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
@@ -779,9 +793,11 @@ class _FileRun:
             raise FileReplacedError(path)
         replaced = ctx._replaced_at_start.get(path, self.existing is not None and not self.unchanged)
         rows = []
-        # A worker holds a GPU or CPU worker previews need: when this job retries a write Plex's busy database refused,
-        # it waits for that database only briefly (the checking stage, holding no worker, waits as long as a job may).
-        brief_db_wait = self.local and ctx.may_promise_busy_retry(path)
+        # When this job retries a write Plex's busy database refused, a worker (previews need it) waits for that
+        # database only briefly, and so does a held file's rerun while it has holds left. The checking stage's first run
+        # and a held file's last wait as long as a job may.
+        held_again = ctx.busy_holds_taken(path) > 0 and ctx.busy_holds_left(path)
+        brief_db_wait = (self.local or held_again) and ctx.may_promise_busy_retry(path)
         for owner in owners:
             # Per-server publish state already tolerates a partial fan-out; a busy Plex DB can hold a write for 120 s
             # (``plex_db.locks.WORKER_BUSY_TIMEOUT_S`` with brief_db_wait).
@@ -829,8 +845,10 @@ class _FileRun:
             log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
         rows = keep_early_sends(notes, rows, decisions)
         outcome = file_outcome({r["status"] for r in rows})
-        if outcome is not FileOutcome.FAILED:
-            ctx.decided_by.add(decided_groups(decisions))
+        retry_in_s = hold_if_busy(ctx, self.path, title, rows)
+        counted = counted_groups(decisions, outcome)
+        if retry_in_s is None:
+            ctx.decided_by.add(counted)
         try:
             log_file(ctx, rows, notes, outcome=outcome, title=title)
         except Exception as exc:
@@ -847,7 +865,12 @@ class _FileRun:
             # The stop can have ended that read. A file that fails in a stop runs again on the next start, and one whose
             # other markers were sent has to as well.
             outcome = FileOutcome.FAILED
-        return ItemOutcome(outcome.value, summary, rows)
+        if retry_in_s is not None:
+            # The next run keeps what this one wrote as written, as a worker's read keeps an early publish.
+            keep_sent(notes, rows, decisions, summary, self.rec)
+            keep_held_result(notes, ItemOutcome(outcome.value, summary, rows), counted)
+            ctx._run_notes[self.path] = notes.carried()
+        return ItemOutcome(outcome.value, summary, rows, retry_in_s=retry_in_s)
 
 
 # Plain words for a server's stored markers answer that says they weren't used.
@@ -949,18 +972,27 @@ def _run(
                     if not local:
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
                         return None
-                    early = early_outcome(ctx._run_notes.get(path))
-                    forget_run(ctx, path)
+                    kept = ctx._run_notes.get(path)
+                    if kept is not None and kept.held_outcome is not None and not (cancel_check and cancel_check()):
+                        ended = end_as_held(ctx, path, kept, why=FILE_BUSY_MESSAGE)
+                        if ended.retry_in_s is None:
+                            count_skipped(ctx, ctx._pending_skips.pop(path, {}))
+                        forget_run(ctx, path, held=ended.retry_in_s is not None)
+                        return ended
+                    early = early_outcome(kept)
                     if early is not None:
-                        # What the checking stage sent stays the file's result; the other job's run reads it.
+                        # What this job already sent stays the file's result; the other job's run reads it.
+                        forget_run(ctx, path)
                         if retried:
                             ctx.release_busy_retry(path)
                         return early
                     if cancel_check and cancel_check():
+                        forget_run(ctx, path)
                         if retried:
                             ctx.release_busy_retry(path)
                         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
                     given_back = run_by_another_job(item, ctx, retried=retried)
+                    forget_run(ctx, path, held=given_back.retry_in_s is not None)
                     if retried and given_back.outcome_key == FileOutcome.NO_OWNERS.value:
                         ctx.release_busy_retry(path)  # nothing to publish for this job: no retry follows it
                     return given_back
@@ -1005,8 +1037,25 @@ def _run(
                         return None
                     if outcome.outcome_key == FileOutcome.FAILED.value and outcome.message == _CANCELLED:
                         outcome = early_outcome(notes) or outcome
-                    forget_run(ctx, path)
-                    count_skipped(ctx, skipped)
+                    if notes.held_outcome is not None:
+                        if outcome.outcome_key in _NOTHING_CHECKED or outcome.outcome_key == FileOutcome.SKIPPED.value:
+                            ctx.release_busy_retry(path)  # no retry follows a file there is nothing to send for
+                        elif (
+                            outcome.outcome_key == FileOutcome.FAILED.value
+                            and outcome.message != _CANCELLED
+                            and not outcome.publisher_rows
+                        ):  # the file couldn't be read this time: the held run's result is still the latest
+                            log_failure(ctx, path, notes, outcome.message)
+                            outcome = end_as_held(ctx, path, notes, error=outcome.message)
+                            if outcome.retry_in_s is not None:
+                                ctx._run_notes[path] = notes.carried()
+                    held = outcome.retry_in_s is not None
+                    forget_run(ctx, path, held=held)
+                    if held:
+                        if skipped:
+                            ctx._pending_skips[path] = skipped
+                    else:
+                        count_skipped(ctx, skipped)
                     if (
                         not notes.logged
                         and outcome.outcome_key == FileOutcome.FAILED.value
@@ -1022,6 +1071,8 @@ def _run(
             logger.info("{} changed while its markers were detected; detecting again", path)
             ctx._answers_before.pop(path, None)  # what the new file had stored is read again
             ctx._replaced_at_start.pop(path, None)
+            if (kept := ctx._run_notes.get(path)) is not None:
+                kept.forget_sent()
     forget_run(ctx, path)
     message = "The file kept changing while it was analysed; it will be tried again on the next job"
     log_failure(ctx, path, notes or RunNotes(), message)

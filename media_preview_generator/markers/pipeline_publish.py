@@ -16,6 +16,7 @@ from ..marker_types import Marker, MarkerType
 from ..plex_db.errors import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
+    RETRY_AT_END,
     RETRY_SOON,
     AgentUnreachableError,
     Capability,
@@ -172,11 +173,12 @@ def _shown_on_server(
 
 
 def _busy_wording(ctx: PipelineContext, message: str, path: str) -> str:
-    """A busy database's message for a file's row: "this job tries again in a few minutes" only where the job does queue
-    the file's retry (``PipelineContext.promise_busy_retry``), its own "trying again on the next job" otherwise."""
+    """A busy database's message for a file's row: "this job tries again ..." only where the job does queue the file's
+    retry (``PipelineContext.promise_busy_retry``), its own "trying again on the next job" otherwise."""
     if not ctx.promise_busy_retry(path):
         return message
-    return message.replace(NEXT_RUN, RETRY_SOON).replace(LEGACY_NEXT_RUN, RETRY_SOON)
+    then = RETRY_SOON if ctx.busy_holds_left(path) else RETRY_AT_END
+    return message.replace(NEXT_RUN, then).replace(LEGACY_NEXT_RUN, then)
 
 
 def _record_not_written(
@@ -243,9 +245,9 @@ def publish_to(
         kept_own: Types left undecided while every server keeps its own and shows one. The row's wording names them,
             and the file is recorded on its item even with nothing to send; what is sent is exactly what an undecided
             type sends.
-        brief_db_wait: A worker whose job retries a busy write waits for Plex's database only
-            ``plex_db.locks.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also for another thread's
-            check of it.
+        brief_db_wait: A worker, or a held file's rerun with holds left, whose job retries a busy write waits for
+            Plex's database only ``plex_db.locks.WORKER_BUSY_TIMEOUT_S`` (the retry comes a few minutes later), also
+            for another thread's check of it.
         notes: So the job log's "Sent to" line can say "our last sent" (``RunNotes.sent_before``); None: unknown, the
             manual "publish now" path logs nothing.
         cancellable: The caller's job can be cancelled (``cancellable_waits``), which ends the wait for the item's

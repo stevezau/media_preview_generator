@@ -78,6 +78,10 @@ class FileState:
     # Each of those GPUs' error: one that gets the file back later, after the GPU it waited for went away, reruns it on
     # its CPU without trying its GPU again.
     gpu_errors: dict[str, CodecNotSupportedError] = field(default_factory=dict)
+    # A held run of it already counted in ``cpu_fallback_files``.
+    cpu_fallback_counted: bool = False
+    # It was held and released, so a worker it still needs takes it first. Not checkpointed.
+    released: bool = False
 
 
 # What ``JobTracker.file_state`` answers for a file no worker has given back. Shared, so never written to.
@@ -108,7 +112,6 @@ class JobTracker:
         items: List of :class:`ProcessableItem` instances.
         config: Config object for this job's processing.
         registry: Live :class:`ServerRegistry` — publishers fan out via this.
-        library_name: Library name for log prefixes.
         callbacks: Dict of per-job callback functions.
         priority: Dispatch priority (1=high, 2=normal, 3=low).
         kind: Job kind (``job_kinds.JOB_KINDS``).
@@ -125,7 +128,6 @@ class JobTracker:
         items: list,
         config: Config,
         registry: "ServerRegistry",
-        library_name: str = "",
         callbacks: dict[str, Any] | None = None,
         priority: int = PRIORITY_NORMAL,
         kind: str = JOB_KIND_PREVIEWS,
@@ -143,8 +145,6 @@ class JobTracker:
         self.config = config
         # None once the job is detached (parked).
         self.registry: Any = registry
-        self.library_name = library_name
-        self.library_prefix = f"[{library_name}] " if library_name else ""
 
         # Two-stage queues. Every submitted item
         # first lands in ``check_queue``, where the dispatcher's checking
@@ -168,6 +168,9 @@ class JobTracker:
         # directly. Files are added (``queue_item``) and taken (``take_queued``) under ``_counts_lock``, because
         # ``cancel`` clears it from a web thread under that lock.
         self.item_queue: deque = deque()
+        # Files waiting to be tried again (``ItemOutcome.retry_in_s``) as ``(monotonic due time, item)``: unfinished,
+        # and outside both queues so no worker is offered one early. Guarded by ``_counts_lock``.
+        self.held: list[tuple[float, Any]] = []
         # Path -> what is remembered about a file a worker gave back, until it is recorded. Written under the
         # dispatcher's ``_trackers_lock``.
         self.files: dict[str, FileState] = {}
@@ -293,6 +296,8 @@ class JobTracker:
                 self.node_record(path).dropped_on = node_id
             for path, nodes in carried_state.get("excluded_nodes", {}).items():
                 self.node_record(path).excluded_nodes = dict(nodes)
+            for path in carried_state.get("cpu_fallback_counted", []):
+                self.file_record(path).cpu_fallback_counted = True
             self.outcome_counts.update(carried_state.get("outcome_counts", {}))
             self.publishers_aggregate = dict(carried_state.get("publishers_aggregate", {}))
             self.cpu_fallback_files = int(carried_state.get("cpu_fallback_files", 0))
@@ -330,9 +335,9 @@ class JobTracker:
         self.needed.pop(path, None)
 
     def saved_node_history(self) -> dict[str, dict]:
-        """The files' node history in the shape a checkpoint saves it. Caller holds ``_trackers_lock``."""
+        """The files' history in the shape a checkpoint saves it. Caller holds ``_trackers_lock``."""
         files = self.files.items()
-        return {
+        history: dict[str, dict] = {
             "node_drops": {path: record.node_drops for path, record in files if record.node_drops},
             "node_start_failures": {
                 path: record.node_start_failures for path, record in files if record.node_start_failures
@@ -340,6 +345,10 @@ class JobTracker:
             "dropped_on": {path: record.dropped_on for path, record in files if record.dropped_on is not None},
             "excluded_nodes": {path: record.excluded_nodes for path, record in files if record.excluded_nodes},
         }
+        # Only when a file has it, so a checkpoint of a job with none reads the same as one saved without the key.
+        if counted := {path: True for path, record in files if record.cpu_fallback_counted}:
+            history["cpu_fallback_counted"] = counted
+        return history
 
     @property
     def completed(self) -> int:
@@ -476,11 +485,15 @@ class JobTracker:
         if completed is None:
             completed = self.completed
         if not self.work_started:
-            return f"{self.library_prefix}{WAITING_FOR_WORKER}"
+            return WAITING_FOR_WORKER
+        held = len(self.held)
+        if held and not (self.item_queue or self.check_queue or self.active_processing or self.active_checks):
+            files = "file" if held == 1 else "files"
+            return f"{held} {files} waiting to be tried again · {completed}/{self.total_items} completed"
         # A file waiting for a GPU has been checked already, so a job whose files all wait is past "Checking".
         if self.generation_started or self.required_gpu_waiting[0]:
             if self.node_wait:
-                return f"{self.library_prefix}{self.node_wait}"
+                return self.node_wait
             # The note goes first: the job card shows the count on its bar and drops a trailing "3/10 completed".
             waiting = ""
             if self.gpu_waiting:
@@ -490,9 +503,9 @@ class JobTracker:
             if count:
                 files = "file" if count == 1 else "files"
                 waiting += f"{count} {files} waiting for a GPU ({', '.join(reasons)}) · "
-            return f"{self.library_prefix}{waiting}{completed}/{self.total_items} completed"
+            return f"{waiting}{completed}/{self.total_items} completed"
         check_label = self.handlers.check_label if self.handlers else "Checking existing previews…"
-        return f"{self.library_prefix}{check_label} {completed}/{self.total_items}"
+        return f"{check_label} {completed}/{self.total_items}"
 
     def _push_outcome_snapshot(self, outcome: dict[str, int]) -> None:
         """Mirror the live per-file outcome breakdown onto the Job.
@@ -527,15 +540,17 @@ class JobTracker:
     def cancel(self) -> None:
         """Mark this job cancelled and drain remaining items.
 
-        Drains BOTH the not-yet-checked queue and the checked-but-not-yet-
-        generated queue so the failed tally covers every still-pending item.
+        Drains the not-yet-checked queue, the checked-but-not-yet-generated queue and the held files so the failed
+        tally covers every still-pending item.
         """
         self.cancelled = True
         with self._counts_lock:
-            remaining = len(self.check_queue) + len(self.item_queue)
-            self.failed_paths.extend(item.canonical_path for item in (*self.check_queue, *self.item_queue))
+            pending = (*self.check_queue, *self.item_queue, *(item for _due, item in self.held))
+            remaining = len(pending)
+            self.failed_paths.extend(item.canonical_path for item in pending)
             self.check_queue.clear()
             self.item_queue.clear()
+            self.held.clear()
             if remaining:
                 self.failed += remaining
         self.done_event.set()
@@ -561,6 +576,42 @@ class JobTracker:
             else:
                 self.item_queue.append(item)
             return True
+
+    def hold(self, item: "ProcessableItem", delay_s: float) -> bool:
+        """Keep an unfinished file aside to be queued again after ``delay_s``, unless the job was cancelled or has
+        finished.
+
+        Args:
+            item: The :class:`ProcessableItem`.
+            delay_s: Seconds until :meth:`release_held` queues it.
+
+        Returns:
+            Whether it is held.
+        """
+        with self._counts_lock:
+            if self.cancelled or self.done_event.is_set():
+                return False
+            self.held.append((time.monotonic() + delay_s, item))
+            return True
+
+    def release_held(self, now: float) -> None:
+        """Put the held files that are due first in line for the checking stage, which takes no worker.
+
+        The file's detection is stored by now, so the check usually only has to publish; it hands the file to a worker
+        when one is needed, first in line there too (``FileState.released``). Caller holds the dispatcher's
+        ``_trackers_lock``.
+
+        Args:
+            now: ``time.monotonic()``.
+        """
+        with self._counts_lock:
+            due = [item for at, item in self.held if at <= now]
+            if not due:
+                return
+            self.held = [(at, item) for at, item in self.held if at > now]
+            for item in due:
+                self.file_record(item.canonical_path).released = True
+            self.check_queue.extendleft(reversed(due))
 
     def take_check(self) -> Any:
         """Take the next file to check, or None: ``cancel`` can empty the queue after the caller looked at it."""
@@ -656,7 +707,7 @@ class JobTracker:
         title = getattr(item, "title", "") or item.canonical_path
         self.record_completion(success, CHECK_STAGE_WORKER_NAME, title, canonical_path=item.canonical_path)
 
-    def record_custom_check_result(self, item: "ProcessableItem", outcome: ItemOutcome) -> None:
+    def record_custom_check_result(self, item: "ProcessableItem", outcome: ItemOutcome) -> bool:
         """Record an item a kind's ``check_fn`` finished without a worker.
 
         Mirrors :meth:`record_check_result` for non-preview kinds: count, fold per-server rows, write the
@@ -665,9 +716,12 @@ class JobTracker:
         Args:
             item: The :class:`ProcessableItem` the check decided.
             outcome: What ``check_fn`` returned (validated here; an invalid value counts as failed).
+
+        Returns:
+            Whether the file is finished: False when it is held to run again.
         """
         if self.done_event.is_set():
-            return
+            return True
 
         label = self.handlers.check_worker_label if self.handlers else CHECK_STAGE_WORKER_NAME
         title = getattr(item, "title", "") or item.canonical_path
@@ -679,6 +733,8 @@ class JobTracker:
                 item.canonical_path,
                 valid.message,
             )
+        if valid.retry_in_s is not None and self.hold(item, valid.retry_in_s):
+            return False
         # record_completion must run exactly once whatever happens above it — a skipped completion leaves
         # tracker.wait() blocked forever.
         with self._counts_lock:
@@ -705,6 +761,7 @@ class JobTracker:
             )
         finally:
             self.record_completion(not valid.failed, label, title, canonical_path=item.canonical_path)
+        return True
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block until all items are processed.

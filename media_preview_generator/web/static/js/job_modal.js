@@ -215,7 +215,7 @@ function _renderModalContext(job) {
         if (job[field]) add(label, formatDate(job[field]));
     }
     const waitReason = cfg.resource_wait?.reason;
-    const current = waitReason || progress.current_item;
+    const current = _jobActivity(job);
     const active = job.status === 'running' || job.status === 'pending';
     const activityLabel = waitReason ? 'Waiting' : active ? 'Current activity' : 'Last activity';
     const activity = current || progress.current_file

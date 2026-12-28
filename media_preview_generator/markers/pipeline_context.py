@@ -18,9 +18,10 @@ from ..utils import utcnow as _utcnow
 from ..web.settings_manager import get_settings_manager
 from .audio.fingerprint import ChromaprintState
 from .audio.season_members import SeasonReadAhead
+from .changes import Change
 from .credits.textdet_helper import TextDetState
 from .job_log import RunNotes, totals_line
-from .outcomes import ServerStatus
+from .outcomes import ServerStatus, has_busy_row
 from .season_cache import SeasonCache
 from .settings import GlobalMarkersSettings
 from .source_counts import DecidedByTally
@@ -30,6 +31,10 @@ from .store_rows import FileRecord
 
 ONLINE_LABELS = {source: SOURCE_LABELS[source] for source in ONLINE_SOURCES}
 LocalDetector = Callable[..., "DetectorAnswer"]
+# A file a busy database refused, or another job kept running, is tried again inside its running job this often, this
+# long after each try (``PipelineContext.busy_hold``), before it is left to the job's retry.
+BUSY_HOLDS = 3
+BUSY_HOLD_S = 180.0
 
 
 class DetectorUnavailableError(Exception):
@@ -57,10 +62,12 @@ class DetectorAnswer:
     """A local detector's answer with what it was based on (season audio: the season's files and fingerprints).
 
     The pipeline stores both in one transaction, so an answer can't be recorded as current without being stored.
+    ``steps`` are the steps it went through that only some files do (``changes.Step``); None when they aren't known.
     """
 
     candidates: tuple[Candidate, ...]
     signature: str
+    steps: frozenset[str] | None = field(default=None, compare=False)  # how it was made, no part of the answer
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,8 @@ class LocalDetectorSpec:
             (credit text: the window the user chose for the file's kind); None: ``version``.
         version_step: What part of a stored version is the detector's own: it is compared modulo this, 0 compares it
             whole (credit text stores the user's window above it, as ``versions.AnswerVersion.version_step``).
+        changes: What each version can change (``changes``): a redo of older results leaves out the answers no version
+            since theirs reaches. A version that isn't in it can change every answer.
         due: ``due(file, ctx)``: whether a stored answer of this version is out of date anyway (None: never).
         needs_worker: ``needs_worker(file, ctx)``: whether it needs a GPU/CPU worker now (None: always). One that
             doesn't runs on the checking thread, unless another detector that has to run at the same source needs a
@@ -117,6 +126,7 @@ class LocalDetectorSpec:
     version: int = 1
     version_of: Callable[[FileRecord, PipelineContext], int] | None = None
     version_step: int = 0
+    changes: Mapping[int, Change] = field(default_factory=dict)
     due: Callable[[FileRecord, PipelineContext], bool] | None = None
     needs_worker: Callable[[FileRecord, PipelineContext], bool] | None = None
     failed_here: Callable[[FileRecord, PipelineContext], bool] | None = None
@@ -299,6 +309,8 @@ class PipelineContext:
     _missing: int = field(default=0, repr=False)
     # Files whose busy row said this job tries again in a few minutes (``promise_busy_retry``).
     _busy_promised: set[str] = field(default_factory=set, repr=False)
+    # Per file: how often this job held it to try again (``busy_hold``).
+    _busy_holds: dict[str, int] = field(default_factory=dict, repr=False)
 
     def run_memo(self, canonical_path: str) -> dict[str, Any]:
         """Values the current run of a file reads once and reuses (a detector's folder listing and due answer).
@@ -373,6 +385,43 @@ class PipelineContext:
         with self._summary_lock:
             return set(self._busy_promised)
 
+    def busy_holds_left(self, canonical_path: str) -> bool:
+        """Whether a busy file would still be tried again inside this job (``busy_hold``).
+
+        Args:
+            canonical_path: The file.
+        """
+        with self._summary_lock:
+            return self._busy_holds.get(canonical_path, 0) < BUSY_HOLDS
+
+    def busy_hold(self, canonical_path: str, rows: list[dict]) -> float | None:
+        """Take one of a finished run's holds for a file that has a retry promise and a busy row, and give back the
+        promise of a held file that has no busy row any more.
+
+        Args:
+            canonical_path: The file.
+            rows: The run's per-server rows.
+
+        Returns:
+            Seconds after which the job runs the file again, or None when this run is its last.
+        """
+        busy = has_busy_row(rows)
+        with self._summary_lock:
+            held = self._busy_holds.get(canonical_path, 0)
+            if not busy:
+                if held:
+                    self._busy_promised.discard(canonical_path)
+                return None
+            if canonical_path not in self._busy_promised or held >= BUSY_HOLDS:
+                return None
+            self._busy_holds[canonical_path] = held + 1
+        return BUSY_HOLD_S
+
+    def busy_holds_taken(self, canonical_path: str) -> int:
+        """How many holds ``busy_hold`` has given the file."""
+        with self._summary_lock:
+            return self._busy_holds.get(canonical_path, 0)
+
     def note_missing(self) -> None:
         """Count one file this job marked missing from disk (``missing.mark_if_missing``)."""
         with self._summary_lock:
@@ -438,6 +487,7 @@ class PipelineContext:
                 "sent": dict(self._sent),
                 "missing": self._missing,
                 "busy_promised": sorted(self._busy_promised),
+                "busy_holds": dict(self._busy_holds),
                 "replaced_at_start": dict(self._replaced_at_start),
             }
 
@@ -453,6 +503,7 @@ class PipelineContext:
             self._key_refused = {Source(key): tuple(value) for key, value in saved.get("key_refused", {}).items()}
         with self._summary_lock:
             self._busy_promised = set(saved.get("busy_promised", []))
+            self._busy_holds = dict(saved.get("busy_holds", {}))
             self._sent = dict(saved.get("sent", {}))
             self._missing = int(saved.get("missing", 0))
             self._replaced_at_start = dict(saved.get("replaced_at_start", {}))

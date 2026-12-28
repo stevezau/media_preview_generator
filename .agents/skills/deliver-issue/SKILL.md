@@ -1,6 +1,6 @@
 ---
 name: deliver-issue
-description: Use when asked to deliver, build or fix a GitHub issue end to end ("deliver-issue 123", "build #123"). Makes the main session the orchestrator of the agent team, from research to a draft PR.
+description: Use when asked to deliver, build or fix a GitHub issue end to end ("deliver-issue 123", "build #123"). Makes the main session the orchestrator of the agent team, from research to a merged PR.
 ---
 
 # Deliver an issue
@@ -23,8 +23,12 @@ file on every dispatch.
 7. **Fix, at most twice.** Check each finding against the code yourself; a reviewer can be wrong. Send the confirmed ones
    to `implementer`, verify, commit, and rerun only the reviewers that found something. If a HIGH finding is left after
    round two, stop and hand it to the owner.
-8. **Draft PR** against `dev`, linking the issue and the plan, and listing each finding with what was done about it.
-9. **Gate: the owner reads and merges**, in the GitHub UI. Never merge, and never push `dev` or `main`.
+8. **Draft PR** against `dev`, linking the issue and the plan, and listing each finding with what was done about it. Mark it
+   ready once the change is proven: `ai-review` skips drafts.
+9. **Gate: the owner reads, then merges or tells you to**, unless the change is low risk. When every check is green and
+   nothing is left to fix, run `python3 scripts/merge_low_risk.py <number>`: it merges a low-risk change, or says why the
+   owner has to decide. Once the owner asks for the merge, run `gh pr merge <number> --merge` on its own. Never push `dev`
+   or `main`.
 10. **Stop it recurring.** For each confirmed finding, propose the check, test, hook or rule that would have caught it. It
     ships as its own PR if the owner agrees.
 

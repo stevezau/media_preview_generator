@@ -33,6 +33,7 @@ from ..job_kinds import (
     JOB_KINDS,
     SELF_PAUSED_KINDS,
 )
+from ..memory_trim import start_memory_trim
 from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
 from ..utils import get_config_dir, parse_bool
@@ -970,6 +971,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     on_shutdown(_shutdown_scheduler, name="scheduler")
 
     _start_node_registry()
+    start_memory_trim()
     _start_plex_webhook_secret_move()
 
     # Log token on startup

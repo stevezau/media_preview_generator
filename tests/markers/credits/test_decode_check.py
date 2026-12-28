@@ -367,22 +367,22 @@ class TestProductionDecode:
         ("gpu", "device", "clip", "scale", "hwaccel", "video_filter"),
         [
             ("NVIDIA", "cuda:1", 0, 1, ["-hwaccel", "cuda", "-hwaccel_device", "1", "-hwaccel_output_format", "cuda"],
-             "fps=1,hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12,showinfo"),
+             "fps=1,hwdownload,format=nv12,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo"),
             ("NVIDIA", "cuda:1", 1, 2, ["-hwaccel", "cuda", "-hwaccel_device", "1", "-hwaccel_output_format", "cuda"],
-             "fps=1,hwdownload,format=p010le,scale=640:360:flags=neighbor,format=nv12,showinfo"),
+             "fps=1,hwdownload,format=p010le,setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12,showinfo"),
             ("INTEL", "/dev/dri/renderD129", 1, 1,
              ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD129", "-hwaccel_output_format", "vaapi",
               "-extra_hw_frames", "8"],
              "fps=1,scale_vaapi=out_chroma_location=left,hwdownload,format=p010le,"
-             "scale=320:180:flags=neighbor,format=nv12,showinfo"),
+             "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo"),
             ("AMD", "/dev/dri/renderD128", 0, 2,
              ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi",
               "-extra_hw_frames", "8"],
              "fps=1,scale_vaapi=out_chroma_location=left,hwdownload,format=nv12,"
-             "scale=640:360:flags=neighbor,format=nv12,showinfo"),
+             "setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12,showinfo"),
             ("APPLE", None, 0, 1, ["-hwaccel", "videotoolbox"],
-             "fps=1,scale=320:180:flags=neighbor,format=nv12,showinfo"),
-            (None, None, 1, 2, [], "fps=1,scale=640:360:flags=neighbor,format=nv12,showinfo"),
+             "fps=1,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo"),
+            (None, None, 1, 2, [], "fps=1,setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12,showinfo"),
         ],
         ids=["cuda-8bit-320", "cuda-10bit-640", "vaapi-intel-10bit-320", "vaapi-amd-8bit-640", "videotoolbox", "cpu"],
     )  # fmt: skip

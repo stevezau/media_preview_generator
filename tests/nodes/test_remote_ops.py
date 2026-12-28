@@ -579,6 +579,7 @@ class TestFindCredits:
             "server_sections_unread": True,
             "scene_start_s": 2180.0,
             "story_spans": ((2050.0, 2080.0), (2085.0, 2090.0)),
+            "steps": ("larger_frames", "scene"),
         }
         # A new field must be given a value here: one credits_result doesn't read comes back as its default.
         for cls, values in ((detector_reads.CreditsTextResult, sent), (detector_reads.Section, section)):
@@ -589,11 +590,17 @@ class TestFindCredits:
         back = remote_ops.credits_result(json.loads(json.dumps(ops._jsonable(result))))
 
         assert back == result
+        assert back.steps == result.steps
 
     def test_an_answer_without_sections_has_none(self):
         back = remote_ops.credits_result({"start_s": 5.0, "end_s": None})
 
         assert back.sections == ()
+
+    def test_a_node_that_names_no_steps_leaves_them_unknown(self):
+        """Not "none": a version that changes a step must still reach the answer."""
+        assert remote_ops.credits_result({"start_s": 5.0, "end_s": None}).steps is None
+        assert remote_ops.credits_result({"start_s": 5.0, "end_s": None, "steps": []}).steps == ()
 
     def test_result_phase_and_cpu_notes_come_back_as_locally(self, media, monkeypatch):
         client, _ = _node(GPU)

@@ -3,16 +3,18 @@ the reader of single frames."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from loguru import logger
 
 from ...subprocesses.freeze import Freeze
+from ..changes import Step
 from . import cards, frames, roll_rule
 from .textdet_helper import TextDetUnavailableError
 
@@ -52,6 +54,7 @@ class ReadKind:
         phase: The worker row's step text while it is read.
         name: What the job log calls it.
         flags_unread: Left unread, the result is flagged ``server_sections_unread``.
+        recorded_as: The step saved with the answer.
     """
 
     step_s: float
@@ -61,6 +64,7 @@ class ReadKind:
     phase: str
     name: str
     flags_unread: bool
+    recorded_as: Step
 
 
 SERVER_SECTION = ReadKind(
@@ -71,6 +75,7 @@ SERVER_SECTION = ReadKind(
     phase=READING_SERVER_SECTIONS_PHASE,
     name="the server's credits sections",
     flags_unread=True,
+    recorded_as=Step.SERVER_SECTIONS,
 )
 # The end of an episode in a file holding several. A staff card holds a role, while signs mid-story read as cards and as
 # billing; and no server says where its cards end.
@@ -82,6 +87,7 @@ EPISODE_EDGE = ReadKind(
     phase=READING_EPISODE_ENDS_PHASE,
     name="the episode endings",
     flags_unread=False,
+    recorded_as=Step.EPISODE_ENDS,
 )
 
 
@@ -124,6 +130,8 @@ class CreditsTextResult:
             start moved to the scene's end (:func:`without_scenes`); None when it didn't move.
         story_spans: ``(start, end)`` of each section that went because people talk behind its names until they end
             (:func:`without_scenes`): a credits chapter on one is story too (:func:`story_chapter_evidence`).
+        steps: The steps the reading went through that only some files do (``changes.Step``), found something or not;
+            None from a node that doesn't say.
     """
 
     start_s: float | None
@@ -139,6 +147,11 @@ class CreditsTextResult:
     server_sections_unread: bool = False
     scene_start_s: float | None = None
     story_spans: tuple[tuple[float, float], ...] = ()
+    steps: tuple[str, ...] | None = field(default=(), compare=False)  # how it was read, no part of the answer
+
+    def through(self, *steps: str) -> CreditsTextResult:
+        """This result with ``steps`` among the ones it went through."""
+        return dataclasses.replace(self, steps=tuple(sorted({*(self.steps or ()), *steps})))
 
 
 @dataclass(frozen=True)

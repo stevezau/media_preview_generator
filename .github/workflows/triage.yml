@@ -4,11 +4,11 @@ name: Triage
 # the model's structured choices (kind, topics, issue numbers, file paths, docs pages, missing details), checks
 # each against a known set, drops what fails, and writes the reply from fixed sentences.
 #
-# - A new issue: one call to the Claude Code CLI with NO tools (`--tools=`), so the model can't read files, run
-#   commands or reach the network, and the job holds nothing it could reveal. A linked issue must be one the owner
-#   wrote or commented on. The owner's issues get labels only. Past 2 issues from one account or 15 from
-#   non-owners in a day, no model runs at all. The CLI installs from a lockfile whose integrity hashes are the
-#   defence against a changed package.
+# - A new issue: one call to the Claude Code CLI with NO tools (`--tools=`) and no `@file` mentions, so the model
+#   can't read files, run commands or reach the network. The run's log is public and shows the answer, so only
+#   choices the prompt offered leave the job. A linked issue must be one the owner wrote or commented on. The
+#   owner's issues get labels only. Past 5 issues from one account or 15 from non-owners in a day, no model runs
+#   at all. The CLI installs from a lockfile whose integrity hashes are the defence against a changed package.
 # - A comment, or an author other than the owner editing their issue: no model. The script recomputes `needs reply`
 #   (the last person to write isn't the owner) and `waiting response` (the owner replied or the bot asked for
 #   details, and the author hasn't answered since) from the issue's comments and label history, never from the event,
@@ -47,6 +47,9 @@ jobs:
       issues: read
     outputs:
       result: ${{ steps.answer.outputs.result }}
+    env:
+      # The CLI replaces `@/some/file` in a prompt with that file's contents, even with no tools.
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1"
     steps:
       # The model job reaches only GitHub, npm (the locked CLI) and the Anthropic API.
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
@@ -99,7 +102,7 @@ jobs:
           if [ "$AS_STRANGER" = true ]; then assoc=NONE; fi
           if [ "$assoc" = OWNER ]; then
             echo "model=true" >> "$GITHUB_OUTPUT"
-          elif [ "$by_author" -le 2 ] && [ "$by_anyone" -le 15 ]; then
+          elif [ "$by_author" -le 5 ] && [ "$by_anyone" -le 15 ]; then
             echo "model=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Rate limit: $by_author issues from this account, $by_anyone from non-owners in 24h. No model."
@@ -140,9 +143,11 @@ jobs:
         run: |
           set -euo pipefail
           [ -s "$RUNNER_TEMP/bot/answer.json" ] || echo '{}' > "$RUNNER_TEMP/bot/answer.json"
-          # The answer is untrusted text: a random delimiter keeps it from ending the value early.
+          # Only choices the prompt offered: the apply job's log shows this value, and anyone can read that log.
+          answer=$(python3 scripts/issue_context.py answer "$RUNNER_TEMP/bot/answer.json" "$RUNNER_TEMP/bot/others.txt")
+          # A random delimiter keeps the value from ending early.
           delim="EOF_$(openssl rand -hex 16)"
-          { echo "result<<$delim"; jq -c . "$RUNNER_TEMP/bot/answer.json"; echo "$delim"; } >> "$GITHUB_OUTPUT"
+          { echo "result<<$delim"; echo "$answer"; echo "$delim"; } >> "$GITHUB_OUTPUT"
 
   apply:
     needs: classify

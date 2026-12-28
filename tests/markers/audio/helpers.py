@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from media_preview_generator.marker_types import FileIdentity
+from media_preview_generator.marker_types import FileIdentity, Source
 from media_preview_generator.markers.audio import POINT_S, fingerprint, season, season_matching, season_members
 from media_preview_generator.markers.audio.matcher import (
     Hit,
@@ -222,6 +222,11 @@ def season_intros(points: Mapping[str, np.ndarray]) -> dict[str, IntroSegment | 
 def season_spec():
     with patch.object(season, "chromaprint_ffmpeg", return_value="/usr/lib/jellyfin-ffmpeg/ffmpeg"):
         return season.season_audio_spec("/usr/lib/jellyfin-ffmpeg/ffmpeg")
+
+
+def saved_steps(store, path) -> frozenset[str] | None:
+    """The steps saved with a file's season audio answer."""
+    return store.get_detector_steps(store.get_file(path).id, Source.SEASON_AUDIO)
 
 
 def pts(seconds: float) -> int:

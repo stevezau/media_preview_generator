@@ -71,6 +71,17 @@ assert numbers(found.group(1)) >= numbers(sys.argv[1]), f"jellyfin-ffmpeg {found
 filters = run("-filters")
 for name in ("tonemap_cuda", "tonemap_opencl"):
     assert f" {name} " in filters, f"jellyfin-ffmpeg has no {name} filter"
+
+# FFmpeg 8.1.4 itself drops these keyframes; jellyfin-ffmpeg carries the fix as a patch, which a later version could lose.
+clip = "/tmp/open-gop-check.mkv"
+ffmpeg = ["/usr/lib/jellyfin-ffmpeg/ffmpeg", "-v", "error"]
+x265 = "open-gop=1:keyint=256:min-keyint=256:scenecut=0:log-level=error"
+source = ["-f", "lavfi", "-i", "testsrc=s=128x72:r=24", "-frames:v", "1025"]
+subprocess.run([*ffmpeg, *source, "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265, clip], check=True)
+read = [*ffmpeg, "-skip_frame", "nokey", "-i", clip, "-fps_mode", "passthrough", "-f", "framemd5", "-"]
+lines = subprocess.run(read, check=True, capture_output=True, text=True).stdout.splitlines()
+frames = [line for line in lines if not line.startswith("#")]
+assert len(frames) == 5, f"jellyfin-ffmpeg decoded {len(frames)} of 5 keyframes of an open-GOP HEVC video"
 """
 
 
@@ -161,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.platform == "linux/amd64":
             checks.append(
                 (
-                    "jellyfin-ffmpeg is new enough and can tone map",
+                    "jellyfin-ffmpeg is new enough, can tone map and decodes every keyframe",
                     lambda: run_python(args.image, JELLYFIN_FFMPEG, MIN_FFMPEG),
                 )
             )

@@ -73,12 +73,17 @@ Inside `media_preview_generator/`, start here:
 - **Write only preview outputs.** The three preview publishers and `processing/chapters.py` are the only code that writes
   files under a media or server folder. Markers, loudness and voice activity go through a server's API or into Plex's own
   database. The rules are in [library-safety.md](.claude/rules/library-safety.md).
+- **A busy file waits inside its job.** An Intro & Credits file that Plex's busy database refused, or that another job
+  kept running, is held by its job (`JobTracker.held`) and queued again 3 minutes later (`ItemOutcome.retry_in_s`), up
+  to 3 times. It goes back to the checking stage, holds no worker while it waits, and only its last run is counted.
 - **Atomic writes.** A preview is built beside its target and renamed over it, so a crash leaves the old one.
 - **Skip what is current.** The `.meta` note beside an Emby or Jellyfin preview records the source file's identity. Plex's
   path comes from the file's hash, so a changed file lands at a new path.
 - **An upgrade never redoes finished work by itself.** Redoing a large library can take nights, so when a release improves
   a feature's results the app offers **Redo** or **Keep**. Raise the feature's version only when its
-  results change; `results_versions/registry.py` says where each one is. A redo never replaces locked markers, or chapter images and loudness that Plex made.
+  results change; `results_versions/registry.py` says where each one is. A new version of an Intro & Credits detector also
+  says which answers it can change (`markers/changes.py`), so a redo reads only those files. A redo never
+  replaces locked markers, or chapter images and loudness that Plex made.
 - **A wrong skip is worse than a missing one.** Detection rules are general: nothing is tuned to one file, show or library.
 - **An intro is the title sequence**, with the theme montage before its card when that montage is the same in every
   episode. A recap, a cold open, a network ident and an episode title card are not part of it.
@@ -94,6 +99,8 @@ Inside `media_preview_generator/`, start here:
   (`nodes/link/`; on the node `nodes/server/link*.py`). The messages are the ordinary node calls, run on the node's own
   routes, so the rest of the app can't tell the two kinds of node apart. Codes and waiting
   messages live in memory, so the app has to stay one process. Plex database nodes are always called by address.
+- **Freed memory is handed back.** glibc keeps what the many threads free, so the app and each node on Linux ask it
+  to release that every few minutes (`memory_trim.py`).
 - **Docker only for the app.** Worker nodes also run natively on macOS, and Plex database nodes on macOS or Windows.
 
 ## CI and branches

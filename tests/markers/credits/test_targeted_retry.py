@@ -82,7 +82,9 @@ def window(call: dict) -> tuple:
 class TestFindCredits:
     def test_reads_around_the_online_start_when_the_tail_has_no_roll(self, monkeypatch, no_probes) -> None:
         decodes = decode_video(monkeypatch, lambda t: dark(t, 4) if t >= ONLINE_S else bright(t))
-        assert find().start_s == pytest.approx(ONLINE_S, abs=1.0)
+        found = find()
+        assert found.start_s == pytest.approx(ONLINE_S, abs=1.0)
+        assert found.steps == ("larger_frames", "online_start")
         # The tail's keyframes at 320x180 and 640x360, then 2 fps from 45 s before the online start to 80 s after it
         # and the roll's edge at 1 fps. No 640x360 reading after the answer: a later roll is no start near this one.
         assert [window(call) for call in decodes] == [
@@ -94,7 +96,8 @@ class TestFindCredits:
 
     def test_both_sizes_are_read_at_the_online_start_when_it_holds_no_roll(self, monkeypatch, no_probes) -> None:
         decodes = decode_video(monkeypatch, bright)
-        assert find().start_s is None
+        found = find()
+        assert (found.start_s, found.steps) == (None, ("larger_frames", "online_start"))
         assert [window(call) for call in decodes] == [
             (1050, None, True, None, 1),
             (1050, None, True, None, 2),

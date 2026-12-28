@@ -141,6 +141,7 @@
 .dashboard-layout .queue-progress[data-held="true"] .progress-bar { background: var(--warn); }
 .dashboard-layout .queue-items { margin-top: 2px; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
 .dashboard-layout .queue-phase { display: block; margin-top: 3px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.dashboard-layout :is(.queue-items, .queue-phase, .queue-full-path):empty { display: none; }
 .dashboard-layout .queue-phase-line { margin-top: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dashboard-layout .queue-created { font-size: 13px; font-variant-numeric: tabular-nums; }
 

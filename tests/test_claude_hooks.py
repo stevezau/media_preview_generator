@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -418,11 +419,21 @@ class TestStopGate:
 
 
 class TestNoMergeGuard:
-    """no_merge_guard denies a merge or a protected-branch push; it is a speed bump, so it matches on strings."""
+    """no_merge_guard lets a merge into dev through and denies what stays the owner's; it is a speed bump."""
 
     @pytest.fixture(autouse=True)
-    def _guard(self, run_guard):
+    def _guard(self, run_guard, tmp_path, monkeypatch):
         self.run_guard = run_guard
+        self.stub = tmp_path / "bin" / "gh"
+        self.stub.parent.mkdir()
+        self.fake_gh("exit 1")
+        monkeypatch.setenv("PATH", os.pathsep.join([str(self.stub.parent), os.environ["PATH"]]))
+        assert shutil.which("gh") == str(self.stub), "a test could reach GitHub"
+
+    def fake_gh(self, script: str) -> None:
+        """Make `gh` on the PATH this shell script, so no test reaches GitHub."""
+        self.stub.write_text(f"#!/bin/sh\n{script}\n")
+        self.stub.chmod(0o755)
 
     def guard(self, command: str, cwd: Path, tmp_path: Path, **payload) -> subprocess.CompletedProcess[str]:
         data = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), **payload}
@@ -439,7 +450,6 @@ class TestNoMergeGuard:
     @pytest.mark.parametrize(
         "command",
         [
-            "gh pr merge 5 --squash",
             "GH_PAGER= gh  pr   merge 5",
             "gh api -X PUT repos/o/r/pulls/5/merge",
             "gh api repos/o/r/merges -f base=dev",
@@ -483,9 +493,6 @@ class TestNoMergeGuard:
             "gh api -X PUT repos/o/r/rulesets/123 -f enforcement=disabled",
             "gh api -X DELETE repos/o/r/rulesets/123",
             "gh api -X DELETE repos/o/r/branches/dev/protection",
-            "gh api -X PATCH repos/o/r -F allow_auto_merge=true",
-            "gh api -X PUT repos/o/r/actions/secrets/X -f encrypted_value=1",
-            "gh api -X PUT repos/o/r/actions/permissions/workflow -f default_workflow_permissions=write",
             "gh api -X PUT repos/o/r/pulls/5/mer''ge",
             "gh api graphql -F query=@m.graphql",
             "gh api -X POST repos/o/r/issues/5/labels --input l.json",
@@ -520,15 +527,9 @@ class TestNoMergeGuard:
             "gh api repos/o/r/git/refs/heads/dev -X DELETE",
             "gh api repos/o/r/pulls/5/reviews -f event=APPROVE",
             "gh api -X POST repos/o/r/pulls/5/reviews -f event=APPROVE",
-            "gh api repos/o/r/pulls/5 -X PATCH -f base=main",
-            "gh api repos/o/r/pulls/5 -X PATCH -f state=closed -f title=x",
-            "gh api repos/o/r/pulls/5 -X PATCH --input p.json",
-            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=bug'",
-            "gh api repos/o/r/issues/5/comments --input c.json -X PUT",
             "gh api -XPUT repos/o/r/contents/x -f content=eA==",
             "gh api --method=DELETE repos/o/r/git/refs/heads/x",
             "gh api -fsha=abc repos/o/r/git/refs/heads/dev",
-            "gh api repos/o/r/issues/comments/5 -X POST -f body=x",
             "sh -c 'gh api repos/o/r/git/refs/heads/dev -X PATCH -f sha=abc'",
             'gh api graphql -f query=\'mutation { updateRef(input: {refId: "x", oid: "y"}) { clientMutationId } }\'',
             "gh api graphql -f query='mutation { approvePullRequestReview(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
@@ -536,19 +537,11 @@ class TestNoMergeGuard:
             "gh api graphql -f query='mutation{updateRef(input:{})}'",
             "gh api graphql --input q.json",
             "gh api -X DELETE 'repos/o/r#/issues/comments/1'",
-            "gh api -X PATCH 'repos/o/r#/issues/comments/1' -f default_branch=x",
             "echo repos/o/r/git/refs/heads/dev | xargs gh api -X PATCH -f sha=a",
             "gh api -X PATCH 'repos/o/r%2f..%2fgit/refs/heads/dev' -f sha=a",
-            "gh api -X POST 'repos/o/r/issues/5/comments#x/../../git/refs' -f sha=a",
-            "gh api -X PATCH repos/../r/issues/comments/1 -f body=x",
-            "gh api -X POST repos/o/r/check-runs -f name=x -f head_sha=a -f status=queued",
             "gh api -iXDELETE repos/o/r/git/refs/heads/x",
             "gh api -iX DELETE repos/o/r/git/refs/heads/x",
             "gh api -iXPUT repos/o/r/contents/x -if message=x",
-            "gh api -X PATCH repos/o/r/pulls/5 -if base=main",
-            "gh api -X PATCH repos/o/r/pulls/5 -f title=x -iFstate=closed",
-            "gh api -Z repos/o/r/pulls/5",
-            "gh api --no-such-flag repos/o/r/pulls/5",
             "gh api repos/o/r/pulls/5 repos/o/r/git/refs/heads/dev -X PATCH",
             "gh api --input repos/o/r/issues/comments/1 -X PATCH repos/o/r/git/refs/heads/dev",
             "gh api --input repos/o/r/issues/5/comments repos/o/r/pulls/5/reviews",
@@ -566,16 +559,6 @@ class TestNoMergeGuard:
             "G=gh; $G api -X PATCH repos/o/r/git/refs/heads/dev -f sha=a",
             "bash -c \"cd /tmp && gh api -f 'body=x repos/o/r/issues/5/comments' -f event=APPROVE repos/o/r/pulls/5/reviews\"",
             "bash -c \"cd /tmp && gh api -X PATCH -f 'note=x repos/o/r/issues/comments/1' -f sha=abc repos/o/r/git/refs/heads/dev\"",
-            "bash -c \"true; gh api -X PATCH -f 'x=y repos/o/r/pulls/5' -f base=main repos/o/r/pulls/5\"",
-            "gh api -X POST 'repos/o/{branch}/issues/5/comments' -f event=APPROVE",
-            "gh api -X PATCH repos/o/r/pulls/5 -iXDELETE",
-            "gh api -X PATCH repos/o/r/pulls/5 -f title=x -X DELETE",
-            "gh api -iq.x -X PATCH repos/o/r/pulls/5 -f base=main",
-            "gh api graphql -f query='query { viewer { login } }'",
-            'gh api graphql -f query=\'query { repository(owner: "o", name: "r") { id } }\'',
-            "gh api graphql -F owner='{owner}' -f query='query($owner:String!){repository(owner:$owner){id}}'",
-            "gh api https://api.github.com/graphql -f query='query { viewer { login } }'",
-            "gh api GraphQL -f query='{ viewer { login } }'",
             "gh api graphql -f query=mu\\tation'{updateRef(input:{})}'",
             "gh api graphql -f{query=mut,x=}ation'{updateRef(input:{})}'",
             "xargs -0 -I{} gh api graphql -f query={} < q.graphql",
@@ -584,14 +567,204 @@ class TestNoMergeGuard:
             "gh -R o/r pr review 5 --approve",
             "gh pr -R o/r review 5 --comment -b ok",
             "sh -c 'gh pr review 5 --approve'",
+            # A merge that isn't the whole plain command, even one into dev.
+            "gh pr merge",
+            "gh pr merge 5 --admin",
+            "gh pr merge 5 --rebase",
+            "gh pr merge 5 --merge -R o/other",
+            "gh pr merge https://github.com/o/r/pull/5 --merge",
+            "GH_REPO=o/other gh pr merge 5 --merge",
+            "gh pr edit 5 --base main && gh pr merge 5 --merge",
+            "gh pr merge 5 --merge; gh pr merge 6 --merge",
+            "gh pr merge 5 --merge && gh pr review 5 --approve",
+            "gh pr merge 5 --merge\ngh pr merge 6 --merge",
+            "gh pr merge $(cat n) --merge",
+            "bash <<'EOF'\ngh pr merge 5\nEOF",
+            # Each gh api call is judged on its own: a read beside a write doesn't hide it.
+            "gh api repos/o/r/merges -f base=main && gh api -X GET repos/o/r/commits/main",
+            "gh api -X GET repos/o/r/commits/main && gh api repos/o/r/merges -f base=main",
+            "gh api repos/o/r/pulls/5 | gh api -X PUT repos/o/r/pulls/5/merge --input -",
+            "sha=$(gh api -X PUT repos/o/r/pulls/5/merge --jq .sha)",
+            'echo "$(gh api -X PUT repos/o/r/pulls/5/merge --jq .sha)"',
+            "echo `gh api -X PUT repos/o/r/pulls/5/merge`",
+            "if gh api repos/o/r; then gh api -X PUT repos/o/r/pulls/5/merge; fi",
+            'echo "${SHA:-$(gh api -X PUT repos/o/r/pulls/5/merge)}"',
+            # A substitution in the endpoint doesn't hide the rest of it.
+            "gh api -X PUT repos/o/r/pulls/$(cat n)/merge",
+            "gh api -X PUT repos/o/r/pulls/$(cat n | head -1)/merge",
+            'gh api -X PUT "repos/o/r/pulls/$(cat "a b" | head -1)/merge"',
+            "gh api -X PUT repos/o/r/pulls/`cat n | head -1`/merge",
+            "gh api -X PUT repos/o/r/pulls/$((n + 1))/merge",
+            'gh api -X PUT "repos/$REPO/pulls/${N}/merge"',
+            "gh api repos/o/r/pulls/$(gh api repos/o/r/issues --jq '.[0].number')/reviews -f event=APPROVE",
+            "xargs -I{} gh api -X PUT repos/o/r/pulls/{}/merge < n",
+            # A quoted separator, a comment, a redirect or a heredoc doesn't end the call or swallow the next one.
+            "gh api repos/o/r/pulls/5/merge --jq '.a | .b' -XPUT",
+            'gh api repos/o/r/pulls/5/merge --jq ".a | .b; (.c)" -X PUT',
+            "gh api repos/o/r/pulls/5/merge 2>&1 -X PUT",
+            "gh api repos/o/r/pulls/5/merge > out.json -X PUT",
+            "gh api repos/o/r/pulls/5 # it's a read\ngh api repos/o/r/pulls/5/merge --jq '.a | .b' -X PUT",
+            "cat > b.md <<'EOF'\nit's here\nEOF\ngh api repos/o/r/pulls/5/merge --jq '.a | .b' -X PUT",
+            "cat > b.md <<-EOF\n\t`x\n\tEOF\ngh api repos/o/r/pulls/5/merge --jq '.a | .b' -X PUT",
+            'gh api -X "$METHOD" repos/o/r/pulls/5/merge',
+            "gh api -X=PUT repos/o/r/pulls/5/merge",
+            # The rest of the refuse list.
+            "gh api -X PUT https://api.github.com/repos/o/r/pulls/5/merge",
+            "gh api -X PUT 'repos/o/r/pulls/5/merge?x=1'",
+            "gh api -X POST repos/o/r/merge-upstream -f branch=dev",
+            "gh api -X POST repos/o/r/pulls/5/reviews/9/events -f event=APPROVE",
+            "gh api -X PUT repos/o/r/pulls/5/reviews/9/dismissals -f message=x",
+            "gh api --method=PUT repos/o/r/rulesets/1 --input rules.json",
+            "gh api -X POST repos/o/r/branches/dev/rename -f new_name=x",
+            "gh api -X DELETE repos/o/r/contents/README.md -f sha=a",
+            "gh api repos/o/r/git/refs -f ref=refs/heads/x -f sha=a",
+            "gh api repos/o/r/releases -f tag_name=9.9.9",
+            "gh api -X DELETE repos/o/r",
+            'gh api -X DELETE "repos/$REPO"',
+            'gh api -X DELETE "$url"',
+            "gh api -X DELETE $(cat url)",
+            # A mutation or the override label that arrives on stdin, in a heredoc or from somewhere unseen.
+            "gh api graphql -F query=@- <<'EOF'\nmutation { x }\nEOF",
+            'gh api graphql --input - <<EOF\n{"query": "\\nmutation{x}"}\nEOF',
+            'gh api graphql --input - <<< \'{"query": "mutation{x}"}\'',
+            'echo \'{"query": "mutation{x}"}\' | gh api graphql --input -',
+            "cat q.graphql | gh api graphql -F query=@-",
+            "gh api graphql -f query='fragment F on X { id } mutation { x }'",
+            "gh api graphql -f query='{ a }' && gh api graphql -f query='mutation { x }'",
+            'echo \'{"labels": ["ai-review-override"]}\' | gh api repos/o/r/issues/5/labels --input -',
+            'gh api repos/o/r/issues/5/labels --input - <<EOF\n{"labels": ["ai-review-override"]}\nEOF',
+            "cat l.json | gh api repos/o/r/issues/5/labels --input -",
+            "gh api repos/o/r/issues/5/labels -F 'labels[]=@label.txt'",
+            "gh api -X PATCH repos/o/r/issues/5 --input body.json",
+            'gh api graphql -F query=@- <<< "$Q"',
+            "cat > x <<'EOF'\nhi\nEOF\ncat q.graphql | gh api graphql -F query=@-",
+            "gh api graphql --input <(cat q.json)",
+            # A process substitution doesn't swallow the flag after it, nor a branch's name decide what is GraphQL.
+            "gh api repos/o/r/pulls/5/merge --input <(echo '{}') -XPUT",
+            "gh api -X DELETE repos/o/r/git/refs/heads/agent/graphql",
         ],
     )
     def test_a_merge_or_protected_push_is_denied(self, project, tmp_path, command):
+        # A merge refused here is refused for its form, not for the branch it goes into.
+        self.fake_gh("echo dev")
+
         result = self.guard(command, project, tmp_path)
 
         assert result.returncode == 2
         assert len(result.stderr.strip().splitlines()) == 1
         assert "are the owner's. Push a branch and open a PR." in result.stderr
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh pr merge 5",
+            "gh pr merge 5 --merge",
+            "gh  pr merge 5 --squash --auto --delete-branch\n",
+            "gh pr merge 5 \\\n  --merge",
+        ],
+    )
+    def test_a_merge_into_dev_is_allowed(self, project, tmp_path, command):
+        self.fake_gh('[ "$*" = "pr view 5 --json baseRefName --jq .baseRefName" ] && echo dev')
+
+        result = self.guard(command, project, tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+
+    def test_the_base_branch_is_read_in_the_folder_the_merge_runs_in(self, project, tmp_path):
+        self.fake_gh(f'[ "$(pwd -P)" = "{project.resolve()}" ] && echo dev')
+
+        assert self.guard("gh pr merge 5 --merge", project, tmp_path).returncode == 0
+        assert self.guard("gh pr merge 5 --merge", tmp_path, tmp_path).returncode == 2
+
+    @pytest.mark.parametrize("answer", ["echo main", "echo dev-2", "echo dev; exit 1", "exit 1", "true"])
+    def test_a_merge_into_another_or_an_unknown_branch_is_denied(self, project, tmp_path, answer):
+        self.fake_gh(answer)
+
+        result = self.guard("gh pr merge 5 --merge", project, tmp_path)
+
+        assert result.returncode == 2
+        assert "Blocked a merge of #5 into" in result.stderr
+
+    def test_a_merge_is_denied_when_github_does_not_answer_in_time(self, guard_module, project, tmp_path, monkeypatch):
+        self.fake_gh("exec sleep 30")
+        monkeypatch.setattr(guard_module, "BASE_LOOKUP_SECONDS", 0.2)
+        started = time.monotonic()
+
+        assert self.guard("gh pr merge 5 --merge", project, tmp_path).returncode == 2
+        assert time.monotonic() - started < 5
+
+    def test_the_guard_gives_up_before_the_hook_times_out(self, guard_module):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+        timeouts = [
+            hook["timeout"]
+            for entry in settings["hooks"]["PreToolUse"]
+            for hook in entry["hooks"]
+            if "no_merge_guard.py" in hook["command"]
+        ]
+
+        assert guard_module.BASE_LOOKUP_SECONDS < guard_module.DEADLINE_SECONDS < min(timeouts)
+
+    def test_a_check_that_overruns_its_deadline_denies(self, guard_module, project, tmp_path):
+        # Each folder is asked for its branch, so a slow git uses the time up.
+        slow_git = self.stub.with_name("git")
+        slow_git.write_text(f"#!/bin/sh\nexec sleep {guard_module.DEADLINE_SECONDS / 2}\n")
+        slow_git.chmod(0o755)
+        folders = [project / str(number) for number in range(9)]
+        for folder in folders:
+            folder.mkdir()
+        command = "; ".join(f"git -C {folder} push" for folder in folders)
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(project)}
+
+        result = run_hook("no_merge_guard", payload, project, tmp_path, PATH=os.environ["PATH"])
+
+        assert result.returncode == 2
+        assert "too long to check" in result.stderr
+
+    @pytest.mark.parametrize(
+        "repeated",
+        [
+            "gh pr ",
+            "gh pr merge ",
+            "gh api ",
+            "gh api -X ",
+            "gh api repos/o/r/pulls/5; ",
+            "gh api repos/o/r/pulls/5 --jq '.a | .b' && ",
+            "gh api graphql -f query='{a}' && ",
+            "$x api ",
+            "git push ",
+            "git push origin x ",
+            "git push origin HEAD; ",
+            "git -C ",
+            "-R ",
+            "$(",
+            "$((",
+            "a=$(gh api x)/",
+            "${x} ",
+            "$'",
+            "`",
+            "'",
+            '"',
+            "\\",
+            "(",
+            ")",
+            "# ",
+            "<<E ",
+            "<<E\nE\n",
+            "cd x; ",
+            "a b ",
+            "\n",
+        ],
+    )
+    def test_a_long_repetitive_command_is_checked_quickly(self, project, tmp_path, repeated):
+        # A hook that times out blocks nothing.
+        self.repo_on(project, "feature")
+        started = time.monotonic()
+
+        result = self.guard(repeated * 2000 + "\ngit push origin main", project, tmp_path)
+
+        assert time.monotonic() - started < 3
+        assert result.returncode == 2
 
     @pytest.mark.parametrize(
         "command",
@@ -659,6 +832,62 @@ class TestNoMergeGuard:
             "git push --repo=origin feature",
             "cd /tmp/x && git push origin HEAD:agent/x",
             "cd /tmp/x && git push --tags",
+            'git -C "$DIR" push',
+            # Writes pass unless the refuse list names them, and so does a GraphQL query.
+            "gh api -X PATCH repos/o/r/code-scanning/alerts/7 -f state=dismissed -f dismissed_reason='false positive'",
+            "gh api -X PATCH repos/o/r/dependabot/alerts/7 -f state=dismissed",
+            "gh api -X DELETE repos/o/r/issues/5/labels/bug",
+            "gh api -X POST repos/o/r/actions/workflows/ci.yml/dispatches -f ref=dev",
+            "gh api -X PUT repos/o/r/pulls/5/update-branch",
+            "gh api repos/o/r/pulls/5/requested_reviewers -f 'reviewers[]=x'",
+            'gh api repos/o/r/issues/5/labels --input - <<EOF\n{"labels": ["bug"]}\nEOF',
+            "gh api graphql --paginate -f query='query($endCursor: String) { viewer { login } }' --jq '.data | .viewer'",
+            'gh api graphql -F n="$N" -f query="{ repository(owner: \\"o\\", name: \\"r\\") { issue(number: $N) { id } } }"',
+            "gh api graphql -F query=@- <<'EOF'\nquery { viewer { login } }\nEOF",
+            "gh api graphql -F query=@- <<< 'query { viewer { login } }'",
+            'gh api graphql --input - <<EOF\n{"query": "{ viewer { login } }"}\nEOF',
+            "gh api -X PATCH repos/o/r/pulls/5 --input <(jq -n '{}')",
+            "gh api graphql -f query='{ a }' && gh api repos/o/r/issues/5/comments -f body='needs a mutation test'",
+            "gh pr create --title x --body 'reads it with gh api graphql'",
+            # A read of what only the owner writes, alone or beside a write of something else.
+            "gh api repos/o/r/pulls/5/reviews",
+            "gh api -X GET repos/o/r/contents/README.md -f ref=dev",
+            "gh api --method head repos/o/r/git/refs/heads/dev",
+            "gh api repos/o/r/contents/x --jq '.content | @base64d' | cut -f1",
+            "gh api repos/o/r/pulls/5/reviews; rm -f /tmp/x",
+            "gh api repos/o/r/pulls/5/reviews && gh api repos/o/r/issues/5/comments -f body=ok",
+            # Only the endpoint counts, not a redirect or a comment's text.
+            "gh api repos/o/r/issues/5/comments -f body=hi > /tmp/reviews/out.json 2>&1",
+            "gh api repos/o/r/pulls/5/comments/9/replies -f body='fixed in src/reviews/x.py'",
+            'gh api "repos/$REPO/issues/$(cat n | head -1)/comments" -f body=hi',
+            # Refused while gh api writes were an allowlist.
+            "gh api -X PATCH repos/o/r -F allow_auto_merge=true",
+            "gh api -X PUT repos/o/r/actions/secrets/X -f encrypted_value=1",
+            "gh api -X PUT repos/o/r/actions/permissions/workflow -f default_workflow_permissions=write",
+            "gh api repos/o/r/pulls/5 -X PATCH -f base=main",
+            "gh api repos/o/r/pulls/5 -X PATCH -f state=closed -f title=x",
+            "gh api repos/o/r/pulls/5 -X PATCH --input p.json",
+            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=bug'",
+            "gh api repos/o/r/issues/5/comments --input c.json -X PUT",
+            "gh api repos/o/r/issues/comments/5 -X POST -f body=x",
+            "gh api -X PATCH 'repos/o/r#/issues/comments/1' -f default_branch=x",
+            "gh api -X POST 'repos/o/r/issues/5/comments#x/../../git/refs' -f sha=a",
+            "gh api -X PATCH repos/../r/issues/comments/1 -f body=x",
+            "gh api -X POST repos/o/r/check-runs -f name=x -f head_sha=a -f status=queued",
+            "gh api -X PATCH repos/o/r/pulls/5 -if base=main",
+            "gh api -X PATCH repos/o/r/pulls/5 -f title=x -iFstate=closed",
+            "gh api -Z repos/o/r/pulls/5",
+            "gh api --no-such-flag repos/o/r/pulls/5",
+            "bash -c \"true; gh api -X PATCH -f 'x=y repos/o/r/pulls/5' -f base=main repos/o/r/pulls/5\"",
+            "gh api -X POST 'repos/o/{branch}/issues/5/comments' -f event=APPROVE",
+            "gh api -X PATCH repos/o/r/pulls/5 -iXDELETE",
+            "gh api -X PATCH repos/o/r/pulls/5 -f title=x -X DELETE",
+            "gh api -iq.x -X PATCH repos/o/r/pulls/5 -f base=main",
+            "gh api graphql -f query='query { viewer { login } }'",
+            'gh api graphql -f query=\'query { repository(owner: "o", name: "r") { id } }\'',
+            "gh api graphql -F owner='{owner}' -f query='query($owner:String!){repository(owner:$owner){id}}'",
+            "gh api https://api.github.com/graphql -f query='query { viewer { login } }'",
+            "gh api GraphQL -f query='{ viewer { login } }'",
         ],
     )
     def test_everything_else_is_allowed(self, project, tmp_path, command):
@@ -799,13 +1028,14 @@ class TestNoMergeGuard:
     def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):
         assert self.run_guard(payload).returncode == 0
 
-    def test_settings_wire_the_guard_and_deny_the_merge_commands(self):
+    def test_settings_wire_the_guard_and_leave_merges_and_the_api_to_it(self):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text())
 
         commands = [h["command"] for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
         assert any("no_merge_guard.py" in command for command in commands)
-        assert {"Bash(gh pr merge *)", "Bash(gh pr review *)"} <= set(settings["permissions"]["deny"])
-        assert "Bash(gh api *)" not in settings["permissions"]["deny"]
+        deny = settings["permissions"]["deny"]
+        assert "Bash(gh pr review *)" in deny
+        assert not [rule for rule in deny if rule.startswith(("Bash(gh pr merge", "Bash(gh api"))]
 
 
 def test_every_hook_command_quotes_the_project_folder():

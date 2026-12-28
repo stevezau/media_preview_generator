@@ -1131,7 +1131,7 @@ def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the
     from media_preview_generator.markers.pipeline_publish import _busy_wording
     from media_preview_generator.plex_db.errors import RETRY_SOON
 
-    ctx = SimpleNamespace(promise_busy_retry=lambda _path: True)
+    ctx = SimpleNamespace(promise_busy_retry=lambda _path: True, busy_holds_left=lambda _path: True)
     message = f"Plex's database is busy; {node_wording}"
     assert _busy_wording(ctx, message, "/m/a.mkv") == f"Plex's database is busy; {RETRY_SOON}"
 

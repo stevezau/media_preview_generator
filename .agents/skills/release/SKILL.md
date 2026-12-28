@@ -20,6 +20,10 @@ git rev-list --left-right --count origin/dev...dev    # 0  0
 git log origin/dev..origin/main --no-merges --oneline # empty: main has nothing dev lacks
 ```
 
+If `CREDITS_TEXT_CHANGES` or `SEASON_AUDIO_CHANGES` has a new entry since the last tag that isn't `EVERYTHING`, a redo
+leaves files out. Read a random sample of those files again with the new version. One that comes out better stops the
+release: widen the entry.
+
 CI has no graphics cards. Run `pytest -m gpu --no-cov` on a machine that has them: a failure stops the release. If there is
 no such machine, say so in the confirmation block.
 
@@ -49,7 +53,7 @@ CI caches the image's system packages, and Dependabot doesn't raise them. On a b
 - raise `ARG JELLYFIN_FFMPEG_VERSION` if `jellyfin-ffmpeg8` has a newer release, with `ffmpeg_version` and its sha256 in
   `nodes/macos/install-worker.sh`.
 
-After the owner merges either PR, start again from step 1.
+After either PR is merged, start again from step 1.
 
 ## 3. Notes and version
 
@@ -72,13 +76,18 @@ tag is the owner's to choose.
 
 ## 5. Publish
 
-1. Run `safety-review` with `model: opus` on `git diff origin/main...dev`. CI gives a release PR only architecture-review, so
-   this is the one safety read of what ships. A HIGH finding stops the release until it is fixed.
-2. Open the PR, give the owner its URL and wait until they say it is merged. They use a merge commit, not squash or rebase.
+1. Open the PR as a draft. While it is open, `scripts/merge_low_risk.py` merges nothing, so what you read next is what
+   ships.
 
    ```bash
-   gh pr create --base main --head dev --title "Release <TAG>" --body "<NOTES>"
+   gh pr create --draft --base main --head dev --title "Release <TAG>" --body "<NOTES>"
+   git fetch origin --quiet
    ```
+
+2. Run `safety-review` with `model: opus` on `git diff origin/main...origin/dev`. CI gives a release PR only
+   architecture-review, so this is the one safety read of what ships. A HIGH finding stops the release until it is fixed.
+   Then run `gh pr ready`, give the owner the URL and wait until they say it is merged. They use a merge commit, not squash
+   or rebase.
 
 3. Tag the exact commit they made, not `main`, which can move:
 

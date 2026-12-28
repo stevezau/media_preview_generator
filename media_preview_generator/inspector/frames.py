@@ -22,8 +22,15 @@ import time
 
 from loguru import logger
 
+from ..media.ffmpeg_text import SAYS_NOTHING_RE
 from ..media.ffprobe import ffprobe_path_for, kill_and_collect
-from ..processing.filter_chain import build_fps_filter, build_hdr10_zscale_chain
+from ..processing.ffmpeg_exits import side_data_twice_fix, without_sei_args
+from ..processing.filter_chain import (
+    DROP_REPEATED_PICTURES,
+    SDR_TRANSFER_FILTER,
+    build_fps_filter,
+    build_hdr10_zscale_chain,
+)
 from ..utils import niced
 
 MAX_FRAMES = 14
@@ -157,20 +164,26 @@ def video_filter(width: int, *, hdr: bool, tonemap: str = "hable") -> str:
     The previews' fps filter, so each frame is the picture at its own time: ``fps=1`` alone gives the one about half a
     second later, and an edge is placed from these frames.
     """
-    base = f"{build_fps_filter(1000 / STEP_MS)},scale={width}:-2"
+    fps = build_fps_filter(1000 / STEP_MS)
     if not hdr:
-        return f"{base},format=yuvj420p"
+        return f"{fps},{SDR_TRANSFER_FILTER},scale={width}:-2,format=yuvj420p"
+    base = f"{fps},scale={width}:-2"
     return f"{base},{build_hdr10_zscale_chain(tonemap)},format=yuvj420p"
 
 
-def _command(ffmpeg: str, path: str, start_ms: int, count: int, vf: str, out_dir: str) -> list[str]:
+def _command(
+    ffmpeg: str, path: str, start_ms: int, count: int, vf: str, out_dir: str, drop_sei_bsf: str | None = None
+) -> list[str]:
     return niced(
         [
             ffmpeg,
             "-nostdin",
             "-hide_banner",
+            "-nostats",
+            # Not "error": ``side_data_twice_fix`` reads the video's codec from the listing of the input.
             "-loglevel",
-            "error",
+            "info",
+            *(without_sei_args(drop_sei_bsf) if drop_sei_bsf else []),
             # Before -i: a fast seek to the keyframe before, then decoded forward to the exact second.
             "-ss",
             f"{start_ms / 1000:.3f}",
@@ -186,6 +199,7 @@ def _command(ffmpeg: str, path: str, start_ms: int, count: int, vf: str, out_dir
             vf,
             "-frames:v",
             str(count),
+            *DROP_REPEATED_PICTURES,
             "-q:v",
             "5",
             "-f",
@@ -249,10 +263,15 @@ def _prune(root: str, keep: str) -> None:
             total -= size
 
 
-def _extract(binary: str, path: str, start_ms: int, count: int, vf: str, work: str) -> list[str]:
-    """One ffmpeg run into ``work``; the frame files it wrote (none when it failed, which is logged)."""
+def _extract(
+    binary: str, path: str, start_ms: int, count: int, vf: str, work: str, drop_sei_bsf: str | None = None
+) -> list[str]:
+    """One ffmpeg run into ``work``; the frame files it wrote (none when it failed, which is logged).
+
+    A video ffmpeg refuses for its side data (``side_data_twice_fix``) is read again at once without its SEI.
+    """
     try:
-        code, err = _run(_command(binary, path, start_ms, count, vf, work), timeout=RUN_TIMEOUT_S)
+        code, err = _run(_command(binary, path, start_ms, count, vf, work, drop_sei_bsf), timeout=RUN_TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:
         raise FramesError(f"Reading the frames took longer than {RUN_TIMEOUT_S:.0f} s") from exc
     except OSError as exc:
@@ -260,6 +279,9 @@ def _extract(binary: str, path: str, start_ms: int, count: int, vf: str, work: s
     names = _frames_in(work)
     if not names:
         detail = err.decode("utf-8", "replace").strip().splitlines()
+        if drop_sei_bsf is None and (fix := side_data_twice_fix(code, detail)) is not None:
+            return _extract(binary, path, start_ms, count, vf, work, fix)
+        detail = [line for line in detail if not SAYS_NOTHING_RE.search(line)]
         logger.info(
             "Inspector frames: ffmpeg read nothing at {} ms (exit {}): {}",
             start_ms,

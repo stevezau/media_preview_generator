@@ -391,6 +391,24 @@ def test_plex_webhook_for_a_whole_show_schedules_every_episode(mock_schedule, cl
     assert [c.args[2] for c in mock_schedule.call_args_list] == ["/data/tv/1.mkv", "/data/tv/2.mkv"]
 
 
+@pytest.mark.parametrize(("count", "names"), [(1, "1.mkv"), (2, "1.mkv, 2.mkv"), (20, "1.mkv, 2.mkv, …")])
+def test_season_duplicate_logs_one_line(app, loguru_caplog, count, names):
+    from media_preview_generator.web.webhook_batching import create_vendor_webhook_job
+
+    first, *others = [(f"/data/tv/{n}.mkv", {}) for n in range(1, count + 1)]
+    with patch("media_preview_generator.web.webhook_batching.previews_wanted", return_value=True):
+        create_vendor_webhook_job("plex", first[0], extra_files=others, title="Show")
+        loguru_caplog.clear()
+        with loguru_caplog.at_level("INFO"):
+            assert create_vendor_webhook_job("plex", first[0], extra_files=others, title="Show") is None
+
+    lines = [r.getMessage() for r in loguru_caplog.records if r.levelname == "INFO"]
+    assert lines == [
+        f"Webhook from plex: dropping {count} duplicate file(s) that an earlier webhook already queued "
+        f"(Plex often repeats library.new after a metadata refresh): {names}"
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Title formatter unit tests
 # ---------------------------------------------------------------------------

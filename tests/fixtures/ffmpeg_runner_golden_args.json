@@ -24,7 +24,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -54,7 +56,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -84,7 +88,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -114,7 +120,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -145,6 +153,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=p010le,hwdownload,format=p010le,scale=trunc(iw/2)*2:trunc(ih/2)*2,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -177,6 +187,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=p010le,hwdownload,format=p010le,scale=trunc(iw/2)*2:trunc(ih/2)*2,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -205,6 +217,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,hwupload,libplacebo=tonemapping=hable:format=yuv420p:contrast=1.3:saturation=1.3,hwdownload,format=yuv420p,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -243,6 +257,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -270,7 +286,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -302,7 +320,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -332,7 +352,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -364,7 +386,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -391,6 +415,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -419,6 +445,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -442,7 +470,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -470,7 +500,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -496,7 +528,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -524,7 +558,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -553,6 +589,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -582,7 +620,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -613,6 +653,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=p010le,hwdownload,format=p010le,scale=trunc(iw/2)*2:trunc(ih/2)*2,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -645,6 +687,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=p010le,hwdownload,format=p010le,scale=trunc(iw/2)*2:trunc(ih/2)*2,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -674,7 +718,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -704,7 +750,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -734,7 +782,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -771,6 +821,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -798,7 +850,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -830,7 +884,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -860,7 +916,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -892,7 +950,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_vaapi=w=320:h=240:force_original_aspect_ratio=decrease:format=nv12,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -915,6 +975,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -939,6 +1001,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -967,6 +1031,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -986,7 +1052,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1010,7 +1078,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1032,7 +1102,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1056,7 +1128,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1085,6 +1159,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1113,6 +1189,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,hwdownload,format=p010le,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1143,6 +1221,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,hwdownload,format=p010le,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1173,6 +1253,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -1198,7 +1280,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1228,7 +1312,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1256,7 +1342,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1286,7 +1374,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1316,7 +1406,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1349,6 +1441,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,hwupload,libplacebo=tonemapping=hable:format=yuv420p:contrast=1.3:saturation=1.3,hwdownload,format=yuv420p,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -1379,6 +1473,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1408,7 +1504,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1439,6 +1537,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,hwdownload,format=p010le,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1471,6 +1571,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,hwdownload,format=p010le,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1500,7 +1602,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1533,6 +1637,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -1562,7 +1668,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1592,7 +1700,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1624,7 +1734,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1652,7 +1764,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1684,7 +1798,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1714,7 +1830,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1746,7 +1864,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1776,7 +1896,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1809,6 +1931,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,hwupload,libplacebo=tonemapping=hable:format=yuv420p:contrast=1.3:saturation=1.3,hwdownload,format=yuv420p,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -1839,6 +1963,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1868,7 +1994,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1899,6 +2027,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,hwdownload,format=p010le,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1931,6 +2061,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,hwdownload,format=p010le,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1960,7 +2092,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -1993,6 +2127,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -2022,7 +2158,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2052,7 +2190,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2080,7 +2220,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2112,7 +2254,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2142,7 +2286,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2174,7 +2320,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2203,6 +2351,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2231,6 +2381,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,hwdownload,format=p010le,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2261,6 +2413,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=p010le,hwdownload,format=p010le,ZSCALE_CHAIN",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2291,6 +2445,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -2316,7 +2472,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2346,7 +2504,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2374,7 +2534,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2404,7 +2566,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale_cuda=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2422,7 +2586,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2441,6 +2607,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2461,6 +2629,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2478,7 +2648,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2501,6 +2673,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -2518,7 +2692,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2536,7 +2712,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2556,7 +2734,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2576,7 +2756,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2594,7 +2776,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2614,7 +2798,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2644,7 +2830,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2675,6 +2863,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2707,6 +2897,8 @@
    "4",
    "-vf",
    "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2736,7 +2928,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2766,7 +2960,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2805,6 +3001,8 @@
    "4",
    "-vf",
    "LIBPLACEBO_VF",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": "/icd.json"
@@ -2834,7 +3032,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2862,7 +3062,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2894,7 +3096,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2924,7 +3128,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null
@@ -2956,7 +3162,9 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,setparams=color_trc=bt709,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "-frame_drop_threshold",
+   "0.5",
    "/tmp/golden-out/img-%06d.jpg"
   ],
   "vk_driver_files": null

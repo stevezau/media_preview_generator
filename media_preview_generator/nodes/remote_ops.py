@@ -590,6 +590,8 @@ def credits_result(raw: dict) -> CreditsTextResult:
         server_sections_unread=bool(raw.get("server_sections_unread", False)),
         scene_start_s=seconds(raw.get("scene_start_s")),
         story_spans=tuple((float(start), float(end)) for start, end in raw.get("story_spans") or ()),
+        # A node on an older version doesn't say.
+        steps=None if raw.get("steps") is None else tuple(str(step) for step in raw["steps"]),
     )
 
 

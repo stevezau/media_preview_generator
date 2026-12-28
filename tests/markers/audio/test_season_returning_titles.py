@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from media_preview_generator.marker_types import Source
-from media_preview_generator.markers import pipeline_detectors
+from media_preview_generator.markers import pipeline_detectors, versions
 from media_preview_generator.markers.audio import (
     POINT_S,
     season,
@@ -26,6 +26,7 @@ from media_preview_generator.markers.audio import (
     title_text,
 )
 from media_preview_generator.markers.audio.matcher import IntroSegment
+from media_preview_generator.markers.changes import Change, Step
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON
 from media_preview_generator.markers.season_cache import SeasonCache
@@ -324,8 +325,29 @@ class TestTheDetector:
             _publish(store, s1[0])
             _fingerprint_seasons(store, s2, s3)
             monkeypatch.setattr(season_files, "SEASON_AUDIO_VERSION", season_files.SEASON_AUDIO_VERSION + 1)
-            assert _due(store, s1[0]) is False
-            assert _due(store, s1[0], redo_older=True) is True
+            monkeypatch.setattr(
+                season_files, "SEASON_AUDIO_ANSWER_VERSION", season_files.SEASON_AUDIO_ANSWER_VERSION + 1
+            )
+            rec = store.get_file(s1[0])
+            assert pipeline_detectors._detector_due(season_context(store, s1[0]), rec, season_spec()) is False
+            redo = season_context(store, s1[0], redo_older=True)
+            assert pipeline_detectors._detector_due(redo, rec, season_spec()) is True
+
+    @pytest.mark.parametrize(("changed", "redone"), [("show_name", True), ("pictures", False)])
+    def test_a_redo_reads_only_the_answers_the_new_version_can_change(self, store, show, monkeypatch, changed, redone):
+        (path, *_) = show(1)
+        now = season_files.SEASON_AUDIO_ANSWER_VERSION
+        with Audio(points=_episode_points):
+            _publish(store, path)
+            rec = store.get_file(path)
+            assert store.get_detector_steps(rec.id, Source.SEASON_AUDIO) == {"show_name"}
+            monkeypatch.setattr(season_files, "SEASON_AUDIO_VERSION", season_files.SEASON_AUDIO_VERSION + 1)
+            monkeypatch.setattr(season_files, "SEASON_AUDIO_ANSWER_VERSION", now + 1)
+            monkeypatch.setattr(versions, "SEASON_AUDIO_ANSWER_VERSION", now + 1)
+            monkeypatch.setitem(season_files.SEASON_AUDIO_CHANGES, now + 1, Change(steps=frozenset({Step(changed)})))
+            redo = season_context(store, path, redo_older=True)
+            assert pipeline_detectors._detector_due(redo, rec, season_spec()) is redone
+        assert versions.count_files_with_older_answers(store.db_path) == int(redone)
 
     def test_it_stays_once_the_other_seasons_are_gone(self, store, show):
         s1, s2, s3 = show(1), show(2), show(3)

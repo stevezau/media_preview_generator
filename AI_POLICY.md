@@ -26,5 +26,7 @@ Your agent can use the maintainer's configuration. Start with `AGENTS.md`; `.cla
   maintainer reads every issue.
 - An issue that waited three weeks for details the bot asked for is closed. Comment on it and the maintainer will see it.
 - Code-writing agents run only when the maintainer starts them. An issue alone never starts one.
-- An agent never merges, never pushes to `dev` or `main`, and never touches a real media server. A person reviews
-  and merges every change.
+- An agent never pushes to `dev` or `main` and never touches a real media server. The maintainer reviews every
+  contribution, then merges it or tells an agent to merge it into `dev`. Without asking, the maintainer's own agent may
+  merge only the maintainer's small changes to docs, new tests and the code that works out where intros and credits are,
+  once every check passes and the AI review has nothing above a low finding.

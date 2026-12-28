@@ -57,7 +57,7 @@ def world(client, monkeypatch):
 LINES = {
     "previews": "Previews made before 7 Dec 2026 use an earlier version.",
     "chapter_thumbnails": "Chapter thumbnails made before 7 Dec 2026 use an earlier version.",
-    "intro_credits": "4,812 files were read by an earlier version of Intro & Credits.",
+    "intro_credits": "4,812 files read by an earlier version of Intro & Credits may get better results.",
     "loudness": "2,000 audio tracks were analysed by an earlier version of loudness analysis.",
     "voice": "1,500 files were analysed by an earlier version of voice activity.",
 }
@@ -88,7 +88,7 @@ def _count_older_is(monkeypatch, count):
 @pytest.mark.parametrize(
     ("key", "line"),
     [
-        ("intro_credits", "1 file was read by an earlier version of Intro & Credits."),
+        ("intro_credits", "1 file read by an earlier version of Intro & Credits may get better results."),
         ("loudness", "1 audio track was analysed by an earlier version of loudness analysis."),
         ("voice", "1 file was analysed by an earlier version of voice activity."),
     ],

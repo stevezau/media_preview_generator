@@ -52,7 +52,7 @@ from ..utils import normalise_server_path
 from .routes._helpers import param_to_bool
 from .settings_manager import ServerLabels, get_settings_manager
 from .webhook_arr import Grouping, Resolution, read_radarr_event, read_sonarr_event, resolve_arr_event
-from .webhook_batching import validate_webhook_delay
+from .webhook_batching import summarise_names, validate_webhook_delay
 from .webhook_history import add_history_entry, record_server_contact
 from .webhook_plex import (
     match_sending_server,
@@ -462,12 +462,9 @@ def _handle_delivery(
             server_cfg=server_cfg,
         )
 
-    logger.info(
-        "Webhook router: routing {} payload to {} file(s): {}",
-        kind,
-        len(resolution.files),
-        [path for path, _ in resolution.files],
-    )
+    paths = [path for path, _ in resolution.files]
+    logger.info("Webhook router: routing {} payload to {} file(s): {}", kind, len(paths), summarise_names(paths))
+    logger.debug("Webhook router: {} payload's files: {}", kind, paths)
     return _dispatch_resolved(
         resolution,
         kind=kind,

@@ -61,7 +61,7 @@ def module_flask_app(request, tmp_path_factory):
     """The app, built once, its starting settings and its folder.
 
     Builds what conftest's ``_neutralize_create_app`` leaves out for a function-scoped app, and ends it at the module's
-    end: no prewarm threads, no logging handlers and no node registry health loop; the job manager is closed and the
+    end: no prewarm threads, logging handlers, node health loop or memory trim; the job manager is closed and the
     schedule manager is stopped. That holds for the ones it built even when a test dropped or replaced them.
     """
     import media_preview_generator.logging_config as lc_mod
@@ -110,6 +110,7 @@ def module_flask_app(request, tmp_path_factory):
                 building.setattr("media_preview_generator.gpu.detect.detect_all_gpus", lambda *a, **kw: [])
                 building.setattr(app_mod, "_prewarm_caches", noop)
                 building.setattr(app_mod, "_start_node_registry", noop)
+                building.setattr(app_mod, "start_memory_trim", noop)
                 building.setattr(app_mod, "_start_plex_webhook_secret_move", noop)
                 building.setattr(lc_mod, "setup_logging", noop)
                 building.setattr(app_mod, "setup_logging", noop, raising=False)

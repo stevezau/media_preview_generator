@@ -6,6 +6,8 @@
 - The triage model reads a stranger's issue, so it runs once, when the issue is opened, and the code that writes
   to the issue does so as the bot app, never as the job's own token.
 - Every job that runs Claude holds a token or a subscription secret, so its network is limited to a short list.
+- The CLI replaces `@/some/file` in a prompt with that file's contents, even with no tools, so every job that runs it
+  turns that off.
 """
 
 import json
@@ -100,6 +102,15 @@ def test_claude_on_untrusted_events_is_owner_only_or_has_no_tools(path):
         for invocation in _runs_claude(job):
             owner_only = "author_association == 'OWNER'" in str(job.get("if", ""))
             assert owner_only or "--tools=" in invocation.split(), f"{path.name}:{name} runs Claude with tools"
+
+
+def test_no_prompt_can_pull_in_a_file_by_mentioning_it():
+    # On the job, not the step: ai-review.yml also runs the CLI from inside ai_review.py.
+    jobs = _claude_jobs()
+
+    assert {name for name, _, _ in jobs} == {"ai-review.yml", "claude.yml", "triage.yml"}
+    for workflow, name, job in jobs:
+        assert job.get("env", {}).get("CLAUDE_CODE_DISABLE_FILE_MENTIONS") == "1", f"{workflow}:{name}"
 
 
 def _normalized(expression: object) -> str:
@@ -640,8 +651,8 @@ esac
 @pytest.mark.parametrize(
     ("by_author", "by_others", "association", "as_stranger", "runs_model"),
     [
-        (2, 0, "NONE", "false", True),
-        (3, 0, "NONE", "false", False),
+        (5, 0, "NONE", "false", True),
+        (6, 0, "NONE", "false", False),
         (1, 14, "NONE", "false", True),
         (1, 15, "NONE", "false", False),
         (3, 15, "OWNER", "false", True),
@@ -705,21 +716,31 @@ def test_the_model_call_loads_no_settings_and_runs_in_an_empty_directory():
 def test_no_model_text_is_forwarded_except_as_the_structured_answer(tmp_path):
     cli = tmp_path / "scripts" / "claude-cli" / "node_modules" / ".bin" / "claude"
     cli.parent.mkdir(parents=True)
-    cli.write_text('#!/bin/sh\necho \'{"result": "FREE TEXT", "structured_output": {"kind": "bug"}}\'\n')
+    answer = {
+        "kind": "bug",
+        "likely_files": ["FREE TEXT", "media_preview_generator/upgrade.py"],
+        "duplicates": [12, 99],
+    }
+    cli.write_text(f"#!/bin/sh\necho '{json.dumps({'result': 'FREE TEXT', 'structured_output': answer})}'\n")
     cli.chmod(0o755)
     (tmp_path / "bot").mkdir()
     (tmp_path / "bot" / "answer.schema").write_text("{}")
     (tmp_path / "bot" / "prompt.txt").write_text("classify this")
+    (tmp_path / "bot" / "others.txt").write_text("#12 [open] Previews are black\n")
     out = tmp_path / "out"
     env = {**os.environ, "GITHUB_WORKSPACE": str(tmp_path), "RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(out)}
 
     for step in ("Classify the issue (no tools)", "answer"):
         run = _step("triage.yml", "classify", step)["run"]
-        subprocess.run(["bash", "-c", run], env=env, check=True, capture_output=True)
+        subprocess.run(["bash", "-c", run], env=env, check=True, capture_output=True, cwd=ROOT)
 
     opening, answer, closing = out.read_text().splitlines()
     assert opening == f"result<<{closing}"
-    assert answer == '{"kind":"bug"}'
+    assert json.loads(answer) == {
+        "kind": "bug",
+        "duplicates": [12],
+        "likely_files": ["media_preview_generator/upgrade.py"],
+    }
     assert _load("triage.yml")["jobs"]["classify"]["outputs"] == {"result": "${{ steps.answer.outputs.result }}"}
 
 

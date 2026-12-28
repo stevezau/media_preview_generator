@@ -6,7 +6,8 @@ BIF showed the first interval's picture at 0 s. A clip shorter than the interval
 then failed opening the JPEG encoder (exit 234, "Error sending frames to consumers: Invalid argument").
 
 A 3D MKV whose H.264 also holds a frame-packing SEI carries its 3D layout twice, and FFmpeg 8 refused every frame
-("-17 (File exists)", exit 239) on the CPU and every GPU. It is read again without the SEI.
+("-17 (File exists)", exit 239) on the CPU and every GPU. It is read again without the SEI. From jellyfin-ffmpeg 8.1.4-1
+so is a video whose rotation is stored twice, in the container and in an SEI (issue #589).
 """
 
 import os
@@ -19,7 +20,7 @@ import pytest
 from loguru import logger
 from PIL import Image, ImageStat
 
-from media_preview_generator.processing.ffmpeg_exits import STRIP_H264_SEI_BSF, h264_side_data_twice
+from media_preview_generator.processing.ffmpeg_exits import side_data_twice_fix
 from media_preview_generator.processing.filter_chain import (
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
@@ -27,6 +28,7 @@ from media_preview_generator.processing.filter_chain import (
     build_dv5_vf,
     build_fps_filter,
 )
+from tests.helpers.changing_video import make_video_that_changes_size
 from tests.helpers.ffmpeg_runs import (
     EXPECTED,
     INTERVAL_S,
@@ -36,6 +38,7 @@ from tests.helpers.ffmpeg_runs import (
     assert_failed,
     assert_published,
 )
+from tests.helpers.side_data_twice import make_3d_h264_mkv
 from tests.helpers.skips import needs_ffmpeg
 
 FFMPEG = shutil.which("ffmpeg")
@@ -44,6 +47,13 @@ FFMPEG = shutil.which("ffmpeg")
 H264_3D_STREAM = (
     "Stream #0:0: Video: h264 (High), yuv420p(tv, progressive), 1920x1008 [SAR 1:1 DAR 40:21], 23.98 fps, 23.98 tbr"
 )
+# jellyfin-ffmpeg 8.1.4-1 on an HEVC MP4 whose rotation is in the container and in the stream, CPU decode.
+HEVC_ROTATED_STREAM = (
+    "Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, progressive), 640x360 "
+    "[SAR 1:1 DAR 16:9], 53 kb/s, 24 fps, 24 tbr, 12288 tbn (default)"
+)
+DROP_H264_SEI = "filter_units=remove_types=6"
+DROP_HEVC_SEI = "filter_units=remove_types=39"
 SIDE_DATA_TWICE = [
     "[vf#0:0 @ 0x5ce1e7324d00] Task finished with error code: -17 (File exists)",
     "[vf#0:0 @ 0x5ce1e7324d00] Terminating thread with return code -17 (File exists)",
@@ -133,9 +143,35 @@ class TestThumbnailsStartAtZero:
         assert _brightness(tmp_path / "frames" / outcome.frames_left[0]) < 12
 
 
+class TestVideoThatChangesPartWay:
+    """FFmpeg rebuilds its filter chain when the video's size or, on a GPU, any of its settings change.
+
+    The rebuilt fps filter starts again at 0 s, and FFmpeg let up to two of its repeated pictures through, so every
+    later thumbnail was up to two intervals late.
+    """
+
+    @needs_ffmpeg
+    def test_every_thumbnail_still_shows_its_own_time(self, ffmpeg_run, tmp_path, mock_config):
+        make_video_that_changes_size(tmp_path / "movie.mkv", cuts_s=(0, 25, 35, 60), luma="T*4")
+
+        outcome = _real_run(ffmpeg_run, mock_config, duration_s=60)
+
+        # Brightness is 4 × seconds, so neighbouring thumbnails are 40 apart.
+        brightness = [_brightness(tmp_path / "frames" / name) for name in outcome.frames_left]
+        assert [round(value / 40) for value in brightness] == [0, 1, 2, 3, 4, 5], brightness
+        assert_published(outcome, 6)
+
+
 class TestSideDataTwiceDetection:
-    def test_an_h264_video_refused_for_its_3d_layout_twice(self):
-        assert h264_side_data_twice(SIDE_DATA_TWICE_EXIT, [H264_3D_STREAM, *SIDE_DATA_TWICE])
+    @pytest.mark.parametrize(
+        ("stream", "bsf"),
+        [
+            pytest.param(H264_3D_STREAM, DROP_H264_SEI, id="h264-3d-layout"),
+            pytest.param(HEVC_ROTATED_STREAM, DROP_HEVC_SEI, id="hevc-rotation"),
+        ],
+    )
+    def test_a_refused_video_is_read_without_its_codecs_own_sei(self, stream, bsf):
+        assert side_data_twice_fix(SIDE_DATA_TWICE_EXIT, [stream, *SIDE_DATA_TWICE]) == bsf
 
     @pytest.mark.parametrize(
         ("rc", "stderr"),
@@ -143,8 +179,8 @@ class TestSideDataTwiceDetection:
             pytest.param(0, [H264_3D_STREAM, *SIDE_DATA_TWICE], id="a-run-that-succeeded"),
             pytest.param(
                 SIDE_DATA_TWICE_EXIT,
-                [H264_3D_STREAM.replace("h264 (High)", "hevc (Main)"), *SIDE_DATA_TWICE],
-                id="hevc-whose-nal-type-6-is-not-sei",
+                [H264_3D_STREAM.replace("h264 (High)", "mpeg2video (Main)"), *SIDE_DATA_TWICE],
+                id="a-codec-without-sei",
             ),
             pytest.param(SIDE_DATA_TWICE_EXIT, SIDE_DATA_TWICE, id="no-input-listing"),
             pytest.param(
@@ -155,7 +191,7 @@ class TestSideDataTwiceDetection:
         ],
     )
     def test_anything_else_is_not(self, rc, stderr):
-        assert not h264_side_data_twice(rc, stderr)
+        assert side_data_twice_fix(rc, stderr) is None
 
 
 def _scripted_ffmpeg(calls: list[list[str]], *, stripped_exits: list[int], codec_line: str = H264_3D_STREAM):
@@ -206,14 +242,14 @@ def _run_scripted(run, gpu, **script):
     return outcome, calls, records
 
 
-def _reads_without_sei(args: list[str]) -> bool:
+def _reads_without_sei(args: list[str], bsf: str = DROP_H264_SEI) -> bool:
     if "-bsf:V:0" not in args:
         return False
     at = args.index("-bsf:V:0")
-    return args[at + 1] == STRIP_H264_SEI_BSF and at < args.index("-i")
+    return args[at + 1 : at + 4] == [bsf, "-flags", "+output_corrupt"] and at < args.index("-i")
 
 
-class TestA3dVideoIsReadAgainWithoutItsSei:
+class TestAVideoWithSideDataTwiceIsReadAgainWithoutItsSei:
     @pytest.mark.parametrize(
         ("gpu", "hwaccel"),
         [pytest.param(None, None, id="cpu"), pytest.param("INTEL", "vaapi", id="vaapi"), ("NVIDIA", "cuda")],
@@ -230,7 +266,9 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
         if hwaccel:
             assert again[again.index("-hwaccel") + 1] == hwaccel
         assert not [line for line in records if line.startswith("ERROR|")], records
-        assert any(line.startswith("INFO|") and "3D layout is stored twice" in line for line in records), records
+        assert any(line.startswith("INFO|") and "3D layout or rotation is stored twice" in line for line in records), (
+            records
+        )
 
     def test_every_later_run_keeps_reading_without_the_sei(self, ffmpeg_run):
         outcome, calls, _records = _run_scripted(ffmpeg_run, "INTEL", stripped_exits=[1, 0])
@@ -246,11 +284,19 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
         assert all(_reads_without_sei(c) for c in calls[1:])
         assert any(line.startswith("INFO|FFmpeg failed while extracting frames") for line in records), records
 
-    def test_other_codecs_are_not_read_again(self, ffmpeg_run):
-        hevc = H264_3D_STREAM.replace("h264 (High)", "hevc (Main)")
-        outcome, calls, records = _run_scripted(ffmpeg_run, None, stripped_exits=[0], codec_line=hevc)
+    @pytest.mark.parametrize("gpu", [None, "INTEL", "NVIDIA"])
+    def test_an_hevc_video_is_read_again_without_hevcs_sei(self, ffmpeg_run, gpu):
+        outcome, calls, _records = _run_scripted(ffmpeg_run, gpu, stripped_exits=[0], codec_line=HEVC_ROTATED_STREAM)
 
-        assert not any(_reads_without_sei(c) for c in calls)
+        assert_published(outcome, EXPECTED)
+        assert len(calls) == 2
+        assert _reads_without_sei(calls[1], DROP_HEVC_SEI) and "-skip_frame:v" not in calls[1]
+
+    def test_other_codecs_are_not_read_again(self, ffmpeg_run):
+        mpeg2 = H264_3D_STREAM.replace("h264 (High)", "mpeg2video (Main)")
+        outcome, calls, records = _run_scripted(ffmpeg_run, None, stripped_exits=[0], codec_line=mpeg2)
+
+        assert not any("-bsf:V:0" in c for c in calls)
         assert_failed(outcome, SIDE_DATA_TWICE_EXIT)
         assert any(line.startswith("INFO|FFmpeg failed while extracting frames") for line in records), records
 
@@ -295,15 +341,7 @@ class TestA3dVideoIsReadAgainWithoutItsSei:
         """Keyframes every 2 s clear the keyframe-only fast path; open GOP needs the SEI's recovery points there."""
         from media_preview_generator.processing.ffmpeg_runner import create_ffmpeg_runner
 
-        made = subprocess.run(
-            [FFMPEG, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=60:s=64x36:r=5",
-             "-c:v", "libx264", "-x264-params", "keyint=10:open-gop=1:frame-packing=3",
-             "-metadata:s:v:0", "stereo_mode=left_right", str(tmp_path / "movie.mkv")],
-            capture_output=True,
-            timeout=60,
-        )  # fmt: skip
-        if made.returncode != 0:
-            pytest.skip("needs ffmpeg with libx264")
+        make_3d_h264_mkv(tmp_path / "movie.mkv")
         mock_config.ffmpeg_path = FFMPEG
 
         commands: list[list[str]] = []

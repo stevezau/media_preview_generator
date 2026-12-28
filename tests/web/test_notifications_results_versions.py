@@ -58,7 +58,7 @@ def test_card_lists_two_pending_features_with_both_buttons(world):
     assert [s["text"] for s in card["sections"]] == [
         "Previews made before 7 Dec 2026 use an earlier version.",
         f"Intro & Credits: {registry.FEATURES['intro_credits'].improvement}. "
-        "4,812 files were read by an earlier version of Intro & Credits.",
+        "4,812 files read by an earlier version of Intro & Credits may get better results.",
     ]
     assert card["sections"][0]["buttons"] == [
         {

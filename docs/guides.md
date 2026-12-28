@@ -315,7 +315,7 @@ job covers the whole library.
 - A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
-- **N from an earlier version** under Intro or Credits counts results this app made before an update changed how it finds
+- **N from an earlier version** under Intro or Credits counts results this app made before an update that can change
   them. **Redo** reads both intros and credits again for those files in that library. The number changes at the next
   check, not when the redo ends. The nightly check never redoes them. Files where the server keeps its own marker aren't
   in this number.
@@ -1094,7 +1094,7 @@ A file with nothing new writes no lines unless the log level is **DEBUG**.
 | Plex: "Plex is running, but not with the database file this app sees at …" or "Plex doesn't have its database open through this folder right now…" | Start Plex, and map its config folder into both containers from the identical host path. |
 | Plex: "Plex hasn't created its marker tag yet…" | Run Plex's intro or credits analysis on any item, then check again. |
 | Plex: "…data has an unknown shape; not writing markers." or "…more than one marker tag row…" | Update this app. If it still happens, open an issue with your Plex version. |
-| Plex: "Plex's database was busy (held by another program) for N s…" or "Another task is still using this Plex database…" | The job retries it. If it keeps happening, schedule Kometa or other tools that write to Plex's database outside your Intro & Credits jobs. |
+| Plex: "Plex's database was busy (held by another program) for N s…" or "Another task is still using this Plex database…" | With **Retry count** above 0, the job tries the file again after 3 minutes, up to 3 times, and then after its other files. With it at 0, the next job tries it. If it keeps happening, schedule Kometa or other tools that write to Plex's database outside your Intro & Credits jobs. |
 | Plex: "This app (user N) can't write …" or "The Plex database node (user N) can't write …" | Set the app's (or node's) `PUID` and `PGID` to the user that owns Plex's files. |
 | Plex: "… the folder is read-only." | Mount Plex's config folder read-write (no `:ro`). |
 | Jellyfin or Emby: **Not installed** or **Update needed** | Click **Install** or **Update**. For Emby without a catalog listing, [install by hand](#emby-the-media-preview-bridge-for-emby-plugin). |

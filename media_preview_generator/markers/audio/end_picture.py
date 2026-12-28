@@ -351,21 +351,25 @@ def _decode(
     ffmpeg_threads: int | None,
     progress_callback: WorkerProgress | None = None,
 ) -> Frames:
-    command, hw_active = frames.decode_command(
-        ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=False, fps=DECODE_FPS, gpu=gpu,
-        gpu_device_path=gpu_device_path, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
-    )  # fmt: skip
+    name = os.path.basename(path)
     planes: list[np.ndarray] = []
 
     def keep(chunk: np.ndarray) -> list[tuple]:
         planes.append(_shrink(chunk))
         return [()] * len(chunk)
 
-    rows = frames.run_decode(command, hw_active=hw_active, detect_boxes=keep, pts_offset_s=container_start_s,
-                             cancel_check=cancel_check, pause_check=pause_check, timeout_s=DECODE_TIMEOUT_S,
-                             name=os.path.basename(path),
-                             progress_callback=progress_callback, window_start_s=start_s,
-                             window_length_s=length_s)  # fmt: skip
+    def decode(drop_sei_bsf: str | None) -> list[frames.Row]:
+        command, hw_active = frames.decode_command(
+            ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=False, fps=DECODE_FPS, gpu=gpu,
+            gpu_device_path=gpu_device_path, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
+            drop_sei_bsf=drop_sei_bsf,
+        )  # fmt: skip
+        return frames.run_decode(command, hw_active=hw_active, detect_boxes=keep, pts_offset_s=container_start_s,
+                                 cancel_check=cancel_check, pause_check=pause_check, timeout_s=DECODE_TIMEOUT_S,
+                                 name=name, progress_callback=progress_callback, window_start_s=start_s,
+                                 window_length_s=length_s)  # fmt: skip
+
+    rows = frames.reading_side_data_once(decode, name)
     decoded = np.concatenate(planes) if planes else np.zeros((0, FRAME_H, FRAME_W), dtype=np.float32)
     if len(rows) != len(decoded):
         raise frames.FrameDecodeError(f"ffmpeg gave {len(decoded) - len(rows)} frames of {path} no timestamp")

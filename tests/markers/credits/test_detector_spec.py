@@ -130,6 +130,17 @@ class TestDetect:
         call["detect_boxes"](frames.np.zeros((2, 180, 320), frames.np.uint8))
         assert pool.calls == [("NVIDIA", "cuda:0")]
 
+    @pytest.mark.parametrize("start_s", [5690.0, None], ids=["found", "nothing-found"])
+    @pytest.mark.parametrize(
+        ("steps", "saved"),
+        [(("scene",), {"scene"}), ((), set()), (None, None)],
+        ids=["one", "none", "a-node-named-none"],
+    )
+    def test_the_steps_it_went_through_come_with_the_answer(self, monkeypatch, pool, ctx, start_s, steps, saved):
+        found = detector_reads.CreditsTextResult(start_s, None, (), (), (), steps=steps)
+        monkeypatch.setattr(detector, "find_credits", lambda path, **kwargs: found)
+        assert detector.detect_credits_text(MOVIE, ctx=ctx).steps == saved
+
     def test_a_films_original_title_reaches_find_credits(self, monkeypatch, pool, ctx):
         seen = self._find(monkeypatch, None)
         detector.detect_credits_text(dataclasses.replace(MOVIE, original_title="PREZIDENTKA"), ctx=ctx)
@@ -509,9 +520,11 @@ class TestDetect:
         hwaccel = ["-hwaccel", "cuda", "-hwaccel_device", "0"]
         if pix_fmt_surfaces:
             hwaccel += ["-hwaccel_output_format", "cuda"]
-            video_filter = "hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12,showinfo"
+            video_filter = (
+                "hwdownload,format=nv12,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo"
+            )
         else:
-            video_filter = "scale=320:180:flags=neighbor,format=nv12,showinfo"
+            video_filter = "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo"
         # The tail's keyframe pass, on the GPU either way.
         (call,) = commands
         assert call["command"] == [

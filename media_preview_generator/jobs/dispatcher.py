@@ -120,7 +120,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             items: List of :class:`ProcessableItem` instances.
             config: Configuration for processing these items.
             registry: Live :class:`ServerRegistry` — publishers fan out via this.
-            library_name: Library name for log prefixes.
+            library_name: What the app log calls the job's files.
             callbacks: Dict with keys: progress_callback, worker_callback,
                 on_item_complete, cancel_check, pause_check, freeze_check.
             priority: Dispatch priority (1=high, 2=normal, 3=low).
@@ -138,7 +138,6 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             items=items,
             config=config,
             registry=registry,
-            library_name=library_name,
             callbacks=callbacks,
             priority=priority,
             kind=kind,
@@ -266,7 +265,14 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                 return {
                     "kind": tracker.kind,
                     "context": deepcopy(tracker.continuation_context),
-                    "items": [item_descriptor(item) for item in (*tracker.item_queue, *tracker.check_queue)],
+                    "items": [
+                        item_descriptor(item)
+                        for item in (
+                            *tracker.item_queue,
+                            *tracker.check_queue,
+                            *(item for _due, item in tracker.held),
+                        )
+                    ],
                     "state": deepcopy(
                         {
                             "successful": tracker.successful,
@@ -298,6 +304,7 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             tracker.detached = True
             tracker.check_queue.clear()
             tracker.item_queue.clear()
+            tracker.held.clear()
             tracker.registry = None
             tracker.handlers = None
             tracker.progress_callback = None
@@ -361,6 +368,8 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                 # 2. Check worker completions and route to trackers
                 self._check_completions()
 
+                self._release_held()
+
                 # 2b. Feed the checking stage: sweep unchecked items (bounded,
                 #     priority-aware). Already-fresh items are recorded here and
                 #     never reach a processing worker; items needing FFmpeg land
@@ -399,6 +408,14 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
             self._worker_done.clear()
 
         logger.info("Dispatcher: dispatch loop exited")
+
+    def _release_held(self) -> None:
+        """Queue each job's held files whose wait is over."""
+        with self._trackers_lock:
+            now = time.monotonic()
+            for tracker in self._trackers.values():
+                if tracker.held and not tracker.done_event.is_set():
+                    tracker.release_held(now)
 
     def _handle_cancellations(self) -> None:
         """Cancel trackers whose cancel_check returns True."""
@@ -444,6 +461,8 @@ class JobDispatcher(ClaimMixin, CheckMixin, ProgressMixin):
                 self._requeue_for_another_gpu(worker, tracker, cast("ProcessableItem", worker.current_item))
             elif tracker and not tracker.done_event.is_set() and isinstance(requeue, NodeRequeue):
                 self._requeue_or_fail(worker, tracker, cast("ProcessableItem", worker.current_item), requeue)
+            elif tracker and not tracker.done_event.is_set() and worker.last_task_held is not None:
+                self._hold_file(worker, tracker, cast("ProcessableItem", worker.current_item), worker.last_task_held)
             elif tracker and not tracker.done_event.is_set():
                 success = worker.last_task_succeeded()
                 # The worker is already idle, so a merge error that skipped record_completion would leave

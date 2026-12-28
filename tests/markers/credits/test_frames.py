@@ -55,7 +55,7 @@ class TestCommand:
         assert hw is True
         assert cmd == [FF, "-nostdin", "-hide_banner", "-loglevel", "info", *self.CUDA,
                        "-skip_frame", "nokey", "-ss", "5100.000", "-copyts", "-i", MOVIE, *TAIL,
-                       "-vf", "hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12,showinfo",
+                       "-vf", "hwdownload,format=nv12,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo",
                        "-f", "rawvideo", "-"]  # fmt: skip
 
     def test_the_dense_section_decode_skips_non_reference_frames(self):
@@ -65,7 +65,7 @@ class TestCommand:
         )  # fmt: skip
         assert cmd == [FF, "-nostdin", "-hide_banner", "-loglevel", "info", "-skip_frame", "noref",
                        "-ss", "7000.000", "-t", "300.000", "-copyts", "-i", MOVIE, *TAIL,
-                       "-vf", "fps=0.5,scale=320:180:flags=neighbor,format=nv12,showinfo",
+                       "-vf", "fps=0.5,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo",
                        "-f", "rawvideo", "-"]  # fmt: skip
 
     def test_the_keyframe_pass_keeps_nokey_whatever_skip_non_ref_says(self):
@@ -95,7 +95,7 @@ class TestCommand:
         assert cmd == [FF, "-nostdin", "-hide_banner", "-loglevel", "info", *self.VAAPI,
                        "-ss", "5680.500", "-t", "21.000", "-copyts", "-i", MOVIE, *TAIL,
                        "-vf", f"fps=1,{self.VAAPI_COPY},hwdownload,format=p010le,"
-                              "scale=320:180:flags=neighbor,format=nv12,showinfo",
+                              "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo",
                        "-f", "rawvideo", "-"]  # fmt: skip
 
     VAAPI_COPY = "scale_vaapi=out_chroma_location=left"
@@ -114,28 +114,28 @@ class TestCommand:
         assert hw is True
         assert cmd[cmd.index("-vf") + 1] == (
             f"{picked}{self.VAAPI_COPY},hwdownload,format={download_format},"
-            "scale=320:180:flags=neighbor,format=nv12,showinfo"
+            "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo"
         )
 
     @pytest.mark.parametrize(
         ("gpu", "device", "download_format", "fps", "video_filter"),
         [
             # CUDA's download never failed this way (1,368 production reads): its chain is as it was.
-            ("NVIDIA", "cuda:0", "nv12", None, "hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12"),
-            ("NVIDIA", "cuda:0", "nv12", 1, "fps=1,hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12"),
+            ("NVIDIA", "cuda:0", "nv12", None, "hwdownload,format=nv12,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
+            ("NVIDIA", "cuda:0", "nv12", 1, "fps=1,hwdownload,format=nv12,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
             ("NVIDIA", "cuda:0", "p010le", 2,
-             "fps=2,hwdownload,format=p010le,scale=320:180:flags=neighbor,format=nv12"),
+             "fps=2,hwdownload,format=p010le,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
             # Frames ffmpeg downloads itself are never surfaces in the graph: no VAAPI filter could take them.
-            ("INTEL", RENDER, None, None, "scale=320:180:flags=neighbor,format=nv12"),
-            ("INTEL", RENDER, None, 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
-            ("INTEL", RENDER, None, 0.5, "fps=0.5,scale=320:180:flags=neighbor,format=nv12"),
+            ("INTEL", RENDER, None, None, "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
+            ("INTEL", RENDER, None, 1, "fps=1,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
+            ("INTEL", RENDER, None, 0.5, "fps=0.5,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
             ("NVIDIA", "cuda:0", "nv12", 0.5,
-             "fps=0.5,hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12"),
-            ("AMD", RENDER, None, 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
-            ("ARM", RENDER, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
-            ("INTEL", None, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
-            ("APPLE", None, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
-            (None, None, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
+             "fps=0.5,hwdownload,format=nv12,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
+            ("AMD", RENDER, None, 1, "fps=1,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
+            ("ARM", RENDER, "nv12", 1, "fps=1,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
+            ("INTEL", None, "nv12", 1, "fps=1,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
+            ("APPLE", None, "nv12", 1, "fps=1,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
+            (None, None, "nv12", 1, "fps=1,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"),
         ],
         ids=["cuda-keyframes", "cuda-refine", "cuda-end-picture-10-bit", "intel-unknown-format-keyframes",
              "intel-unknown-format", "intel-sections", "cuda-sections", "amd-unknown-format", "other-vaapi-node", "intel-without-device", "apple", "cpu"],
@@ -172,7 +172,7 @@ class TestCommand:
         assert active is hw
         assert cmd == [FF, "-nostdin", "-hide_banner", "-loglevel", "info", *hw_args,
                        "-skip_frame", "nokey", "-ss", "0.000", "-copyts", "-i", MOVIE, *TAIL,
-                       "-vf", "scale=320:180:flags=neighbor,format=nv12,showinfo", "-f", "rawvideo", "-"]  # fmt: skip
+                       "-vf", "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,showinfo", "-f", "rawvideo", "-"]  # fmt: skip
 
     @pytest.mark.parametrize(
         ("gpu", "device", "download_format", "hw_args"),
@@ -195,30 +195,40 @@ class TestCommand:
         assert active is True
         assert cmd == [FF, "-nostdin", "-hide_banner", "-loglevel", "info", *hw_args, *spare,
                        "-skip_frame", "nokey", "-ss", "12.250", "-copyts", "-i", MOVIE, *TAIL,
-                       "-vf", f"{copy}hwdownload,format={download_format},scale=320:180:flags=neighbor,format=nv12,"
+                       "-vf", f"{copy}hwdownload,format={download_format},setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12,"
                               "showinfo",
                        "-f", "rawvideo", "-"]  # fmt: skip
 
     @pytest.mark.parametrize(
         ("gpu", "device", "fps", "video_filter"),
         [
-            ("NVIDIA", "cuda:0", None, "hwdownload,format=nv12,scale=640:360:flags=neighbor,format=nv12"),
+            (
+                "NVIDIA",
+                "cuda:0",
+                None,
+                "hwdownload,format=nv12,setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12",
+            ),
             (
                 "INTEL",
                 RENDER,
                 None,
-                "scale_vaapi=out_chroma_location=left,hwdownload,format=nv12,scale=640:360:flags=neighbor,format=nv12",
+                "scale_vaapi=out_chroma_location=left,hwdownload,format=nv12,setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12",
             ),
-            (None, None, None, "scale=640:360:flags=neighbor,format=nv12"),
-            ("NVIDIA", "cuda:0", 1, "fps=1,hwdownload,format=nv12,scale=640:360:flags=neighbor,format=nv12"),
+            (None, None, None, "setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12"),
+            (
+                "NVIDIA",
+                "cuda:0",
+                1,
+                "fps=1,hwdownload,format=nv12,setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12",
+            ),
             (
                 "INTEL",
                 RENDER,
                 1,
                 "fps=1,scale_vaapi=out_chroma_location=left,hwdownload,format=nv12,"
-                "scale=640:360:flags=neighbor,format=nv12",
+                "setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12",
             ),
-            (None, None, 1, "fps=1,scale=640:360:flags=neighbor,format=nv12"),
+            (None, None, 1, "fps=1,setparams=color_trc=bt709,scale=640:360:flags=neighbor,format=nv12"),
         ],
         ids=["nvidia", "vaapi", "cpu", "nvidia-refine", "vaapi-refine", "cpu-refine"],
     )
@@ -256,9 +266,9 @@ class TestCommand:
         assert cmd[5 : 5 + len(threads)] == threads
         assert cmd.count("-threads") == cmd.count("-filter_threads") == (1 if threads else 0)
 
-    GPU_DOWNLOAD = "hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12"
+    GPU_DOWNLOAD = "hwdownload,format=nv12,setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"
     VAAPI_DOWNLOAD = f"{VAAPI_COPY},{GPU_DOWNLOAD}"
-    CPU_SCALE = "scale=320:180:flags=neighbor,format=nv12"
+    CPU_SCALE = "setparams=color_trc=bt709,scale=320:180:flags=neighbor,format=nv12"
 
     # A packet drop is an input option (before -i): as a filter after the decoder, every frame would still be decoded.
     # V:0 is the stream the stride was measured on (ffmpeg may decode another). The comma is escaped for ffmpeg's

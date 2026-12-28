@@ -1352,6 +1352,24 @@ class TestEpisodeEdges:
         assert read_edge["kind"] is detector_reads.EPISODE_EDGE
         assert "timeout_s" not in server and "kind" not in server
 
+    @pytest.mark.parametrize(
+        ("server", "kind", "steps"),
+        [
+            (SERVER, detector_reads.SERVER_SECTION, ("server_sections",)),
+            (SERVER, detector_reads.EPISODE_EDGE, ("episode_ends",)),
+            ([], detector_reads.SERVER_SECTION, ()),
+        ],
+        ids=["a-servers-section", "an-episodes-end", "nothing-to-read"],
+    )
+    def test_the_step_is_saved_whatever_it_proves(self, monkeypatch, server, kind, steps) -> None:
+        monkeypatch.setattr(detector_server, "_proven_server_sections", lambda path, found, *a, **k: found)
+        found = detector_server.with_server_sections(
+            "/media/Movie.mkv", CreditsTextResult(None, None, (), (), ()), server_sections_s=server,
+            decode=decode_arguments(), read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None, kind=kind,
+        )  # fmt: skip
+
+        assert found.steps == steps
+
     def test_one_episode_has_no_edge(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls = self._calls(monkeypatch, "/media/Show - S01E01.mkv", duration_ms=2_600_000)
 

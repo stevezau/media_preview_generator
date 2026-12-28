@@ -429,4 +429,5 @@ class TestEndPictureCheck:
             _detect_and_store(ctx, recs[-1])
         assert audio.compared and {p for t, p, *_ in audio.compared if t == s2e1} <= set(s1)
         assert _evidence(store, s2e1, Source.SEASON_AUDIO_PREVIOUS)
+        assert "previous_season" in store.get_detector_steps(recs[-1].id, Source.SEASON_AUDIO)
         assert season.season_audio_needs_worker(recs[-1], season_context(store, s2e1)) is False

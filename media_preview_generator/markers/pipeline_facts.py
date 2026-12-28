@@ -24,6 +24,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
 from ..utils import log_swallowed
 from .audio.season_members import frame_rate_of
+from .changes import can_change, code_version
 from .credits.detector_due import readable_end_from_reason
 from .decide_agreement import file_clock_may_matter
 from .decide_model import DecisionStatus, TypeDecision
@@ -225,7 +226,8 @@ def answer_counts_as_current(ctx: PipelineContext, rec: FileRecord, spec: LocalD
 
     A stored version equal to the detector's does. One with another window part (``spec.version_step``: the user changed
     a setting) never does, so that re-read stays automatic. One from older code is held, so an upgrade never redoes a
-    finished file, unless the run is forced, or is ``redo_older`` and some type the detector answers isn't locked. One
+    finished file, unless the run is forced, or is ``redo_older``, a version since then can change the answer
+    (``spec.changes``) and some type the detector answers isn't locked. One
     from newer code (a rolled-back app) is held too. An answer with no version or no fetch time is as it was: only an
     equal version counts.
 
@@ -247,14 +249,22 @@ def answer_counts_as_current(ctx: PipelineContext, rec: FileRecord, spec: LocalD
     step = spec.version_step
     if step and stored // step != current // step:
         return False
-    stored_code, current_code = (stored % step, current % step) if step else (stored, current)
+    stored_code, current_code = code_version(stored, step), code_version(current, step)
     if stored_code > current_code:
         return True
     if ctx.force:
         return False
-    if not ctx.redo_older:
+    if not ctx.redo_older or spec.types <= ctx.store.get_locked(rec.id).keys():
         return True
-    return spec.types <= ctx.store.get_locked(rec.id).keys()
+    return not can_change(
+        spec.changes,
+        stored_code,
+        current_code,
+        ctx.store.get_detector_steps(rec.id, spec.source),
+        found_nothing=all(
+            row.found_nothing for row in ctx.store.evidence_rows(rec.id) if row.source in spec.stored_sources
+        ),
+    )
 
 
 def rests_only_on(decision: TypeDecision, sources: frozenset[str]) -> bool:

@@ -17,6 +17,8 @@ from PIL import Image, ImageStat
 from media_preview_generator.inspector import frames
 from media_preview_generator.inspector.frames import FramesBusyError, FramesError, exact_frames
 from media_preview_generator.media.ffprobe import ffprobe_path_for
+from tests.helpers.changing_video import make_video_that_changes_size
+from tests.helpers.side_data_twice import make_3d_h264_mkv
 
 FFMPEG = "/usr/bin/ffmpeg"
 REAL_FFMPEG = shutil.which("ffmpeg")
@@ -103,7 +105,7 @@ class TestCommand:
         assert cmd[cmd.index("-i") + 1] == f"file:{video}"
         assert cmd[cmd.index("-frames:v") + 1] == "5"
         assert call.kwargs["timeout"] == frames.RUN_TIMEOUT_S
-        assert cmd[cmd.index("-vf") + 1] == f"{ONE_A_SECOND},scale=240:-2,format=yuvj420p"
+        assert cmd[cmd.index("-vf") + 1] == f"{ONE_A_SECOND},setparams=color_trc=bt709,scale=240:-2,format=yuvj420p"
 
     def test_command_formats_milliseconds_in_the_seek(self, cache, video, no_nice):
         with patch("media_preview_generator.inspector.frames._run", side_effect=_ffmpeg_writing(1)) as run:
@@ -208,6 +210,26 @@ class TestRealPictures:
         shown = [_brightness(jpeg) / (24 * 255 / 219) for _, jpeg in got]
         for (label_ms, _), seconds in zip(got, shown, strict=True):
             assert abs(seconds - label_ms / 1000) < 0.2, shown
+
+    def test_frames_keep_their_labels_when_the_video_changes_part_way(self, cache, tmp_path):
+        clip = tmp_path / "clip.ts"
+        make_video_that_changes_size(clip, cuts_s=(0, 3, 5, 9), luma="16+T*24")
+
+        got = exact_frames(str(clip), start_ms=0, count=8, width=160, ffmpeg=REAL_FFMPEG)
+
+        assert [t for t, _ in got] == [n * 1000 for n in range(8)]
+        shown = [_brightness(jpeg) / (24 * 255 / 219) for _, jpeg in got]
+        assert [round(seconds) for seconds in shown] == list(range(8)), shown
+
+    def test_a_video_whose_3d_layout_is_stored_twice_gives_the_same_pictures(self, cache, tmp_path):
+        clip, plain = tmp_path / "clip.mkv", tmp_path / "plain.mkv"
+        make_3d_h264_mkv(clip, seconds=20)
+        make_3d_h264_mkv(plain, seconds=20, stored_twice=False)
+
+        got = exact_frames(str(clip), start_ms=11_000, count=4, width=160, ffmpeg=REAL_FFMPEG)
+
+        assert [t for t, _ in got] == [11_000, 12_000, 13_000, 14_000]
+        assert got == exact_frames(str(plain), start_ms=11_000, count=4, width=160, ffmpeg=REAL_FFMPEG)
 
 
 class TestFailures:
@@ -499,7 +521,7 @@ class TestHdrAndStalls:
 
         assert len(out) == 2
         assert "zscale" in calls[0]
-        assert calls[1] == f"{ONE_A_SECOND},scale=320:-2,format=yuvj420p"
+        assert calls[1] == f"{ONE_A_SECOND},setparams=color_trc=bt709,scale=320:-2,format=yuvj420p"
 
     def test_a_stalled_ffmpeg_is_killed_and_its_slot_freed_at_once(self, cache, video, no_nice, monkeypatch):
         killed = []

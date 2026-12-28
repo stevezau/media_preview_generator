@@ -50,7 +50,6 @@ from .ffmpeg_exits import (
     GPU_CANT_DECODE_VERDICT,
     NO_DECODER_PHRASE,
     STALL_WATCHDOG_LINE,
-    STRIP_H264_SEI_BSF,
     CancellationError,
     FfmpegStartError,
     crash_signal,
@@ -58,19 +57,22 @@ from .ffmpeg_exits import (
     folder_write_errno,
     folder_write_fix,
     gpu_lacks_the_decoder,
-    h264_side_data_twice,
     hwaccel_in,
     io_cut_off,
     is_signal_killed,
+    side_data_twice_fix,
     without_metadata_tags,
+    without_sei_args,
 )
 from .ffmpeg_output import clean_output_images, parse_ffmpeg_progress_line, save_ffmpeg_failure_log
 from .filter_chain import (
+    DROP_REPEATED_PICTURES,
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
+    SDR_TRANSFER_FILTER,
 )
 from .hwaccel import hwaccel_decode_args
 
@@ -527,8 +529,8 @@ class _RunSettings:
 class _RunnerState:
     """What one run of a file leaves for its later runs."""
 
-    # Set once FFmpeg refused the video for carrying its 3D layout twice (``h264_side_data_twice``).
-    read_without_sei: bool = False
+    # Set once FFmpeg refused the video for carrying its 3D layout or rotation twice (``side_data_twice_fix``).
+    drop_sei_bsf: str | None = None
 
 
 @dataclass(frozen=True)
@@ -597,7 +599,7 @@ class _KnownEndings:
 
     frame_missing: bool
     gpu_lacks_decoder: bool
-    side_data_twice: bool
+    drop_sei_bsf: str | None
 
 
 class _ProgressReader:
@@ -788,12 +790,13 @@ def _assemble_vf(settings: _RunSettings, hw_decode_active: bool, kind: str) -> s
         return settings.libplacebo_vf
     fmt = "p010le" if kind == "hdr10_zscale" else "nv12"
     gpu_scale = _gpu_scale_segment(settings.gpu, settings.turn, fmt) if hw_decode_active else None
+    head = settings.fps_filter if kind == "hdr10_zscale" else f"{settings.fps_filter},{SDR_TRANSFER_FILTER}"
     if gpu_scale is None:
         if kind == "hdr10_zscale":
-            return f"{settings.fps_filter},{settings.hdr10_zscale_chain},{settings.base_scale}"
+            return f"{head},{settings.hdr10_zscale_chain},{settings.base_scale}"
         # SDR (also covers the software Dolby Vision fallback: DV-safe fps+scale).
-        return f"{settings.fps_filter},{settings.base_scale}"
-    vf = f"{settings.fps_filter},{gpu_scale}"
+        return f"{head},{settings.base_scale}"
+    vf = f"{head},{gpu_scale}"
     if kind == "hdr10_zscale":
         vf += f",{settings.hdr10_zscale_chain}"
     if settings.turn is not None:
@@ -801,7 +804,7 @@ def _assemble_vf(settings: _RunSettings, hw_decode_active: bool, kind: str) -> s
     return vf
 
 
-def _build_command(settings: _RunSettings, tier: _Tier, *, read_without_sei: bool) -> _Command:
+def _build_command(settings: _RunSettings, tier: _Tier, *, drop_sei_bsf: str | None) -> _Command:
     """The FFmpeg command line of one run."""
     config = settings.config
     # At DEBUG, FFmpeg prints the VAAPI, Vulkan, Mesa and libplacebo internals too.
@@ -839,17 +842,17 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, read_without_sei: boo
     if vf is None:
         vf = _assemble_vf(settings, hw_decode_active, route.kind)
 
-    if read_without_sei:
-        # The first video stream, the one ``h264_side_data_twice`` read the codec of. FFmpeg maps the largest one,
+    if drop_sei_bsf is not None:
+        # The first video stream, the one ``side_data_twice_fix`` read the codec of. FFmpeg maps the largest one,
         # so a file with two real video streams of different codecs could be left as it was and fail again.
-        args += ["-bsf:V:0", STRIP_H264_SEI_BSF]
+        args += without_sei_args(drop_sei_bsf)
     if settings.frame_args is not None:
         args += settings.frame_args.seek_args()
     args += ["-i", settings.video_file, "-an", "-sn", "-dn", "-q:v", str(config.thumbnail_quality), "-vf", vf]
     if settings.frame_args is not None:
         args += settings.frame_args.output_args(threads)
     else:
-        args += [f"{settings.output_folder}/img-%06d.jpg"]
+        args += [*DROP_REPEATED_PICTURES, f"{settings.output_folder}/img-%06d.jpg"]
     return _Command(args, hw_decode_active, uses_vulkan)
 
 
@@ -946,15 +949,15 @@ def _say_known_endings(
             returncode,
         )
     # A normal rerun too: the caller reads the video again without its SEI, so this run is no failure yet.
-    side_data_twice = not run.stalled and not read_without_sei and h264_side_data_twice(returncode, lines)
-    if side_data_twice:
+    drop_sei_bsf = None if run.stalled or read_without_sei else side_data_twice_fix(returncode, lines)
+    if drop_sei_bsf is not None:
         logger.info(
-            "{} is a 3D video FFmpeg can't read as it is: its 3D layout is stored twice (FFmpeg exit code {}). "
+            "FFmpeg can't read {} as it is: its 3D layout or rotation is stored twice (FFmpeg exit code {}). "
             "Reading it again without the video stream's copy, which is slower.",
             video_file,
             returncode,
         )
-    return _KnownEndings(frame_missing, gpu_lacks_decoder, side_data_twice)
+    return _KnownEndings(frame_missing, gpu_lacks_decoder, drop_sei_bsf)
 
 
 def _report_failed_run(settings: _RunSettings, run: _FinishedRun) -> None:
@@ -1104,19 +1107,19 @@ def _run_ffmpeg(
 ) -> tuple[int, float, str, list[str]]:
     """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
 
-    A 3D video FFmpeg refuses as it is (``h264_side_data_twice``) is run again at once without its H.264 SEI, and
-    so is every later run of this runner, decoding every frame: the SEI also carries the recovery points that let
+    A video FFmpeg refuses for its side data (``side_data_twice_fix``) is run again at once without its SEI, and so is
+    every later run of this runner, decoding every frame: H.264's SEI also carries the recovery points that let
     ``-skip_frame nokey`` decode an open-GOP encode's keyframes, so keyframe-only decode would keep only the first.
     """
-    read_without_sei = state.read_without_sei
+    drop_sei_bsf = state.drop_sei_bsf
     tier = _Tier(
-        use_skip=use_skip and not read_without_sei,
+        use_skip=use_skip and drop_sei_bsf is None,
         vf_override=vf_override,
         init_vulkan=init_vulkan,
         dv5_software_decode=dv5_software_decode,
         path_kind_override=path_kind_override,
     )
-    command = _build_command(settings, tier, read_without_sei=read_without_sei)
+    command = _build_command(settings, tier, drop_sei_bsf=drop_sei_bsf)
     if settings.last_command is not None:
         settings.last_command[:] = command.args
 
@@ -1129,14 +1132,14 @@ def _run_ffmpeg(
     run = _execute(settings, command, _vulkan_environment() if command.uses_vulkan else None)
     if settings.save_stopped_run_log:
         _save_stopped_run_log(settings.video_file, run)
-    known = _say_known_endings(settings, command.args, run, read_without_sei=read_without_sei)
+    known = _say_known_endings(settings, command.args, run, read_without_sei=drop_sei_bsf is not None)
     # A run stopped here already logged why.
     if (
         run.returncode != 0
         and not run.stalled
         and not run.gpu_cant_decode
         and not known.gpu_lacks_decoder
-        and not known.side_data_twice
+        and known.drop_sei_bsf is None
         and not known.frame_missing
     ):
         _report_failed_run(settings, run)
@@ -1146,8 +1149,8 @@ def _run_ffmpeg(
     if speed == "0.0x" and run.total_duration and run.total_duration > 0 and seconds > 0:
         speed = f"{run.total_duration / seconds:.0f}x"
 
-    if known.side_data_twice:
-        state.read_without_sei = True
+    if known.drop_sei_bsf is not None:
+        state.drop_sei_bsf = known.drop_sei_bsf
         if settings.frame_args is None:
             clean_output_images(settings.output_folder)
         return _run_ffmpeg(

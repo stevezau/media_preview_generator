@@ -15,6 +15,7 @@ from ...subprocesses.freeze import Freeze
 from ...voice import analyze as voice_analyze
 from ...voice.analyze import VoiceCancelled, VoiceError, VoiceNoDecoder
 from ...voice.tracks import language_key
+from ..changes import Step
 from ..job_log import clock
 from . import cards, credit_words, final_scene, frames, roll_rule
 from .detector_ends import small_text
@@ -72,10 +73,11 @@ def without_scenes(
     roll_start_s = found.start_s
     scene_start_s: float | None = None
     story_spans: list[tuple[float, float]] = []
+    checked: list[Step] = []
     for section in sections:
         end_s = picture_end if section.end_s is None else section.end_s
         try:
-            scene = _scene_under(path, section.start_s, end_s, found, decode, show, time_left)
+            scene = _scene_under(path, section.start_s, end_s, found, decode, show, time_left, checked)
         except (frames.GpuDecodeError, frames.ReadStalledError):
             raise  # the file's own failures, not this section's: read again on the CPU, or later
         except (frames.FrameDecodeError, VoiceError, ProbeError) as exc:
@@ -104,6 +106,8 @@ def without_scenes(
         if holds_roll:
             scene_start_s = section.start_s if stays else None
             roll_start_s = max(cast(float, found.start_s), start_s) if stays else None
+    if checked:
+        found = found.through(*checked)
     if len(kept) == len(sections) and all(new is old for new, old in zip(kept, sections, strict=True)):
         return found
     if not kept:
@@ -131,6 +135,7 @@ def _scene_under(
     decode: dict[str, Any],
     show: Callable[[str], None],
     time_left: Callable[[], float],
+    checked: list[Step],
 ) -> _Scene | None:
     """The story the names from ``start_s`` to ``end_s`` are shown over, or None for none.
 
@@ -141,6 +146,8 @@ def _scene_under(
     (``final_scene.shows_pages``), but only when credits are left after it: at the end of a file that also fits a
     documentary's closing montage. Credits that open on cards or a panel, and names over a backdrop or a montage with
     music, hold no scene.
+
+    ``checked`` gets ``Step.SCENE`` once the names are over a picture: every rule from there on is that step's.
     """
     length_s = min(final_scene.LOOKED_AT_S, end_s - start_s)
     if length_s < final_scene.MIN_SCENE_S:
@@ -170,6 +177,7 @@ def _scene_under(
     scene_s = final_scene.scene_end(final_scene.shows_cards(planes))
     if scene_s is None:
         return None
+    checked.append(Step.SCENE)
     # At the size the credits were found at: the smaller one boxes no small names, and their panel or page is missed.
     rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=float(scene_s), keyframes_only=False,
                               skip_non_ref=True, fps=1, scale=found.scale, timeout_s=time_left())  # fmt: skip
