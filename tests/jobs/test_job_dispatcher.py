@@ -222,6 +222,27 @@ class TestJobDispatcher:
         assert assigned and all(r.levelname == "DEBUG" for r in assigned)
 
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
+    def test_the_progress_text_leaves_out_the_batchs_name(self, mock_process, make_dispatcher):
+        """The name is internal ("Webhook Targets"); the job's row on the Dashboard already has its title."""
+        mock_process.side_effect = _fake_process_item
+        progress = MagicMock()
+
+        tracker = make_dispatcher(counted_pool(gpu_workers=0, cpu_workers=1, selected_gpus=[])).submit_items(
+            job_id="job-1",
+            items=[_pi("/key/1", "Movie 1")],
+            config=_make_config(),
+            registry=MagicMock(),
+            library_name="Webhook Targets",
+            callbacks={"progress_callback": progress},
+        )
+        assert tracker.wait(timeout=10)
+
+        messages = [call.args[2] for call in progress.call_args_list]
+        assert messages[0] == "Waiting for a free worker"
+        assert messages[-1] == "1/1 completed"
+        assert not [message for message in messages if "Webhook Targets" in message]
+
+    @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_two_jobs_share_workers(self, mock_process, make_dispatcher):
         """Two jobs submitted concurrently share workers."""
         mock_process.side_effect = _fake_process_item
