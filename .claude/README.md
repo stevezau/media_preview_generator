@@ -38,8 +38,8 @@ issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests
 - Rulesets: `dev` and `main` take only pull requests with green required checks and can't be force-pushed or deleted.
   Only the owner creates or moves tags. A token with write access could still merge a green pull request. That publishes
   nothing: CI publishes images, plugins and the docs site only for the owner's own push.
-- `no_merge_guard.py` lets an agent merge into `dev` (`gh pr merge <number>` as the whole command) and use `gh api`. It
-  refuses a merge into `main`, `gh pr review`, the override label, a push to `dev` or `main`, a force push, and a
+- `no_merge_guard.py` lets an agent merge into `dev` (`gh pr merge <number> --merge` as the whole command) and use
+  `gh api`. It refuses a merge into `main`, `gh pr review`, the override label, a push to `dev` or `main`, a force push, and a
   `gh api` call that merges, reviews, changes rulesets or branch protection, writes files, refs or releases, or sends a
   GraphQL mutation.
 - The guard is a tripwire for honest mistakes: it can't tell whether the owner asked. Fix a common phrasing it misses or a

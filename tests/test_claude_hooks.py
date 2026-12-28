@@ -634,6 +634,14 @@ class TestNoMergeGuard:
             'echo \'{"labels": ["ai-review-override"]}\' | gh api repos/o/r/issues/5/labels --input -',
             'gh api repos/o/r/issues/5/labels --input - <<EOF\n{"labels": ["ai-review-override"]}\nEOF',
             "cat l.json | gh api repos/o/r/issues/5/labels --input -",
+            "gh api repos/o/r/issues/5/labels -F 'labels[]=@label.txt'",
+            "gh api -X PATCH repos/o/r/issues/5 --input body.json",
+            'gh api graphql -F query=@- <<< "$Q"',
+            "cat > x <<'EOF'\nhi\nEOF\ncat q.graphql | gh api graphql -F query=@-",
+            "gh api graphql --input <(cat q.json)",
+            # A process substitution doesn't swallow the flag after it, nor a branch's name decide what is GraphQL.
+            "gh api repos/o/r/pulls/5/merge --input <(echo '{}') -XPUT",
+            "gh api -X DELETE repos/o/r/git/refs/heads/agent/graphql",
         ],
     )
     def test_a_merge_or_protected_push_is_denied(self, project, tmp_path, command):
@@ -836,6 +844,9 @@ class TestNoMergeGuard:
             "gh api graphql --paginate -f query='query($endCursor: String) { viewer { login } }' --jq '.data | .viewer'",
             'gh api graphql -F n="$N" -f query="{ repository(owner: \\"o\\", name: \\"r\\") { issue(number: $N) { id } } }"',
             "gh api graphql -F query=@- <<'EOF'\nquery { viewer { login } }\nEOF",
+            "gh api graphql -F query=@- <<< 'query { viewer { login } }'",
+            'gh api graphql --input - <<EOF\n{"query": "{ viewer { login } }"}\nEOF',
+            "gh api -X PATCH repos/o/r/pulls/5 --input <(jq -n '{}')",
             "gh api graphql -f query='{ a }' && gh api repos/o/r/issues/5/comments -f body='needs a mutation test'",
             "gh pr create --title x --body 'reads it with gh api graphql'",
             # A read of what only the owner writes, alone or beside a write of something else.

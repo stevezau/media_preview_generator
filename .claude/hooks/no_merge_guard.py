@@ -16,8 +16,8 @@ Denied (exit 2, one line on stderr):
   the repository or the base after the base was read.
 - `gh pr review`, and the `ai-review-override` label in any letter case, anywhere in a command that also says "label".
 - `gh api` writes that merge, review, change rulesets or branch protection, write files, refs or releases (a release
-  makes its tag), or delete a repository; and a write whose endpoint, or whose labels, can't be seen here. Every other
-  write passes, and so does every read.
+  makes its tag), or delete a repository; a write whose endpoint can't be seen here; and one to an issue or its labels
+  whose body or labels come from a file or a pipe. Every other write passes, and so does every read.
 - `gh api graphql`, unless its query can be seen here and holds no mutation. A query in a file, a pipe or a variable
   can't: put it in `-f query='...'` or a heredoc.
 - `gh alias set` and `gh alias import`, which can hide any of these.
@@ -36,6 +36,7 @@ Everything else exits 0. A missing or odd payload fails open.
 from __future__ import annotations
 
 import functools
+import json
 import re
 import signal
 import subprocess
@@ -76,10 +77,12 @@ OWNER_ONLY_SEGMENTS = {
     "merge", "merges", "merge-upstream", "reviews", "rulesets", "branches", "protection", "contents", "git", "releases",
 }  # fmt: skip
 WHOLE_REPOSITORY = re.compile(r"(?:.*/)?repos/[^/]+(?:/[^/]+)?")
+# An issue, a new issue or a list of labels: a body sent here can set labels.
+TAKES_LABELS = re.compile(r"(?:.*/)?(?:labels|issues(?:/[^/]+)?)")
 # How a query that only reads starts; one that starts with a variable could be anything.
 GRAPHQL_READ = re.compile(r"\s*(?:query\b|fragment\b|\{\s*[\w.])")
 
-# Stands in a word for what only the shell knows: a variable, `$(...)` or backticks.
+# Stands for what only the shell knows: a variable, `$(...)`, `<(...)` or backticks.
 HIDDEN = "\0"
 EXPANSION = r"\$\w+ | \$\{[^}$`]*\}? | \$[@*\#?$!-]"
 IN_DOUBLE_QUOTES = re.compile(
@@ -88,11 +91,19 @@ IN_DOUBLE_QUOTES = re.compile(
     re.S | re.X,
 )
 UNQUOTED = re.compile(
-    rf"""\$?'(?P<single>[^']*)' | (?P<quote>\$?") | \\(?P<escaped>.) | (?P<open>\$\(|[(`]) | (?P<close>\))
+    rf"""\$?'(?P<single>[^']*)' | (?P<quote>\$?") | \\(?P<escaped>.) | (?P<open>[$<>]\(|[(`]) | (?P<close>\))
     | (?P<hidden>{EXPANSION}) | (?P<redirect>&>>?|<<<|<<-?|>>|[<>]&|>\||[<>]) | (?P<end>[;&|\n])
     | (?P<space>[^\S\n]+) | (?P<comment>(?<![^\s;&|()`])\#[^\n]*) | (?P<text>[^\s\\'"$`;&|()<>\#]+|.)""",
     re.S | re.X,
 )
+
+
+class Command:
+    """One simple command: its words without their quotes, and the text a heredoc or `<<<` gives it on stdin."""
+
+    def __init__(self, words: list[str] | None = None) -> None:
+        self.words = words or []
+        self.stdin = HIDDEN
 
 
 class Frame:
@@ -101,7 +112,7 @@ class Frame:
     def __init__(self, opener: str = "") -> None:
         self.opener = opener
         self.quoted = False
-        self.words: list[str] = []
+        self.command = Command()
         self.word: list[str] | None = None  # the pieces of the word being read, None between words
         self.redirect = ""  # the operator whose target is the next word
 
@@ -112,7 +123,7 @@ class Frame:
 
 
 class ShellText:
-    """Shell text split into `commands`, each a list of unquoted words; those in `$(...)` and backticks are included.
+    """Shell text split into `commands`, with those inside `$(...)` and backticks.
 
     Text that isn't valid shell never fails: a quote that is never closed counts as a plain character. A redirect's
     target and a heredoc's body are commands of one word, so that text fed to a shell is checked like `sh -c '...'`.
@@ -121,8 +132,8 @@ class ShellText:
     def __init__(self, text: str) -> None:
         self.text = text
         self.position = 0
-        self.commands: list[list[str]] = []
-        self.heredocs: list[str] = []  # the delimiters of heredocs whose body starts on the next line
+        self.commands: list[Command] = []
+        self.heredocs: list[tuple[str, Command]] = []  # delimiters of the heredocs whose text starts on the next line
         self.frames = [Frame()]
         while self.position < len(text):
             self.read_piece()
@@ -172,24 +183,27 @@ class ShellText:
         word = "".join(frame.word)
         frame.word = None
         if not frame.redirect:
-            frame.words.append(word)
+            frame.command.words.append(word)
         elif frame.redirect in ("<<", "<<-"):
-            self.heredocs.append(word)
+            self.heredocs.append((word, frame.command))
         else:
-            self.commands.append([word])
+            if frame.redirect == "<<<":
+                frame.command.stdin = word
+            self.commands.append(Command([word]))
         frame.redirect = ""
 
     def end_command(self, frame: Frame) -> None:
         self.end_word(frame)
         frame.redirect = ""
-        if frame.words:
-            self.commands.append(frame.words)
-            frame.words = []
+        if frame.command.words:
+            self.commands.append(frame.command)
+            frame.command = Command()
 
     def read_heredocs(self) -> None:
-        for delimiter in self.heredocs:
+        for delimiter, command in self.heredocs:
             end = re.compile(rf"^\t*{re.escape(delimiter)}$", re.M).search(self.text, self.position)
-            self.commands.append([self.text[self.position : end.start() if end else None]])
+            command.stdin = self.text[self.position : end.start() if end else None]
+            self.commands.append(Command([command.stdin]))
             self.position = end.end() if end else len(self.text)
         self.heredocs = []
 
@@ -341,39 +355,40 @@ class ApiCall:
         return self.method not in ("GET", "HEAD") if self.method else bool(self.fields or self.input)
 
 
-def graphql_problem(call: ApiCall, command: str) -> str | None:
-    """Why this GraphQL call is refused, or None. `command` is the whole command, where a heredoc's text is."""
-    queries = [value for key, value in call.fields if key == "query"]
-    stdin = call.input == "-" or "@-" in queries
-    shown = [query for query in queries if query != "@-"]
-    if "mutation" in ("".join(shown) + (command if stdin else "")).casefold():
+def graphql_problem(call: ApiCall, stdin: str) -> str | None:
+    """Why this GraphQL call is refused, or None."""
+    queries = [stdin if value == "@-" else value for key, value in call.fields if key == "query"]
+    if call.input:
+        try:
+            queries.append(str(json.loads(stdin if call.input == "-" else HIDDEN)["query"]))
+        except (ValueError, KeyError, TypeError):
+            queries.append(HIDDEN)
+    if any("mutation" in query.casefold() for query in queries):
         return "a GraphQL mutation"
-    if not call.fields and not call.input:
-        return None
-    readable = "<<" in command if stdin else bool(shown) and not call.input
-    if not readable or not all(GRAPHQL_READ.match(query) for query in shown):
+    if not all(GRAPHQL_READ.match(query) for query in queries) or (call.writes and not queries):
         return "a GraphQL query it can't read (put it in -f query='...' or a heredoc)"
     return None
 
 
-def api_problem(words: list[str], command: str) -> str | None:
-    """Why `gh api` with these arguments is refused, or None. `command` is the whole command."""
+def api_problem(words: list[str], stdin: str) -> str | None:
+    """Why `gh api` with these arguments and this stdin is refused, or None."""
     call = ApiCall(words)
     paths = [unquote(re.split(r"[?#]", endpoint)[0]).strip("/").casefold() for endpoint in call.endpoints]
-    if any(path.rpartition("/")[2] == "graphql" for path in paths):
-        return graphql_problem(call, command)
+    if any(re.fullmatch(r"(?!.*\brepos/)(?:.*/)?graphql", path) for path in paths):
+        return graphql_problem(call, stdin)
     if not call.writes:
         return None
     if not any(re.search(r"\w", path) for path in paths):
         return "a gh api write to an endpoint it can't read"
+    unseen_body = bool(call.input) and (call.input != "-" or HIDDEN in stdin)
+    unseen_label = any(key.startswith("labels") and value.startswith("@") for key, value in call.fields)
     for path in paths:
-        segments = path.split("/")
-        if taken := OWNER_ONLY_SEGMENTS.intersection(segments):
+        if taken := OWNER_ONLY_SEGMENTS.intersection(path.split("/")):
             return f"a gh api write to {min(taken)}"
         if call.method == "DELETE" and WHOLE_REPOSITORY.fullmatch(path):
             return "deleting a repository"
-        if segments[-1] == "labels" and call.input and not (call.input == "-" and "<<" in command):
-            return "a gh api write of labels it can't read (pass them with -f or in a heredoc)"
+        if unseen_label or (unseen_body and TAKES_LABELS.fullmatch(path)):
+            return "a gh api write that could hold labels it can't read (use -f and -F fields, or a heredoc)"
     return None
 
 
@@ -388,11 +403,11 @@ def subcommand(rest: list[str]) -> tuple[str, list[str]]:
     return "", []
 
 
-def gh_problem(rest: list[str], command: str) -> str | None:
-    """Why `gh` with these arguments is refused, or None. `command` is the whole command."""
+def gh_problem(rest: list[str], stdin: str) -> str | None:
+    """Why `gh` with these arguments and this stdin is refused, or None."""
     name, rest = subcommand(rest)
     if name == "api":
-        return api_problem(rest, command)
+        return api_problem(rest, stdin)
     action = subcommand(rest)[0]
     if name == "pr" and action == "merge":
         return "a merge that isn't `gh pr merge <number> --merge` as the whole command"
@@ -403,20 +418,20 @@ def gh_problem(rest: list[str], command: str) -> str | None:
     return None
 
 
-def text_problem(text: str, command: str, cwd: str, depth: int = 0, moved: bool = False) -> str | None:
-    """Why the shell text `text`, a part of `command`, is refused, or None."""
+def text_problem(text: str, cwd: str, depth: int = 0, moved: bool = False) -> str | None:
+    """Why this shell text is refused, or None."""
     moved = moved or bool(DIRECTORY_CHANGE.search(text))
-    for words in ShellText(text).commands:
-        for rest in calls(words, "gh"):
-            if problem := gh_problem(rest, command):
+    for command in ShellText(text).commands:
+        for rest in calls(command.words, "gh"):
+            if problem := gh_problem(rest, command.stdin):
                 return problem
-        for rest in calls(words, "git"):
+        for rest in calls(command.words, "git"):
             if problem := git_problem(rest, cwd, moved):
                 return problem
         # A word with spaces can be a command inside a string: `sh -c 'git push origin main'`.
-        for word in words:
+        for word in command.words:
             if depth < 3 and re.search(r"\s", word):
-                if problem := text_problem(word, command, cwd, depth + 1, moved):
+                if problem := text_problem(word, cwd, depth + 1, moved):
                     return problem
     return None
 
@@ -435,7 +450,7 @@ def blocked(command: str, cwd: str) -> str | None:
     folded = QUOTES.sub("", command).casefold()
     if OVERRIDE_LABEL in folded and "label" in folded:
         return f"the {OVERRIDE_LABEL} label"
-    return text_problem(command, command, cwd)
+    return text_problem(command, cwd)
 
 
 def names_override_label(value: object, in_label: bool = False) -> bool:
