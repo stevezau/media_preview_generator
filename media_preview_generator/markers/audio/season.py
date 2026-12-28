@@ -31,6 +31,7 @@ from ...marker_types import SEASON_AUDIO_SOURCES, Candidate, MarkerType, Source
 from ...media.ffprobe import ProbeStalledError
 from ...shutdown import is_shutting_down
 from ...subprocesses.freeze import Freeze
+from ..changes import Step
 from ..credits import frames
 from ..decide_model import is_short_opening, season_support_label
 from ..progress import StepProgress, WorkerProgress, one_of
@@ -749,9 +750,11 @@ def detect_season_audio(
 
     # Where intros are listed past the opening: this episode's stretches, then, when it has any, the other episodes'.
     spot_unread = False
+    steps: set[Step] = set()
     own_spots = listed_spots(ctx, rec)
     stretches = [(rec, span) for span in own_spots]
     if own_spots:
+        steps.add(Step.LISTED_TIMES)
         stretches += [
             (member, span) for path, member in records.items() if path in others for span in listed_spots(ctx, member)
         ]
@@ -770,6 +773,8 @@ def detect_season_audio(
     if cancel_check and cancel_check():
         # A sibling's fingerprint cancelled part way is left out like a failed one: no answer without it.
         raise DetectorUnavailableError("cancelled")
+    if matching is not None and matching.previous:
+        steps.add(Step.PREVIOUS_SEASON)
     phase("Matching season audio…")
     candidates: list[Candidate] = []
     end_pictures = EndPictures(
@@ -794,6 +799,7 @@ def detect_season_audio(
     opening_unread = False
 
     def read_for_name(end_s: float, start_s: float = 0.0) -> title_text.NameShown | None:
+        steps.add(Step.SHOW_NAME)
         phase("Reading the opening's text…")
         try:
             return title_text.look_for_name(
@@ -817,6 +823,7 @@ def detect_season_audio(
     def name_read(wanted: ToRead, known: Sequence[_NameRead] = ()) -> _NameRead | None:
         """The read of these frames, made now when there is none yet. One that fails now is tried again a day later."""
         nonlocal opening_unread
+        steps.add(Step.SHOW_NAME)
         read = _read_of(wanted, [*known, *reads] if ctx.force else [*known, *reads, *before])
         if read is None:
             shown_at = read_for_name(wanted.end_s, wanted.start_s)
@@ -835,6 +842,8 @@ def detect_season_audio(
     if segment is not None:
         found = candidate(segment)
         shown = _shown_in_opening_before(ctx, rec, found)
+        if shown is not None:
+            steps.add(Step.SHOW_NAME)
         if (longer := listed_longer(ctx, rec, segment, found)) is not None:
             if (read := name_read(longer)) is not None:
                 whole = cast(IntroSegment, longer.titles(read.shown))
@@ -871,6 +880,7 @@ def detect_season_audio(
         if told_by is not None and told_by.late:
             named, late_card = None, named
         if (named is None or cast(ToRead, told_by).listed) and _pictures_can_tell(ctx, rec, candidates):
+            steps.add(Step.PICTURES)
             try:
                 opening_unread = not _read_pictures(ctx, rec, end_pictures) or opening_unread
             except end_picture.CheckUnavailableError as exc:
@@ -901,7 +911,7 @@ def detect_season_audio(
         json.dumps([[r.start_s, r.end_s, *r.shown] for r in reads], separators=(",", ":")) if reads else "",
         f"{ctx.now().timestamp():.0f}" if opening_unread or spot_unread else "",
     )
-    return DetectorAnswer(tuple(candidates), run.to_text())
+    return DetectorAnswer(tuple(candidates), run.to_text(), frozenset(steps))
 
 
 def season_audio_spec(ffmpeg_path: str | None) -> LocalDetectorSpec | None:
@@ -923,6 +933,7 @@ def season_audio_spec(ffmpeg_path: str | None) -> LocalDetectorSpec | None:
         detect=detect_season_audio,
         stores=SEASON_AUDIO_SOURCES,
         version=season_files.SEASON_AUDIO_ANSWER_VERSION,
+        changes=season_files.SEASON_AUDIO_CHANGES,
         due=season_audio_due,
         needs_worker=season_audio_needs_worker,
         listing_unheard=season_audio_listing_unheard,

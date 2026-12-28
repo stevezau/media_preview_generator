@@ -216,7 +216,7 @@ When you start a job, choose **Regenerate all** instead of **Missing only**.
 
 ### After an upgrade, will files be redone?<a id="after-an-upgrade-will-files-be-redone"></a>
 
-No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** redoes only the older results. **Keep** leaves them, until a later upgrade improves results again.
+No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** redoes only the older results. For Intro & Credits, it reads only the files the upgrade can change. **Keep** leaves them, until a later upgrade improves results again.
 
 The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and under **Job execution** (loudness analysis and voice activity). A line appears while older results exist and the feature is on, until a redo of every library finishes without errors. A redo of one library from [Library Health](guides.md#library-health) leaves the line in place.
 

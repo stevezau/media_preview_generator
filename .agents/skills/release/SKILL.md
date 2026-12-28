@@ -20,6 +20,10 @@ git rev-list --left-right --count origin/dev...dev    # 0  0
 git log origin/dev..origin/main --no-merges --oneline # empty: main has nothing dev lacks
 ```
 
+If `CREDITS_TEXT_CHANGES` or `SEASON_AUDIO_CHANGES` has a new entry since the last tag that isn't `EVERYTHING`, a redo
+leaves files out. Read a random sample of those files again with the new version. One that comes out better stops the
+release: widen the entry.
+
 CI has no graphics cards. Run `pytest -m gpu --no-cov` on a machine that has them: a failure stops the release. If there is
 no such machine, say so in the confirmation block.
 

@@ -443,6 +443,13 @@ class TestTheDetectorsStep:
         assert (result.start_s, result.end_s, result.scene_start_s) == (1292.0, None, 1262.0)
         assert result.sections == (Section(1292.0, None, ("co-producer",)),)
 
+    @pytest.mark.parametrize("talk", [1.0, 0.2], ids=["the-start-moves", "music-keeps-it"])
+    def test_names_over_a_picture_are_saved_as_a_checked_scene(self, monkeypatch, talk: float) -> None:
+        assert Step(monkeypatch, [SCENE] * 30 + [CARD] * 8, talk=talk).run().steps == ("scene",)
+
+    def test_credits_that_open_on_cards_checked_no_scene(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert Step(monkeypatch, [CARD] * 38).run().steps == ()
+
     def test_a_long_section_is_decoded_only_as_far_as_the_answer_looks(self, monkeypatch) -> None:
         step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 300)
         assert step.run().start_s == DURATION_S - 300

@@ -1,9 +1,11 @@
 """The current results version of each feature.
 
 A developer bumps a version here (or at its owner, for Intro & Credits) when a change makes finished results better
-enough that a user may want them redone. No expensive finished result (previews, chapter thumbnails, loudness, the
-Intro & Credits answers that read the file itself) is redone for a version reason unless the user asks. The cheap Intro
-& Credits re-checks (server markers, online parsers, chapter rules, decision rules) still run again automatically.
+enough that a user may want them redone. An Intro & Credits bump also says which answers it can change
+(``markers/changes.py``), so a redo reads only those files. No expensive finished result (previews, chapter thumbnails,
+loudness, the Intro & Credits answers that read the file itself) is redone for a version reason unless the user asks.
+The cheap Intro & Credits re-checks (server markers, online parsers, chapter rules, decision rules) still run again
+automatically.
 
 The module top level imports nothing heavy so the owners of a version can import its constant.
 """

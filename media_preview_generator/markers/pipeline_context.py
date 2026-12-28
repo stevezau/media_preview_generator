@@ -18,6 +18,7 @@ from ..utils import utcnow as _utcnow
 from ..web.settings_manager import get_settings_manager
 from .audio.fingerprint import ChromaprintState
 from .audio.season_members import SeasonReadAhead
+from .changes import Change
 from .credits.textdet_helper import TextDetState
 from .job_log import RunNotes, totals_line
 from .outcomes import ServerStatus, has_busy_row
@@ -61,10 +62,12 @@ class DetectorAnswer:
     """A local detector's answer with what it was based on (season audio: the season's files and fingerprints).
 
     The pipeline stores both in one transaction, so an answer can't be recorded as current without being stored.
+    ``steps`` are the steps it went through that only some files do (``changes.Step``); None when they aren't known.
     """
 
     candidates: tuple[Candidate, ...]
     signature: str
+    steps: frozenset[str] | None = field(default=None, compare=False)  # how it was made, no part of the answer
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,8 @@ class LocalDetectorSpec:
             (credit text: the window the user chose for the file's kind); None: ``version``.
         version_step: What part of a stored version is the detector's own: it is compared modulo this, 0 compares it
             whole (credit text stores the user's window above it, as ``versions.AnswerVersion.version_step``).
+        changes: What each version can change (``changes``): a redo of older results leaves out the answers no version
+            since theirs reaches. A version that isn't in it can change every answer.
         due: ``due(file, ctx)``: whether a stored answer of this version is out of date anyway (None: never).
         needs_worker: ``needs_worker(file, ctx)``: whether it needs a GPU/CPU worker now (None: always). One that
             doesn't runs on the checking thread, unless another detector that has to run at the same source needs a
@@ -121,6 +126,7 @@ class LocalDetectorSpec:
     version: int = 1
     version_of: Callable[[FileRecord, PipelineContext], int] | None = None
     version_step: int = 0
+    changes: Mapping[int, Change] = field(default_factory=dict)
     due: Callable[[FileRecord, PipelineContext], bool] | None = None
     needs_worker: Callable[[FileRecord, PipelineContext], bool] | None = None
     failed_here: Callable[[FileRecord, PipelineContext], bool] | None = None

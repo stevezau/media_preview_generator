@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sqlite3
 from unittest.mock import MagicMock
@@ -17,8 +18,11 @@ from media_preview_generator.markers import (
     triggers,
     versions,
 )
+from media_preview_generator.markers.changes import Change, Step
 from media_preview_generator.markers.credits import detector_due
-from media_preview_generator.markers.pipeline_context import LocalDetectorSpec
+from media_preview_generator.markers.decide_chapters import chapter_over_story
+from media_preview_generator.markers.pipeline_context import DetectorAnswer, LocalDetectorSpec
+from media_preview_generator.markers.settings import load_global
 from media_preview_generator.servers.base import ServerType
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
@@ -212,6 +216,100 @@ def test_the_settings_line_counts_what_a_redo_reads(app, store, media_root, monk
     get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media_root), **server}])
 
     assert report._count_older("intro_credits") == count
+
+
+ROLL = Candidate(T.CREDITS, 1_300_000, None, Source.CREDITS_TEXT, credit_roll=True)
+CREDITS_NOW = detector_due.CREDITS_TEXT_VERSION
+
+
+@pytest.mark.parametrize(
+    ("version", "found", "steps", "redone"),
+    [
+        (CREDITS_NOW - 1, (ROLL,), None, False),
+        (CREDITS_NOW - 1, (), None, True),
+        (CREDITS_NOW - 1, (chapter_over_story(1_290_000, DUR),), None, True),
+        (CREDITS_NOW - 1, (ROLL,), {Step.SCENE}, True),
+        (CREDITS_NOW - 1, (ROLL,), {Step.LARGER_FRAMES}, False),
+        (CREDITS_NOW - 2, (ROLL,), None, True),
+        (CREDITS_NOW - 2, (ROLL,), set(), True),
+        (CREDITS_NOW, (), {Step.SCENE}, False),
+        (CREDITS_NOW - 1 + 600 * STEP, (), None, True),
+    ],
+    ids=[
+        "found-credits",
+        "found-nothing",
+        "chapter-on-story",
+        "checked-a-scene",
+        "another-step",
+        "two-versions-behind",
+        "two-versions-behind-with-steps",
+        "current",
+        "a-window-of-the-users",
+    ],
+)
+def test_a_redo_reads_exactly_the_files_the_page_counts(store, episode, version, found, steps, redone):
+    """Credits version 19 changed only how names over a picture are read."""
+    rec = _stored(store, episode, version)
+    store.replace_detector_answer(
+        rec.id,
+        {Source.CREDITS_TEXT: list(found)},
+        version=version,
+        run=(Source.CREDITS_TEXT, "fake"),
+        steps=steps,
+    )
+    window_s = version // STEP
+    spec = dataclasses.replace(
+        _text_spec(),
+        version=CREDITS_NOW,
+        version_of=lambda _rec, _ctx: CREDITS_NOW + window_s * STEP,
+        changes=detector_due.CREDITS_TEXT_CHANGES,
+    )
+
+    assert _pending(_ctx_for(store, episode, spec=spec, redo_older=True), store.get_file(episode)) is redone
+    assert versions.count_files_with_older_answers(store.db_path) == int(redone)
+    # Without the redo nothing older is read again; a forced run reads all of it.
+    assert _pending(_ctx_for(store, episode, spec=spec), store.get_file(episode)) is False
+    assert _pending(_ctx_for(store, episode, spec=spec, force=True), store.get_file(episode)) is (
+        version != CREDITS_NOW
+    )
+
+
+def test_a_season_answer_from_the_season_before_found_something(store, tmp_path, monkeypatch):
+    """It is stored under a source of its own; the other one's empty row is no "found nothing"."""
+    now = versions.SEASON_AUDIO_ANSWER_VERSION
+    monkeypatch.setitem(versions.SEASON_AUDIO_CHANGES, now, Change(found_nothing=True, unrecorded=False))
+    hint = Candidate(T.INTRO, 60_000, 90_000, Source.SEASON_AUDIO_PREVIOUS)
+    for name, found in (("a.mkv", [hint]), ("b.mkv", [])):
+        rec = _file(store, str(tmp_path / name), Source.SEASON_AUDIO, now - 1)
+        answers = {Source.SEASON_AUDIO: [], Source.SEASON_AUDIO_PREVIOUS: found}
+        store.replace_detector_answer(rec.id, answers, version=now - 1, run=(Source.SEASON_AUDIO, "fake"))
+
+    older = versions.older_answer_paths(store.db_path, load_global({}))
+
+    assert older == {T.INTRO: {str(tmp_path / "b.mkv")}, T.CREDITS: set()}
+
+
+def test_the_steps_are_saved_with_the_answer(store, episode):
+    spec = dataclasses.replace(
+        _text_spec(), detect=MagicMock(return_value=DetectorAnswer((ROLL,), "fake", frozenset({Step.SCENE})))
+    )
+    _run(_ctx_for(store, episode, spec=spec), episode, {"plex-1": ready_publisher()}, stage="process")
+
+    assert store.get_detector_steps(store.get_file(episode).id, Source.CREDITS_TEXT) == {"scene"}
+
+
+def test_an_older_builds_answer_has_no_steps(store, episode):
+    """It writes the run without the column, so what it answered is not taken for the steps saved before."""
+    rec = _stored(store, episode, CURRENT)
+    assert store.get_detector_steps(rec.id, Source.CREDITS_TEXT) is None  # the fake detector names none
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute("UPDATE detector_runs SET steps = 'scene'")
+        conn.execute(
+            "INSERT OR REPLACE INTO detector_runs (file_id, source, signature, run_at) VALUES (?, 'credits_text', 's', 'now')",
+            (rec.id,),
+        )
+
+    assert store.get_detector_steps(rec.id, Source.CREDITS_TEXT) is None
 
 
 def test_count_is_none_for_a_missing_or_corrupt_database(tmp_path):

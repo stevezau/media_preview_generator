@@ -315,7 +315,7 @@ job covers the whole library.
 - A preview counts when its file exists (Jellyfin: when Jellyfin says it has one). On Emby and Jellyfin, this page doesn't
   check that it was made from the current video. A preview job does, for previews this app made.
 - A file a job found broken counts as **can't be read** until the file changes.
-- **N from an earlier version** under Intro or Credits counts results this app made before an update changed how it finds
+- **N from an earlier version** under Intro or Credits counts results this app made before an update that can change
   them. **Redo** reads both intros and credits again for those files in that library. The number changes at the next
   check, not when the redo ends. The nightly check never redoes them. Files where the server keeps its own marker aren't
   in this number.

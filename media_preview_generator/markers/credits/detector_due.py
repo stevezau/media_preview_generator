@@ -10,6 +10,7 @@ from loguru import logger
 
 from ...marker_types import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
 from ...media.media_length import is_cut_short
+from ..changes import Change, Step
 from ..decide_agreement import CREDITS_START_TOLERANCE_MS
 from ..decide_chapters import chapter_hint, chapter_over_story, credits_chapter_start_ms
 from ..decide_model import (
@@ -29,8 +30,15 @@ if TYPE_CHECKING:
 
 # Stored with every answer. Bump it when a change to how credits are read can move an answer (the roll rule, the tail
 # lengths, the frame format, the models, which sections are found). A bump reads no file again by itself: older answers
-# are kept until the user redoes older results or forces a run.
+# are kept until the user redoes older results or forces a run. Say what the bump can change in CREDITS_TEXT_CHANGES.
 CREDITS_TEXT_VERSION = 19
+# What each version can change (``changes``): a redo reads only those files. Compare the old code with the new on files
+# a narrow entry leaves out before relying on it.
+CREDITS_TEXT_CHANGES: dict[int, Change] = {
+    # Names on a panel beside a picture. Older answers don't say whether a scene was checked: the ones that lost their
+    # credits to it found nothing.
+    19: Change(steps=frozenset({Step.SCENE}), found_nothing=True, unrecorded=False),
+}
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version
 # never equals Automatic's, and another window's answer is asked again.

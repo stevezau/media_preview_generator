@@ -449,6 +449,8 @@ ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("decisions", "notes", "TEXT NOT NULL DEFAULT '[]'"),
     ("decisions", "shortening_servers", "TEXT NOT NULL DEFAULT '[]'"),
     ("evidence", "state", "TEXT"),
+    # The steps a detector's answer went through (``changes.Step``), separated by commas; NULL: saved before they were.
+    ("detector_runs", "steps", "TEXT"),
 )
 
 

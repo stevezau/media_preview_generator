@@ -62,6 +62,7 @@ def with_server_sections(
     or a missing text detector is raised as everywhere else."""
     if not server_sections_s:
         return found
+    found = found.through(kind.recorded_as)
     try:
         return _proven_server_sections(path, found, server_sections_s, decode=decode, read_text=read_text, show=show,
                                        earliest_start_s=earliest_start_s, titles=titles, edges_s=edges_s,

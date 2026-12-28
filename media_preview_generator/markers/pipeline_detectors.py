@@ -210,5 +210,6 @@ def run_detector(
         {source: [c for c in found if c.source is source] for source in spec.stored_sources},
         version=spec.answer_version(rec, ctx),
         run=(spec.source, answer.signature),
+        steps=answer.steps,
     )
     return None

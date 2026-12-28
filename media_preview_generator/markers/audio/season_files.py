@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from ...utils import VIDEO_EXTENSIONS
+from ..changes import EVERYTHING, Change
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..missing import library_folders
 from ..season_cache import SeasonCache
@@ -42,6 +43,8 @@ def season_answer_version(season_version: int, check_version: int) -> int:
 
 
 SEASON_AUDIO_ANSWER_VERSION = season_answer_version(SEASON_AUDIO_VERSION, end_picture.CHECK_VERSION)
+# What each version above can change (``changes``): a redo reads only those files.
+SEASON_AUDIO_CHANGES: dict[int, Change] = {4022: EVERYTHING}
 # How many files of the previous season are asked for an episode alone in its season (their hint was right for 48 of 82
 # such episodes, wrong for 10), and the most episodes of a season compared, the nearest by number: a cost limit, as a
 # flat folder can hold hundreds.

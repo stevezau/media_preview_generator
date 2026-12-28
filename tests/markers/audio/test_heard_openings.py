@@ -1159,6 +1159,7 @@ class _Late:
             {Source.SEASON_AUDIO: list(answer.candidates), Source.SEASON_AUDIO_PREVIOUS: []},
             version=season_files.SEASON_AUDIO_ANSWER_VERSION,
             run=(Source.SEASON_AUDIO, answer.signature),
+            steps=answer.steps,
         )
         return used
 
@@ -1559,6 +1560,15 @@ class TestListeningWhereListed:
         assert needs() is True
         season_.detect()
         assert needs() is False
+
+    @pytest.mark.parametrize("listed", [True, False])
+    def test_only_an_episode_listed_past_the_opening_saves_the_step(self, late, listed):
+        season_ = late()
+        if listed:
+            season_.lists(1, at_s=(603.0, 690.0))
+        season_.detect()
+        steps = season_.store.get_detector_steps(season_.store.get_file(season_.paths[0]).id, Source.SEASON_AUDIO)
+        assert ("listed_times" in steps) is listed
 
     def test_a_cancel_stops_before_the_next_stretch(self, late):
         season_ = late()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 
@@ -201,6 +202,16 @@ def _mixed_versions(tmp_path):
     return store.db_path, expected
 
 
+def test_a_database_from_before_steps_were_saved_is_read(tmp_path, db_path):
+    """Nothing has opened markers.db since the upgrade: the detector's runs have no column for the steps yet."""
+    conn = sqlite3.connect(db_path)
+    conn.execute("ALTER TABLE detector_runs DROP COLUMN steps")
+    conn.commit()
+    conn.close()
+
+    assert versions.count_files_with_older_answers(db_path) == 2
+
+
 def test_the_query_picks_the_rows_is_older_picks(tmp_path):
     path, expected = _mixed_versions(tmp_path)
 
@@ -209,7 +220,7 @@ def test_the_query_picks_the_rows_is_older_picks(tmp_path):
     assert versions.count_files_with_older_answers(path) == len(set().union(*expected.values()))
 
 
-def test_older_answers_come_back_as_one_row_however_many_files(tmp_path, monkeypatch):
+def test_older_answers_come_back_as_a_row_per_kind_however_many_files(tmp_path, monkeypatch):
     """Each row costs a turn of the GIL, which made this take a minute while jobs ran."""
     path, expected = _mixed_versions(tmp_path)
     rows = []
@@ -223,4 +234,6 @@ def test_older_answers_come_back_as_one_row_however_many_files(tmp_path, monkeyp
     monkeypatch.setattr(versions, "open_readonly", counting)
 
     assert versions.older_answer_paths(path, load_global({})) == expected
-    assert len(rows) == 1
+    kinds = [row for row in rows if len(row) == 4]  # the others name a table's columns
+    assert len(kinds) == 3  # credit text at two windows and season audio: one version back, no steps, nothing found
+    assert sum(len(json.loads(paths)) for *_, paths in kinds) > len(kinds)
