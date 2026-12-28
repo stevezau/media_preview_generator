@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
 
 from ..marker_types import SERVER_SOURCES, Candidate, MarkerType, Source
+from .changes import steps_from_text, steps_to_text
 from .decision_rules import RowState
 from .store_base import StoreBase, read_memoised
 from .store_rows import SERVER_SOURCE_VALUES, EvidenceRow, candidate_state, row_candidate, stored_state
@@ -66,6 +67,7 @@ class EvidenceMixin(StoreBase):
         *,
         version: int,
         run: tuple[Source, str] | None = None,
+        steps: Collection[str] | None = None,
     ) -> None:
         """Store a local detector's answer under each of its sources, and what it was based on, in one transaction.
 
@@ -79,6 +81,7 @@ class EvidenceMixin(StoreBase):
             answers: Candidates per source the detector stores under (an empty list: "looked, nothing there").
             version: The detector's version.
             run: ``(source, signature)`` for ``detector_runs``, or None when the detector keeps no basis.
+            steps: The steps the answer went through (``changes.Step``), kept with ``run``; None when they aren't known.
         """
         now = self._now()
         with self._tx() as conn:
@@ -86,8 +89,8 @@ class EvidenceMixin(StoreBase):
                 self._write_evidence(conn, file_id, source, answers[source], "", "", None, version, (), now)
             if run is not None:
                 conn.execute(
-                    "INSERT OR REPLACE INTO detector_runs (file_id, source, signature, run_at) VALUES (?,?,?,?)",
-                    (file_id, run[0].value, run[1], now),
+                    "INSERT OR REPLACE INTO detector_runs (file_id, source, signature, run_at, steps) VALUES (?,?,?,?,?)",
+                    (file_id, run[0].value, run[1], now, steps_to_text(steps)),
                 )
             if Source.CREDITS_TEXT in answers:
                 conn.execute(
@@ -271,6 +274,16 @@ class EvidenceMixin(StoreBase):
                 "SELECT signature FROM detector_runs WHERE file_id=? AND source=?", (file_id, source.value)
             ).fetchone()
         return r["signature"] if r else None
+
+    @read_memoised
+    def get_detector_steps(self, file_id: int, source: Source) -> frozenset[str] | None:
+        """The steps a local detector's stored answer for a file went through (``changes.Step``), or None when they
+        weren't saved with it."""
+        with self._reading() as conn:
+            r = conn.execute(
+                "SELECT steps FROM detector_runs WHERE file_id=? AND source=?", (file_id, source.value)
+            ).fetchone()
+        return steps_from_text(r["steps"]) if r else None
 
     @read_memoised
     def get_detector_failure(self, file_id: int, source: Source) -> str | None:

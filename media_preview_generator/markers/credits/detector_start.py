@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from ...subprocesses.freeze import Freeze
+from ..changes import Step
 from ..decide_agreement import CREDITS_START_TOLERANCE_MS
 from ..job_log import clock
 from . import frames, roll_rule
@@ -118,6 +119,7 @@ def the_roll(path: str, read: Callable[..., CreditsTextResult], *, after_end: bo
     short = found.start_s is not None and roll_rule.short_end_run_only(found.key_rows)
     if not found.key_rows or (found.start_s is not None and not short and (found.end_s is None or not after_end)):
         return found
+    found = found.through(Step.LARGER_FRAMES)
     after = {}
     if found.end_s is not None and not short:
         after = {"from_s": found.end_s, "rows_before": [row for row in found.key_rows if row[0] < found.end_s]}
@@ -151,7 +153,7 @@ def the_roll(path: str, read: Callable[..., CreditsTextResult], *, after_end: bo
         # Its start walked back (1 fps rows) into the answer's own stretch: the scene the answer ended on is not where
         # the larger reading's run begins, so it is no roll after that scene (OMG 2 (2023): 90 s later still, and late).
         return found
-    return larger
+    return larger.through(*(found.steps or ()))
 
 
 def read_credits(

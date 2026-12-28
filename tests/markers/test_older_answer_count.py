@@ -7,15 +7,17 @@ import sqlite3
 
 import pytest
 
-from media_preview_generator.marker_types import SEASON_AUDIO_SOURCES, FileIdentity, MarkerType, Source
+from media_preview_generator.marker_types import SEASON_AUDIO_SOURCES, Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers import versions
 from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
 from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION, WINDOW_VERSION_STEP
+from media_preview_generator.markers.decide_chapters import chapter_over_story
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.outcomes import kept_own_reason
 from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.store import MarkerStore
+from media_preview_generator.markers.store_rows import EvidenceRow
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import server_config
 
@@ -201,6 +203,16 @@ def _mixed_versions(tmp_path):
     return store.db_path, expected
 
 
+def test_a_database_from_before_steps_were_saved_is_read(tmp_path, db_path):
+    """Nothing has opened markers.db since the upgrade: the detector's runs have no column for the steps yet."""
+    conn = sqlite3.connect(db_path)
+    conn.execute("ALTER TABLE detector_runs DROP COLUMN steps")
+    conn.commit()
+    conn.close()
+
+    assert versions.count_files_with_older_answers(db_path) == 2
+
+
 def test_the_query_picks_the_rows_is_older_picks(tmp_path):
     path, expected = _mixed_versions(tmp_path)
 
@@ -209,9 +221,14 @@ def test_the_query_picks_the_rows_is_older_picks(tmp_path):
     assert versions.count_files_with_older_answers(path) == len(set().union(*expected.values()))
 
 
-def test_older_answers_come_back_as_one_row_however_many_files(tmp_path, monkeypatch):
+def test_the_files_come_back_in_a_few_rows_however_many_they_are(tmp_path, monkeypatch):
     """Each row costs a turn of the GIL, which made this take a minute while jobs ran."""
-    path, expected = _mixed_versions(tmp_path)
+    store = MarkerStore(str(tmp_path / "many.db"))
+    paths = {str(tmp_path / f"{number}.mkv") for number in range(100)}
+    for path in paths:
+        rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=1000, season_key=None, is_movie=True)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=CREDITS_TEXT_VERSION - 1)
+    store.close()
     rows = []
     real = versions.open_readonly
 
@@ -222,5 +239,30 @@ def test_older_answers_come_back_as_one_row_however_many_files(tmp_path, monkeyp
 
     monkeypatch.setattr(versions, "open_readonly", counting)
 
-    assert versions.older_answer_paths(path, load_global({})) == expected
-    assert len(rows) == 1
+    older = versions.older_answer_paths(store.db_path, load_global({}))
+
+    assert older == {MarkerType.INTRO: set(), MarkerType.CREDITS: paths}
+    assert len([row for row in rows if str(row[-1]).startswith("[")]) == 1  # the others name a table's columns
+
+
+def test_the_query_and_the_store_agree_on_what_found_nothing(tmp_path):
+    """The count asks in SQL what a redo asks each stored row."""
+    store = MarkerStore(str(tmp_path / "found.db"))
+    answers = {
+        "nothing": [],
+        "story": [chapter_over_story(900_000, 1_000_000)],
+        "to-the-end": [Candidate(MarkerType.CREDITS, 900_000, None, Source.CREDITS_TEXT, credit_roll=True)],
+        "with-an-end": [Candidate(MarkerType.CREDITS, 900_000, 950_000, Source.CREDITS_TEXT)],
+    }
+    asked = {}
+    for name, found in answers.items():
+        rec = store.upsert_file(FileIdentity(name, 1, 1), duration_ms=1_000_000, season_key=None, is_movie=True)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, found, version=1)
+        (row,) = store.evidence_rows(rec.id)
+        asked[rec.id] = row.found_nothing
+    store.close()
+
+    conn = sqlite3.connect(store.db_path)
+    in_sql = dict(conn.execute(f"SELECT file_id, {EvidenceRow.FOUND_NOTHING_SQL} FROM evidence e"))
+    conn.close()
+    assert in_sql == asked and list(asked.values()) == [True, True, False, False]

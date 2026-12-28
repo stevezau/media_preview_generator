@@ -21,6 +21,7 @@ from loguru import logger
 from ...marker_types import FileIdentity, MarkerType, Source
 from ...shutdown import is_shutting_down
 from ...subprocesses.freeze import Freeze
+from ..changes import Step
 from ..decide_model import (
     episode_parts,
     part_edges_ms,
@@ -28,6 +29,7 @@ from ..decide_model import (
 from ..progress import WorkerProgress
 from . import credit_words, frames, roll_rule
 from .detector_due import (
+    CREDITS_TEXT_CHANGES,
     CREDITS_TEXT_VERSION,
     CUT_SHORT,
     TIMEOUT_RETRY,
@@ -227,14 +229,14 @@ def find_credits(
     picture_end = picture_end_s(found.key_rows, duration_ms / 1000.0)
     if found.start_s is None and is_episode:
         for online_start_s in online_starts_s:
-            at_online_start = (
-                read_at_online_start(path, online_start_s, duration_ms, decode, thinning, show)
-                if tail_start <= online_start_s
-                else None
-            )
+            if online_start_s < tail_start:
+                continue
+            found = found.through(Step.ONLINE_START)
+            at_online_start = read_at_online_start(path, online_start_s, duration_ms, decode, thinning, show)
             if at_online_start is not None:
-                found = at_online_start
+                found = at_online_start.through(*(found.steps or ()))
                 break
+            found = found.through(Step.LARGER_FRAMES)  # read there too before it found nothing
     if read_text is None:
         return found
     own_titles = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
@@ -460,17 +462,18 @@ def detect_credits_text(
         raise DetectorUnavailableError(str(exc), this_file=True) from exc
     except TextDetUnavailableError as exc:
         raise DetectorUnavailableError(str(exc), this_file=True) from exc
+    steps = None if result.steps is None else frozenset(result.steps)
     if result.start_s is None:
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
         unread_at = ctx.now() if result.server_sections_unread else None
         chapter_ms = credits_chapter_hint_ms(rec, ctx) if result.story_spans else None
         story = story_chapter_evidence(result, chapter_ms, cast(int, rec.duration_ms))
         basis = nothing_found_basis(online_starts_ms, server_sections_ms, chapter_ms if story else None, unread_at)
-        return DetectorAnswer(story, basis)
+        return DetectorAnswer(story, basis, steps)
     chapter_ms = credits_chapter_hint_ms(rec, ctx)
     story = story_chapter_evidence(result, chapter_ms, cast(int, rec.duration_ms))
     chapter_label = "" if chapter_ms is None or story else chapter_origin(result, chapter_ms)
-    return DetectorAnswer((*section_candidates(result, chapter_label), *story), answer_basis(chapter_ms))
+    return DetectorAnswer((*section_candidates(result, chapter_label), *story), answer_basis(chapter_ms), steps)
 
 
 def credits_text_spec() -> LocalDetectorSpec:
@@ -491,6 +494,7 @@ def credits_text_spec() -> LocalDetectorSpec:
         version=CREDITS_TEXT_VERSION,
         version_of=credits_answer_version,
         version_step=WINDOW_VERSION_STEP,
+        changes=CREDITS_TEXT_CHANGES,
         due=credits_text_due,
         needs_worker=credits_text_needs_worker,
         failed_here=credits_text_failed_here,

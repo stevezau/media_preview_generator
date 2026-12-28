@@ -11,6 +11,7 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.marker_types import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers import intro_passes, pipeline_setup
+from media_preview_generator.markers.changes import EVERYTHING
 from media_preview_generator.markers.credits import detector, detector_due, detector_reads, frames
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from media_preview_generator.markers.decide_chapters import TEXT_CHECKS_CHAPTER_REASON, chapter_hint
@@ -28,6 +29,12 @@ from tests.markers.pipeline_helpers import _rows as _rows_by_server
 from tests.markers.store_seeds import lock_marker
 
 T = MarkerType
+
+
+@pytest.fixture(autouse=True)
+def _this_version_changes_every_answer(monkeypatch):
+    """These tests are about redoing an older answer, whatever the newest version really changed."""
+    monkeypatch.setitem(detector_due.CREDITS_TEXT_CHANGES, detector_due.CREDITS_TEXT_VERSION, EVERYTHING)
 
 
 def ctx_for(store, media, *, force=False, redo_older=False, clients=None, credits_window=None, **sources):
