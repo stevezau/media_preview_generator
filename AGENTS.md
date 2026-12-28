@@ -9,9 +9,12 @@ gitignored `CLAUDE.local.md`.
 
 ## Limits
 
-- Agents never merge a pull request, never push to `dev` or `main`, and never touch a real media server or anyone's
-  library. The owner merges in the GitHub UI; "merge" in chat means "ready for me to merge". Every green push to `dev`
-  ships the `:dev` image to users.
+- Agents never push to `dev` or `main`, and never touch a real media server or anyone's library. The owner merges in
+  the GitHub UI; "merge" in chat means "ready for me to merge". Every green push to `dev` ships the `:dev` image to
+  users.
+- The one merge an agent makes is `python3 scripts/merge_low_risk.py <number>`, on its own pull request, once every
+  check is green and nothing is left to fix. A refusal is final: don't split or reword a change to get past it. A
+  change to intro or credits detection first needs its results on real files, before and after, in the pull request.
 - Try server behaviour on the test stack (`tests/integration/up.sh`).
 - Write into media libraries and server config folders only what `.claude/rules/library-safety.md` lists, at the paths
   it lists.
@@ -66,7 +69,7 @@ Claude Code loads a rule when it reads a file the rule covers, not when it creat
 
 ## Working as a team
 
-`.agents/skills/deliver-issue/SKILL.md` takes an issue to a draft pull request; `.agents/skills/review-pr/SKILL.md`
+`.agents/skills/deliver-issue/SKILL.md` takes an issue to a merged pull request; `.agents/skills/review-pr/SKILL.md`
 reviews someone else's, without running its code. `python .claude/hooks/review_paths.py` lists the reviewers a change
 needs. Run them before opening a pull request: the required `ai-review` checks run the same ones. After changing a pull
 request's base, push a commit or reopen it. [.claude/README.md](.claude/README.md) says what is enforced.

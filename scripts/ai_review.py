@@ -53,6 +53,7 @@ RELEASE_HEAD = "dev"
 # Lowercase: is_gate_file lowercases the path, so a case-insensitive clone can't slip `.Claude/` past it.
 GATE_FILES = {
     "scripts/ai_review.py",
+    "scripts/merge_low_risk.py",
     "architecture.md",
     ".github/copilot-instructions.md",
     ".mcp.json",
@@ -103,6 +104,9 @@ MAX_REVIEW_JOBS = 40
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 COMMENT_MARKER = "<!-- ai-review -->"
 COMMENT_LIMIT = 60_000
+CUT_SHORT = "(Cut short: see the job summary for the rest.)"
+# Names the commit a review is of: scripts/merge_low_risk.py merges only that one.
+REVIEWED = "Reviewed commit {commit}."
 SEVERITIES = ("high", "med", "low")
 AGENT_NAME = r"[a-z][a-z-]*"
 FINDING_KEYS = {"severity", "file", "line", "summary"}
@@ -740,6 +744,8 @@ def aggregate(args: argparse.Namespace) -> int:
             lines.append("No reviewers needed for this change.")
         if results:
             lines += [
+                REVIEWED.format(commit=esc(args.head)),
+                "",
                 "| Reviewer | High | Med | Low | Turns | Input tokens | Output tokens | Cache-write tokens "
                 "| Cache-read tokens | Cost |",
                 "|---|---|---|---|---|---|---|---|---|---|",
@@ -780,7 +786,7 @@ def write_outputs(args: argparse.Namespace, code: int, body: list[str]) -> None:
     Path(args.summary).write_text(text, encoding="utf-8")
     comment = f"{COMMENT_MARKER}\n{text}"
     if len(comment) > COMMENT_LIMIT:
-        comment = comment[: COMMENT_LIMIT - 100] + "\n\n(Cut short: see the job summary for the rest.)\n"
+        comment = comment[: COMMENT_LIMIT - 100] + f"\n\n{CUT_SHORT}\n"
     Path(args.comment).write_text(comment, encoding="utf-8")
 
 

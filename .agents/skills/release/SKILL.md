@@ -72,13 +72,18 @@ tag is the owner's to choose.
 
 ## 5. Publish
 
-1. Run `safety-review` with `model: opus` on `git diff origin/main...dev`. CI gives a release PR only architecture-review, so
-   this is the one safety read of what ships. A HIGH finding stops the release until it is fixed.
-2. Open the PR, give the owner its URL and wait until they say it is merged. They use a merge commit, not squash or rebase.
+1. Open the PR as a draft. While it is open, `scripts/merge_low_risk.py` merges nothing, so what you read next is what
+   ships.
 
    ```bash
-   gh pr create --base main --head dev --title "Release <TAG>" --body "<NOTES>"
+   gh pr create --draft --base main --head dev --title "Release <TAG>" --body "<NOTES>"
+   git fetch origin --quiet
    ```
+
+2. Run `safety-review` with `model: opus` on `git diff origin/main...origin/dev`. CI gives a release PR only
+   architecture-review, so this is the one safety read of what ships. A HIGH finding stops the release until it is fixed.
+   Then run `gh pr ready`, give the owner the URL and wait until they say it is merged. They use a merge commit, not squash
+   or rebase.
 
 3. Tag the exact commit they made, not `main`, which can move:
 

@@ -6,7 +6,7 @@ tools: [AI_POLICY.md](../AI_POLICY.md).
 
 ```
 issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests first, then code)
-      -> verifier (tests, lint) -> reviewers in parallel -> fixes -> draft PR -> owner merges
+      -> verifier (tests, lint) -> reviewers in parallel -> fixes -> PR -> owner merges (low risk: the agent)
 ```
 
 | Agent | Model | Job |
@@ -31,6 +31,10 @@ issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests
 - A pull request that changes a gate file fails `ai-review` until the owner has read it and overrides. Gate files are
   what runs commands or steers agents (`is_gate_file` in `scripts/ai_review.py`). A release pull request is exempt: its
   changes passed the gate on `dev`.
+- An agent may merge its own low-risk pull request with [merge_low_risk.py](../scripts/merge_low_risk.py), and nothing
+  else. Low risk is docs pages, new test files, and the code that only calculates where an intro or the credits are, with
+  its tests: at most 800 lines, every check green, nothing above LOW in the AI review of that push, and no release pull
+  request open. Keep a pull request a draft to stop it.
 - Rulesets: `dev` and `main` take only pull requests with green required checks and can't be force-pushed or deleted.
   Only the owner creates or moves tags. A token with write access could still merge a green pull request. That publishes
   nothing: CI publishes images, plugins and the docs site only for the owner's own push.
