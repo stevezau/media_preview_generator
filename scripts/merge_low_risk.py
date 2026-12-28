@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,75 +26,87 @@ REPO = "stevezau/media_preview_generator"
 OWNER = REPO.split("/")[0]
 BASE = "origin/dev"
 MAX_LINES = 800
-FIELDS = "state,isDraft,isCrossRepository,baseRefName,headRefOid,author,mergeStateStatus,labels,comments"
+FIELDS = "state,isDraft,isCrossRepository,baseRefName,headRefOid,author,mergeStateStatus,labels,commits"
 # A pull request must not be judged by its own copy of the rules.
 RULE_FILES = ("scripts/merge_low_risk.py", "scripts/ai_review.py", ".claude/hooks/review_paths.py")
 
-DOCS = re.compile(r"docs/(?:[\w-]+/)*[\w.-]+\.(?:md|png|jpe?g|webp)|docs/llms-full\.txt|(?:DOCKERHUB_)?README\.md")
-# Works out where an intro or the credits are, from what other modules read. A mistake is a wrong skip button. The
-# modules beside these that run FFmpeg or a GPU, store results, share them or write to a server are left out.
+# Pages only. Reviewers get no pictures, so one that shows a private name would go live unseen.
+DOCS = re.compile(r"docs/(?:[\w-]+/)*[\w.-]+\.md|docs/llms-full\.txt|README\.md")
+# What a page can do beyond text: run a script in the reader's browser, or take over an address.
+NOT_TEXT = re.compile(
+    r"<\s*(?:script|iframe|object|embed|style|link|meta)\b|\bon\w+\s*=|javascript:|permalink\s*:", re.I
+)
+# These only work out where an intro or the credits are, from values they are handed, so a mistake is a wrong skip
+# button. tests/test_merge_low_risk.py holds them to that: none may reach a file, a server or a program.
 DETECTION = re.compile(
-    r"media_preview_generator/markers/(?:"
-    r"audio/(?:end_picture|matcher|season|season_(?:clock|files|known|listed|matching|openings|pairs|titles)"
-    r"|title_(?:pictures|text))"
-    r"|credits/(?:cards|credit_words|detector|detector_(?:due|ends|reads|rows|scene|sections|server|start)"
-    r"|final_scene|roll_rule)"
-    r"|decide|decide_(?:agreement|chapters|model|refine|sources)|decision_rules|intro_passes|pipeline_detectors"
-    r")\.py"
+    r"media_preview_generator/markers/(?:decide(?:_agreement|_chapters|_model|_refine|_sources)?|decision_rules"
+    r"|audio/(?:matcher|title_pictures)|credits/(?:cards|credit_words|final_scene|roll_rule))\.py"
 )
 DETECTION_TESTS = re.compile(
-    r"tests/markers/(?:audio/test_(?:end_picture|matcher|season|title)\w*"
-    r"|credits/test_(?:cards|credit_words|detector|final_scene|roll_rule)\w*"
-    r"|test_(?:decide|decision_rules|intro_passes|late_intros|pipeline_detectors)\w*)\.py"
+    r"tests/markers/(?:test_(?:decide\w*|decision_rules)|audio/test_(?:matcher|title_pictures)"
+    r"|credits/test_(?:cards|credit_words|final_scene|roll_rule))\.py"
 )
-# Every other test may only grow: taking lines out of one can hide what it caught.
-TESTS = re.compile(r"tests/(?:\w+/)*test_\w+\.py")
-# An ordinary file, or none (added or deleted). A link or a program is neither.
-PLAIN_MODES = {"100644", "000000"}
+NEW_TEST = re.compile(r"tests/(?:\w+/)*test_\w+\.py")
+NO_FILE, PLAIN_FILE = "000000", "100644"
 OPEN_FINDING = ("- **HIGH** ", "- **MED** ")
 
 
-def may_go_in(path: str, deleted: int) -> bool:
-    """True when a change to `path` that takes out `deleted` lines is low risk."""
-    if ai_review.is_gate_file(path):
-        return False
-    if DOCS.fullmatch(path) or DETECTION.fullmatch(path) or DETECTION_TESTS.fullmatch(path):
-        return True
-    return bool(TESTS.fullmatch(path)) and deleted == 0
+@dataclass(frozen=True)
+class Change:
+    """One changed file: git's mode on each side, and what the change adds and takes out."""
+
+    path: str
+    before: str
+    after: str
+    lines: int
+    added: str = ""
+
+    def is_low_risk(self) -> bool:
+        """True when this change may go in without the owner."""
+        # A link, a program or a submodule is no plain file, and a deletion leaves none.
+        if ai_review.is_gate_file(self.path) or self.before not in {NO_FILE, PLAIN_FILE} or self.after != PLAIN_FILE:
+            return False
+        if DOCS.fullmatch(self.path):
+            return not NOT_TEXT.search(self.added)
+        if DETECTION.fullmatch(self.path) or DETECTION_TESTS.fullmatch(self.path):
+            return True
+        # A test that is already there protects something: one added skip mark would silence it.
+        return bool(NEW_TEST.fullmatch(self.path)) and self.before == NO_FILE
 
 
-def diff_problems(changes: list[tuple[str, int, int]], odd_files: set[str]) -> list[str]:
-    """Why this diff waits for the owner; empty when it is low risk.
-
-    Args:
-        changes: (path, lines added, lines deleted) for each file.
-        odd_files: Changed paths that are, or were, something other than an ordinary file.
-    """
+def diff_problems(changes: list[Change]) -> list[str]:
+    """Why this diff waits for the owner; empty when it is low risk."""
     if not changes:
         return ["the diff is empty"]
-    waiting = [path for path, _, deleted in changes if path in odd_files or not may_go_in(path, deleted)]
+    waiting = [change.path for change in changes if not change.is_low_risk()]
     problems = []
     if waiting:
         more = f" and {len(waiting) - 3} more" if len(waiting) > 3 else ""
         problems.append(f"it changes {', '.join(waiting[:3])}{more}")
-    lines = sum(added + deleted for path, added, deleted in changes if path not in ai_review.GENERATED_FILES)
+    lines = sum(change.lines for change in changes if change.path not in ai_review.GENERATED_FILES)
     if lines > MAX_LINES:
         problems.append(f"it changes {lines} lines, over {MAX_LINES}")
     return problems
 
 
 def review_problems(comments: list[dict], commit: str) -> list[str]:
-    """What stops a merge in the AI review of `commit`; empty when it passed with nothing above LOW."""
+    """What stops a merge in the AI review of `commit`; empty when it passed with nothing above LOW.
+
+    Args:
+        comments: The pull request's comments as {"login", "body"}, oldest first.
+        commit: The commit that would be merged.
+    """
     bodies = [
         comment["body"]
         for comment in comments
-        if comment["author"]["login"] == "github-actions" and comment["body"].startswith(ai_review.COMMENT_MARKER)
+        if comment["login"] == "github-actions[bot]" and comment["body"].startswith(ai_review.COMMENT_MARKER)
     ]
     lines = bodies[-1].splitlines() if bodies else []
+    # Written only when reviewers ran, so a pass by label or by size has none.
     if ai_review.REVIEWED.format(commit=commit) not in lines:
-        return ["ai-review has no result for the latest push"]
-    if "## ai-review passed" not in lines or not any(line.startswith("| Reviewer |") for line in lines):
-        return ["ai-review did not pass with a review"]
+        return ["ai-review has no review of the latest push"]
+    if "## ai-review passed" not in lines:
+        return ["ai-review did not pass"]
     if ai_review.CUT_SHORT in lines:
         return ["the ai-review comment is cut short"]
     found = sum(line.startswith(OPEN_FINDING) for line in lines)
@@ -108,6 +121,8 @@ def pull_problems(pull: dict) -> list[str]:
         "it is a draft": pull["isDraft"],
         "it does not go into dev": pull["baseRefName"] != "dev",
         "it is not from the owner's account": pull["isCrossRepository"] or pull["author"]["login"] != OWNER,
+        # Someone else's work, pushed again from the owner's account. A commit's first author wrote it.
+        "it holds someone else's commit": any(each["authors"][0]["login"] != OWNER for each in pull["commits"]),
         f"it carries {ai_review.OVERRIDE_LABEL}": ai_review.OVERRIDE_LABEL in labels,
         # GitHub's word for up to date with dev, no conflict and every check green, the ones it doesn't require too.
         f"GitHub says {pull['mergeStateStatus']}, not CLEAN": pull["mergeStateStatus"] != "CLEAN",
@@ -115,18 +130,23 @@ def pull_problems(pull: dict) -> list[str]:
     return [problem for problem, stops in problems.items() if stops]
 
 
-def odd_files(listing: str) -> set[str]:
-    """Paths in a `git diff --raw -z --no-renames` listing that are not an ordinary file on both sides."""
-    fields = listing.split("\0")
-    return {
-        path
-        for info, path in zip(fields[::2], fields[1::2], strict=False)
-        if not set(info.removeprefix(":").split()[:2]) <= PLAIN_MODES
-    }
-
-
 def run(*command: str) -> str:
     return subprocess.run(command, check=True, capture_output=True, text=True, timeout=120).stdout
+
+
+def read_changes(commit: str) -> list[Change]:
+    """Every file the pull request changes, from git."""
+    raw = ai_review.diff(BASE, commit, "--raw", "-z", "--no-renames").split("\0")
+    modes = {path: info.removeprefix(":").split()[:2] for info, path in zip(raw[::2], raw[1::2], strict=False)}
+    changes = []
+    for path, added, deleted in ai_review.changed_files(BASE, commit):
+        before, after = modes[path]
+        patch = (
+            ai_review.diff(BASE, commit, "--unified=0", "--no-renames", paths=(path,)) if DOCS.fullmatch(path) else ""
+        )
+        text = "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+"))
+        changes.append(Change(path, before, after, added + deleted, text))
+    return changes
 
 
 def problems_of(number: str) -> tuple[list[str], str]:
@@ -136,9 +156,19 @@ def problems_of(number: str) -> tuple[list[str], str]:
     run("git", "fetch", "-q", "origin", "+refs/heads/dev:refs/remotes/origin/dev", commit)
     if run("git", "diff", "--name-only", BASE, "--", *RULE_FILES):
         return [f"this checkout's merge rules differ from {BASE}: run it from an up-to-date one"], commit
-    changes = ai_review.changed_files(BASE, commit)
-    odd = odd_files(ai_review.diff(BASE, commit, "--raw", "-z", "--no-renames"))
-    return pull_problems(pull) + review_problems(pull["comments"], commit) + diff_problems(changes, odd), commit
+    problems = pull_problems(pull)
+    if json.loads(run("gh", "pr", "list", "-R", REPO, "--base", "main", "--head", "dev", "--json", "number")):
+        problems.append("a release pull request is open, and this would join the release")
+    # A second review of the same commit may still be running while the first one's comment is up.
+    runs = json.loads(run("gh", "run", "list", "-R", REPO, "--commit", commit, "--limit", "100", "--json", "status"))
+    if any(each["status"] != "completed" for each in runs):
+        problems.append("checks are still running")
+    listing = run(
+        *("gh", "api", "--paginate", f"repos/{REPO}/issues/{number}/comments?per_page=100"),
+        *("--jq", ".[] | {login: .user.login, body}"),
+    )
+    comments = [json.loads(line) for line in listing.splitlines()]
+    return problems + review_problems(comments, commit) + diff_problems(read_changes(commit)), commit
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,9 +189,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         # Naming the commit keeps out a push made since the checks above.
         run("gh", "pr", "merge", number, "-R", REPO, "--merge", "--match-head-commit", commit)
-    except (subprocess.SubprocessError, OSError) as error:
+    except (subprocess.SubprocessError, OSError, LookupError, ValueError) as error:
         detail = (getattr(error, "stderr", None) or str(error)).strip()[:300]
-        print(f"#{number} waits for the owner: a command failed: {detail}")
+        print(f"#{number} waits for the owner: it could not be checked: {detail}")
         return 1
     print(f"#{number} merged into dev at {commit[:8]}.")
     return 0

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +19,8 @@ sys.path.insert(0, str(REPO / "scripts"))
 import merge_low_risk  # noqa: E402
 
 ai_review = merge_low_risk.ai_review
+Change = merge_low_risk.Change
+PLAIN, NONE = merge_low_risk.PLAIN_FILE, merge_low_risk.NO_FILE
 PKG = "media_preview_generator"
 COMMIT = "a1" * 20
 
@@ -31,7 +35,7 @@ def review(tmp_path, monkeypatch):
     monkeypatch.setenv("REVIEW_RESULT", "success")
 
     def build(
-        *findings: dict, commit: str = COMMIT, author: str = "github-actions", mode: str = "review", dropped=None
+        *findings: dict, commit: str = COMMIT, author: str = "github-actions[bot]", mode: str = "review", dropped=None
     ) -> dict:
         results = tmp_path / "results"
         results.mkdir(exist_ok=True)
@@ -42,12 +46,12 @@ def review(tmp_path, monkeypatch):
         argv += ["--select-result", "success", "--head", commit]
         argv += ["--summary", str(tmp_path / "summary.md"), "--comment", str(tmp_path / "comment.md")]
         ai_review.aggregate(ai_review.parser().parse_args(argv))
-        return {"author": {"login": author}, "body": (tmp_path / "comment.md").read_text()}
+        return {"login": author, "body": (tmp_path / "comment.md").read_text()}
 
     return build
 
 
-def pull(comments: list[dict], **changes) -> dict:
+def pull(**changes) -> dict:
     return {
         "state": "OPEN",
         "isDraft": False,
@@ -57,9 +61,14 @@ def pull(comments: list[dict], **changes) -> dict:
         "author": {"login": "stevezau"},
         "mergeStateStatus": "CLEAN",
         "labels": [],
-        "comments": comments,
+        # The co-author line of an agent's commit comes second.
+        "commits": [{"authors": [{"login": "stevezau"}, {"login": "claude"}]}],
         **changes,
     }
+
+
+def change(path: str, before: str = PLAIN, after: str = PLAIN, lines: int = 1, added: str = "") -> Change:
+    return Change(path, before, after, lines, added)
 
 
 class TestDiffProblems:
@@ -68,89 +77,158 @@ class TestDiffProblems:
         [
             "docs/guides.md",
             "docs/guides/previews-readiness.md",
-            "docs/images/dashboard.webp",
             "docs/llms-full.txt",
             "README.md",
             f"{PKG}/markers/decide.py",
             f"{PKG}/markers/decide_sources.py",
-            f"{PKG}/markers/audio/season_openings.py",
-            f"{PKG}/markers/credits/detector_scene.py",
+            f"{PKG}/markers/audio/matcher.py",
+            f"{PKG}/markers/credits/roll_rule.py",
             "tests/markers/test_decide_matrix.py",
-            "tests/markers/audio/test_season_gaps.py",
+            "tests/markers/audio/test_matcher.py",
+            "tests/markers/credits/test_final_scene.py",
         ],
     )
-    def test_low_risk_files_go_in_even_when_they_lose_lines(self, path):
-        assert merge_low_risk.diff_problems([(path, 5, 5)], set()) == []
+    def test_a_low_risk_file_may_change_but_not_go(self, path):
+        assert merge_low_risk.diff_problems([change(path)]) == []
+        assert merge_low_risk.diff_problems([change(path, before=NONE)]) == []
+        assert merge_low_risk.diff_problems([change(path, after=NONE)])
 
     @pytest.mark.parametrize(
         "path",
         [
             f"{PKG}/processing/generator.py",
-            f"{PKG}/worker_groups.py",
+            f"{PKG}/web/job_gate.py",
             f"{PKG}/web/static/js/dashboard.js",
+            f"{PKG}/markers/pipeline.py",
+            f"{PKG}/markers/pipeline_detectors.py",
             f"{PKG}/markers/store_schema.py",
-            f"{PKG}/markers/pipeline_publish.py",
             f"{PKG}/markers/publishers/plex_db.py",
-            f"{PKG}/markers/share.py",
-            f"{PKG}/markers/audio/fingerprint.py",
-            f"{PKG}/markers/audio/season_members.py",
+            f"{PKG}/markers/audio/season.py",
+            f"{PKG}/markers/audio/end_picture.py",
+            f"{PKG}/markers/credits/detector.py",
             f"{PKG}/markers/credits/frames.py",
-            f"{PKG}/markers/credits/textdet_helper.py",
-            f"{PKG}/markers/credits/a_new_module.py",
-            "tests/conftest.py",
-            "tests/markers/audio/conftest.py",
-            "tests/helpers/ram_temp.py",
+            f"{PKG}/markers/decide_a_new_module.py",
+            "docs/images/dashboard.webp",
             "docs/AGENTS.md",
             "docs/.claude/settings.json",
             "docs/_layouts/default.html",
             "docs/CNAME",
             "a-new-folder/file.md",
             "ARCHITECTURE.md",
+            "DOCKERHUB_README.md",
             "SECURITY.md",
             "AGENTS.md",
             ".claude/rules/testing.md",
             ".agents/skills/release/SKILL.md",
             ".github/workflows/ci.yml",
             "scripts/merge_low_risk.py",
+            "tests/conftest.py",
+            "tests/helpers/ram_temp.py",
+            "tests/markers/audio/conftest.py",
             "pyproject.toml",
             "uv.lock",
             "Dockerfile",
         ],
     )
-    def test_everything_else_waits_even_beside_a_low_risk_file(self, path):
-        (problem,) = merge_low_risk.diff_problems([("docs/faq.md", 1, 0), (path, 1, 0)], set())
+    @pytest.mark.parametrize("before", ["100644", "000000"], ids=["changed", "new"])
+    def test_everything_else_waits_even_beside_a_low_risk_file(self, path, before):
+        (problem,) = merge_low_risk.diff_problems([change("docs/faq.md"), change(path, before=before)])
 
         assert path in problem and "faq" not in problem
 
-    @pytest.mark.parametrize("path", ["tests/processing/test_generator.py", "tests/markers/test_plex_db_publisher.py"])
-    def test_other_tests_may_grow_but_not_lose_a_line(self, path):
-        assert merge_low_risk.diff_problems([(path, 40, 0)], set()) == []
-        assert path in merge_low_risk.diff_problems([(path, 40, 1)], set())[0]
+    @pytest.mark.parametrize("path", ["tests/output/test_delete_preview.py", "tests/test_merge_low_risk.py"])
+    def test_a_new_test_goes_in_but_one_that_is_there_waits(self, path):
+        assert merge_low_risk.diff_problems([change(path, before=NONE)]) == []
+        assert path in merge_low_risk.diff_problems([change(path)])[0]
 
-    def test_a_link_waits_whatever_its_name(self):
-        assert merge_low_risk.diff_problems([("docs/faq.md", 1, 0)], {"docs/faq.md"})
+    @pytest.mark.parametrize("mode", ["120000", "100755", "160000"], ids=["link", "program", "submodule"])
+    def test_a_file_that_is_no_plain_file_waits(self, mode):
+        assert merge_low_risk.diff_problems([change("docs/faq.md", after=mode)])
+        assert merge_low_risk.diff_problems([change("docs/faq.md", before=mode)])
+
+    @pytest.mark.parametrize(
+        "added",
+        [
+            "<script src=x></script>",
+            "text\n<IFRAME src=x>",
+            "<img src=x onerror=alert(1)>",
+            "[a](javascript:alert(1))",
+            "permalink: /setup",
+        ],
+    )
+    def test_a_page_that_adds_more_than_text_waits(self, added):
+        assert merge_low_risk.diff_problems([change("docs/faq.md", added=added)])
+
+    def test_ordinary_page_text_goes_in(self):
+        text = 'Run `docker run`.\n\n<details><summary>More</summary>\n![a](images/a.webp){: width="400"}'
+
+        assert merge_low_risk.diff_problems([change("docs/faq.md", added=text)]) == []
 
     def test_the_line_limit_leaves_out_what_a_tool_wrote(self):
-        most = [("docs/guides.md", 500, 300), ("docs/llms-full.txt", 5000, 5000)]
+        most = [change("docs/guides.md", lines=800), change("docs/llms-full.txt", lines=9000)]
 
-        assert merge_low_risk.diff_problems(most, set()) == []
-        assert "801 lines" in merge_low_risk.diff_problems([*most, ("docs/faq.md", 1, 0)], set())[0]
+        assert merge_low_risk.diff_problems(most) == []
+        assert "801 lines" in merge_low_risk.diff_problems([*most, change("docs/faq.md")])[0]
 
     def test_an_empty_diff_waits(self):
-        assert merge_low_risk.diff_problems([], set())
+        assert merge_low_risk.diff_problems([])
 
 
-def test_the_detection_modules_exist_and_none_runs_programs_deletes_or_goes_online():
-    risky = re.compile(
-        r"\b(?:subprocess|Popen|threading|multiprocessing|shutil|sqlite3|requests|urllib|socket|unlink|rmtree"
-        r"|write_text|write_bytes)\b|os\.(?:remove|replace|rename)|open\([^)]*['\"][wax]"
-    )
-    modules = [
+# What a detection module may import. From this app: its fellow detection modules, plain data, and the constants
+# and types named.
+PURE = {
+    *("__future__", "bisect", "collections", "collections.abc", "dataclasses", "difflib", "enum", "functools", "gzip"),
+    *("itertools", "loguru", "math", "numpy", "os", "pathlib", "re", "statistics", "string", "typing", "unicodedata"),
+    *(f"{PKG}.marker_types", f"{PKG}.markers.speed", f"{PKG}.markers.external_ids"),
+}
+CONSTANTS = {
+    f"{PKG}.markers.audio": {"POINT_S"},
+    f"{PKG}.markers.audio.end_picture": {"FRAME_H", "FRAME_W", "Frames"},
+    f"{PKG}.markers.credits.frames": {"FRAME_H"},
+    f"{PKG}.markers.store_rows": {"DecisionRow"},
+}
+# What `os`, `pathlib` and the builtins could still do. Reading the word list with gzip is fine.
+REACHES_OUT = re.compile(
+    r"\bos\.(?!path\.\w)|(?<!gzip\.)\bopen\(|\b(?:exec|eval|__import__)\("
+    r"|\.(?:unlink|rename|rmdir|mkdir|touch|chmod|write_text|write_bytes|symlink_to|savez?|tofile)\("
+)
+
+
+def detection_modules() -> list[Path]:
+    return [
         path for path in (REPO / PKG).rglob("*.py") if merge_low_risk.DETECTION.fullmatch(str(path.relative_to(REPO)))
     ]
 
-    assert len(modules) >= 30
-    assert [path.name for path in modules if risky.search(path.read_text())] == []
+
+def imports(path: Path) -> set[tuple[str, str]]:
+    """(module, name) for every import in the file, wherever it is; the name is "" for a whole module."""
+    package = path.relative_to(REPO).parent.parts
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            found |= {(alias.name, "") for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            parents = ".".join(package[: len(package) - node.level + 1]) if node.level else ""
+            module = ".".join(part for part in (parents, node.module) if part)
+            for alias in node.names:
+                is_module = (REPO / module.replace(".", "/") / f"{alias.name}.py").exists()
+                found.add((f"{module}.{alias.name}", "") if is_module else (module, alias.name))
+    return found
+
+
+def test_the_detection_modules_reach_no_file_server_or_program():
+    modules = detection_modules()
+    names = {".".join(path.relative_to(REPO).with_suffix("").parts) for path in modules}
+
+    assert len(modules) == 13
+    for path in modules:
+        beyond = {
+            (module, name)
+            for module, name in imports(path)
+            if module not in PURE | names and name not in CONSTANTS.get(module, set())
+        }
+        assert beyond == set(), path.name
+        assert REACHES_OUT.search(path.read_text()) is None, path.name
 
 
 class TestReviewProblems:
@@ -178,17 +256,17 @@ class TestReviewProblems:
 
         assert "cut short" in merge_low_risk.review_problems([comment], COMMIT)[0]
 
-    @pytest.mark.parametrize("changes", [{"commit": "b2" * 20}, {"author": "a-stranger"}], ids=str)
+    @pytest.mark.parametrize("changes", [{"commit": "b2" * 20}, {"author": "github-actions"}], ids=str)
     def test_a_review_of_another_push_or_by_someone_else_waits(self, review, changes):
-        assert "no result" in merge_low_risk.review_problems([review(**changes)], COMMIT)[0]
+        assert "no review" in merge_low_risk.review_problems([review(**changes)], COMMIT)[0]
 
     def test_no_review_waits(self):
-        assert "no result" in merge_low_risk.review_problems([], COMMIT)[0]
+        assert "no review" in merge_low_risk.review_problems([], COMMIT)[0]
 
 
 class TestPullProblems:
     def test_a_clean_pull_request_has_none(self):
-        assert merge_low_risk.pull_problems(pull([])) == []
+        assert merge_low_risk.pull_problems(pull()) == []
 
     @pytest.mark.parametrize(
         "changes",
@@ -202,12 +280,13 @@ class TestPullProblems:
             {"mergeStateStatus": "BEHIND"},
             {"mergeStateStatus": "UNSTABLE"},
             {"mergeStateStatus": "DIRTY"},
+            {"commits": [*pull()["commits"], {"authors": [{"login": "a-stranger"}, {"login": "stevezau"}]}]},
             {"labels": [{"name": ai_review.OVERRIDE_LABEL.upper()}]},
         ],
         ids=str,
     )
     def test_anything_else_waits(self, changes):
-        assert len(merge_low_risk.pull_problems(pull([], **changes))) == 1
+        assert len(merge_low_risk.pull_problems(pull(**changes))) == 1
 
 
 def git(repo: Path, *args: str) -> str:
@@ -215,16 +294,17 @@ def git(repo: Path, *args: str) -> str:
 
 
 class TestMain:
-    """Real git on a small repo; only `gh` is faked."""
+    """Real git on a small repo; only `gh` is faked, and it answers only the questions the script should ask."""
 
     @pytest.fixture
-    def checkout(self, tmp_path, monkeypatch, review):
+    def github(self, tmp_path, monkeypatch, review):
+        """What GitHub holds: change a field, commit to `origin`, then run `main`. `merged` records the merges."""
         origin = tmp_path / "origin"
         origin.mkdir()
         git(origin, "init", "-q", "-b", "dev")
         git(origin, "config", "user.email", "t@example.com")
         git(origin, "config", "user.name", "t")
-        for name in (*merge_low_risk.RULE_FILES, "docs/faq.md"):
+        for name in (*merge_low_risk.RULE_FILES, "docs/faq.md", "tests/test_there.py"):
             (origin / name).parent.mkdir(parents=True, exist_ok=True)
             (origin / name).write_text("before\n")
         git(origin, "add", ".")
@@ -233,65 +313,113 @@ class TestMain:
         subprocess.run(["git", "clone", "-q", str(origin), str(root)], check=True)
         git(origin, "switch", "-qc", "change")
         (origin / "docs/faq.md").write_text("after\n")
-        self.gh_calls: list[tuple[str, ...]] = []
-        self.origin = origin
+        state = SimpleNamespace(
+            origin=origin, root=root, pull={}, findings=[], releases=[], runs=[{"status": "completed"}], merged=[]
+        )
         real_run = merge_low_risk.run
+        repo = ("-R", "stevezau/media_preview_generator")
 
         def run(*command: str) -> str:
             if command[0] != "gh":
                 return real_run(*command)
-            self.gh_calls.append(command)
             head = git(origin, "rev-parse", "change")
-            return json.dumps(pull([review(commit=head)], headRefOid=head)) if command[2] == "view" else ""
+            if command[1:3] == ("pr", "merge"):
+                state.merged.append(command)
+                return ""
+            if command[1] == "api":
+                assert "repos/stevezau/media_preview_generator/issues/7/comments?per_page=100" in command
+                older, newer = review(commit="b2" * 20), review(*state.findings, commit=head)
+                return "".join(f"{json.dumps(comment)}\n" for comment in (older, newer))
+            answers = {
+                ("gh", "pr", "view", "7", *repo, "--json"): pull(headRefOid=head, **state.pull),
+                ("gh", "pr", "list", *repo, "--base", "main", "--head", "dev", "--json"): state.releases,
+                ("gh", "run", "list", *repo, "--commit", head, "--limit", "100", "--json"): state.runs,
+            }
+            answer, fields = answers[command[:-1]], command[-1].split(",")
+            rows = answer if isinstance(answer, list) else [answer]
+            asked = [{field: row[field] for field in fields} for row in rows]
+            return json.dumps(asked if isinstance(answer, list) else asked[0])
 
         monkeypatch.setattr(merge_low_risk, "run", run)
         monkeypatch.setattr(merge_low_risk, "ROOT", root)
         monkeypatch.chdir(root)
-        return root
+        return state
 
-    def commit(self) -> str:
-        git(self.origin, "add", ".")
-        git(self.origin, "commit", "-qm", "change")
-        return git(self.origin, "rev-parse", "HEAD")
+    def commit(self, github) -> str:
+        git(github.origin, "add", ".")
+        git(github.origin, "commit", "-qm", "change")
+        return git(github.origin, "rev-parse", "HEAD")
 
-    def merges(self) -> list[tuple[str, ...]]:
-        return [call for call in self.gh_calls if call[2] == "merge"]
-
-    def test_a_low_risk_pull_request_is_merged_at_the_commit_that_was_checked(self, checkout):
-        head = self.commit()
+    def test_a_low_risk_pull_request_is_merged_at_the_commit_that_was_checked(self, github):
+        head = self.commit(github)
 
         assert merge_low_risk.main(["7"]) == 0
 
-        (merge,) = self.merges()
-        assert merge == (
-            *("gh", "pr", "merge", "7", "-R", "stevezau/media_preview_generator"),
-            *("--merge", "--match-head-commit", head),
-        )
+        assert github.merged == [
+            (
+                *("gh", "pr", "merge", "7", "-R", "stevezau/media_preview_generator"),
+                *("--merge", "--match-head-commit", head),
+            )
+        ]
 
-    def test_check_merges_nothing(self, checkout, capsys):
-        self.commit()
+    def test_check_merges_nothing(self, github, capsys):
+        self.commit(github)
 
         assert merge_low_risk.main(["7", "--check"]) == 0
         assert "ready to merge" in capsys.readouterr().out
-        assert self.merges() == []
+        assert github.merged == []
 
-    def test_a_doc_turned_into_a_link_waits(self, checkout, capsys):
-        (self.origin / "docs/faq.md").unlink()
-        (self.origin / "docs/faq.md").symlink_to("/etc/hostname")
-        self.commit()
+    @pytest.mark.parametrize(
+        ("state", "reason"),
+        [
+            ({"pull": {"isDraft": True}}, "it is a draft"),
+            ({"findings": [finding("med")]}, "ai-review left 1 HIGH or MED finding(s)"),
+            (
+                {"releases": [{"number": 9}]},
+                "a release pull request is open, and this would join the release",
+            ),
+            ({"runs": [{"status": "completed"}, {"status": "in_progress"}]}, "checks are still running"),
+        ],
+        ids=["the pull request", "the review", "a release", "a second review"],
+    )
+    def test_what_github_says_can_stop_the_merge(self, github, capsys, state, reason):
+        self.commit(github)
+        vars(github).update(state)
 
         assert merge_low_risk.main(["7"]) == 1
-        assert "docs/faq.md" in capsys.readouterr().out
-        assert self.merges() == []
+        assert capsys.readouterr().out == f"#7 waits for the owner: {reason}.\n"
+        assert github.merged == []
+
+    def make_a_link(self, origin):
+        (origin / "docs/faq.md").unlink()
+        (origin / "docs/faq.md").symlink_to("/etc/hostname")
+
+    def skip_a_test(self, origin):
+        (origin / "tests/test_there.py").write_text("before\npytestmark = skip\n")
+
+    def add_a_script(self, origin):
+        (origin / "docs/faq.md").write_text("before\n<script>x</script>\n")
+
+    @pytest.mark.parametrize(
+        ("edit", "path"),
+        [("make_a_link", "docs/faq.md"), ("skip_a_test", "tests/test_there.py"), ("add_a_script", "docs/faq.md")],
+    )
+    def test_what_the_diff_holds_can_stop_the_merge(self, github, capsys, edit, path):
+        getattr(self, edit)(github.origin)
+        self.commit(github)
+
+        assert merge_low_risk.main(["7"]) == 1
+        assert capsys.readouterr().out == f"#7 waits for the owner: it changes {path}.\n"
+        assert github.merged == []
 
     @pytest.mark.parametrize("rule_file", merge_low_risk.RULE_FILES)
-    def test_a_checkout_with_its_own_rules_merges_nothing(self, checkout, capsys, rule_file):
-        self.commit()
-        (checkout / rule_file).write_text("looser\n")
+    def test_a_checkout_with_its_own_rules_merges_nothing(self, github, capsys, rule_file):
+        self.commit(github)
+        (github.root / rule_file).write_text("looser\n")
 
         assert merge_low_risk.main(["7"]) == 1
         assert "differ from origin/dev" in capsys.readouterr().out
-        assert self.merges() == []
+        assert github.merged == []
 
     @pytest.mark.parametrize(
         "error",
@@ -299,10 +427,11 @@ class TestMain:
             subprocess.CalledProcessError(1, ["gh"], stderr="no such pull request"),
             subprocess.TimeoutExpired(["gh"], 120),
             FileNotFoundError("gh"),
+            json.JSONDecodeError("not JSON", "", 0),
         ],
-        ids=["gh failed", "gh hung", "gh missing"],
+        ids=["gh failed", "gh hung", "gh missing", "gh said something else"],
     )
-    def test_a_command_that_fails_waits_for_the_owner(self, checkout, monkeypatch, capsys, error):
+    def test_a_question_that_gets_no_answer_waits_for_the_owner(self, github, monkeypatch, capsys, error):
         def fail(*_command):
             raise error
 
