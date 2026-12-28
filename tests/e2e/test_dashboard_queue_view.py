@@ -152,6 +152,23 @@ def test_unfinished_retry_never_claims_completed_progress_before_or_after_live_u
     expect(cell).to_contain_text(re.compile("retry", re.IGNORECASE))
 
 
+def test_a_retry_says_how_many_files_it_checked_unless_it_is_one_file(queue_view) -> None:
+    page, app_url, _ = queue_view
+    page.goto(f"{app_url}/")
+    checked = page.locator("#job-row-retry-preview [data-queue-checked]")
+    expect(checked).to_have_text("10 of 10 files checked")
+
+    # Read in the same task as each event: the page's own queue read redraws the row from the first answer.
+    drawn = page.evaluate(
+        """() => [[4, 10], [0, 1]].map(([processed_items, total_items]) => {
+            updateJobProgress('retry-preview', { processed_items, total_items });
+            const line = document.querySelector('#job-row-retry-preview [data-queue-checked]');
+            return [line.textContent, getComputedStyle(line).display];
+        })"""
+    )
+    assert drawn == [["4 of 10 files checked", "block"], ["", "none"]]
+
+
 def test_default_empty_queue_explains_how_to_find_finished_jobs(queue_view) -> None:
     page, app_url, _ = queue_view
     page.route("**/api/jobs?**", lambda route: _fulfill_json(route, {"jobs": [], "total": 0, "page": 1, "pages": 1}))

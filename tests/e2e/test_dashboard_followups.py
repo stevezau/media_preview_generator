@@ -421,6 +421,12 @@ class TestQueueColumns:
         expect(activity).to_contain_text(heading)
         expect(activity.locator("p.queue-full-path")).to_have_text("Checking existing previews")
 
+        job = self._job("Checking existing previews\u2026 3/10", processed=3, total=10, status=status)
+        window = authed_page.evaluate(
+            "job => { _renderModalContext(job); return document.querySelector('.ov-cur').textContent; }", job
+        )
+        assert window == f"{heading}Checking existing previews"
+
     def test_dedupe_strips_only_a_trailing_count_equal_to_the_shown_one(self, authed_page: Page, app_url: str) -> None:
         cases = {
             "Checking Plex loudness\u2026 382/124896": "Checking Plex loudness",

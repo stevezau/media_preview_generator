@@ -956,10 +956,11 @@ function _dedupeActivityCount(text, processed, total) {
 }
 window._dedupeActivityCount = _dedupeActivityCount;
 
-// "12 of 3,000 files", under a job's bar. Empty for one file: its percentage says it all.
-function _queueFilesText(progress) {
+// "12 of 3,000 files", under a job's bar; a job waiting for a retry adds "checked". Empty for one file: its percentage
+// says it all.
+function _queueFilesText(progress, suffix = '') {
     const total = Number(progress?.total_items) || 0;
-    return total > 1 ? `${Number(progress.processed_items || 0).toLocaleString()} of ${countNoun(total, 'file')}` : '';
+    return total > 1 ? `${Number(progress.processed_items || 0).toLocaleString()} of ${countNoun(total, 'file')}${suffix}` : '';
 }
 
 // What a job is doing or waiting for, without the count that is shown beside it.
@@ -2508,8 +2509,7 @@ function updateJobQueue(force) {
             const label = remaining > 0 ? `${waitWord} ${_formatCountdown(remaining)}` : doneWord;
             progressCell = `<span class="text-warning small" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${waitWord}" data-countdown-done="${doneWord}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isActiveRetryChain) {
-            const files = _queueFilesText(job.progress);
-            const checked = files ? `<span class="queue-phase text-body-secondary" data-queue-checked>${files} checked</span>` : '';
+            const checked = `<span class="queue-phase text-body-secondary" data-queue-checked>${_queueFilesText(job.progress, ' checked')}</span>`;
             const chapterRetry = (job.publishers || []).some(publisher => Number(publisher.retryable_counts?.published_chapters_failed) > 0);
             const retryLabel = job.paused || markersPause ? 'Retry paused'
                 : job.status === 'running' ? 'Retry in progress' : 'Waiting to retry';
@@ -2684,7 +2684,7 @@ function updateJobProgress(jobId, progress, publishers) {
         const count = row.querySelector('[data-queue-items]');
         if (count) count.textContent = _queueFilesText(job.progress);
         const checked = row.querySelector('[data-queue-checked]');
-        if (checked) checked.textContent = `${_queueFilesText(job.progress)} checked`;
+        if (checked) checked.textContent = _queueFilesText(job.progress, ' checked');
         const phase = row.querySelector('.queue-phase:not([data-queue-checked])');
         if (phase) _fillQueuePhase(phase, _queuePhase(job));
     }
