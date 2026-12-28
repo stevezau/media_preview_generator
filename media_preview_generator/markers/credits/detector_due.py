@@ -35,8 +35,9 @@ CREDITS_TEXT_VERSION = 19
 # What each version can change (``changes``): a redo reads only those files. Compare the old code with the new on files
 # a narrow entry leaves out before relying on it.
 CREDITS_TEXT_CHANGES: dict[int, Change] = {
-    # Names on a panel beside a picture. Older answers don't say whether a scene was checked: the ones that lost their
-    # credits to it found nothing.
+    # Names on a panel beside a picture. Older answers don't say whether a scene was checked. The ones that lost their
+    # credits to it found nothing. The ones whose start only moved past it are left out: about 1 in 100 of those would
+    # start a few seconds earlier now.
     19: Change(steps=frozenset({Step.SCENE}), found_nothing=True, unrecorded=False),
 }
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
