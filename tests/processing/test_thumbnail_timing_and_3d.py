@@ -246,7 +246,7 @@ def _reads_without_sei(args: list[str], bsf: str = DROP_H264_SEI) -> bool:
     if "-bsf:V:0" not in args:
         return False
     at = args.index("-bsf:V:0")
-    return args[at + 1] == bsf and at < args.index("-i")
+    return args[at + 1 : at + 4] == [bsf, "-flags", "+output_corrupt"] and at < args.index("-i")
 
 
 class TestAVideoWithSideDataTwiceIsReadAgainWithoutItsSei:

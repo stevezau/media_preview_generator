@@ -145,6 +145,9 @@ NO_DECODER_SUMMARY = "This file's video can't be decoded by any device (unknown 
 _SIDE_DATA_TWICE_LINE = "Task finished with error code: -17 (File exists)"
 # Codec -> the filter that drops its SEI NAL units before the decoder, and with them the stream's copy.
 _DROP_SEI_BSF = {"h264": "filter_units=remove_types=6", "hevc": "filter_units=remove_types=39"}
+# Goes with that filter, before the input. H.264's SEI also says where an open-GOP encode can be joined: without it a
+# read that starts part-way through the file gives no picture at all, unless the decoder is told to hand them on.
+WITHOUT_SEI_ARGS = ("-flags", "+output_corrupt")
 
 # A container tag as FFmpeg's stream listing prints it: the key padded to 16 columns (or longer, unpadded) before
 # ": ", or the bare ": " that continues a multi-line value.
@@ -723,8 +726,9 @@ def side_data_twice_fix(rc: int, stderr_lines: list[str]) -> str | None:
 
     A video whose 3D layout or rotation is both in the container and in an SEI gives each frame two entries, and
     FFmpeg's filter thread ends with "File exists" on every device. Read without the SEI the frames carry the
-    container's entry alone and decode fine: the runner (``create_ffmpeg_runner``) reruns it that way at once, and
-    every later run too.
+    container's entry alone and decode fine, so each reader runs it again that way at once: the preview runner
+    (``create_ffmpeg_runner``), which then reads the file so for good, and the credits decode
+    (``frames.reading_side_data_once``) and the Inspector (``inspector.frames``), which find out on each read.
 
     Args:
         rc: The run's exit code.

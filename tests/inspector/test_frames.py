@@ -221,13 +221,15 @@ class TestRealPictures:
         shown = [_brightness(jpeg) / (24 * 255 / 219) for _, jpeg in got]
         assert [round(seconds) for seconds in shown] == list(range(8)), shown
 
-    def test_a_video_whose_3d_layout_is_stored_twice_gives_its_frames(self, cache, tmp_path):
-        clip = tmp_path / "clip.mkv"
-        make_3d_h264_mkv(clip, seconds=8)
+    def test_a_video_whose_3d_layout_is_stored_twice_gives_the_same_pictures(self, cache, tmp_path):
+        clip, plain = tmp_path / "clip.mkv", tmp_path / "plain.mkv"
+        make_3d_h264_mkv(clip, seconds=20)
+        make_3d_h264_mkv(plain, seconds=20, stored_twice=False)
 
-        got = exact_frames(str(clip), start_ms=1000, count=4, width=160, ffmpeg=REAL_FFMPEG)
+        got = exact_frames(str(clip), start_ms=11_000, count=4, width=160, ffmpeg=REAL_FFMPEG)
 
-        assert [t for t, _ in got] == [1000, 2000, 3000, 4000]
+        assert [t for t, _ in got] == [11_000, 12_000, 13_000, 14_000]
+        assert got == exact_frames(str(plain), start_ms=11_000, count=4, width=160, ffmpeg=REAL_FFMPEG)
 
 
 class TestFailures:

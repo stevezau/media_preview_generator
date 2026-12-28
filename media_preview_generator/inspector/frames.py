@@ -24,7 +24,7 @@ from loguru import logger
 
 from ..media.ffmpeg_text import SAYS_NOTHING_RE
 from ..media.ffprobe import ffprobe_path_for, kill_and_collect
-from ..processing.ffmpeg_exits import side_data_twice_fix
+from ..processing.ffmpeg_exits import WITHOUT_SEI_ARGS, side_data_twice_fix
 from ..processing.filter_chain import (
     DROP_REPEATED_PICTURES,
     SDR_TRANSFER_FILTER,
@@ -183,7 +183,7 @@ def _command(
             # Not "error": ``side_data_twice_fix`` reads the video's codec from the listing of the input.
             "-loglevel",
             "info",
-            *(["-bsf:V:0", drop_sei_bsf] if drop_sei_bsf else []),
+            *(["-bsf:V:0", drop_sei_bsf, *WITHOUT_SEI_ARGS] if drop_sei_bsf else []),
             # Before -i: a fast seek to the keyframe before, then decoded forward to the exact second.
             "-ss",
             f"{start_ms / 1000:.3f}",

@@ -6,23 +6,37 @@ import shutil
 
 import pytest
 
+from media_preview_generator.markers.audio import end_picture
 from media_preview_generator.markers.credits import frames
 from tests.helpers.side_data_twice import make_3d_h264_mkv
 from tests.helpers.skips import needs_ffmpeg
 
 DROP_SEI = "filter_units=remove_types=6"
-
-
-def _command(path, *, ffmpeg: str | None = None, keyframes_only: bool = True, **options) -> list[str]:
-    command, _hw = frames.decode_command(
-        ffmpeg or shutil.which("ffmpeg") or "ffmpeg", str(path), start_s=0.0, length_s=None,
-        keyframes_only=keyframes_only, fps=None, gpu=None, gpu_device_path=None, **options,
-    )  # fmt: skip
-    return command
+REFUSED = (
+    "  Stream #0:0: Video: h264 (High), yuv420p(tv, progressive), 1920x1008, 23.98 fps, 23.98 tbr\\n"
+    "[vf#0:0 @ 0x5ce1e7324d00] Task finished with error code: -17 (File exists)\\n"
+    "Conversion failed!\\n"
+)
 
 
 def _no_boxes(planes):
     return [()] * len(planes)
+
+
+def _rows(path, *, ffmpeg: str | None = None, start_s=0.0, keyframes_only=True, detect_boxes=_no_boxes, **options):
+    return frames.decode_rows(
+        str(path), ffmpeg=ffmpeg or shutil.which("ffmpeg"), start_s=start_s, length_s=None, start_time_s=0.0, fps=None,
+        keyframes_only=keyframes_only, gpu=None, gpu_device_path=None, detect_boxes=detect_boxes, **options,
+    )  # fmt: skip
+
+
+def _refusing_ffmpeg(tmp_path, *, frames_first: int = 0, scale: int = 1) -> tuple[str, object]:
+    """An ffmpeg that writes ``frames_first`` frames, then refuses the video; each run's arguments go to the log."""
+    log, fake = tmp_path / "runs", tmp_path / "ffmpeg"
+    size = 320 * 180 * 3 // 2 * scale * scale * frames_first
+    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\nprintf '{REFUSED}' >&2\nhead -c {size} /dev/zero\nexit 239\n")
+    fake.chmod(0o755)
+    return str(fake), log
 
 
 @needs_ffmpeg
@@ -31,58 +45,94 @@ def test_a_3d_open_gop_video_gives_the_frames_asked_for(tmp_path, keyframes_only
     clip = tmp_path / "movie.mkv"
     make_3d_h264_mkv(clip, seconds=20)
 
-    rows = frames.run_decode(
-        _command(clip, keyframes_only=keyframes_only), hw_active=False, detect_boxes=_no_boxes, pts_offset_s=0.0
-    )
+    rows = _rows(clip, keyframes_only=keyframes_only)
 
     assert [row[0] for row in rows] == [pytest.approx(n * every_s) for n in range(round(20 / every_s))]
 
 
-def test_the_second_read_drops_the_sei_and_picks_the_i_pictures_itself():
-    first = _command("/m/a.mkv", scale=2)
-    again = frames._without_sei(first, DROP_SEI)
+@needs_ffmpeg
+@pytest.mark.parametrize("keyframes_only", [True, False])
+def test_a_read_that_starts_part_way_gives_its_frames(tmp_path, keyframes_only):
+    """Credits are read near the end of a file, and an open-GOP encode marks where it can be joined in the SEI."""
+    clip, plain = tmp_path / "movie.mkv", tmp_path / "plain.mkv"
+    make_3d_h264_mkv(clip, seconds=20)
+    make_3d_h264_mkv(plain, seconds=20, stored_twice=False)
 
-    assert "-skip_frame" in first and "-skip_frame" not in again
-    assert again[again.index("-bsf:V:0") + 1] == DROP_SEI
-    assert again.index("-bsf:V:0") < again.index("-i")
-    assert again[again.index("-vf") + 1] == "select=eq(pict_type\\,I)," + first[first.index("-vf") + 1]
-    assert again[again.index("-ss") :][:4] == first[first.index("-ss") :][:4]
+    rows = _rows(clip, start_s=11.0, keyframes_only=keyframes_only)
+
+    if keyframes_only:
+        assert [row[0] for row in rows] == [12.0, 14.0, 16.0, 18.0]
+    else:
+        assert len(rows) == 45
+        assert rows == _rows(plain, start_s=11.0, keyframes_only=False)
 
 
-@pytest.mark.parametrize("options", [{}, {"skip_non_ref": True}])
-def test_a_read_of_every_frame_changes_nothing_but_the_sei(options):
-    first = _command("/m/a.mkv", keyframes_only=False, **options)
-    again = frames._without_sei(first, DROP_SEI)
+@needs_ffmpeg
+def test_the_end_picture_of_a_3d_video_is_read(tmp_path):
+    clip = tmp_path / "movie.mkv"
+    make_3d_h264_mkv(clip, seconds=8)
+
+    got = end_picture.decode_frames(
+        str(clip), 5.0, 2.0, ffmpeg=shutil.which("ffmpeg"), gpu=None, gpu_device_path=None, container_start_s=0.0,
+        download_format=None,
+    )  # fmt: skip
+
+    assert got and all(5.0 <= at <= 7.1 for at, _frame in got)
+
+
+@pytest.mark.parametrize("window", [{"keyframes_only": False}, {"keyframes_only": False, "skip_non_ref": True}])
+def test_a_command_for_every_frame_only_gains_the_filter(window):
+    def command(drop_sei_bsf):
+        return frames.decode_command(
+            "ffmpeg", "/m/a.mkv", start_s=0.0, length_s=None, fps=None, gpu=None, gpu_device_path=None,
+            drop_sei_bsf=drop_sei_bsf, **window,
+        )[0]  # fmt: skip
+
+    again = command(DROP_SEI)
 
     at = again.index("-bsf:V:0")
-    assert again[at + 1] == DROP_SEI
-    assert again[:at] + again[at + 2 :] == first
+    assert again[at + 1] == DROP_SEI and at < again.index("-i")
+    del again[at : at + 2]
+    at = again.index("-flags")
+    assert again[at + 1] == "+output_corrupt" and at < again.index("-i")
+    assert again[:at] + again[at + 2 :] == command(None)
 
 
-def test_the_packets_already_dropped_stay_dropped():
-    first = _command("/m/a.mkv", keyframes_only=False, keep_every=5)
-    again = frames._without_sei(first, DROP_SEI)
+@pytest.mark.parametrize(
+    ("window", "packet_filters"),
+    [
+        ({}, DROP_SEI),
+        ({"keep_every": 5}, f"noise=drop=mod(n\\,5),{DROP_SEI}"),
+        ({"drop_non_key": True}, f"noise=drop=not(key),{DROP_SEI}"),
+    ],
+)
+def test_a_keyframe_command_picks_the_i_pictures_itself(window, packet_filters):
+    again, _hw = frames.decode_command(
+        "ffmpeg", "/m/a.mkv", start_s=0.0, length_s=None, fps=None, gpu=None, gpu_device_path=None,
+        keyframes_only=True, drop_sei_bsf=DROP_SEI, **window,
+    )  # fmt: skip
 
-    assert again.count("-bsf:V:0") == 1
-    assert again[again.index("-bsf:V:0") + 1] == f"{first[first.index('-bsf:V:0') + 1]},{DROP_SEI}"
+    assert "-skip_frame" not in again
+    assert again.count("-bsf:V:0") == 1 and again[again.index("-bsf:V:0") + 1] == packet_filters
+    assert again[again.index("-vf") + 1].startswith("select=eq(pict_type\\,I),")
 
 
-@pytest.mark.parametrize(("frames_first", "runs"), [(0, 2), (1, 1)])
-def test_it_is_read_again_once_and_never_after_a_frame_was_read(tmp_path, monkeypatch, frames_first, runs):
+def test_it_is_read_again_once(tmp_path):
+    fake, log = _refusing_ffmpeg(tmp_path)
+
+    with pytest.raises(frames.SideDataTwiceError, match="stores its 3D layout or rotation twice"):
+        _rows("/m/a.mkv", ffmpeg=fake)
+
+    assert [DROP_SEI in command for command in log.read_text().splitlines()] == [False, True]
+
+
+def test_it_is_not_read_again_after_a_frame_was_read(tmp_path):
     """``detect_boxes`` may keep its planes, so a read that already gave it some isn't started over."""
-    log = tmp_path / "runs"
-    fake = tmp_path / "ffmpeg"
-    fake.write_text(f'#!/bin/sh\necho "$@" >> {log}\nhead -c {320 * 180 * 3 // 2 * frames_first} /dev/zero\nexit 239\n')
-    fake.chmod(0o755)
-    monkeypatch.setattr(frames, "side_data_twice_fix", lambda _rc, _lines: DROP_SEI)
+    fake, log = _refusing_ffmpeg(tmp_path, frames_first=1)
     seen: list[int] = []
 
     with pytest.raises(frames.FrameDecodeError, match="ffmpeg exited 239"):
-        frames.run_decode(
-            _command("/m/a.mkv", ffmpeg=str(fake)), hw_active=False, pts_offset_s=0.0, chunk_frames=1,
-            detect_boxes=lambda planes: seen.append(len(planes)) or _no_boxes(planes),
-        )  # fmt: skip
+        _rows("/m/a.mkv", ffmpeg=fake, detect_boxes=lambda planes: seen.append(len(planes)) or _no_boxes(planes))
 
-    commands = log.read_text().splitlines()
-    assert [DROP_SEI in command for command in commands] == [False, True][:runs]
-    assert sum(seen) == frames_first
+    assert seen == [1]
+    assert len(log.read_text().splitlines()) == 1

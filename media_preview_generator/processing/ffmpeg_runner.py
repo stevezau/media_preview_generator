@@ -50,6 +50,7 @@ from .ffmpeg_exits import (
     GPU_CANT_DECODE_VERDICT,
     NO_DECODER_PHRASE,
     STALL_WATCHDOG_LINE,
+    WITHOUT_SEI_ARGS,
     CancellationError,
     FfmpegStartError,
     crash_signal,
@@ -844,7 +845,7 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, drop_sei_bsf: str | N
     if drop_sei_bsf is not None:
         # The first video stream, the one ``side_data_twice_fix`` read the codec of. FFmpeg maps the largest one,
         # so a file with two real video streams of different codecs could be left as it was and fail again.
-        args += ["-bsf:V:0", drop_sei_bsf]
+        args += ["-bsf:V:0", drop_sei_bsf, *WITHOUT_SEI_ARGS]
     if settings.frame_args is not None:
         args += settings.frame_args.seek_args()
     args += ["-i", settings.video_file, "-an", "-sn", "-dn", "-q:v", str(config.thumbnail_quality), "-vf", vf]
