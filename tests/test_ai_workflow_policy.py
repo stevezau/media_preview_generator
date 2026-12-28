@@ -640,8 +640,8 @@ esac
 @pytest.mark.parametrize(
     ("by_author", "by_others", "association", "as_stranger", "runs_model"),
     [
-        (2, 0, "NONE", "false", True),
-        (3, 0, "NONE", "false", False),
+        (5, 0, "NONE", "false", True),
+        (6, 0, "NONE", "false", False),
         (1, 14, "NONE", "false", True),
         (1, 15, "NONE", "false", False),
         (3, 15, "OWNER", "false", True),

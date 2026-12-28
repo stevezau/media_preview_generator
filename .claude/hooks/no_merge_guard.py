@@ -390,7 +390,7 @@ def names_override_label(value: object, in_label: bool = False) -> bool:
 def deny(what: str) -> int:
     print(
         f"Blocked {what}. Merging, reviews, force pushes, pushes to dev or main, and the {OVERRIDE_LABEL} label are "
-        "the owner's. Push a branch and open a PR.",
+        "the owner's. Push a branch and open a PR. scripts/merge_low_risk.py merges a low-risk one.",
         file=sys.stderr,
     )
     return 2

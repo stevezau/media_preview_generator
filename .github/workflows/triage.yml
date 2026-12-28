@@ -6,7 +6,7 @@ name: Triage
 #
 # - A new issue: one call to the Claude Code CLI with NO tools (`--tools=`), so the model can't read files, run
 #   commands or reach the network, and the job holds nothing it could reveal. A linked issue must be one the owner
-#   wrote or commented on. The owner's issues get labels only. Past 2 issues from one account or 15 from
+#   wrote or commented on. The owner's issues get labels only. Past 5 issues from one account or 15 from
 #   non-owners in a day, no model runs at all. The CLI installs from a lockfile whose integrity hashes are the
 #   defence against a changed package.
 # - A comment, or an author other than the owner editing their issue: no model. The script recomputes `needs reply`
@@ -99,7 +99,7 @@ jobs:
           if [ "$AS_STRANGER" = true ]; then assoc=NONE; fi
           if [ "$assoc" = OWNER ]; then
             echo "model=true" >> "$GITHUB_OUTPUT"
-          elif [ "$by_author" -le 2 ] && [ "$by_anyone" -le 15 ]; then
+          elif [ "$by_author" -le 5 ] && [ "$by_anyone" -le 15 ]; then
             echo "model=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Rate limit: $by_author issues from this account, $by_anyone from non-owners in 24h. No model."
