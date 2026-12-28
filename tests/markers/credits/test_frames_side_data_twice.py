@@ -69,15 +69,21 @@ def test_a_read_that_starts_part_way_gives_its_frames(tmp_path, keyframes_only):
 
 @needs_ffmpeg
 def test_the_end_picture_of_a_3d_video_is_read(tmp_path):
-    clip = tmp_path / "movie.mkv"
+    clip, plain = tmp_path / "movie.mkv", tmp_path / "plain.mkv"
     make_3d_h264_mkv(clip, seconds=8)
+    make_3d_h264_mkv(plain, seconds=8, stored_twice=False)
 
-    got = end_picture.decode_frames(
-        str(clip), 5.0, 2.0, ffmpeg=shutil.which("ffmpeg"), gpu=None, gpu_device_path=None, container_start_s=0.0,
-        download_format=None,
+    got, expected = (
+        end_picture.decode_frames(
+            str(path), 5.0, 2.0, ffmpeg=shutil.which("ffmpeg"), gpu=None, gpu_device_path=None, container_start_s=0.0,
+            download_format=None,
+        )
+        for path in (clip, plain)
     )  # fmt: skip
 
-    assert got and all(5.0 <= at <= 7.1 for at, _frame in got)
+    assert len(expected) > 10
+    assert [at for at, _frame in got] == [at for at, _frame in expected]
+    assert all((mine == theirs).all() for (_at, mine), (_at2, theirs) in zip(got, expected, strict=True))
 
 
 @pytest.mark.parametrize("window", [{"keyframes_only": False}, {"keyframes_only": False, "skip_non_ref": True}])
@@ -106,7 +112,7 @@ def test_a_command_for_every_frame_only_gains_the_filter(window):
         ({"drop_non_key": True}, f"noise=drop=not(key),{DROP_SEI}"),
     ],
 )
-def test_a_keyframe_command_picks_the_i_pictures_itself(window, packet_filters):
+def test_an_h264_keyframe_command_picks_the_i_pictures_itself(window, packet_filters):
     again, _hw = frames.decode_command(
         "ffmpeg", "/m/a.mkv", start_s=0.0, length_s=None, fps=None, gpu=None, gpu_device_path=None,
         keyframes_only=True, drop_sei_bsf=DROP_SEI, **window,
@@ -115,6 +121,19 @@ def test_a_keyframe_command_picks_the_i_pictures_itself(window, packet_filters):
     assert "-skip_frame" not in again
     assert again.count("-bsf:V:0") == 1 and again[again.index("-bsf:V:0") + 1] == packet_filters
     assert again[again.index("-vf") + 1].startswith("select=eq(pict_type\\,I),")
+
+
+def test_an_hevc_keyframe_command_still_decodes_keyframes_only():
+    """HEVC says which frames are keyframes outside the SEI, so a long 4K tail isn't decoded whole."""
+    drop_hevc_sei = "filter_units=remove_types=39"
+    again, _hw = frames.decode_command(
+        "ffmpeg", "/m/a.mkv", start_s=0.0, length_s=None, fps=None, gpu=None, gpu_device_path=None,
+        keyframes_only=True, drop_sei_bsf=drop_hevc_sei,
+    )  # fmt: skip
+
+    assert again[again.index("-skip_frame") + 1] == "nokey"
+    assert again[again.index("-bsf:V:0") + 1] == drop_hevc_sei
+    assert "select" not in again[again.index("-vf") + 1]
 
 
 def test_it_is_read_again_once(tmp_path):

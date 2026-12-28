@@ -42,6 +42,7 @@ from ...media.ffprobe import (
 )
 from ...processing.ffmpeg_exits import (
     DAMAGED_VIDEO_SUMMARY,
+    DROP_H264_SEI,
     FALLBACK_CODEC,
     FALLBACK_HWACCEL,
     FALLBACK_IO_ERROR,
@@ -51,7 +52,6 @@ from ...processing.ffmpeg_exits import (
     GPU_LOST_COLORS,
     GPU_MISDECODES_GRAYSCALE,
     NO_DECODER_SUMMARY,
-    WITHOUT_SEI_ARGS,
     gpu_hand_off,
     gpu_lacks_the_format,
     hwaccel_in,
@@ -59,6 +59,7 @@ from ...processing.ffmpeg_exits import (
     side_data_twice_fix,
     video_has_no_decoder,
     video_is_damaged,
+    without_sei_args,
 )
 from ...processing.filter_chain import SDR_TRANSFER_FILTER
 from ...processing.hwaccel import hwaccel_decode_args
@@ -351,7 +352,7 @@ def decode_command(
             (a CPU worker, or a GPU worker's CPU rerun), leave ffmpeg its own thread count, as previews do.
         drop_sei_bsf: The filter that drops the stream's SEI (``SideDataTwiceError.drop_sei_bsf``). An open-GOP H.264
             encode marks its keyframes there, so ``-skip_frame nokey`` would keep only the first one: a
-            ``keyframes_only`` decode then decodes every frame and keeps the I pictures.
+            ``keyframes_only`` decode of H.264 then decodes every frame and keeps the I pictures.
 
     Returns:
         The argv, and whether decode runs on the GPU.
@@ -364,7 +365,8 @@ def decode_command(
         video_filter = f"{_VAAPI_COPY},{video_filter}"
     if fps:
         video_filter = f"fps={fps},{video_filter}"
-    if keyframes_only and drop_sei_bsf is not None:
+    picks_i_pictures = keyframes_only and drop_sei_bsf == DROP_H264_SEI
+    if picks_i_pictures:
         video_filter = f"select=eq(pict_type\\,I),{video_filter}"
     command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "info"]
     if gpu is not None and ffmpeg_threads is not None and ffmpeg_threads > 0:
@@ -383,12 +385,11 @@ def decode_command(
         # and with only ``drop`` set ``noise`` leaves every kept packet's bytes alone.
         packet_filters.append("noise=drop=" + "+".join(drops))
     if drop_sei_bsf is not None:
-        packet_filters.append(drop_sei_bsf)
-        command += WITHOUT_SEI_ARGS
-    if packet_filters:
-        command += ["-bsf:V:0", ",".join(packet_filters)]
+        command += without_sei_args(",".join([*packet_filters, drop_sei_bsf]))
+    elif packet_filters:
+        command += ["-bsf:V:0", *packet_filters]
     if keyframes_only:
-        command += ["-skip_frame", "nokey"] if drop_sei_bsf is None else []
+        command += [] if picks_i_pictures else ["-skip_frame", "nokey"]
     elif skip_non_ref:
         command += ["-skip_frame", "noref"]
     command += ["-ss", f"{start_s:.3f}"]
