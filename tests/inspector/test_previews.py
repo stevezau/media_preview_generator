@@ -173,6 +173,22 @@ class TestJellyfin:
         # Frame i is on sheet i // 100, so sheet 3's five frames are 300 to 304.
         assert info["thumbnail_count"] == 305
 
+    @pytest.mark.parametrize("filled", [1, 3, 10, 14])
+    def test_the_edge_of_a_picture_that_leaks_into_an_empty_tile_is_no_picture(self, sheet_dir, filled):
+        """JPEG blocks are 16 pixels high and a 320x180 picture isn't a whole number of them."""
+        sheet = Image.new("RGB", (3200, 1800))
+        picture = Image.linear_gradient("L").resize((320, 180))
+        for i in range(filled):
+            row, col = divmod(i, 10)
+            sheet.paste(Image.merge("RGB", (picture, Image.new("L", (320, 180), 200), picture)), (col * 320, row * 180))
+        sheet.save(sheet_dir / "0.jpg", "JPEG", quality=85)
+        with Image.open(sheet_dir / "0.jpg") as saved:
+            row, col = divmod(filled - 1, 10)
+            below = saved.crop((col * 320, (row + 1) * 180, (col + 1) * 320, (row + 2) * 180))
+            assert below.getbbox() is not None, "nothing leaked, so this test proves nothing"
+
+        assert trickplay_sheet_info(str(sheet_dir))["thumbnail_count"] == filled
+
     def test_a_last_sheet_that_cannot_be_scanned_counts_as_full_and_is_logged(self, sheet_dir):
         whole = sheet_dir / "0.jpg"
         _write_sheet(whole, tiles_filled=3)
