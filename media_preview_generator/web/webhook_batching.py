@@ -284,6 +284,11 @@ def clean_title_from_basename(basename: str) -> str:
     return stem
 
 
+def webhook_title(title: str | None, path: str) -> str:
+    """What a webhook's file is called on its jobs and in the webhook history: the title sent, else its cleaned name."""
+    return (title or "").strip() or clean_title_from_basename(os.path.basename(path))
+
+
 def summarise_names(paths: list[str]) -> str:
     """The first two basenames, for a log line about a delivery that may list a whole show."""
     return ", ".join([os.path.basename(path) for path in paths[:2]] + (["…"] if len(paths) > 2 else []))
@@ -368,9 +373,7 @@ def create_vendor_webhook_job(
         )
     fresh = [path for path, age_sec in ages.items() if age_sec is None]
     if not fresh:
-        add_history_entry(
-            safe_source, "Webhook", title or os.path.basename(next(iter(files))), "deduped", **server_labels
-        )
+        add_history_entry(safe_source, "Webhook", webhook_title(title, next(iter(files))), "deduped", **server_labels)
         return None
 
     try:
@@ -383,7 +386,7 @@ def create_vendor_webhook_job(
         # Vendor-webhook callers (Plex/Emby/Jellyfin) don't always pass a payload-derived title, so fall back to a
         # basename-parsed clean title — keeps the Job-Queue Library column readable and consistent with
         # Sonarr/Radarr rows that already get "Show SxxEyy" / "Movie (Year)" from their structured payload.
-        library_display = (title or "").strip() or clean_title_from_basename(os.path.basename(first))
+        library_display = webhook_title(title, first)
 
         settings = get_settings_manager()
         retry_count, retry_delay = retry_policy(settings)
@@ -463,7 +466,7 @@ def create_vendor_webhook_job(
     add_history_entry(
         safe_source,
         "Webhook",
-        title or basenames[0],
+        library_display,
         "queued",
         job_id=job.id,
         path_count=len(wanted),
@@ -620,7 +623,7 @@ def schedule_webhook_job(
     """
     safe_source = str(source or "unknown")
     normalized_path = normalise_server_path(file_path)
-    safe_title = str(title or "").strip() or clean_title_from_basename(os.path.basename(normalized_path or "Unknown"))
+    safe_title = webhook_title(title, normalized_path or "Unknown")
     if not normalized_path:
         logger.warning(
             "Webhook from {}: ignored {!r}: the payload didn't carry a file path. "

@@ -25,6 +25,7 @@ from media_preview_generator.job_kinds import (
 )
 from media_preview_generator.jobs.lifecycle import WEBHOOK_FILES
 from media_preview_generator.jobs.run_result import RunResult
+from media_preview_generator.web import webhook_history
 
 pytest_plugins = ["tests.helpers.webhook_fixtures"]
 pytestmark = [pytest.mark.journey, pytest.mark.usefixtures("no_early_scan")]
@@ -409,6 +410,7 @@ class TestTheJobsOfOneFileShareItsTitle:
             [f"Plex loudness · {title}"],
             [f"Plex voice activity · {title}"],
         ]
+        assert {entry["title"] for entry in webhook_history.webhook_history} == {title}
 
     def test_a_file_the_payload_does_not_name_is_not_called_after_another_one(self, make_app):
         """Loudness is on for one of the two libraries, so its job has one file: the delivery's second."""
