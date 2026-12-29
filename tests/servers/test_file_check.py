@@ -195,8 +195,10 @@ class TestSuggestedMapping:
     def test_a_folder_outside_the_media_root_is_not_offered(self, container, monkeypatch):
         monkeypatch.setattr(file_check, "MEDIA_ROOT", str(container.root / "media"))
         container.mount("/other", "movies/" + FILM)
+        media = container.mount("/media", "movies/" + FILM)
 
-        assert _check({"1": ["/data/movies/" + FILM]})["suggested_mappings"] == []
+        suggested = _check({"1": ["/data/movies/" + FILM]})["suggested_mappings"]
+        assert suggested == [{"remote_prefix": "/data", "local_prefix": media}]
 
     def test_nothing_mounted_suggests_nothing(self, container):
         result = _check({"1": ["/data/movies/" + FILM]})
@@ -241,10 +243,10 @@ class TestStalledShare:
         def stall(name, folder):
             real = getattr(file_check, name)
 
-            def read(path, *args):
-                if path.startswith(folder):
+            def read(paths, *args):
+                if folder in str(paths):
                     over.wait(20)
-                return real(path, *args)
+                return real(paths, *args)
 
             monkeypatch.setattr(file_check, name, read)
 
@@ -253,7 +255,7 @@ class TestStalledShare:
 
     def test_its_library_says_so_and_the_others_are_checked(self, container, stalled):
         here, away = container.add("/media/a.mkv"), container.add("/nas/b.mkv")
-        stalled("user_file_within", str(container.root / "nas"))
+        stalled("first_file_within", str(container.root / "nas"))
         tv = Library(id="2", name="TV", remote_paths=(str(container.root / "nas"),), kind="tvshows")
 
         rows = _check({"1": [here], "2": [away]}, _movies(str(container.root / "media")), tv)["files"]
@@ -303,6 +305,20 @@ class TestSaving:
     )
     def test_it_doesnt_matter_when_previews_go_to_the_servers_own_folder(self, film, read_only, server_type, output):
         assert self._status(film, type=server_type, output=output)["status"] == "ok"
+
+    @pytest.mark.parametrize(
+        ("server_type", "output", "beside"),
+        [
+            (ServerType.EMBY, {}, True),
+            (ServerType.JELLYFIN, {}, True),
+            (ServerType.JELLYFIN, {"save_with_media": False}, False),
+            (ServerType.PLEX, {}, False),
+        ],
+    )
+    def test_it_says_whether_previews_go_beside_the_video(self, film, server_type, output, beside):
+        answer = _check({"1": [film]}, type=server_type, output=output)
+
+        assert answer["saves_beside_the_video"] is beside
 
     def test_a_read_only_mount_is_named_as_the_reason(self, film, read_only, monkeypatch):
         monkeypatch.setattr(file_check, "mount_type_and_read_only", lambda path: ("ext4", True))

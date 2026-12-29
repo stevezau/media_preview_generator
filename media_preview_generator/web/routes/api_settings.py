@@ -14,8 +14,8 @@ from ...allowed_paths import (
     PATH_OUTSIDE_MEDIA_ROOT,
     PLEX_DATA_ROOT,
     clean_absolute_path,
+    first_file_within,
     safe_resolve_within,
-    user_file_within,
 )
 from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
 from ...config.limits import DEFAULT_SERVER_TIMEOUT, SETTING_INT_RANGES, VALID_LOG_LEVELS
@@ -912,7 +912,7 @@ def validate_local_path():
 @api_token_required
 def preview_file_path():
     """Resolve one sample media path using draft mappings without opening or processing it."""
-    from ...path_mapping import apply_path_mappings, apply_webhook_prefixes
+    from ...path_mapping import translated_paths
 
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -947,14 +947,9 @@ def preview_file_path():
         return jsonify({"error": "Enter an absolute path reported by your media server or webhook."}), 400
     if ".." in path.split("/"):
         return jsonify({"error": "Use a file path without parent-directory segments."}), 400
-    candidates = [
-        local
-        for translate in (apply_path_mappings, apply_webhook_prefixes)
-        for local in translate(path, mappings)
-        if local != path
-    ] or [path]
+    candidates = translated_paths(path, mappings)
     # One server folder can be spread over several disks here: the one that has the file counts.
-    mapped = next((local for local in candidates if user_file_within(local, MEDIA_ROOT)), candidates[0])
+    mapped = first_file_within(candidates, MEDIA_ROOT) or next((local for local in candidates if local != path), path)
     if not os.path.isabs(mapped):
         return jsonify({"error": "The resulting path must be absolute inside this container. Check the mapping."}), 400
     resolved = safe_resolve_within(mapped, MEDIA_ROOT)

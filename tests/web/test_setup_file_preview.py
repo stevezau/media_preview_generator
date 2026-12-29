@@ -68,6 +68,15 @@ def test_a_file_is_found_on_whichever_disk_has_it(authed_client, media_root, sou
     assert (answer["local_path"], answer["readable"]) == (str(media_root / "disk2" / "video.mkv"), True)
 
 
+def test_a_folder_mapped_to_itself_and_to_another_disk(authed_client, media_root):
+    (media_root / "video.mkv").touch()
+    mappings = [{"remote_prefix": str(media_root), "local_prefix": local} for local in ("/disk2", str(media_root))]
+
+    answer = authed_client.post(ENDPOINT, json={"path": f"{media_root}/video.mkv", "path_mappings": mappings}).json
+
+    assert (answer["local_path"], answer["readable"]) == (str(media_root / "video.mkv"), True)
+
+
 @pytest.mark.parametrize("kind", ["missing", "directory", "unreadable"])
 def test_file_outcomes_are_distinct(authed_client, media_root, monkeypatch, kind):
     candidate = media_root / "item"

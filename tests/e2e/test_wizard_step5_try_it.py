@@ -302,20 +302,19 @@ class TestNextSteps:
         expect(rows.locator("a, button")).to_have_count(0)
 
     @pytest.mark.parametrize(
-        "action",
+        ("action", "bulk"),
         [
-            {"action": "install_plugin"},
-            {"action": "apply_flag", "args": {"flag": "x"}, "confirm": {"kind": "type", "phrase": "delete"}},
-            {"action": "apply_flag", "args": {"flag": "x"}, "bulk": False},
-            None,
+            ({"action": "install_plugin"}, None),
+            ({"action": "apply_flag", "args": {"flag": "x"}, "confirm": {"kind": "type", "phrase": "delete"}}, None),
+            ({"action": "apply_flag", "args": {"flag": "x"}}, False),
+            (None, None),
         ],
         ids=["plugin", "typed-confirmation", "reaches-further", "by-hand"],
     )
     def test_a_setting_that_is_no_plain_switch_is_left_to_the_servers_page(
-        self, wizard_page: Page, app_url_wizard: str, action: dict | None
+        self, wizard_page: Page, app_url_wizard: str, action: dict | None, bulk: bool | None
     ) -> None:
         mock_wizard(wizard_page)
-        bulk = (action or {}).pop("bulk", None)
         mock_readiness(wizard_page, [trickplay_off(actions={"enable": action} if action else {}, bulk=bulk)])
         drive_wizard_to(wizard_page, app_url_wizard, 5)
 

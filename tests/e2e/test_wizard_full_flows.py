@@ -12,7 +12,7 @@ import pytest
 from playwright.sync_api import Page, Route, expect
 
 from ._helpers import add_emby_server, drive_wizard_to, expect_wizard_step
-from ._mocks import capture_servers_save, mock_wizard
+from ._mocks import capture_servers_save, mock_check_files, mock_wizard
 
 # What the step 4 fields are changed to (the defaults are 10 s, quality 4 and 2 FFmpeg threads).
 _DEVICES = [{"device": f"/dev/nvidia{n}", "name": f"Test GPU {n}", "type": "nvidia"} for n in (0, 1)]
@@ -116,6 +116,8 @@ class TestEmbyHappyPath:
 
         wizard_page.route("**/api/servers/srv-test-1", record_patch)
 
+        asked = mock_check_files(wizard_page, saves_beside=True)
+
         # Only Plex has step 2: libraries are ticked on step 3, and there is no Plex config folder.
         add_emby_server(wizard_page, app_url_wizard)
         expect(wizard_page.locator("#setupProgressCurrent")).to_have_text("Step 2 of 4 · Files")
@@ -137,7 +139,7 @@ class TestEmbyHappyPath:
                 "verify_ssl": True,
             }
         ]
-        assert mocks.files_checked == [{"server_id": "srv-test-1", "path_mappings": [], "library_ids": ["1", "2"]}]
+        assert asked == [{"server_id": "srv-test-1", "path_mappings": [], "library_ids": ["1", "2"]}]
         (paths,) = patched
         assert (paths["path_mappings"], paths["exclude_paths"]) == ([], [])
         assert [(lib["id"], lib["enabled"]) for lib in paths["libraries"]] == [("1", True), ("2", True)]

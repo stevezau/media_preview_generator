@@ -90,7 +90,7 @@ class TestPlexConfigFolderValidation:
         wizard_page.locator("#step3Next").click()
 
         expect(dialog).to_contain_text("Folder not found. Jobs won't start until this folder is right.")
-        _close_dialog_with(wizard_page, "#appConfirmModalCancelBtn")
+        accept_app_confirm(wizard_page, button="#appConfirmModalCancelBtn")
         expect(wizard_page.locator('[data-step="3"].setup-step')).to_be_visible()
         expect(wizard_page.locator("#step3Next")).to_be_enabled()
         assert saved == []
@@ -250,15 +250,6 @@ class TestPathMappingPrefixKeys:
         ]
 
 
-def _close_dialog_with(page: Page, button: str) -> None:
-    # Bootstrap ignores a close asked for while the dialog is still fading in.
-    page.wait_for_function(
-        "() => !bootstrap.Modal.getInstance(document.getElementById('appConfirmModal'))._isTransitioning"
-    )
-    page.locator(button).click()
-    expect(page.locator("#appConfirmModal")).to_be_hidden()
-
-
 @pytest.mark.e2e
 class TestFileCheck:
     @pytest.mark.parametrize(
@@ -270,7 +261,7 @@ class TestFileCheck:
             (
                 checked_file(status="not_found", server_path="/data/a.mkv", local_path="/media/a.mkv"),
                 "bad",
-                "Home Plex says /data/a.mkv. This app looked for /media/a.mkv.",
+                "Plex says /data/a.mkv. This app looked for /media/a.mkv.",
             ),
             (checked_file(status="not_found"), "bad", "Nothing is at /media/Movies/Film (2024).mkv"),
             (checked_file(status="empty"), "none", "No videos in this library yet."),
@@ -288,7 +279,7 @@ class TestFileCheck:
 
         row = wizard_page.locator("#fileCheckRows li")
         expect(row).to_have_attribute("data-tone", tone)
-        expect(row).to_contain_text(says.replace("Home Plex", "Plex"))
+        expect(row).to_contain_text(says)
         if file["reason"]:
             expect(row).to_contain_text(file["reason"])
 
@@ -378,8 +369,8 @@ class TestFileCheck:
 
         dialog = wizard_page.locator("#appConfirmModal")
         expect(dialog).to_contain_text("Check the paths")
-        expect(dialog).to_contain_text("This app can't use the files of Movies yet, so they get no previews.")
-        _close_dialog_with(wizard_page, "#appConfirmModalCancelBtn")
+        expect(dialog).to_contain_text("This app can't use the files in Movies yet, so they get no previews.")
+        accept_app_confirm(wizard_page, button="#appConfirmModalCancelBtn")
         expect_wizard_step(wizard_page, 3)
         assert not [b for b in mocks.settings_saved if "plex_config_folder" in b]
 
@@ -540,7 +531,7 @@ class TestReadingANewServersLibraries:
         expect(wizard_page.locator("#appConfirmModal")).to_contain_text(
             "This server has no libraries to make previews for yet."
         )
-        _close_dialog_with(wizard_page, "#appConfirmModalCancelBtn")
+        accept_app_confirm(wizard_page, button="#appConfirmModalCancelBtn")
         wizard_page.route(refresh, lambda route: _libraries(route, "Films"))
         wizard_page.locator("#fileCheckAgain").click()
 

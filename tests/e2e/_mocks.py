@@ -373,12 +373,18 @@ def checked_file(library: str = "Movies", status: str = "ok", **fields) -> dict:
     }
 
 
-def mock_check_files(page: Page, files: list[dict] | None = None, suggested: list[dict] | None = None) -> list[dict]:
+def mock_check_files(
+    page: Page, files: list[dict] | None = None, suggested: list[dict] | None = None, *, saves_beside: bool = False
+) -> list[dict]:
     """POST /api/servers/<id>/check-files. Returns the bodies sent, each with its ``server_id``.
 
     ``files`` defaults to one usable film. Change the two lists between calls to change the next answer.
     """
-    answer = {"files": [checked_file()] if files is None else files, "suggested_mappings": suggested or []}
+    answer = {
+        "files": [checked_file()] if files is None else files,
+        "suggested_mappings": suggested or [],
+        "saves_beside_the_video": saves_beside,
+    }
     asked: list[dict] = []
 
     def handler(route: Route) -> None:
@@ -411,7 +417,8 @@ def mock_first_preview(
 ) -> list[dict]:
     """The job the wizard's last step starts, its result and its preview. Returns the bodies that started it.
 
-    The job runs for one poll, then has the status ``ends``, and its file ends with ``outcome`` and ``reason``.
+    The job runs for two polls, so a check that looks once a second sees it. Then it has the status ``ends``, and its
+    file ends with ``outcome`` and ``reason``.
     ``preview`` is what the app then finds for the file: a Plex BIF of 40 thumbnails by default, ``{}`` for nothing.
     """
     started: list[dict] = []
@@ -428,7 +435,7 @@ def mock_first_preview(
         polls.append(route.request.url)
         done = {"status": ends, "progress": {"percent": 100}}
         running = {"status": "running", "progress": {"percent": 42.4}}
-        _fulfill_json(route, {"id": "job-1", "error": None, **(running if len(polls) == 1 else done)})
+        _fulfill_json(route, {"id": "job-1", "error": None, **(running if len(polls) < 3 else done)})
 
     page.route("**/api/jobs/manual", start)
     page.route("**/api/jobs/job-1", job)

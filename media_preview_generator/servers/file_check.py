@@ -13,7 +13,7 @@ from functools import partial
 from itertools import islice
 from typing import Any
 
-from ..allowed_paths import MEDIA_ROOT, user_file_within, user_path_within
+from ..allowed_paths import MEDIA_ROOT, first_file_within, user_path_within
 from ..config.paths import normalize_prefix, path_matches_prefix
 from ..filesystem import NAS_FOLDERS, PROC_MOUNTINFO, mount_points, mount_type_and_read_only, read_within
 from ..path_mapping import apply_path_mappings, library_local_folders, path_after_prefix
@@ -45,7 +45,8 @@ def check_files(server: MediaServer, config: ServerConfig, mappings: list[dict[s
 
     Returns:
         ``files``, a row for each library folder (``library_id``, ``library``, ``server_path``, ``local_path``,
-        ``status``, ``reason``, ``title``, ``size``), and ``suggested_mappings``, the mappings that would make its
+        ``status``, ``reason``, ``title``, ``size``), ``saves_beside_the_video``, whether that is where this server's
+        previews go, and ``suggested_mappings``, the mappings that would make its
         missing files found; two with one ``remote_prefix`` are copies to choose between. ``status`` is ``ok``,
         ``read_only`` (previews go beside the video and can't be saved there), ``unreadable`` (or its disk didn't
         answer in time), ``not_found``, ``empty`` (the library has no videos) or ``unlisted`` (the server didn't list
@@ -82,7 +83,11 @@ def check_files(server: MediaServer, config: ServerConfig, mappings: list[dict[s
     ]
     order = [library.id for library in config.libraries]
     files = sorted([row for row in rows if row] + unlisted, key=lambda row: order.index(row["library_id"]))
-    return {"files": files, "suggested_mappings": _suggest(missing)}
+    return {
+        "files": files,
+        "suggested_mappings": _suggest(missing),
+        "saves_beside_the_video": config.saves_beside_the_video,
+    }
 
 
 def _suggest(missing: list[tuple[str, str]]) -> list[dict[str, str]]:
@@ -148,10 +153,8 @@ def _check_files_of(
     found = []
     for item in items:
         # One server folder can be spread over several disks here, so each place it may be in is tried.
-        for local in apply_path_mappings(item.remote_path, mappings):
-            if path := user_file_within(local, MEDIA_ROOT):
-                found.append((os.path.getsize(path), path, item))
-                break
+        if path := first_file_within(apply_path_mappings(item.remote_path, mappings), MEDIA_ROOT):
+            found.append((os.path.getsize(path), path, item))
     if not found:
         server_path = items[0].remote_path
         return _row(library, "not_found", server_path, apply_path_mappings(server_path, mappings)[0])
@@ -261,7 +264,7 @@ def _mappings_for(server_path: str, library_folder: str, folders: list[str]) -> 
             mapping = {"remote_prefix": remote, "local_prefix": folder}
             if apply_path_mappings(server_path, [mapping]) != [local]:
                 continue
-            found = user_file_within(local, MEDIA_ROOT)
+            found = first_file_within([local], MEDIA_ROOT)
             # The same folder mounted twice is one place.
             if found and not any(os.path.samefile(found, other) for other, _ in fits):
                 fits.append((found, mapping))

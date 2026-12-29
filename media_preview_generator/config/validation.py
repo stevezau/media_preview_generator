@@ -87,7 +87,7 @@ def plex_folder_inside(folder: str) -> str:
     """Plex's config folder somewhere below ``folder``, where the common Plex images keep it; "" when it isn't there."""
     for inside in _PLEX_FOLDER_INSIDE:
         candidate = os.path.join(folder, inside)
-        if os.path.isdir(os.path.join(candidate, "Media")):
+        if os.path.isdir(os.path.join(candidate, "Media", "localhost")):
             return candidate
     return ""
 

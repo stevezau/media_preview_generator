@@ -70,6 +70,24 @@ def test_a_gpu_that_is_already_in_a_group_keeps_its_own_count(settings, detected
     assert [row[3] for row in _workers(settings)] == [1, 3, 1]
 
 
+def test_a_nodes_gpu_at_the_same_path_is_another_gpu(settings, detected):
+    detected[:] = [IRIS]
+    group_settings.use_detected_gpus()
+    groups = settings.worker_groups
+    groups[1]["id"] = "nuc"
+    groups[1]["members"][0]["node"] = "node-1"
+    settings.set("nodes", [{"id": "node-1", "name": "NUC"}])
+    settings.update_worker_groups(groups)
+
+    group_settings.use_detected_gpus()
+
+    assert [member.get("node") for group in settings.worker_groups for member in group["members"]] == [
+        None,
+        "node-1",
+        None,
+    ]
+
+
 def test_no_gpu_leaves_the_cpu_worker_alone(settings, detected):
     revision = settings.worker_groups_revision
 

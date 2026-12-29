@@ -47,14 +47,14 @@
     // An empty library is no problem: its videos are found when they arrive.
     const isUsable = (file) => file.status === 'ok' || file.status === 'empty';
 
-    function fileRow(file, serverType) {
+    function fileRow(file, serverType, savesBeside) {
         const library = file.library;
         const server = serverTypeName(serverType);
         switch (file.status) {
             case 'ok':
                 return row({
                     tone: 'ok', title: library,
-                    detail: `This app can open ${code(file.local_path)}${serverType === 'plex' ? '' : ' and save its preview beside it'}.`,
+                    detail: `This app can open ${code(file.local_path)}${savesBeside ? ' and save its preview beside it' : ''}.`,
                 });
             case 'empty':
                 return row({ tone: 'none', title: library, detail: 'No videos in this library yet.' });
@@ -78,7 +78,7 @@
     let check = { files: null, error: '', finished: Promise.resolve() };
 
     function drawFiles(answer, { serverType, onUseMapping }) {
-        $('fileCheckRows').replaceChildren(...answer.files.map((file) => fileRow(file, serverType)));
+        $('fileCheckRows').replaceChildren(...answer.files.map((file) => fileRow(file, serverType, answer.saves_beside_the_video)));
         const server = serverTypeName(serverType);
         const mappings = answer.suggested_mappings;
         const fix = $('fileCheckFix');
@@ -142,7 +142,7 @@
         if (check.error) return `${check.error.replace(/\.$/, '')}.`;
         if (!check.files || !check.files.length) return 'This server has no libraries to make previews for yet.';
         const libraries = [...new Set(check.files.filter((file) => !isUsable(file)).map((file) => file.library))];
-        return libraries.length ? `This app can't use the files of ${libraries.join(', ')} yet, so they get no previews.` : '';
+        return libraries.length ? `This app can't use the files in ${libraries.join(', ')} yet, so they get no previews.` : '';
     }
 
     // The quickest file for a first preview, or null when none can be used.
@@ -210,7 +210,7 @@
         const running = job.status === 'running';
         const percent = Math.round((job.progress && job.progress.percent) || 0);
         $('tryBar').style.width = `${running ? percent : 0}%`;
-        $('tryStatus').textContent = running ? `Making previews: ${percent}%` : 'Waiting for a worker…';
+        $('tryStatus').textContent = running ? `Making previews: ${percent}%` : 'Pending: no worker is free yet';
     }
 
     async function tryFile(server, file) {

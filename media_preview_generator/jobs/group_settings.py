@@ -30,7 +30,7 @@ def use_detected_gpus() -> None:
         if settings.is_setup_complete():
             return
         groups = settings.worker_groups
-        used = {policy["device"] for policy in member_policies(groups)}
+        used = {policy["device"] for policy in member_policies(groups) if not policy.get("node")}
         added = groups_from_legacy({"cpu_threads": 0}, [gpu for gpu in working if gpu.get("device") not in used])
         if not added:
             return

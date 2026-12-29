@@ -883,7 +883,11 @@ class TestThePlexFolderAboveTheRealOne:
         assert str(real) in answer["error"]
         assert self._ask(client, answer["suggested_folder"])["valid_plex_structure"] is True
 
-    def test_a_folder_without_plex_suggests_nothing(self, client, tmp_path):
+    @pytest.mark.parametrize("inside", [None, "Plex Media Server/Media"], ids=["empty", "not-a-plex-folder"])
+    def test_a_folder_without_plex_suggests_nothing(self, client, tmp_path, inside):
+        if inside:
+            (tmp_path / inside).mkdir(parents=True)
+
         answer = self._ask(client, tmp_path)
 
         assert answer["suggested_folder"] == ""
