@@ -2,6 +2,8 @@
 # imports (plex_db/, markers/publishers/, plex_chapters.py and the node server), at the versions the
 # app itself is tested with; gunicorn is replaced by waitress, which runs on Windows. Nothing of the worker role
 # (numpy, FFmpeg bindings, GPU libraries) belongs here: the build bundles whatever this file installs.
+# The builds install requirements-windows.lock.txt and ../macos/requirements-macos.lock.txt, made from this file with
+# hashes. After a change here, run the command at the top of each lock again.
 # Keep pillow at or above the app's own floor in pyproject.toml: it decodes untrusted images.
 flask==3.1.3
 werkzeug==3.1.9

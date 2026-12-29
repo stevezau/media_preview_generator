@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import plistlib
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
 import pytest
+from filelock import FileLock
 
 from media_preview_generator.nodes.server import identity
 from media_preview_generator.nodes.server.link import LinkRunner
@@ -34,7 +38,7 @@ try:
     data = open(path, "rb").read()
     value = json.loads(data) if data.lstrip().startswith(b"{{") else plistlib.loads(data)
     for part in key.split("."):
-        value = value[part]
+        value = value[int(part) if isinstance(value, list) else part]
 except Exception:
     print("Could not extract value")
     sys.exit(1)
@@ -58,6 +62,8 @@ def mac(tmp_path):
     _stub(stubs, "sw_vers", "#!/bin/sh\necho 15.1\n")
     _stub(stubs, "shasum", '#!/bin/sh\nshift 2\nexec sha256sum "$@"\n')
     _stub(stubs, "plutil", PLUTIL)
+    # Never the real one: on a developer's Mac the installer would stop that Mac's own node.
+    _stub(stubs, "launchctl", "#!/bin/sh\nexit 1\n")
     _stub(stubs, "curl", f'#!/bin/sh\necho "$@" >>"{tmp_path}/downloads"\nexit 1\n')
     (tmp_path / "home").mkdir()
     return tmp_path
@@ -81,6 +87,66 @@ def _refused(mac: Path, result: subprocess.CompletedProcess[str], message: str) 
     assert "K7QF" not in result.stdout + result.stderr
     assert not (mac / "downloads").exists()
     assert not (mac / "home" / "Library").exists()
+
+
+@pytest.fixture
+def port_9494_taken():
+    """Something listens on 9494, as a Plex database node on the same Mac does (or already did on this host).
+
+    The tests that use it take turns: a parallel one that found the port taken would lose it halfway.
+    """
+    with FileLock(Path(tempfile.gettempdir()) / "mpg-tests-port-9494.lock"), socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind(("127.0.0.1", 9494))
+            listener.listen()
+        except OSError as exc:
+            assert exc.errno == errno.EADDRINUSE
+        yield
+
+
+def _agent(mac: Path, label: str, content: dict) -> None:
+    folder = mac / "home/Library/LaunchAgents"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{label}.plist").write_bytes(plistlib.dumps(content))
+
+
+def test_the_command_from_add_node_installs_beside_a_plex_database_node(mac, port_9494_taken):
+    result = _install(mac, "--app", APP, "--code", CODE)
+    assert "is in use" not in result.stderr
+    assert (mac / "downloads").exists(), result.stderr
+
+
+@pytest.mark.parametrize("installed_port", [None, "9500"], ids=["a first install", "an update"])
+def test_the_plex_database_node_installs_beside_a_worker_node(mac, port_9494_taken, installed_port):
+    label = "dev.mediapreviewgenerator.plexdbnode"
+    if installed_port:
+        _agent(mac, label, {"ProgramArguments": ["PlexDbNode", "--port", installed_port]})
+    build = mac / "PlexDbNode"
+    _stub(build, "PlexDbNode", "#!/bin/sh\nexit 0\n")
+    (build / "_internal").mkdir()
+    env = {**os.environ, "HOME": str(mac / "home"), "PATH": f"{mac / 'bin'}:{os.environ['PATH']}"}
+    result = subprocess.run(
+        ["bash", str(MACOS / "install.sh"), "--source", str(build), "--no-icon"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=BASH_TIMEOUT_S,
+    )
+    assert "is in use" not in result.stderr
+    # The login item is written before the first step that needs a real Mac.
+    command = plistlib.loads((mac / f"home/Library/LaunchAgents/{label}.plist").read_bytes())["ProgramArguments"]
+    program = mac / "home/Library/Application Support/MediaPreviewGenerator/PlexDbNode/PlexDbNode"
+    assert command[0] == str(program), result.stderr
+    port = command[2]
+    assert port == "9500" if installed_port else 9494 < int(port) < 9514, result.stderr
+
+
+def test_a_port_the_user_picked_is_never_swapped_for_another(mac, port_9494_taken):
+    result = _install(mac, "--app", APP, "--code", CODE, "--port", "9494")
+    assert result.returncode == 1
+    assert "Port 9494 is in use" in result.stderr
 
 
 @pytest.mark.parametrize(

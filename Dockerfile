@@ -50,24 +50,28 @@ WORKDIR /build
 # ---------------------------------------------------------------------------
 # Layer A: pre-cache the DEPENDENCY wheels, at the versions and hashes in uv.lock.
 #
-# This layer is keyed only on pyproject.toml and uv.lock. Without the split,
+# This layer is keyed only on pyproject.toml, uv.lock and docker/build-requirements.txt. Without the split,
 # every Python source change at the next layer would invalidate the wheel cache
 # and force pip to rebuild ~50 dep wheels (Flask, plexapi, APScheduler,
 # gunicorn, transitive deps) from scratch — adding 30-60s per build job
 # (one build job per platform in CI).
 #
 # uv only turns the lock into a requirements file for this platform and the others (--locked fails the build when the
-# lock no longer matches pyproject.toml). Its version is the uv==x pin in the dev extras.
+# lock no longer matches pyproject.toml). uv and what builds our wheel (Layer B) come from a lock with hashes too, so
+# nothing unpinned runs in a release build. --ignore-installed: pip can't uninstall a copy apt brought in.
+# --only-binary: a dependency published only as an sdist would fetch its build backend without a hash.
 # ---------------------------------------------------------------------------
 COPY pyproject.toml uv.lock ./
-RUN pip3 install --no-cache-dir "$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' pyproject.toml)" && \
+COPY docker/build-requirements.txt ./
+RUN pip3 install --no-cache-dir --ignore-installed --only-binary=:all: --require-hashes -r build-requirements.txt && \
     uv export --locked --no-emit-project --quiet -o requirements.txt && \
-    pip3 wheel --wheel-dir=/wheels --no-cache-dir --require-hashes -r requirements.txt
+    pip3 wheel --wheel-dir=/wheels --no-cache-dir --require-hashes -r requirements.txt --only-binary=:all:
 
 # ---------------------------------------------------------------------------
 # Layer B: build the APP wheel only, reusing the cached deps above.
 #
 # --no-deps tells pip to skip dep resolution (already pre-built).
+# --no-build-isolation builds with Layer A's locked tools; isolation would fetch them again without hashes.
 # Source-only changes invalidate just this layer (~5-10s of work),
 # keeping iteration speed high.
 #
@@ -79,9 +83,9 @@ COPY media_preview_generator/ ./media_preview_generator/
 ARG SETUPTOOLS_SCM_PRETEND_VERSION=""
 RUN if [ -n "$SETUPTOOLS_SCM_PRETEND_VERSION" ]; then \
       SETUPTOOLS_SCM_PRETEND_VERSION_FOR_MEDIA_PREVIEW_GENERATOR=$SETUPTOOLS_SCM_PRETEND_VERSION \
-      pip3 wheel --wheel-dir=/wheels --no-cache-dir --no-deps .; \
+      pip3 wheel --wheel-dir=/wheels --no-cache-dir --no-build-isolation --no-deps .; \
     else \
-      pip3 wheel --wheel-dir=/wheels --no-cache-dir --no-deps .; \
+      pip3 wheel --wheel-dir=/wheels --no-cache-dir --no-build-isolation --no-deps .; \
     fi
 
 # =============================================================================

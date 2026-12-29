@@ -44,16 +44,16 @@ _PLUGIN_INSTRUCTIONS = {
     "jellyfin": {
         "plugin_name": "Jellyfin Webhook plugin (official)",
         "install_url": "https://github.com/jellyfin/jellyfin-plugin-webhook",
-        # Jellyfin's official Webhook plugin's Generic Destination
-        # exposes a 'Headers' section — confirmed in the plugin's
-        # configuration page since v15.x. Token goes there, not in URL.
+        # Every name is the plugin's own, from its config page. A Generic Destination without a template sends an empty
+        # body; 'Send All Properties' is the body this app reads the file from.
         "config_steps": [
             "In Jellyfin: Dashboard → Plugins → Catalog → install 'Webhook' (restart Jellyfin if prompted).",
             "Dashboard → Plugins → Webhook → 'Add Generic Destination'.",
             "Set 'Webhook Url' to the address shown above.",
-            "Expand 'Headers', click 'Add Header', set Key: 'X-Auth-Token', Value: [YOUR WEBHOOK SECRET] (set or generate it under Automation → Triggers → Settings).",
+            "Click 'Add Request Header' and set Key: 'X-Auth-Token', Value: [YOUR WEBHOOK SECRET] (set or generate it under Automation → Triggers → Settings).",
             "Under 'Notification Type', tick 'Item Added'.",
-            "Set 'Item Type' to Movie + Episode at minimum.",
+            "Under 'Item Type', tick 'Movies' and 'Episodes'.",
+            "Tick 'Send All Properties (ignores template)'. Without it Jellyfin sends an empty message, and this app can't tell which file is new.",
             "Save.",
         ],
     },

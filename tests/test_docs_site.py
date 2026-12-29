@@ -446,6 +446,16 @@ class TestGithubMarkdownParity:
         assert tables > 10
         assert unwrapped == {}
 
+    def test_no_line_with_a_bar_in_it_becomes_a_table(self, site: Path) -> None:
+        # kramdown draws "[one](a) | [two](b)" as a table without a header row; GitHub shows the line as it is.
+        offenders = [
+            f"{path.relative_to(site)}: {re.sub('<[^>]+>', ' ', table).split()}"
+            for path in site.rglob("*.html")
+            for table in re.findall(r"<table.*?</table>", path.read_text(encoding="utf-8"), re.DOTALL)
+            if "<th" not in table
+        ]
+        assert offenders == []
+
     def test_no_list_or_table_is_swallowed_into_a_paragraph(self, site: Path) -> None:
         # A "- item" or "| a | b |" line with no blank line before it renders as literal text in a <p>.
         offenders = []
