@@ -1,4 +1,5 @@
-# What builds a release: uv (the version pyproject.toml's dev extras pin) and pyproject.toml's [build-system] requires.
+# What builds a release: uv (the minor version pyproject.toml's dev extras pin) and pyproject.toml's [build-system]
+# requires.
 # tests/test_dependency_lock.py fails when either drifts. The command that makes the lock is in its header.
 uv==0.14.0
 setuptools>=64

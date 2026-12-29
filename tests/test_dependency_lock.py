@@ -84,10 +84,11 @@ def test_dependabot_updates_the_lock():
     assert app["allow"] == [{"dependency-type": "all"}]
 
 
-def test_the_build_lock_has_the_uv_the_dev_extras_pin():
+def test_the_image_builds_with_a_uv_that_reads_the_lock_the_dev_extras_uv_writes():
+    """The same minor version: Dependabot raises the pin about weekly, and not this lock."""
     [pin] = [r for r in PYPROJECT["project"]["optional-dependencies"]["dev"] if r.startswith("uv==")]
 
-    assert _build_pins()["uv"] == pin.removeprefix("uv==")
+    assert _build_pins()["uv"].split(".")[:2] == pin.removeprefix("uv==").split(".")[:2]
 
 
 @pytest.mark.parametrize("entry", PYPROJECT["build-system"]["requires"])
