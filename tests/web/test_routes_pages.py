@@ -358,7 +358,7 @@ class TestStarCard:
         assert body.index('id="noServersEmptyState"') < body.index('id="starCard"')
         assert 'href="https://github.com/stevezau/media_preview_generator"' in card
         assert 'target="_blank"' in card and 'rel="noopener noreferrer"' in card
-        assert "Star on GitHub" in card and "No thanks" in card
+        assert "Star on GitHub" in card and "Dismiss" in card
 
     def test_no_card_once_answered(self, authed_client):
         from media_preview_generator.web.settings_manager import get_settings_manager

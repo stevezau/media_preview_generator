@@ -686,6 +686,14 @@ function apiPut(url, data = {}, options) { return _apiCall('PUT', url, data, opt
 function apiPatch(url, data = {}, options) { return _apiCall('PATCH', url, data, options); }
 function apiDelete(url, options) { return _apiCall('DELETE', url, undefined, options); }
 
+// Opening GitHub from the Dashboard's star card or the top bar, or closing the card, means it is never shown again.
+// Hidden, not removed: a link taken out of the page during its own click doesn't open.
+function answerStarCard() {
+    const card = document.getElementById('starCard');
+    if (card) card.hidden = true;
+    apiPost('/api/system/star-card/answered').catch((err) => console.warn('Could not save the star card answer', err));
+}
+
 // Offered wherever Emby's plugin catalog doesn't list the plugin, so it can't be installed from this app.
 const EMBY_MANUAL_GUIDE_URL = 'https://mediapreviewgenerator.dev/guides/#emby-the-media-preview-bridge-for-emby-plugin';
 

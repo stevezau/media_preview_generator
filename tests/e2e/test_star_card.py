@@ -1,4 +1,4 @@
-"""E2E: the Dashboard's star card. Either button removes it, and it stays gone."""
+"""E2E: the Dashboard's star card. Any answer removes it, and it stays gone."""
 
 from __future__ import annotations
 
@@ -30,10 +30,8 @@ def star_app(tmp_path) -> Generator[str, None, None]:
 
 
 @pytest.mark.e2e
-@pytest.mark.parametrize("button", ["Star on GitHub", "No thanks"])
-def test_either_button_removes_the_card_for_good(
-    page: Page, context: BrowserContext, star_app: str, button: str
-) -> None:
+@pytest.mark.parametrize("answer", ["card link", "top bar link", "Dismiss"])
+def test_any_answer_removes_the_card_for_good(page: Page, context: BrowserContext, star_app: str, answer: str) -> None:
     context.add_cookies([_capture_session_cookie(star_app)])
     # The new tab the Star link opens stays off the network.
     context.route(f"{REPO}**", lambda route: route.fulfill(body="GitHub", content_type="text/html"))
@@ -41,10 +39,14 @@ def test_either_button_removes_the_card_for_good(
     page.goto(f"{star_app}/")
     card = page.locator("#starCard")
     expect(card).to_contain_text("12,000 files have new previews")
-    control = card.get_by_text(button, exact=True)
+    control = {
+        "card link": card.get_by_role("link", name="Star on GitHub"),
+        "top bar link": page.locator("#navStarBtn"),
+        "Dismiss": card.get_by_role("button", name="Dismiss"),
+    }[answer]
 
     with page.expect_response("**/api/system/star-card/answered") as answered:
-        if button == "Star on GitHub":
+        if answer != "Dismiss":
             with context.expect_page() as new_tab:
                 control.click()
             expect(new_tab.value).to_have_url(REPO)
