@@ -173,19 +173,29 @@ class TestJellyfin:
         # Frame i is on sheet i // 100, so sheet 3's five frames are 300 to 304.
         assert info["thumbnail_count"] == 305
 
-    @pytest.mark.parametrize("filled", [1, 3, 10, 14])
-    def test_the_edge_of_a_picture_that_leaks_into_an_empty_tile_is_no_picture(self, sheet_dir, filled):
-        """JPEG blocks are 16 pixels high and a 320x180 picture isn't a whole number of them."""
-        sheet = Image.new("RGB", (3200, 1800))
-        picture = Image.linear_gradient("L").resize((320, 180))
-        for i in range(filled):
+    @pytest.mark.parametrize(
+        ("size", "filled", "leaks_into"),
+        [((320, 180), 1, 10), ((320, 180), 3, 12), ((320, 180), 10, 19), ((320, 180), 14, 23), ((312, 176), 3, 3)],
+        ids=["below-1", "below-3", "below-a-full-row", "below-14", "beside-3"],
+    )
+    def test_the_edge_of_a_picture_that_leaks_into_an_empty_tile_is_no_picture(
+        self, sheet_dir, size, filled, leaks_into
+    ):
+        """JPEG blocks are 16 pixels: 180 isn't a whole number of them, and nor is 312."""
+        width, height = size
+
+        def box(i: int) -> tuple[int, int, int, int]:
             row, col = divmod(i, 10)
-            sheet.paste(Image.merge("RGB", (picture, Image.new("L", (320, 180), 200), picture)), (col * 320, row * 180))
+            return col * width, row * height, (col + 1) * width, (row + 1) * height
+
+        sheet = Image.new("RGB", (width * 10, height * 10))
+        shade = Image.linear_gradient("L").resize(size)
+        picture = Image.merge("RGB", (shade, Image.new("L", size, 200), shade))
+        for i in range(filled):
+            sheet.paste(picture, box(i))
         sheet.save(sheet_dir / "0.jpg", "JPEG", quality=85)
         with Image.open(sheet_dir / "0.jpg") as saved:
-            row, col = divmod(filled - 1, 10)
-            below = saved.crop((col * 320, (row + 1) * 180, (col + 1) * 320, (row + 2) * 180))
-            assert below.getbbox() is not None, "nothing leaked, so this test proves nothing"
+            assert saved.crop(box(leaks_into)).getbbox() is not None, "nothing leaked, so this test proves nothing"
 
         assert trickplay_sheet_info(str(sheet_dir))["thumbnail_count"] == filled
 

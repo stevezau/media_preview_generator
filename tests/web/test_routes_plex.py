@@ -341,6 +341,17 @@ class TestGetPlexServersConnectionList:
         assert server["connections"][0]["local"] is True
         assert server["connections"][1]["relay"] is True
 
+    @pytest.mark.parametrize(("reported", "name"), [("Living room", "Living room"), ("0f3c9a7d21be", None)])
+    @patch("requests.get")
+    def test_a_container_id_is_not_a_name(self, mock_get, client, reported, name):
+        self._configure_token()
+        connection = {"protocol": "http", "address": "10.0.0.5", "port": 32400, "local": True}
+        self._mock_resources(mock_get, [{"name": reported, "provides": "server", "connections": [connection]}])
+
+        resp = client.get("/api/plex/servers", headers=_api_headers())
+
+        assert [server["name"] for server in resp.get_json()["servers"]] == [name]
+
     @patch("requests.get")
     def test_missing_uri_falls_back_to_protocol_host_port(self, mock_get, client):
         self._configure_token()

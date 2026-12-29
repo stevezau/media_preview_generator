@@ -6,7 +6,7 @@ from flask import jsonify, request
 from loguru import logger
 
 from ... import __version__
-from ...servers.base import ServerConfig, ServerType
+from ...servers.base import ServerConfig, ServerType, chosen_name
 from ...servers.plex import PlexServer
 from ...utils import redact_secrets
 from ..auth import api_token_required
@@ -191,7 +191,7 @@ def get_plex_servers():
 
             servers.append(
                 {
-                    "name": resource.get("name"),
+                    "name": chosen_name(resource.get("name")),
                     "machine_id": resource.get("clientIdentifier"),
                     "host": best_conn.get("address"),
                     "port": best_conn.get("port", 32400),

@@ -22,6 +22,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let tickedServer = null;
     // What step 2's Next saves: the connection the libraries on screen were listed with.
     let loadedConnection = null;
+    const UNNAMED_PLEX = 'Unnamed Plex';
     let offeredLibraries = [];
     let librarySequence = 0;
     let savedPlexPromise = readSavedPlex();
@@ -118,7 +119,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 select.innerHTML = '';
                 const option = document.createElement('option');
                 option.value = JSON.stringify(selectedServer);
-                option.textContent = `${selectedServer.name || 'Plex Server'} (${selectedServer.uri})`;
+                option.textContent = `${selectedServer.name || UNNAMED_PLEX} (${selectedServer.uri})`;
                 option.selected = true;
                 select.appendChild(option);
                 select.classList.remove('d-none');
@@ -378,7 +379,7 @@ document.addEventListener('DOMContentLoaded', function() {
             servers.forEach(server => {
                 const option = document.createElement('option');
                 option.value = JSON.stringify(server);
-                option.textContent = `${server.name} (${server.host}:${server.port})`;
+                option.textContent = `${server.name || UNNAMED_PLEX} (${server.host}:${server.port})`;
                 if (server.owned) option.textContent += ' (owned)';
                 select.appendChild(option);
                 if (selectedServer && server.machine_id === selectedServer.machine_id) previous = option;
