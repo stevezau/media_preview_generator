@@ -46,6 +46,7 @@ from .base import (
     ServerConfig,
     ServerNoAnswerError,
     ServerType,
+    chosen_name,
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
@@ -316,7 +317,7 @@ class EmbyApiClient(MediaServer):
             return ConnectionResult(
                 ok=True,
                 server_id=str(data.get("Id") or "") or None,
-                server_name=str(data.get("ServerName") or "") or None,
+                server_name=chosen_name(data.get("ServerName")),
                 version=str(data.get("Version") or "") or None,
                 message="Connected",
             )

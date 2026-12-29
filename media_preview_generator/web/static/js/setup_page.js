@@ -118,7 +118,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 select.innerHTML = '';
                 const option = document.createElement('option');
                 option.value = JSON.stringify(selectedServer);
-                option.textContent = `${selectedServer.name || 'Plex Server'} (${selectedServer.uri})`;
+                option.textContent = `${selectedServer.name || window.MPGShared.UNNAMED_PLEX} (${selectedServer.uri})`;
                 option.selected = true;
                 select.appendChild(option);
                 select.classList.remove('d-none');
@@ -350,7 +350,7 @@ document.addEventListener('DOMContentLoaded', function() {
     async function readPlexName(url, token, verifySsl) {
         try {
             const data = await apiPost('/api/plex/test', { url, token, verify_ssl: verifySsl });
-            return data.success && data.server_name !== 'Unknown Server' ? data.server_name : '';
+            return (data.success && data.server_name) || '';
         } catch (error) {
             console.warn("Couldn't read the Plex server's name", error);
             return '';
@@ -378,7 +378,7 @@ document.addEventListener('DOMContentLoaded', function() {
             servers.forEach(server => {
                 const option = document.createElement('option');
                 option.value = JSON.stringify(server);
-                option.textContent = `${server.name} (${server.host}:${server.port})`;
+                option.textContent = `${server.name || window.MPGShared.UNNAMED_PLEX} (${server.host}:${server.port})`;
                 if (server.owned) option.textContent += ' (owned)';
                 select.appendChild(option);
                 if (selectedServer && server.machine_id === selectedServer.machine_id) previous = option;

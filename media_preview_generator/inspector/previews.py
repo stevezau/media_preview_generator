@@ -28,6 +28,8 @@ from .lookups import LOOKUP_TIMEOUT_S, Owner, ask_each, find_item_id
 _KINDS = {ServerType.PLEX: "bif", ServerType.EMBY: "bif", ServerType.JELLYFIN: "trickplay"}
 # A header interval this far from the file's length divided by its frames is not the file's: the length wins.
 _INTERVAL_TOLERANCE = 0.25
+# JPEG stores a picture in blocks of up to 16 pixels, so its edge leaks up to that far into the tiles around it.
+_JPEG_LEAK_PX = 16
 _SHEET_DIR_RE = re.compile(r"^\s*(\d+)\s*-\s*(\d+)x(\d+)\s*$")
 _SHEET_RE = re.compile(r"^(0|[1-9]\d*)\.jpg$")
 
@@ -92,10 +94,12 @@ def _filled_tiles(sheet: Image.Image, tile_w: int, tile_h: int) -> int:
     """
     tiles = tile_w * tile_h
     thumb_w, thumb_h = sheet.width // tile_w, sheet.height // tile_h
+    edge_x, edge_y = min(_JPEG_LEAK_PX, thumb_w // 4), min(_JPEG_LEAK_PX, thumb_h // 4)
     try:
         for i in range(tiles - 1, -1, -1):
             row, col = divmod(i, tile_w)
-            tile = sheet.crop((col * thumb_w, row * thumb_h, (col + 1) * thumb_w, (row + 1) * thumb_h))
+            left, top = col * thumb_w, row * thumb_h
+            tile = sheet.crop((left + edge_x, top + edge_y, left + thumb_w - edge_x, top + thumb_h - edge_y))
             if tile.getbbox() is not None:
                 return i + 1
     except (OSError, SyntaxError, ValueError) as exc:

@@ -8,7 +8,7 @@ import requests
 from loguru import logger
 
 from ..utils import redact_secrets
-from .base import ConnectionResult
+from .base import ConnectionResult, chosen_name
 from .connection_messages import (
     NOT_PLEX_DATA,
     NotPlexDataError,
@@ -61,7 +61,7 @@ class PlexServer(PlexHealth, PlexItemData, PlexMarkerPrefs):
         return ConnectionResult(
             ok=True,
             server_id=container.get("machineIdentifier") or None,
-            server_name=container.get("friendlyName") or None,
+            server_name=chosen_name(container.get("friendlyName")),
             version=container.get("version") or None,
             message="Connected",
         )

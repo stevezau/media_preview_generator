@@ -848,7 +848,7 @@
                            data-name="${escapeHtml(s.name || '')}"
                            data-machine-id="${escapeHtml(s.machine_id || '')}">
                     <div class="flex-grow-1">
-                        <strong>${escapeHtml(s.name || 'Unnamed Plex')}</strong>
+                        <strong>${escapeHtml(s.name || window.MPGShared.UNNAMED_PLEX)}</strong>
                         ${ownedBadge}${localBadge}${sslBadge}
                         <br>
                         <small class="text-muted">${escapeHtml(s.uri || s.host || '')}</small>

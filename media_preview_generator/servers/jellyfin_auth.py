@@ -33,6 +33,7 @@ from ._mediabrowser_auth import (
     mediabrowser_authorization_header,
     new_sign_in_device_id,
 )
+from .base import chosen_name
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
 # Backwards-compatible alias — callers and tests use ``JellyfinAuthResult``.
@@ -255,6 +256,6 @@ def exchange_quick_connect(
         access_token=access_token,
         user_id=str(user.get("Id") or "") or None,
         server_id=str(data.get("ServerId") or "") or None,
-        server_name=str(user.get("ServerName") or "") or None,
+        server_name=chosen_name(user.get("ServerName")),
         message="Authenticated via Quick Connect",
     )

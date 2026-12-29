@@ -270,6 +270,15 @@ class TestTestConnection:
         assert result.server_name == "Office Server"
         assert result.version == "4.9.0"
 
+    def test_a_container_id_is_not_a_name(self, family):
+        """A server nobody has named reports its hostname, which in Docker is the container's id."""
+        with patch.object(family.cls, "_request") as req:
+            req.return_value.json.return_value = {"Id": "abc123", "ServerName": "191548e7bef2", "Version": "10.11.11"}
+
+            result = family().test_connection()
+
+        assert (result.ok, result.server_id, result.server_name) == (True, "abc123", None)
+
     def test_missing_url(self, family):
         s = family(url="")
         # Patch _request so we can prove the short-circuit didn't pay
