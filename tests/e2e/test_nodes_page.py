@@ -67,10 +67,11 @@ class TestNodeList:
     def test_every_card_has_edit_and_a_bin_and_a_problem_says_what_to_fix(
         self, authed_page: Page, app_url: str
     ) -> None:
-        # Red is a node that gets no work (Setup Health's Must fix). The last value is the tab its Fix opens.
+        # Red is a node that gets no work (Setup Health's Must fix). The last value is the tab its Fix opens;
+        # "update" is the Update button, which opens the update window instead.
         states = {
             "ready": ("✓ Ready", "ok", None),
-            "update_needed": ("Update needed", "bad", "health"),
+            "update_needed": ("Update needed", "bad", "update"),
             "access_problem": ("Access problem", "bad", "media"),
             "gpu_lost": ("GPU lost", "warn", "health"),
             "offline": ("Offline", "bad", "health"),
@@ -97,6 +98,9 @@ class TestNodeList:
                 expect(strip).to_have_class(f"nd-problem {tone}")
                 expect(strip).to_contain_text(f"why {i}")
                 expect(row.locator(".nd-sub")).not_to_contain_text(f"why {i}")
+                if fix_tab == "update":
+                    expect(strip.get_by_role("button")).to_have_text("Update")
+                    continue
                 modal = _open_node(authed_page, f"n-{i}", "fix")
                 expect(authed_page.locator(f"#node-tab-{fix_tab}")).to_be_visible()
                 modal.locator(".btn-close").first.click()

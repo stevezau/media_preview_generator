@@ -7,9 +7,7 @@
 # Start: in the app, open Settings → Nodes → Add node. Set APP_URL and NODE_CODE below to the values in the command it
 # shows, then run docker compose up -d.
 #
-# Update: whenever you update the app, set the same tag below and run docker compose pull && docker compose up -d.
-# Until then the node shows "Update needed" and gets no work. /config stays, so its id and key do too. Watchtower can
-# update it the same way as the app.
+# Update: https://mediapreviewgenerator.dev/guides/#updating-a-node
 
 services:
   media-preview-node:

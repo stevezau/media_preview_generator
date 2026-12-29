@@ -185,6 +185,7 @@ printf '<plist version="1.0"><dict>\\n%s\\n</dict></dict></plist>\\n' "$extra"
     result = run_bash(script, env=env)
     assert result.returncode == 0, result.stderr
     environment = plistlib.loads(result.stdout.encode())["EnvironmentVariables"]
+    assert environment["NODE_INSTALLER"] == "macos"
     return {key: value for key, value in environment.items() if key in ("APP_URL", "NODE_CODE", "NODE_NAME")}
 
 

@@ -30,10 +30,12 @@ from media_preview_generator.nodes.protocol import PathMapping
 from media_preview_generator.nodes.registry import NodeRegistry, set_registry
 from media_preview_generator.nodes.server import app as node_app
 from media_preview_generator.nodes.server import tasks
+from media_preview_generator.nodes.server.self_update import SelfUpdate
 from tests.helpers.skips import posix_not_root
 from tests.helpers.waiting import wait_for
 
 from .executor_fakes import NODE_ID, NODE_NAME, identity_registry, write_file
+from .macos_sh import needs_bash
 from .node_http import direct_session, serve_app
 
 KEY = "round-trip-key"
@@ -591,3 +593,28 @@ class TestAPlexDatabaseNodeSwappedAtItsAddress:
 
         assert registered == [machines["a"][1]]
         assert get_registry().plex_db_hold("n1") is not None  # its work waits while it is checked again, at once
+
+
+@needs_bash
+def test_an_update_asked_over_http_is_read_back_from_the_nodes_info(tmp_path, monkeypatch, clean_node_env):
+    """The app's client, the node's real routes and a real ``SelfUpdate`` whose GitHub can't be reached."""
+    app = node_app.create_node_app(config_dir=str(tmp_path / "config"), roles=["worker"], key=KEY, ops={})
+    state = app.extensions[node_app.EXTENSION]
+    state.self_update = SelfUpdate(
+        str(tmp_path / "update"), state.tasks.busy, __version__, "", api_url="http://127.0.0.1:1", poll_s=0.01,
+        session=direct_session(),
+    )  # fmt: skip
+    try:
+        with serve_app(app) as url:
+            client = _client(url)
+            assert client.info()["update"] == {"state": "", "version": "", "message": ""}
+
+            assert client.update("9.9.10", "a" * 40)["update"]["version"] == "9.9.10"
+
+            def failed() -> dict | None:
+                block = client.info()["update"]
+                return block if block["state"] == "failed" else None
+
+            assert "couldn't reach GitHub" in wait_for(failed, what="the update to fail")["message"]
+    finally:
+        state.close()

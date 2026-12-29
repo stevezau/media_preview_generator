@@ -121,6 +121,10 @@ openssl rand -hex 24
 Update the node before the app. Its version doesn't have to match the app's. The app says when it needs an update, needs
 1.3.0 or newer, and writes nothing through an older node.
 
+When the node is too old, **Update** on its card in the app shows the steps
+([Updating a node](https://mediapreviewgenerator.dev/guides/#updating-a-node)). To update at any time with
+Compose:
+
 1. Set the new version's tag in `docker-compose.yml`.
 2. Run:
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -415,3 +416,67 @@ def test_recovery_removes_a_login_item_that_had_no_previous(tmp_path):
     install = _recovery(tmp_path, previous_agent=None)
     assert not (install / "agent.plist").exists()
     assert "recovery_stopped=false" in (tmp_path / "out").read_text()
+
+
+@pytest.mark.parametrize(
+    ("given", "installed", "port"),
+    [("", "9700", "9700"), ("", "", "9494"), ("9800", "9700", "9800"), ("", "010", "10"), ("010", "", "10")],
+    ids=["update-keeps", "first-install", "asked", "installed-decimal", "asked-decimal"],
+)
+def test_without_port_the_installed_node_keeps_its_port(given, installed, port):
+    result = run_bash(
+        f"""set -euo pipefail
+source ./_common.sh
+port="{given}"; old_port="{installed}"
+{function_source(INSTALLER, "keep_port")}
+keep_port
+echo "$port"
+"""
+    )
+    assert (result.returncode, result.stdout) == (0, f"{port}\n"), result.stderr
+
+
+def test_the_port_is_settled_from_the_installed_node_before_it_is_used():
+    read = TEXT.index('old_port="$(plutil')
+    assert read < TEXT.index("\nkeep_port\n") < TEXT.index('health="http://127.0.0.1:$port')
+
+
+def _lock(tmp_path: Path, lock: Path) -> object:
+    return run_bash(
+        f'set -euo pipefail\nsource ./_common.sh\none_at_a_time "{lock}"\necho went on; cat "{lock}"; echo $$'
+    )
+
+
+def test_a_second_install_stops_while_one_runs(tmp_path):
+    lock = tmp_path / "install.lock"
+    running = tmp_path / "install-worker.sh"
+    running.write_text(f'echo $$ >"{lock}"\necho ready\nread -r _\n')
+    with subprocess.Popen(["bash", str(running)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as first:
+        assert first.stdout.readline() == "ready\n"
+        result = _lock(tmp_path, lock)
+        assert lock.read_text() == f"{first.pid}\n"
+        first.communicate("\n")
+
+    assert result.returncode == 1
+    assert "Another install or removal of this node is running." in result.stderr
+    assert "went on" not in result.stdout
+
+
+@pytest.mark.parametrize("left", [None, "", "not a pid", "999999999", "another program"])
+def test_a_lock_nobody_holds_is_taken_over(tmp_path, left):
+    lock = tmp_path / "install.lock"
+    if left is not None:
+        lock.write_text(str(os.getpid()) if left == "another program" else left)
+
+    result = _lock(tmp_path, lock)
+
+    assert result.returncode == 0, result.stderr
+    said, held, own = result.stdout.splitlines()
+    assert (said, held) == ("went on", own)
+
+
+def test_the_lock_is_held_before_an_interrupted_update_is_put_back():
+    held = TEXT.index('one_at_a_time "$install_dir/install.lock"')
+    assert TEXT.index("trap finish EXIT") < held < TEXT.index('if [[ -f "$marker" ]]; then')
+    removal = (MACOS / "uninstall-worker.sh").read_text(encoding="utf-8")
+    assert removal.index("one_at_a_time") < removal.index('bootout_agent "$label"')

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import platform
+import sys
 import time
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from . import access, identity, nodelog, tasks
 
 if TYPE_CHECKING:
     from .link import LinkRunner
+    from .self_update import SelfUpdate
 
 # The app's largest requests are tens of KB (a Test access batch with its mapping rows, a film's chapter rows).
 # waitress (``wsgi``) and Flask both refuse a larger body before anything is parsed.
@@ -57,6 +59,7 @@ class NodeServerState:
     worker_info: Any = None
     plex_db: Any = None  # plex_db.PlexDbRole, imported only when the role is on
     link: LinkRunner | None = None  # on a node that calls the app
+    self_update: SelfUpdate | None = None  # on a Mac worker node that can install the app's version itself
     asked_at: float | None = None  # when the app last sent a request with the key (time.monotonic)
 
     def note_asked(self) -> None:
@@ -273,6 +276,14 @@ def create_node_app(
     )
     app.extensions[EXTENSION] = state
 
+    # Only a node that calls the app: one added by address would need its new Python let through the firewall, which
+    # takes a password at the Mac. NODE_INSTALLER is the macOS installer's word in the login item.
+    if sys.platform == "darwin" and worker and linked and os.environ.get("NODE_INSTALLER") == "macos":
+        from .self_update import SelfUpdate
+
+        folder = os.path.join(config_dir or get_config_dir(), "update")
+        state.self_update = SelfUpdate(folder, table.busy, __version__, node_block["build"])
+
     app.register_blueprint(_node_blueprint(state, identity.wrong_key_limit(app)))
 
     if plex_config_dir is not None:
@@ -413,7 +424,27 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             body["plex_db"] = state.plex_db.info_block()
             # The app's health check reads the role's version here (its MIN_AGENT_VERSION rule).
             body["agent"] = state.plex_db.agent_block()
+        if state.self_update is not None:
+            body["update"] = state.self_update.block()
         return answer(body)
+
+    @bp.post(protocol.ROUTE_UPDATE)
+    def self_update() -> Any:
+        if state.self_update is None:
+            return refuse(protocol.KIND_REQUEST, 400, "This node can't update itself")
+        body = json_body()
+        if body is None:
+            return refuse(protocol.KIND_REQUEST, 400, "The request body must be a JSON object")
+        from .self_update import UpdateRunning
+
+        try:
+            state.self_update.start(body.get("version"), body.get("commit"))
+        except ValueError as exc:
+            return refuse(protocol.KIND_REQUEST, 400, str(exc))
+        except UpdateRunning as exc:
+            error = {"kind": protocol.KIND_FAILED, "message": str(exc)}
+            return answer({"error": error, "update": state.self_update.block()}, 409, ok=False)
+        return answer({"update": state.self_update.block()}, 202)
 
     @bp.post(protocol.ROUTE_GPUS_RESCAN)
     def gpus_rescan() -> Any:

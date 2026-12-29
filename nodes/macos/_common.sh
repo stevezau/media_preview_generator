@@ -12,9 +12,25 @@ readonly icon_agent="${HOME:-}/Library/LaunchAgents/$icon_label.plist"
 # For the nodes' login items: System Settings then lists them under the app's name.
 readonly icon_association="    <key>AssociatedBundleIdentifiers</key><string>$icon_label</string>"
 
+# MPG_FAILURE_FILE: a node updating itself reads why its installer stopped from there.
 fail() {
     echo "$*" >&2
+    [[ -z "${MPG_FAILURE_FILE:-}" ]] || { echo "$*" >"$MPG_FAILURE_FILE"; } 2>/dev/null || true
     exit 1
+}
+
+# one_at_a_time <file>: stops here while another install or removal of the worker node runs. Two at once, such as the
+# node updating itself and one started by hand, would each put back what the other just replaced. The file isn't removed:
+# one left by a run that ended names no running script.
+one_at_a_time() {
+    local _pid
+    if ! (set -o noclobber; echo "$$" >"$1") 2>/dev/null; then
+        _pid="$(cat "$1" 2>/dev/null || true)"
+        # -ww: without it ps may cut a long path short.
+        [[ "$(ps -ww -o command= -p "${_pid:-0}" 2>/dev/null || true)" != *install-worker.sh* ]] \
+            || fail "Another install or removal of this node is running. Wait for it to finish, then run this again."
+        echo "$$" >"$1"
+    fi
 }
 
 # require_mac <not-a-Mac message> <what this installs> <run-as message>

@@ -47,8 +47,9 @@
             '  $node = "$env:TEMP\\PlexDbNode-windows"',
             `  Invoke-WebRequest -UseBasicParsing ${RELEASES}/marker-agent-v${VERSION}/PlexDbNode-windows.zip -OutFile "$node.zip"`,
             '  Expand-Archive "$node.zip" $node -Force',
-            `  $env:NODE_KEY = "${v.key}"`,
-            '  powershell -ExecutionPolicy Bypass -File "$node\\install.ps1" -AddFirewallRule',
+            ...(v.key ? [`  $env:NODE_KEY = "${v.key}"`] : []),
+            // An update keeps the key, and the firewall rule of the first install.
+            `  powershell -ExecutionPolicy Bypass -File "$node\\install.ps1"${v.key ? ' -AddFirewallRule' : ''}${v.port ? ` -Port ${v.port}` : ''}`,
             '}',
         ].join('\n');
     }
@@ -58,7 +59,7 @@
             'cd "$(mktemp -d)" &&',
             `  curl -fsSLO ${RELEASES}/marker-agent-v${VERSION}/PlexDbNode-macos.tar.gz &&`,
             '  tar -xzf PlexDbNode-macos.tar.gz &&',
-            `  NODE_KEY=${v.key} ./PlexDbNode-macos/install.sh --allow-firewall`,
+            `  ${v.key ? `NODE_KEY=${v.key} ` : ''}./PlexDbNode-macos/install.sh --allow-firewall${v.port ? ` --port ${v.port}` : ''}`,
         ].join('\n');
     }
 
@@ -178,5 +179,8 @@
         };
     }
 
-    window.PlexDbNode = { create, plexServers, serversFor, firstChoice, addressBeside, usesNode, useFor };
+    // The commands without a key update a node that is installed: it keeps the one it has.
+    const updates = { windows: (port) => windowsCommand({ port }), mac: (port) => macCommand({ port }) };
+
+    window.PlexDbNode = { IMAGE, VERSION, PORT, updates, create, plexServers, serversFor, firstChoice, addressBeside, usesNode, useFor };
 })();

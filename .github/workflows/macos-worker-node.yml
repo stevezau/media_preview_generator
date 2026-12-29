@@ -3,7 +3,8 @@ name: macOS worker node
 # The native macOS worker node: install-worker.sh installs the newest app release as a launchd agent on a real Mac,
 # the node answers, and uninstall-worker.sh removes it again. It installs the latest release's fetch scripts, not the
 # pull request's, so those scripts aren't in the path filter. The weekly run shows a pin, checksum or lock gone stale.
-# The connection to the app is checked with the checkout's own node, against a stand-in app.
+# The connection to the app is checked with the checkout's own node, against a stand-in app. That node is then asked to
+# update itself to the newest release, which downloads that release's installer from GitHub and runs it.
 # The installer scripts' tests run here too: only on a Mac do they run under macOS's own bash 3.2.
 # The menu bar icon both nodes install is built, tested and driven here too: Linux has no Swift.
 on:
@@ -23,9 +24,11 @@ on:
       - "media_preview_generator/nodes/server/tasks.py"
       - "media_preview_generator/nodes/server/identity.py"
       - "media_preview_generator/nodes/server/link.py"
+      - "media_preview_generator/nodes/server/self_update.py"
       - "media_preview_generator/nodes/server/wsgi.py"
       - "tests/nodes/stand_in_app.py"
       - "tests/nodes/test_macos_*.py"
+      - "tests/nodes/test_self_update.py"
       - "tests/nodes/macos_sh.py"
       - ".github/workflows/macos-worker-node.yml"
   workflow_dispatch:
@@ -88,6 +91,7 @@ jobs:
             tests/nodes/test_macos_lock.py \
             tests/nodes/test_macos_models.py \
             tests/nodes/test_macos_pairing.py \
+            tests/nodes/test_self_update.py \
             tests/nodes/test_macos_uninstall.py \
             tests/nodes/test_macos_update.py
 
@@ -95,7 +99,7 @@ jobs:
     name: Install, call and uninstall the macOS worker node
     if: ${{ !inputs.icon_only }}
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       PORT: "9496"
       LABEL: dev.mediapreviewgenerator.workernode
@@ -224,11 +228,13 @@ jobs:
           echo "ok   a failed update put the old node back and left no rollback copies"
 
           # The node connects to the app. The release may be older than that, so this installs the checkout's node; the
-          # app is a stand-in that pairs one code.
+          # app is a stand-in that pairs one code. It is version 0.0.1, so the newest release is another version to it.
           code=K7QF-29XM
           PYTHONPATH="$PWD" python3 -u tests/nodes/stand_in_app.py --port 8999 --code "$code" --hold 2 > standin.out 2>&1 &
           standin=$!
-          MPG_WORKER_TEST_ICON="$ICON_ZIP" MPG_WORKER_TEST_SOURCE="$PWD" nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" \
+          checkout="$(git rev-parse HEAD)"
+          MPG_WORKER_TEST_ICON="$ICON_ZIP" MPG_WORKER_TEST_SOURCE="$PWD" nodes/macos/install-worker.sh \
+            --version 0.0.1 --commit "$checkout" --port "$PORT" \
             --app http://127.0.0.1:8999 --code "$code" --name ci-mac > pair.out 2>&1 \
             || { grep -v "Key:" pair.out; cat standin.out; exit 1; }
           cat pair.out
@@ -248,6 +254,76 @@ jobs:
           [[ "$(plutil -extract AssociatedBundleIdentifiers raw "$agent")" == dev.mediapreviewgenerator.nodeicon ]] \
             || { echo "::error::the node's login item doesn't name the icon"; exit 1; }
           nodes/macos/icon/ci_proof.sh worker "$RUNNER_TEMP/shots" "$PWD/standin.out" "$ICON_ZIP"
+
+          # The node updates itself, asked as the app asks it.
+          update_log="$install_dir/config/update/install.log"
+          node_info() {
+            curl -fsS --max-time 10 "http://127.0.0.1:$1/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1"
+          }
+          ask_update() {
+            curl -fsS --max-time 10 "http://127.0.0.1:$PORT/v1/update" -H "Authorization: Bearer $key" \
+              -H "X-MPG-Node-Protocol: 1" -H "Content-Type: application/json" \
+              -d "{\"version\": \"$1\", \"commit\": \"$2\"}" | jq -e .ok >/dev/null
+          }
+          node_pid() { launchctl print "gui/$(id -u)/$LABEL" | awk '$1 == "pid" {print $3}'; }
+          # The node asks GitHub without a token, and a shared runner can be over GitHub's limit: asked again later.
+          rate_limited() { grep -E 'HTTP (403|429)' <<<"$1" >/dev/null; }
+
+          node_info "$PORT" | jq -e '.update.state == ""' >/dev/null \
+            || { echo "::error::the installed node doesn't say it can update itself"; exit 1; }
+          pid="$(node_pid)"
+          zeros=0000000000000000000000000000000000000000
+          end=$((SECONDS + 600))
+          ask_update "$VERSION" "$zeros"
+          while true; do
+            block="$(node_info "$PORT" | jq -c .update)"
+            if jq -e '.state == "failed"' <<<"$block" >/dev/null; then
+              rate_limited "$block" || break
+              sleep 60
+              ask_update "$VERSION" "$zeros"
+            fi
+            ((SECONDS < end)) || { echo "::error::a commit that isn't ours didn't fail: $block"; exit 1; }
+            sleep 2
+          done
+          grep -F "main or dev" <<<"$block" >/dev/null || { echo "::error::it failed for another reason: $block"; exit 1; }
+          [[ -n "$pid" && "$(node_pid)" == "$pid" ]] || { echo "::error::the refused update restarted the node"; exit 1; }
+          echo "ok   a commit that isn't on main or dev is refused, and the node runs on"
+
+          end=$((SECONDS + 900))
+          ask_update "$VERSION" "$COMMIT"
+          while true; do
+            # The release's installer may not keep the port: the login item says which one the node has now.
+            running_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw "$agent" 2>/dev/null || true)"
+            sha="$(plutil -extract EnvironmentVariables.GIT_SHA raw "$agent" 2>/dev/null || true)"
+            answer="$(node_info "${running_port:-$PORT}" 2>/dev/null || true)"
+            if [[ "$sha" == "$COMMIT" ]] && jq -e --arg v "$VERSION" '.node.version == $v' <<<"$answer" >/dev/null 2>&1; then
+              break
+            fi
+            block="$(jq -c '.update // empty' <<<"$answer" 2>/dev/null || true)"
+            if [[ "$block" == *'"failed"'* ]]; then
+              rate_limited "$block" || { echo "::error::the update failed: $block"; cat "$update_log" || true; exit 1; }
+              sleep 60
+              ask_update "$VERSION" "$COMMIT"
+            fi
+            ((SECONDS < end)) || { echo "::error::the node didn't update in 15 minutes"; cat "$update_log" || true; exit 1; }
+            sleep 5
+          done
+          echo "ok   the node updated itself to $VERSION, and answers with the same key"
+          calls="$(grep -c -x next standin.out)"
+          for _ in $(seq 1 60); do
+            (("$(grep -c -x next standin.out)" > calls)) && break
+            sleep 1
+          done
+          (("$(grep -c -x next standin.out)" > calls)) || { echo "::error::the updated node didn't call the app"; exit 1; }
+          echo "ok   the updated node calls the app"
+          # The installer goes on after the node answers; the uninstall below must not run beside it.
+          for _ in $(seq 1 300); do
+            pgrep -f "config/update/installer/install-worker.sh" >/dev/null || break
+            sleep 1
+          done
+          ! pgrep -f "config/update/installer/install-worker.sh" >/dev/null \
+            || { echo "::error::the update's installer is still running"; cat "$update_log" || true; exit 1; }
+          cat "$update_log"
           kill "$standin"
 
           nodes/macos/uninstall-worker.sh
@@ -256,7 +332,7 @@ jobs:
             echo "::error::uninstall-worker.sh left the launchd agent loaded"; exit 1
           fi
           [[ ! -e "$install_dir" ]] || { echo "::error::uninstall-worker.sh left $install_dir"; exit 1; }
-          if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1; then
+          if curl -fsS --max-time 2 "http://127.0.0.1:$running_port/v1/health" >/dev/null 2>&1; then
             echo "::error::uninstall-worker.sh left the node running"; exit 1
           fi
           if "$firewall" --listapps | grep -F "$install_dir/env" >/dev/null; then
@@ -280,7 +356,8 @@ jobs:
       - name: The node's logs
         if: failure()
         run: |
-          tail -80 "$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode/logs/"*.log 2>/dev/null || true
+          tail -80 "$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode/logs/"*.log \
+            "$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode/config/update/install.log" 2>/dev/null || true
       - name: Uninstall the node
         if: always()
         run: nodes/macos/uninstall-worker.sh || true

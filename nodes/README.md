@@ -58,10 +58,10 @@ The `FILE__` prefix works for any node setting except `MODE`, `PUID`, `PGID` and
 
 ### Update a worker node
 
-Update the node to the app's tag whenever you update the app. Until then it shows **Update needed** and gets no work.
-`/config` stays, so the node keeps its id and key.
+A worker node must run the same version as the app. After you update the app, click **Update** on the node's card.
+[Updating a node](https://mediapreviewgenerator.dev/guides/#updating-a-node) has the details.
 
-[Updating a node](https://mediapreviewgenerator.dev/guides/#updating-a-node) has the commands.
+`/config` stays, so the node keeps its id and key.
 
 ### Remove a worker node
 

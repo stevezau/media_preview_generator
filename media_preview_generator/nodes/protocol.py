@@ -93,6 +93,12 @@ def build_sha() -> str:
     return value if re.fullmatch(r"[0-9a-f]{7,40}", value) else ""
 
 
+def full_build_sha() -> str:
+    """This build's commit when it is the full one, else "": GitHub finds a build's files by the full commit only."""
+    commit = build_sha()
+    return commit if len(commit) == 40 else ""
+
+
 def same_build(node_build: str, app_build: str) -> bool:
     """Whether two commits are the same build; True when either is unknown.
 
@@ -141,8 +147,14 @@ ROUTE_LOG = "/v1/log"
 # link.
 ROUTE_STATUS = "/v1/status"
 ROUTE_PAUSE = "/v1/pause"
+# A node that can update itself to the app's version (``nodes/server/self_update.py``).
+ROUTE_UPDATE = "/v1/update"
 # Set by the node on every request it runs for the app over a link.
 LINK_HEADER = "X-MPG-Node-Link"
+
+# ``update.state`` in ``/v1/info``: "" when nothing was asked or the last update finished.
+UPDATE_RUNNING = frozenset({"waiting", "downloading", "installing"})
+UPDATE_STATES = UPDATE_RUNNING | {"", "failed"}
 
 # Task statuses.
 STATUS_RUNNING = "running"

@@ -405,7 +405,11 @@ def test_an_empty_library_is_not_a_problem():
             "node_key",
             {"fix_tab": "settings", "fix_label": "Change the key", "fix_field": "key"},
         ),
-        (_details(reg.STATE_UPDATE_NEEDED), "node_version", {"fix_where": "node"}),
+        (
+            _details(reg.STATE_UPDATE_NEEDED),
+            "node_version",
+            {"fix_where": "node", "fix_tab": "update", "fix_label": "Update", "docs_url": UPDATE_DOCS_URL},
+        ),
         (_details(reg.STATE_ACCESS_PROBLEM), "node_access_problem", {"fix_tab": "media", "fix_action": "test_access"}),
         (_details(), "node_access_untested", {"fix_tab": "media", "fix_action": "test_access"}),
         (_details(), "node_in_group", {"help_url": "/settings#section-workers", "help_label": "Open Workers"}),
@@ -642,7 +646,7 @@ def test_a_worker_newer_than_this_app_says_to_update_this_app_not_the_node():
         "9.9.10",
     )
     assert not row.get("recommended")
-    assert not {"fix_where", "docs_url", "help_label"} & row.keys()
+    assert not {"fix_where", "fix_tab", "fix_label", "docs_url", "help_label"} & row.keys()
 
 
 def test_a_plex_database_node_ahead_of_this_app_says_to_update_this_app():

@@ -6,6 +6,14 @@
 
     // apiRequest() (app.js) with the rule these pages follow: an expired session sends a failed read to Sign in, and a
     // failed write stays on the page, so typed changes aren't lost, and the caller says why.
+    // What a failed answer of requestJson says went wrong; fallback when it says nothing.
+    function errorText(r, fallback) {
+        const error = r.data && r.data.error;
+        if (typeof error === 'string' && error) return error;
+        if (error && typeof error === 'object' && error.message) return error.message;
+        return `${fallback} (HTTP ${r.status})`;
+    }
+
     function requestJson(method, url, body, options = {}) {
         return apiRequest(method, url, body, { signInOn401: method === 'GET', ...options });
     }
@@ -195,6 +203,7 @@
 
     window.MPGShared = window.MPGShared || {};
     window.MPGShared.requestJson = requestJson;
+    window.MPGShared.errorText = errorText;
     window.MPGShared.infoIcon = infoIcon;
     window.MPGShared.isServerType = isServerType;
     window.MPGShared.serverTypeName = serverTypeName;

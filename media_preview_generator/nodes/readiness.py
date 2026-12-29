@@ -3,10 +3,11 @@
 ``{"overall_ok", "sections": [{"id", "title", "ok", "severity", "checks": [row...]}]}``. A row is
 "must fix" (``critical``) when it stops the node doing work, "recommended" otherwise.
 
-A failing row says where its fix is: ``fix_tab`` (``media`` / ``settings`` / ``overview``, the node dialog tab, with
-``fix_label`` naming the button, ``fix_field`` the Settings field it focuses (``url`` / ``key``; else the tab's first)
-and, on media rows, the ``suggestion`` {from, to, app_root} the button applies),
-``fix_where: "node"`` (only the node's own machine can fix it), or ``help_url`` + ``help_label`` (a page of this app).
+A failing row says where its fix is: ``fix_tab`` (``media`` / ``settings`` / ``overview``, the node dialog tab, or
+``update``, the Update window, with ``fix_label`` naming the button, ``fix_field`` the Settings field it focuses
+(``url`` / ``key``; else the tab's first) and, on media rows, the ``suggestion`` {from, to, app_root} the button
+applies), ``fix_where: "node"`` (only the node's own machine can fix it), or ``help_url`` + ``help_label`` (a page of
+this app).
 ``docs_url`` + ``help_label`` point at the docs section with the steps.
 """
 
@@ -57,6 +58,8 @@ PLEX_DB_CHECK_S = 10.0
 FIX_ON_NODE = "node"
 TAB_MEDIA = "media"
 TAB_SETTINGS = "settings"
+# Not a tab: the button opens the Update window.
+TAB_UPDATE = "update"
 # The Settings fields a Fix button focuses (``fix_field``): the node's address and its key.
 FIELD_URL = "url"
 FIELD_KEY = "key"
@@ -241,6 +244,8 @@ def _connection(
             recommended=recommended,
             reason=None if version_ok else view.reason,
             fix_where=None if app_behind else FIX_ON_NODE,
+            fix_tab=None if app_behind else TAB_UPDATE,
+            fix_label=None if app_behind else "Update",
             docs_url=None if app_behind else UPDATE_DOCS_URL,
             help_label=None if app_behind else "How to update a node",
         )
