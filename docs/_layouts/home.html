@@ -38,8 +38,11 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
 
       <figure class="hero__shot">
         <div class="frame">
-          <img src="{{ '/images/player-plex.webp' | relative_url }}" width="1280" height="720"
-               alt="Plex's web player paused on Tears of Steel, the pointer on the seek bar at 5:07 and a preview thumbnail of that scene above it">
+          <picture>
+            <source media="(prefers-reduced-motion: reduce)" srcset="{{ '/images/player-plex.webp' | relative_url }}">
+            <img src="{{ '/images/scrub.webp' | relative_url }}" width="450" height="253"
+                 alt="A media server's web player paused on Tears of Steel, with a preview thumbnail of each scene following the pointer along the seek bar">
+          </picture>
         </div>
         <figcaption>
           Tears of Steel, (CC) Blender Foundation | mango.blender.org, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.

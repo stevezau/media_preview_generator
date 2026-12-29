@@ -654,8 +654,12 @@ class TestLanding:
     def test_the_three_landing_figures_show_their_captures(self, site: Path) -> None:
         # test_landing_pictures_reserve_half_their_pixel_size opens every one.
         home = (site / "index.html").read_text(encoding="utf-8")
-        figures = re.findall(r'src="/images/((?:player|players|hdr)-[^"]+)"', home)
-        assert figures == ["player-plex.webp", "players-3up.webp", "hdr-before-after.webp"]
+        figures = re.findall(r'<img src="/images/((?:scrub|players|hdr)[^"]+)"', home)
+        assert figures == ["scrub.webp", "players-3up.webp", "hdr-before-after.webp"]
+
+    def test_the_moving_picture_has_a_still_for_people_who_turned_motion_off(self, site: Path) -> None:
+        home = (site / "index.html").read_text(encoding="utf-8")
+        assert '<source media="(prefers-reduced-motion: reduce)" srcset="/images/player-plex.webp">' in home
 
 
 class TestDocsContent:
