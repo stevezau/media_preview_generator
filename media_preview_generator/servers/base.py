@@ -7,6 +7,7 @@ specifics live in concrete subclasses under this package.
 """
 
 import os
+import re
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Iterable, Iterator
@@ -296,6 +297,18 @@ class WebhookEvent:
     raw: dict[str, Any] | None = None
 
 
+_CONTAINER_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def chosen_name(reported: object) -> str | None:
+    """The name a server gives itself, or None when nobody has chosen one.
+
+    A server without a name reports its hostname, and in Docker that is the container's id.
+    """
+    name = str(reported or "").strip()
+    return None if _CONTAINER_ID.fullmatch(name) else name or None
+
+
 @dataclass(frozen=True)
 class ConnectionResult:
     """Outcome of a server connection probe.
@@ -304,7 +317,7 @@ class ConnectionResult:
         ok: True when the probe succeeded and the server identified itself.
         server_id: Server-reported unique identifier (Plex ``machineIdentifier``,
             Emby/Jellyfin ``ServerId``). Used for webhook auto-routing.
-        server_name: Server-reported friendly name.
+        server_name: The name the server gives itself; None when it has none (see :func:`chosen_name`).
         version: Server software version string.
         message: Human-readable status (success summary or error text).
         auth_rejected: The server answered that the credentials aren't accepted (HTTP 401 or 403).

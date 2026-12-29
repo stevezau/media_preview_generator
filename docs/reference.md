@@ -1217,7 +1217,7 @@ Intro & Credits:
 | POST | `/api/plex/auth/pin/{id}` | Returns `{"authenticated": bool, "auth_token": "..." \| null}`. Nothing is saved. |
 | GET | `/api/plex/servers` | The account's Plex servers, using the saved token or the `X-Plex-Token` header. `400` without a token. |
 | POST | `/api/plex/libraries` | List a Plex server's libraries. Body `{"url", "token", "verify_ssl"}`, all optional. |
-| POST | `/api/plex/test` | Test a connection. Body `{"url", "token", "verify_ssl"}`. Returns `{"success", "server_name", "error"}`. |
+| POST | `/api/plex/test` | Test a connection. Body `{"url", "token", "verify_ssl"}`. Returns `{"success", "server_name", "error"}`. `server_name` is `null` when nobody has named the server. |
 
 `libraries` and `test` use the saved values for anything you leave out. The saved token is only sent to the saved URL.
 You get `400` when no URL or token is available.
