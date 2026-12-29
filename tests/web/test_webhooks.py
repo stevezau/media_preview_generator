@@ -252,9 +252,8 @@ def test_custom_webhook_single_file_path(mock_schedule, client):
     data = resp.get_json()
     assert data["success"] is True
     assert "1 file" in data["message"]
-    mock_schedule.assert_called_once_with(
-        "custom", "Movie.mkv", os.path.normpath("/media/movies/Movie (2024)/Movie.mkv")
-    )
+    # No title was sent: each job is named after its own file when it is scheduled.
+    mock_schedule.assert_called_once_with("custom", None, os.path.normpath("/media/movies/Movie (2024)/Movie.mkv"))
 
 
 @patch("media_preview_generator.web.webhooks.schedule_webhook_job")

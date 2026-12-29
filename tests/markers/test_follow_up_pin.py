@@ -186,6 +186,7 @@ class TestFollowUpsForItems:
             "source": "emby",
             "server_id": expected,
             "item_id_hints": {"/media/tv/S/a.mkv": {origin: "7"}} if origin else None,
+            "title": None,
             "delay_s": 0,
         }
 

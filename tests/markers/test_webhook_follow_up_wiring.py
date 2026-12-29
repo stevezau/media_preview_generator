@@ -72,7 +72,9 @@ def _schedule(source, path, **kwargs):
 def test_a_sender_webhook_queues_its_jobs_on_arrival_with_the_preview_pin(source, server_id, pin):
     with patch(SUBMIT_JOBS, return_value=["ic-1"]) as submit:
         assert _schedule(source, SONARR_PATH, **({"server_id": server_id} if server_id else {})) is True
-    submit.assert_called_once_with(paths=[SONARR_PATH], source=source, pin=pin, item_id_hints=None, delay_s=60)
+    submit.assert_called_once_with(
+        paths=[SONARR_PATH], source=source, pin=pin, item_id_hints=None, title="Show S02E04", delay_s=60
+    )
     (batch,) = webhook_batching._pending_batches.values()
     assert batch["server_id_pin"] == pin  # the preview job publishes where its Intro & Credits job does
 
@@ -119,7 +121,12 @@ def test_a_vendor_webhook_hands_its_item_ids_and_pin_to_its_jobs(hints, server_i
         )
     assert job_id is not None
     submit.assert_called_once_with(
-        paths=["/data/Movies/Foo.mkv"], source="jellyfin", pin=pin, item_id_hints=expected_hints, delay_s=60
+        paths=["/data/Movies/Foo.mkv"],
+        source="jellyfin",
+        pin=pin,
+        item_id_hints=expected_hints,
+        title="Foo",
+        delay_s=60,
     )
 
 
@@ -167,10 +174,11 @@ class TestSubmitWebhookJobs:
             ],
             source="sonarr",
             pin="plex-1",
+            title=None,
             delay_s=45,
         )
         assert audio.call_args_list == [
-            call(kind, None, ["/a.mkv", "/b.mkv"], "sonarr", "plex-1", delay_s=45)
+            call(kind, None, ["/a.mkv", "/b.mkv"], "sonarr", "plex-1", title=None, delay_s=45)
             for kind in (LOUDNESS_KIND, VOICE_KIND)
         ]
 
@@ -181,7 +189,7 @@ class TestSubmitWebhookJobs:
         ):
             assert triggers.submit_webhook_jobs(paths=["/a.mkv"], source="sonarr", pin=None) == ["ld-1", "va-1"]
         assert audio.call_args_list == [
-            call(kind, None, ["/a.mkv"], "sonarr", None, delay_s=0) for kind in (LOUDNESS_KIND, VOICE_KIND)
+            call(kind, None, ["/a.mkv"], "sonarr", None, title=None, delay_s=0) for kind in (LOUDNESS_KIND, VOICE_KIND)
         ]
 
 

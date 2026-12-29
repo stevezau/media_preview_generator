@@ -39,12 +39,15 @@ def files_name(label: str, count: int) -> str:
     return f"{label} · {count} files"
 
 
-def follow_up_name(label: str, rest: list[str], paths: list[str], preview: Job | None) -> str:
-    """A follow-up's title: its preview job's name while it keeps every file, else the one file or the count."""
+def follow_up_name(label: str, rest: list[str], paths: list[str], preview: Job | None, title: str | None = None) -> str:
+    """A follow-up's title: its preview job's name while it keeps every file, else the one file or the count.
+
+    ``title`` is what the webhook calls that one file, when it says.
+    """
     if len(rest) == len(paths) and preview is not None and preview.library_name:
         return f"{label} · {preview.library_name}"
     if len(rest) == 1:
-        return f"{label} · {os.path.basename(rest[0])}"
+        return f"{label} · {title or os.path.basename(rest[0])}"
     return files_name(label, len(rest))
 
 
@@ -124,6 +127,7 @@ def queue_audio_paths(
     pin: str | None,
     spec: AudioJobKind,
     *,
+    title: str | None = None,
     delay_s: int = 0,
 ) -> list[str]:
     """Persist one job of the kind, deduplicating only a preview's own work under the creation lock.
@@ -150,7 +154,7 @@ def queue_audio_paths(
         return []
     preview = jm.get_job(preview_job_id) if preview_job_id else None
     job = spec.create(
-        library_name=follow_up_name(spec.label, rest, paths, preview),
+        library_name=follow_up_name(spec.label, rest, paths, preview, title),
         priority=follow_up_priority(preview),
         source=source,
         file_paths=rest,
@@ -208,6 +212,7 @@ def submit_audio_follow_up(
     source: str,
     pin: str | None,
     *,
+    title: str | None = None,
     delay_s: int = 0,
 ) -> list[str]:
     """Queue a loudness or voice activity job for a webhook's files, or for eligible files a preview run listed.
@@ -228,7 +233,9 @@ def submit_audio_follow_up(
         paths, pin = wanted
         jm = get_job_manager()
         with WEBHOOK_JOIN_LOCK:
-            return queue_audio_paths(jm, configs, preview_job_id, paths, source, pin, spec, delay_s=delay_s)
+            return queue_audio_paths(
+                jm, configs, preview_job_id, paths, source, pin, spec, title=title, delay_s=delay_s
+            )
     except Exception:
         origin = f"preview job {preview_job_id[:8]}" if preview_job_id else f"a {source} webhook"
         logger.exception("Couldn't create the {} job for {}", spec.label, origin)

@@ -147,11 +147,24 @@ def queue_webhook_jobs(
     pin: str | None,
     delay: int,
     item_id_hints: dict[str, dict[str, str]] | None = None,
+    *,
+    title: str,
 ) -> list[str]:
-    """Queue the webhook's Intro & Credits, loudness and voice activity jobs, each only where it is on for the files."""
+    """Queue the webhook's Intro & Credits, loudness and voice activity jobs, each only where it is on for the files.
+
+    ``title`` is what the webhook calls the file, as on its preview job. It is dropped when ``paths`` lists several. A
+    batching address calls this once per file, each with the delivery's title.
+    """
     from ..markers.triggers import submit_webhook_jobs
 
-    return submit_webhook_jobs(paths=paths, source=source, pin=pin, item_id_hints=item_id_hints, delay_s=delay)
+    return submit_webhook_jobs(
+        paths=paths,
+        source=source,
+        pin=pin,
+        item_id_hints=item_id_hints,
+        title=title if len(paths) == 1 else None,
+        delay_s=delay,
+    )
 
 
 def check_and_record_dedup(source: str, server_id: str | None, canonical_path: str, file_id: str = "") -> int | None:
@@ -272,6 +285,11 @@ def clean_title_from_basename(basename: str) -> str:
     return stem
 
 
+def webhook_title(title: str | None, path: str) -> str:
+    """What a webhook's file is called on its jobs and in the webhook history: the title sent, else its cleaned name."""
+    return (title or "").strip() or clean_title_from_basename(os.path.basename(path))
+
+
 def summarise_names(paths: list[str]) -> str:
     """The first two basenames, for a log line about a delivery that may list a whole show."""
     return ", ".join([os.path.basename(path) for path in paths[:2]] + (["…"] if len(paths) > 2 else []))
@@ -324,7 +342,7 @@ def create_vendor_webhook_job(
         regenerate: Force a fresh extraction even if the .meta journal
             says the source is unchanged.
         title: Optional human-readable title (e.g. show + episode) for
-            the Jobs UI. Falls back to the first file's basename.
+            the Jobs UI. Falls back to ``webhook_title`` of the first file.
         delay: Initial wait in seconds; defaults to the global webhook delay.
         deleted_paths: Files an upgrade replaced, whose previews the job cleans up.
         extra_files: Further ``(path, item_id_by_server)`` pairs for the same job, such as the other episodes of a
@@ -356,9 +374,7 @@ def create_vendor_webhook_job(
         )
     fresh = [path for path, age_sec in ages.items() if age_sec is None]
     if not fresh:
-        add_history_entry(
-            safe_source, "Webhook", title or os.path.basename(next(iter(files))), "deduped", **server_labels
-        )
+        add_history_entry(safe_source, "Webhook", webhook_title(title, next(iter(files))), "deduped", **server_labels)
         return None
 
     try:
@@ -371,7 +387,7 @@ def create_vendor_webhook_job(
         # Vendor-webhook callers (Plex/Emby/Jellyfin) don't always pass a payload-derived title, so fall back to a
         # basename-parsed clean title — keeps the Job-Queue Library column readable and consistent with
         # Sonarr/Radarr rows that already get "Show SxxEyy" / "Movie (Year)" from their structured payload.
-        library_display = (title or "").strip() or clean_title_from_basename(os.path.basename(first))
+        library_display = webhook_title(title, first)
 
         settings = get_settings_manager()
         retry_count, retry_delay = retry_policy(settings)
@@ -379,7 +395,7 @@ def create_vendor_webhook_job(
         hints = {path: files[path] for path in fresh if files[path]} or None
 
         if not wanted:
-            queued = queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints)
+            queued = queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints, title=library_display)
             if not queued:
                 # No job came of it, so a resend (after the settings are fixed, say) is looked at again.
                 with pending_lock:
@@ -447,11 +463,11 @@ def create_vendor_webhook_job(
             for path in fresh:
                 forget_dispatch(safe_source, server_id, path, ids.get(path, ""))
         raise
-    queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints)
+    queue_webhook_jobs(safe_source, fresh, server_id_filter, delay, hints, title=library_display)
     add_history_entry(
         safe_source,
         "Webhook",
-        title or basenames[0],
+        library_display,
         "queued",
         job_id=job.id,
         path_count=len(wanted),
@@ -588,7 +604,7 @@ def ensure_pending_webhook(job_id: str) -> bool:
 
 def schedule_webhook_job(
     source: str,
-    title: str,
+    title: str | None,
     file_path: str,
     server_id: str | None = None,
     *,
@@ -598,6 +614,7 @@ def schedule_webhook_job(
 ) -> bool:
     """Schedule a debounced single-file webhook job and batch paths per (source, server_id).
 
+    A payload without a ``title`` gets one read from the file name, as :func:`create_vendor_webhook_job` does.
     ``deleted_paths`` carries the Radarr/Sonarr ``deletedFiles[]`` array
     when this webhook is an upgrade event — they are merged into the
     batch and forwarded to ``process_canonical_path`` so the orphan
@@ -606,8 +623,8 @@ def schedule_webhook_job(
     (:func:`queue_webhook_files` sends one per folder).
     """
     safe_source = str(source or "unknown")
-    safe_title = str(title or "Unknown")
     normalized_path = normalise_server_path(file_path)
+    safe_title = webhook_title(title, normalized_path or "Unknown")
     if not normalized_path:
         logger.warning(
             "Webhook from {}: ignored {!r}: the payload didn't carry a file path. "
@@ -637,7 +654,7 @@ def schedule_webhook_job(
             return False
         queued: list[str] = []
         try:
-            queued = queue_webhook_jobs(safe_source, [normalized_path], b_sid, delay)
+            queued = queue_webhook_jobs(safe_source, [normalized_path], b_sid, delay, title=safe_title)
         finally:
             if not queued:
                 # No job came of it, so a resend (after the settings are fixed, say) is looked at again.
@@ -805,7 +822,7 @@ def schedule_webhook_job(
         add_history_entry(safe_source, "Download", safe_title, "deduped", **saved_server_labels(b_sid))
         return False
 
-    queue_webhook_jobs(safe_source, [normalized_path], b_sid, round(wait_s))
+    queue_webhook_jobs(safe_source, [normalized_path], b_sid, round(wait_s), title=safe_title)
 
     logger.info(
         "Webhook: {} imported '{}': scheduling job with {} path(s) in {}s",
