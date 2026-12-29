@@ -512,6 +512,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 ...(token ? { plex_token: token } : {}),
             };
 
+            drawLibraryCards(grid, libraries, new Set(selectedLibraries.map(String)), updateSelectedLibraries);
             if (!libraries.length) {
                 grid.innerHTML = `
                     <div class="alert alert-warning" role="alert">
@@ -519,7 +520,6 @@ document.addEventListener('DOMContentLoaded', function() {
                         and try again.
                     </div>`;
             }
-            drawLibraryCards(grid, libraries, new Set(selectedLibraries.map(String)), updateSelectedLibraries);
             updateSelectedLibraries();
 
         } catch (error) {

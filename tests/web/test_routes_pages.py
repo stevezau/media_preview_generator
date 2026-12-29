@@ -161,8 +161,12 @@ class TestPageRoutes:
         """The wizard relies on three external JS modules (folder picker,
         gpu config panel, servers helpers). A missing <script> tag is a
         silent regression — verify all three are referenced from /setup.
-        Uses the unauthed `client` fixture because authed_client marks
-        setup_complete and /setup then redirects."""
+        Uses `client` and signs in: authed_client marks setup_complete and
+        /setup then redirects."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().update({"setup_complete": False})
+        sign_in(client)
         resp = client.get("/setup")
         assert resp.status_code == 200
         body = resp.data
@@ -174,6 +178,7 @@ class TestPageRoutes:
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().update({"setup_complete": False})
+        sign_in(client)
         resp = client.get("/setup")
         assert resp.status_code == 200
         assert b'id="workerGroupSettings"' in resp.data
@@ -190,6 +195,10 @@ class TestPageRoutes:
         wizard card (not in a modal popup). Assert the expected markers
         are present and the modal partial is *not* — that combination is
         what makes the wizard feel like one continuous flow."""
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().update({"setup_complete": False})
+        sign_in(client)
         resp = client.get("/setup")
         assert resp.status_code == 200
         body = resp.data

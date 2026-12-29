@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from media_preview_generator.servers.plex_scheduled_jobs import HOLD_PREVIEWS_CHECK_ID
+
 from ._helpers import drive_wizard_to, expect_wizard_step
 from ._mocks import (
     _fulfill_json,
@@ -39,7 +41,7 @@ def trickplay_off(library_id: str = "1", **changes: object) -> dict:
 
 
 SHOWN_AT_NIGHT = {
-    "id": "plex_scheduled_jobs_hold_previews",
+    "id": HOLD_PREVIEWS_CHECK_ID,  # setup_steps.js looks for it
     "label": "New previews only show in Plex after its maintenance window (2:00 to 5:00)",
     "ok": False,
     "severity": "recommended",
@@ -156,6 +158,21 @@ class TestFirstPreview:
             "Scan the library in Home Plex, then try again."
         )
 
+    def test_a_file_check_that_failed_is_said_here_too(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        wizard_page.route(
+            "**/api/servers/*/check-files",
+            lambda route: _fulfill_json(route, {"error": "Plex timed out"}, status=502),
+        )
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        wizard_page.locator("#step3Next").click()
+        accept_app_confirm(wizard_page)
+        wizard_page.locator("#step4Next").click()
+
+        expect_wizard_step(wizard_page, 5)
+        expect(wizard_page.locator("#tryLead")).to_have_text("Couldn't check your files: Plex timed out")
+        expect(wizard_page.locator("#tryStart")).to_be_hidden()
+
     def test_without_a_usable_file_there_is_nothing_to_try(self, wizard_page: Page, app_url_wizard: str) -> None:
         mock_wizard(wizard_page)
         mock_check_files(wizard_page, [checked_file(status="empty")])
@@ -163,6 +180,7 @@ class TestFirstPreview:
 
         expect(wizard_page.locator("#tryTitle")).to_have_text("Setup is finished")
         expect(wizard_page.locator("#tryStart")).to_be_hidden()
+        expect(wizard_page.locator("#tryLead")).to_contain_text("There is no video to try yet")
         expect(wizard_page.locator("#setupNextSteps")).not_to_contain_text("Make previews for everything")
         expect(wizard_page.locator("#setupNextSteps")).to_contain_text("Connect Sonarr and Radarr")
 
@@ -267,15 +285,17 @@ class TestNextSteps:
         [
             {"action": "install_plugin"},
             {"action": "apply_flag", "args": {"flag": "x"}, "confirm": {"kind": "type", "phrase": "delete"}},
+            {"action": "apply_flag", "args": {"flag": "x"}, "bulk": False},
             None,
         ],
-        ids=["plugin", "typed-confirmation", "by-hand"],
+        ids=["plugin", "typed-confirmation", "reaches-further", "by-hand"],
     )
     def test_a_setting_that_is_no_plain_switch_is_left_to_the_servers_page(
         self, wizard_page: Page, app_url_wizard: str, action: dict | None
     ) -> None:
         mock_wizard(wizard_page)
-        mock_readiness(wizard_page, [trickplay_off(actions={"enable": action} if action else {})])
+        bulk = (action or {}).pop("bulk", None)
+        mock_readiness(wizard_page, [trickplay_off(actions={"enable": action} if action else {}, bulk=bulk)])
         drive_wizard_to(wizard_page, app_url_wizard, 5)
 
         rows = wizard_page.locator("#setupNextSteps > li[data-setting]")

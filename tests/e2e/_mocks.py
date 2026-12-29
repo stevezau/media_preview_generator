@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import Locator, Page, Route
+from playwright.sync_api import Locator, Page, Request, Route
 
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
@@ -122,6 +122,9 @@ def capture_servers_save(
         "type": vendor,
         "name": f"{vendor.title()} Test",
         "enabled": True,
+        "libraries": [],
+        "path_mappings": [],
+        "exclude_paths": [],
         **(extra_response or {}),
     }
 
@@ -365,7 +368,6 @@ def checked_file(library: str = "Movies", status: str = "ok", **fields) -> dict:
         "status": status,
         "reason": "",
         "title": f"{library} film",
-        "kind": "movie",
         "size": 1000,
         **fields,
     }
@@ -440,7 +442,7 @@ def mock_readiness(page: Page, checks: list[dict] | None = None) -> None:
     section = {"id": "server", "title": "Server", "checks": checks or []}
     page.route(
         "**/api/servers/*/previews-readiness",
-        lambda route: _fulfill_json(route, {"ok": True, "overall_ok": not checks, "sections": [section]}),
+        lambda route: _fulfill_json(route, {"overall_ok": not checks, "sections": [section]}),
     )
 
 
@@ -660,6 +662,7 @@ def mock_validate_plex_config_folder(
         "writable": True,
         "detail": "Plex config folder found, and this app can write to it.",
         "error": None,
+        "suggested_folder": None,
     }
     missing = {
         "exists": False,
@@ -668,6 +671,7 @@ def mock_validate_plex_config_folder(
         "writable": False,
         "detail": "",
         "error": error or "Folder not found",
+        "suggested_folder": None,
     }
     asked: list[str] = []
 
@@ -1098,14 +1102,22 @@ def mock_wizard(
     mock_readiness(page)
     mock_servers_refresh_libraries(page)
 
+    # Seen on the request, so a test that answers /api/settings itself still gets the server step 2 saved.
+    picks: list[dict] = []
+
+    def note_picks(request: Request) -> None:
+        if request.method == "POST" and request.url.endswith("/api/settings"):
+            picks.extend((request.post_data_json or {}).get("selected_libraries", []))
+
+    page.on("request", note_picks)
+
     def servers(route: Route) -> None:
-        saved = next((body for body in settings_saved if "selected_libraries" in body), None)
         if route.request.method != "GET":
             route.fallback()
             return
-        libraries = [{**lib, "enabled": True} for lib in saved["selected_libraries"]] if saved else []
+        libraries = [{**lib, "enabled": True} for lib in picks]
         plex = {"id": "plex-1", "type": "plex", "name": "Home Plex", "enabled": True, "libraries": libraries}
-        _fulfill_json(route, {"servers": [plex] if saved else []})
+        _fulfill_json(route, {"servers": [plex] if picks else []})
 
     page.route("**/api/servers", servers)
     return WizardMocks(settings_saved, worker_groups, completed, mock_check_files(page), mock_setup_workers(page))
