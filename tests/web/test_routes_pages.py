@@ -343,7 +343,7 @@ class TestStarCard:
 
     @pytest.mark.parametrize(
         ("generated", "title"),
-        [(1000, "1,000 files have new previews"), (12345, "12,000 files have new previews")],
+        [(1000, "1,000+ files have new previews"), (12345, "12,000+ files have new previews")],
     )
     def test_card_shows_the_total_rounded_down_to_a_thousand(self, authed_client, generated, title):
         self._finished_job(generated)

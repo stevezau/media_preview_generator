@@ -30,7 +30,9 @@ def star_app(tmp_path) -> Generator[str, None, None]:
 
 
 @pytest.mark.e2e
-@pytest.mark.parametrize("answer", ["card link", "top bar link", "Dismiss"])
+@pytest.mark.parametrize(
+    "answer", ["card link", "card link, middle click", "top bar link", "top bar link, middle click", "Dismiss"]
+)
 def test_any_answer_removes_the_card_for_good(page: Page, context: BrowserContext, star_app: str, answer: str) -> None:
     context.add_cookies([_capture_session_cookie(star_app)])
     # The new tab the Star link opens stays off the network.
@@ -38,17 +40,17 @@ def test_any_answer_removes_the_card_for_good(page: Page, context: BrowserContex
     page.route("**/api/system/whats-new", lambda route: _fulfill_json(route, {"has_new": False, "entries": []}))
     page.goto(f"{star_app}/")
     card = page.locator("#starCard")
-    expect(card).to_contain_text("12,000 files have new previews")
+    expect(card).to_contain_text("12,000+ files have new previews")
     control = {
         "card link": card.get_by_role("link", name="Star on GitHub"),
         "top bar link": page.locator("#navStarBtn"),
         "Dismiss": card.get_by_role("button", name="Dismiss"),
-    }[answer]
+    }[answer.partition(",")[0]]
 
     with page.expect_response("**/api/system/star-card/answered") as answered:
         if answer != "Dismiss":
             with context.expect_page() as new_tab:
-                control.click()
+                control.click(button="middle" if "middle" in answer else "left")
             expect(new_tab.value).to_have_url(REPO)
         else:
             control.click()
@@ -58,3 +60,19 @@ def test_any_answer_removes_the_card_for_good(page: Page, context: BrowserContex
     page.reload()
     expect(page.locator(".dashboard-summary-row")).to_be_visible()
     expect(card).to_have_count(0)
+
+
+@pytest.mark.e2e
+def test_top_bar_star_keeps_you_on_the_page_when_your_session_has_expired(
+    page: Page, context: BrowserContext, star_app: str
+) -> None:
+    context.add_cookies([_capture_session_cookie(star_app)])
+    context.route(f"{REPO}**", lambda route: route.fulfill(body="GitHub", content_type="text/html"))
+    page.goto(f"{star_app}/settings")
+    page.route("**/api/system/star-card/answered", lambda route: route.fulfill(status=401, json={"error": "no"}))
+
+    with page.expect_console_message(lambda m: "Could not save the star card answer" in m.text):
+        with context.expect_page():
+            page.locator("#navStarBtn").click()
+
+    assert page.url.startswith(f"{star_app}/settings")
