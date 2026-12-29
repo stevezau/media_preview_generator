@@ -152,7 +152,8 @@ def queue_webhook_jobs(
 ) -> list[str]:
     """Queue the webhook's Intro & Credits, loudness and voice activity jobs, each only where it is on for the files.
 
-    ``title`` is the preview job's, so one file has one name on every job. Several files show their count instead.
+    ``title`` is what the webhook calls the file, as on its preview job. It is dropped when ``paths`` lists several. A
+    batching address calls this once per file, each with the delivery's title.
     """
     from ..markers.triggers import submit_webhook_jobs
 
@@ -341,7 +342,7 @@ def create_vendor_webhook_job(
         regenerate: Force a fresh extraction even if the .meta journal
             says the source is unchanged.
         title: Optional human-readable title (e.g. show + episode) for
-            the Jobs UI. Falls back to the first file's basename.
+            the Jobs UI. Falls back to ``webhook_title`` of the first file.
         delay: Initial wait in seconds; defaults to the global webhook delay.
         deleted_paths: Files an upgrade replaced, whose previews the job cleans up.
         extra_files: Further ``(path, item_id_by_server)`` pairs for the same job, such as the other episodes of a

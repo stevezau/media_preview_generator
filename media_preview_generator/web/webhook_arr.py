@@ -292,7 +292,10 @@ def resolve_arr_event(kind: str, payload: dict[str, Any], pin: str | None) -> Re
         return Resolution(reason=f"Ignored event: {event.event_type}", arr_event=event)
     if not event.paths:
         return Resolution(
-            reason="payload did not carry a usable file path", history_status="ignored_no_path", arr_event=event
+            reason="payload did not carry a usable file path",
+            history_status="ignored_no_path",
+            title=event.title if event.titled else None,
+            arr_event=event,
         )
     paths = new_import_paths(kind, pin, event)
     if not paths:

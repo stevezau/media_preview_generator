@@ -440,6 +440,17 @@ class TestTheJobsOfOneFileShareItsTitle:
         (loudness,) = _jobs(JOB_KIND_LOUDNESS)
         assert loudness.library_name == "Plex loudness · Casino Royale (2006).mkv"
 
+    def test_the_warning_about_a_missing_path_names_the_film(self, make_app, loguru_caplog):
+        app = make_app([_server("plex-1", "plex")])
+        response = app.test_client().post(
+            "/api/webhooks/radarr",
+            json={"eventType": "Download", "movie": {"title": "Daughters"}},
+            headers={"X-Auth-Token": TOKEN},
+        )
+        assert response.status_code == 200
+        (line,) = [r.message for r in loguru_caplog.records if "didn't carry a file path" in r.message]
+        assert "ignored 'Daughters'" in line
+
     def test_a_job_of_several_files_shows_their_count(self, make_app):
         from media_preview_generator.web import webhook_batching
 
