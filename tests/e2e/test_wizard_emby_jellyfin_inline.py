@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._helpers import expect_wizard_step
+from ._helpers import expect_wizard_step, fill_emby_connection
 from ._mocks import (
     capture_servers_save,
     mock_emby_password_auth,
@@ -182,14 +182,6 @@ class TestJellyfinInline:
         ]
 
 
-def _fill_emby_login(page: Page, app_url: str) -> None:
-    page.goto(f"{app_url}/setup")
-    page.locator('.wizard-vendor-btn[data-vendor="emby"]').click()
-    page.locator("#serverUrl").fill("http://emby.local:8096")
-    page.locator("#authUsername").fill("admin")
-    page.locator("#authPassword").fill("hunter2")
-
-
 @pytest.mark.e2e
 class TestConnectionTestInSetup:
     def test_a_failed_test_stays_on_the_form_and_test_again_succeeds(
@@ -199,7 +191,7 @@ class TestConnectionTestInSetup:
         mock_emby_password_auth(wizard_page)
         mock_servers_test_connection(wizard_page, ok=False, message="Connection refused at the URL")
         created = capture_servers_save(wizard_page, vendor="emby")
-        _fill_emby_login(wizard_page, app_url_wizard)
+        fill_emby_connection(wizard_page, app_url_wizard)
 
         wizard_page.locator("#step-connect-test").click()
 
@@ -220,7 +212,7 @@ class TestConnectionTestInSetup:
         mock_emby_password_auth(wizard_page)
         mock_servers_test_connection(wizard_page, server_name="Loft Emby")
         created = capture_servers_save(wizard_page, vendor="emby")
-        _fill_emby_login(wizard_page, app_url_wizard)
+        fill_emby_connection(wizard_page, app_url_wizard)
         wizard_page.locator("#step-connect-test").click()
         save = wizard_page.locator("#step-result-save")
         expect(save).to_have_text("Save and continue")

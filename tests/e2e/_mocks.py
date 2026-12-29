@@ -402,12 +402,17 @@ def mock_setup_workers(page: Page) -> list[bool]:
 
 
 def mock_first_preview(
-    page: Page, *, outcome: str = "generated", reason: str = "", preview: dict | None = None
+    page: Page,
+    *,
+    outcome: str = "generated",
+    reason: str = "",
+    preview: dict | None = None,
+    ends: str = "completed",
 ) -> list[dict]:
     """The job the wizard's last step starts, its result and its preview. Returns the bodies that started it.
 
-    The job runs for one poll and its file ends with ``outcome`` and ``reason``. ``preview`` is what the app then finds
-    for the file: a Plex BIF of 40 thumbnails by default, ``{}`` for nothing.
+    The job runs for one poll, then has the status ``ends``, and its file ends with ``outcome`` and ``reason``.
+    ``preview`` is what the app then finds for the file: a Plex BIF of 40 thumbnails by default, ``{}`` for nothing.
     """
     started: list[dict] = []
     polls: list[str] = []
@@ -421,7 +426,7 @@ def mock_first_preview(
 
     def job(route: Route) -> None:
         polls.append(route.request.url)
-        done = {"status": "completed", "progress": {"percent": 100}}
+        done = {"status": ends, "progress": {"percent": 100}}
         running = {"status": "running", "progress": {"percent": 42.4}}
         _fulfill_json(route, {"id": "job-1", "error": None, **(running if len(polls) == 1 else done)})
 

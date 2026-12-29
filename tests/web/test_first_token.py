@@ -2,6 +2,7 @@
 
 import re
 import threading
+from unittest.mock import Mock
 
 import pytest
 
@@ -156,13 +157,34 @@ class TestOnlyTheFirstVisitorChooses:
         assert auth.get_auth_token() == in_use
         assert (in_use == TOKEN) is not restarted
 
-    def test_choosing_never_waits_for_a_settings_save_that_waits_for_the_token(self, client):
+    def test_a_damaged_token_file_that_cant_be_replaced_doesnt_ask_again(self, client, monkeypatch):
+        """Else, once the disk takes writes again, any visitor could take over an install that had a token."""
+        _choose(client)
+        with open(auth.AUTH_FILE, "w") as f:
+            f.write("{ not json")
+        monkeypatch.setattr(auth, "_known_token", None)
+        with monkeypatch.context() as full_disk:
+            full_disk.setattr(auth, "save_auth_config", Mock(side_effect=OSError(28, "No space left on device")))
+            in_use = auth.get_auth_token()
+
+        assert auth.needs_first_token() is False
+        assert auth.choose_first_token("someone-elses-token")["success"] is False
+        assert auth.get_auth_token() == in_use
+
+    def test_choosing_never_waits_for_a_settings_save_that_waits_for_the_token(self, client, monkeypatch):
         """Saving a webhook secret holds the settings and asks for the token; the other way round, both would hang."""
         settings, chosen = get_settings_manager(), []
-        with settings.locked():
+        locked, at_the_settings = settings.locked, threading.Event()
+
+        def about_to_lock():
+            at_the_settings.set()
+            return locked()
+
+        with locked():
+            monkeypatch.setattr(settings, "locked", about_to_lock)
             choosing = threading.Thread(target=lambda: chosen.append(auth.choose_first_token(TOKEN)), daemon=True)
             choosing.start()
-            choosing.join(0.2)
+            assert at_the_settings.wait(5)
             asking = threading.Thread(target=auth.get_auth_token, daemon=True)
             asking.start()
             asking.join(5)

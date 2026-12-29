@@ -781,16 +781,21 @@ def connect_plex_by_hand(page: Page) -> None:
     expect(page.locator("#step1Next")).to_be_enabled()
 
 
+def fill_emby_connection(page: Page, app_url: str) -> None:
+    """Open the wizard, pick Emby and fill its URL, username and password."""
+    page.goto(f"{app_url}/setup")
+    page.locator('.wizard-vendor-btn[data-vendor="emby"]').click()
+    page.locator("#serverUrl").fill("http://emby.local:8096")
+    page.locator("#authUsername").fill("admin")
+    page.locator("#authPassword").fill("hunter2")
+
+
 def add_emby_server(page: Page, app_url: str) -> None:
     """Add an Emby server on step 1 and arrive on step 3. Needs ``mock_wizard`` and ``capture_servers_save``."""
     mock_emby_password_auth(page)
     mock_servers_test_connection(page, server_name="Test Emby")
-    page.goto(f"{app_url}/setup")
-    page.locator('.wizard-vendor-btn[data-vendor="emby"]').click()
-    page.locator("#serverUrl").fill("http://emby.local:8096")
+    fill_emby_connection(page, app_url)
     page.locator("#serverName").fill("Test Emby")
-    page.locator("#authUsername").fill("admin")
-    page.locator("#authPassword").fill("hunter2")
     page.locator("#step-connect-test").click()
     expect(page.locator("#connectResult")).to_contain_text("Connected")
     page.locator("#step-result-save").click()

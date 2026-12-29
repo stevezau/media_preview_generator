@@ -111,7 +111,7 @@ docker run -d \
 Replace the three paths with your own, then change what doesn't fit your machine:
 
 - `--device /dev/dri:/dev/dri` is for an Intel or AMD GPU on Linux. Delete the line if you have neither, or on Windows and macOS. NVIDIA needs [other flags](#gpu-acceleration).
-- The media mount can be `:ro` if you only use Plex. Emby and Jellyfin previews are saved beside each video.
+- The media mount can be `:ro` if you only use Plex. Emby, and Jellyfin by default, save previews beside each video.
 - Delete the `/plex` line if you have no Plex server.
 - For local time in logs and schedules, add `-v /etc/localtime:/etc/localtime:ro` on Linux. If your host has no `/etc/localtime` (some NAS devices), use `-e TZ=America/New_York` with your [timezone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) instead.
 
@@ -129,9 +129,9 @@ You can close the wizard at any step and carry on later.
 
 1. On **Server type**, click **Plex**, **Emby** or **Jellyfin** and connect.
    - For Plex, click **Sign in with Plex**, then **Next**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually**, enter the URL and token, and click **Test connection** first.
-   - For Emby and Jellyfin, enter the server's URL with its IP address and how you sign in. Click **Test connection**, then **Save and continue**. Jellyfin's **Quick Connect** needs an admin to turn it on first, under **Server → Quick Connect** in Jellyfin.
+   - For Emby and Jellyfin, enter the server's URL, such as `http://192.168.1.10:8096`, and how you sign in. Click **Test connection**, then **Save and continue**. Jellyfin's **Quick Connect** needs an admin to turn it on first, under **Server → Quick Connect** in Jellyfin.
 2. On **Connect** (Plex only), pick the server and tick the libraries that get previews.
-3. On **Files**, the app opens one video from each library folder, to check that its container can read them. For Plex, also check the **Plex config folder** (usually `/plex`). For Emby and Jellyfin, tick the libraries that get previews. If your server and this container use different folders, click **Use this mapping**. If the media isn't mounted, or is mounted read-only, it says which volume to change.
+3. On **Files**, the app checks that its container can read one video from each library folder. For Plex, also check the **Plex config folder** (usually `/plex`). For Emby and Jellyfin, tick the libraries that get previews. If your server and this container use different folders, click **Use this mapping**. If the media isn't mounted, or is mounted read-only, it says which volume to change.
 4. On **Hardware**, check that your GPU is listed. Each GPU that works gets one worker. If yours isn't listed, recreate the container with its [GPU flags](#gpu-acceleration).
 5. On **Try it**, click **Make previews** to make one video's previews and see them. Under **What to do next**, **Change them** fixes server settings that would hide your previews, and **Start** makes previews for all your libraries.
 

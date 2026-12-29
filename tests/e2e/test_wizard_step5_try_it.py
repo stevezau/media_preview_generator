@@ -133,15 +133,30 @@ class TestFirstPreview:
             "Couldn't make the previews: FFmpeg couldn't read this file"
         )
         mock_first_preview(wizard_page)
-        wizard_page.get_by_role("button", name="Try again").click()
+        wizard_page.get_by_role("button", name="Retry").click()
         expect(wizard_page.locator("#tryTitle")).to_have_text("It works")
         expect(wizard_page.locator("#tryError")).to_be_hidden()
 
-    def test_a_video_the_cpu_made_after_the_gpu_failed_counts_as_made(
-        self, wizard_page: Page, app_url_wizard: str
+    def test_a_cancelled_job_says_so(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_first_preview(wizard_page, ends="cancelled")
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+
+        wizard_page.locator("#tryStart").click()
+
+        expect(wizard_page.locator("#tryError")).to_have_text("Couldn't make the previews: the job was cancelled.")
+        expect(wizard_page.get_by_role("button", name="Retry")).to_be_enabled()
+
+    @pytest.mark.parametrize(
+        ("outcome", "reason"),
+        [("generated", "CPU fallback after GPU error: no decoder"), ("skipped_bif_exists", "The preview exists")],
+        ids=["cpu-after-gpu-failed", "already-there"],
+    )
+    def test_a_preview_that_comes_with_a_reason_counts_as_made(
+        self, wizard_page: Page, app_url_wizard: str, outcome: str, reason: str
     ) -> None:
         mock_wizard(wizard_page)
-        mock_first_preview(wizard_page, reason="CPU fallback after GPU error: no decoder")
+        mock_first_preview(wizard_page, outcome=outcome, reason=reason)
         drive_wizard_to(wizard_page, app_url_wizard, 5)
 
         wizard_page.locator("#tryStart").click()

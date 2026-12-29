@@ -3121,5 +3121,6 @@
     window.MPGShared.activateSection = activateSection;
     window.MPGShared.loadReadiness = loadReadiness;
     window.MPGShared.fixDirection = _fixDirection;
+    window.MPGShared.buildFixPlan = _buildFixPlan;
     window.MPGShared.applyCheckAction = _dispatchCheckAction;
 })();

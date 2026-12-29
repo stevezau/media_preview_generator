@@ -53,6 +53,21 @@ def test_webhook_alias_and_segment_boundary(authed_client, media_root):
     )
 
 
+@pytest.mark.parametrize("source", ["/server/video.mkv", "/imports/video.mkv"], ids=["server", "webhook"])
+def test_a_file_is_found_on_whichever_disk_has_it(authed_client, media_root, source):
+    for disk in ("disk1", "disk2"):
+        (media_root / disk).mkdir()
+    (media_root / "disk2" / "video.mkv").touch()
+    mappings = [
+        {"remote_prefix": "/server", "local_prefix": str(media_root / disk), "webhook_prefixes": ["/imports"]}
+        for disk in ("disk1", "disk2")
+    ]
+
+    answer = authed_client.post(ENDPOINT, json={"path": source, "path_mappings": mappings}).json
+
+    assert (answer["local_path"], answer["readable"]) == (str(media_root / "disk2" / "video.mkv"), True)
+
+
 @pytest.mark.parametrize("kind", ["missing", "directory", "unreadable"])
 def test_file_outcomes_are_distinct(authed_client, media_root, monkeypatch, kind):
     candidate = media_root / "item"

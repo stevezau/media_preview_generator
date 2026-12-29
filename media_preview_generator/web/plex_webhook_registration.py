@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlunparse
 from flask import request
 from loguru import logger
 
-from ..utils import is_docker_environment, redact_secrets
+from ..utils import is_docker_environment, is_loopback_url, redact_secrets
 from . import settings_manager
 
 # The address that covers every server. People add it in Plex by hand, so it is never replaced by one server's own.
@@ -434,20 +434,6 @@ def rebuild_path_preserving_host(url: str | None, server_id: str | None) -> str:
     return urlunparse((parsed.scheme, parsed.netloc, new_path, "", "", ""))
 
 
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-
-
-def _url_has_loopback_host(url: str) -> bool:
-    """True when the URL's hostname resolves to the local loopback interface."""
-    if not url:
-        return False
-    try:
-        host = (urlparse(url).hostname or "").lower()
-    except (ValueError, AttributeError):
-        return False
-    return host in _LOOPBACK_HOSTS
-
-
 def loopback_in_docker_warning(url: str) -> str | None:
     """Return a user-facing warning when `url` points at localhost from a container.
 
@@ -456,7 +442,7 @@ def loopback_in_docker_warning(url: str) -> str | None:
     unreachable from the running app. Outside Docker (native install) we
     stay out of the way because loopback URLs work fine there.
     """
-    if _url_has_loopback_host(url) and is_docker_environment():
+    if is_docker_environment() and is_loopback_url(url):
         return (
             f"The webhook URL '{url}' points to localhost, which inside a Docker "
             "container is the container itself, not the host. Use the "

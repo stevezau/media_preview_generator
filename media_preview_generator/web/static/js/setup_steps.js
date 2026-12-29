@@ -223,7 +223,7 @@
             $('tryError').textContent = message;
             $('tryError').hidden = false;
             start.disabled = false;
-            start.textContent = 'Try again';
+            start.textContent = 'Retry';
         };
         try {
             const job = await apiPost('/api/jobs/manual', { file_paths: [file.local_path], server_id: server.id });
@@ -243,26 +243,23 @@
     }
 
     // Installing a plugin restarts the server and a typed confirmation guards a loss: both stay on the Servers page.
-    function plainFix(setting) {
-        const action = (setting.actions || {})[window.MPGShared.fixDirection(setting)];
-        const elsewhere = !action || (action.confirm && action.confirm.kind === 'type')
-            || ['install_plugin', 'update_plugin', 'uninstall_plugin'].includes(action.action);
-        return elsewhere ? null : action;
-    }
+    const isPlain = (action) => !!action && !(action.confirm && action.confirm.kind === 'type')
+        && !['install_plugin', 'update_plugin', 'uninstall_plugin'].includes(action.action);
 
     // One row with one button that makes several changes. Each change is described once, however many libraries it
     // covers.
     function fixesRow(server, title, fixes) {
-        const changes = new Set(fixes.map(({ setting, action }) => (
-            action.confirm && action.confirm.body ? sanitizeNotificationHtml(action.confirm.body) : escapeHtml(setting.reason || setting.label)
+        const changes = new Set(fixes.map(({ check: setting, fixAction }) => (
+            fixAction.confirm && fixAction.confirm.body
+                ? sanitizeNotificationHtml(fixAction.confirm.body) : escapeHtml(setting.reason || setting.label)
         )));
         return row({
             tone: 'bad', title, detail: [...changes].map((change) => `<div>${change}</div>`).join(''),
             action: button('Change them', async (el) => {
                 el.disabled = true;
                 el.textContent = 'Changing…';
-                for (const { action } of fixes) {
-                    const answer = await window.MPGShared.applyCheckAction(server.id, action);
+                for (const { fixAction } of fixes) {
+                    const answer = await window.MPGShared.applyCheckAction(server.id, fixAction);
                     if (!answer.ok) {
                         showFailure('change the settings', answer.error || `HTTP ${answer.status}`);
                         break;
@@ -287,22 +284,20 @@
             })];
         }
         const { mustFix, recommended } = health.splitChecks(data.sections);
-        const withFix = (items) => items.map(({ check: setting }) => ({ setting, action: plainFix(setting) }));
-        // `bulk: false` is a change that reaches beyond its row, so it is never made together with others.
-        const together = ({ setting, action }) => action && setting.bulk !== false;
-        const settings = withFix(mustFix);
-        const fixes = settings.filter(together);
-        const byHand = settings.filter((item) => !together(item));
-        const atNight = withFix(recommended.filter((item) => item.check.id === SHOWN_AT_NIGHT));
+        const fixes = window.MPGShared.buildFixPlan(data.sections, 'critical').filter(({ fixAction }) => isPlain(fixAction));
+        const byHand = mustFix.filter((item) => !fixes.some((fix) => fix.check === item.check));
+        const atNight = recommended.filter((item) => item.check.id === SHOWN_AT_NIGHT).map(({ check: setting }) => (
+            { check: setting, fixAction: (setting.actions || {})[window.MPGShared.fixDirection(setting)] }
+        ));
         return [
             ...(fixes.length ? [fixesRow(server, `Settings to change in ${server.name}`, fixes)] : []),
-            ...byHand.map(({ setting }) => row({
+            ...byHand.map(({ check: setting }) => row({
                 tone: 'bad', title: setting.label, detail: escapeHtml(setting.reason || ''), action: openServers(),
             })),
             // Without permission to change Plex's settings the row still says when previews appear.
-            ...atNight.map((fix) => (fix.action
-                ? fixesRow(server, fix.setting.label, [fix])
-                : row({ tone: 'bad', title: fix.setting.label, detail: escapeHtml(fix.setting.reason || '') }))),
+            ...atNight.map((fix) => (isPlain(fix.fixAction)
+                ? fixesRow(server, fix.check.label, [fix])
+                : row({ tone: 'bad', title: fix.check.label, detail: escapeHtml(fix.check.reason || '') }))),
         ];
     }
 

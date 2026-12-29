@@ -1704,7 +1704,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 |---|---|---|
 | PUT | `/api/settings/log-level` | `{"log_level": "DEBUG"\|"INFO"\|"WARNING"\|"ERROR"\|"CRITICAL"}`. |
 | POST | `/api/settings/validate-local-path` | `{"path"}`. Returns `exists`, `readable`, `error`. |
-| POST | `/api/settings/validate-plex-config-folder` | `{"path"}`. Looks for `Media/localhost`. Returns `exists`, `valid_plex_structure`, `shard_count`, `writable`, `detail`, `error`, and `suggested_folder` when Plex's folder is further in. |
+| POST | `/api/settings/validate-plex-config-folder` | `{"path"}`. Looks for `Media/localhost`. Returns `exists`, `valid_plex_structure`, `shard_count`, `writable`, `detail`, `error`, and `suggested_folder` when Plex's folder is inside that one. |
 | POST | `/api/settings/validate-jellyfin-config-folder` | `{"path"}`. Returns `exists`, `valid_jellyfin_structure`, `writable`, `detail`, `error`. |
 | GET | `/api/settings/backups` | `files`: the backups of `settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`. `markers_restore_pending`: a database restore waits for a restart. |
 | POST | `/api/settings/backups/restore` | `{"file", "backup"}`; without `backup`, the newest. The current file is backed up first. `404` for no such backup, `409` for one that is unreadable or from a newer version (nothing changes). |
@@ -1716,7 +1716,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/api/servers/{id}/test-connection` | Test a saved server. Optional `{url, verify_ssl, auth}` is tested, not saved. A new scheme, host or port needs `auth`. |
-| POST | `/api/servers/{id}/check-files` | Look for one video from each folder of each enabled library on this app's disk. Optional `path_mappings` and `library_ids` are used instead of the saved ones, not saved. Returns `files` (`library_id`, `library`, `server_path`, `local_path`, `status`, `reason`, `title`, `size`) and `suggested_mappings` (`remote_prefix`, `local_prefix`). `status` is `ok`, `read_only`, `unreadable`, `not_found`, `empty` or `unlisted`. |
+| POST | `/api/servers/{id}/check-files` | Look for one video from each folder of each enabled library on this app's disk. A folder that holds none of a library's first 200 videos is looked for itself, and is listed only when it can't be used. Optional `path_mappings` and `library_ids` are used instead of the saved ones, not saved. Returns `files` (`library_id`, `library`, `server_path`, `local_path`, `status`, `reason`, `title`, `size`) and `suggested_mappings` (`remote_prefix`, `local_prefix`). `status` is `ok`, `read_only`, `unreadable`, `not_found`, `empty` or `unlisted`. |
 | PATCH | `/api/servers/{id}/enabled` | `{"enabled": bool}`. |
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during scans on or off. `{"scan_extraction": bool}`, optional `library_ids`. Returns `ok`, `results`, `ok_count`, `error_count`, `total`, `error`. |
 | POST | `/api/servers/{id}/scheduled-trickplay` | Jellyfin only. `{"enabled": bool}` for its scheduled trickplay task. |

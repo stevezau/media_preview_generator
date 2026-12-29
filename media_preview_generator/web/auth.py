@@ -57,6 +57,7 @@ class _KnownToken(NamedTuple):
     auth_file: str
     token: str
     saved: bool  # False: the app made it but couldn't write it to auth_file
+    generated: bool  # the app made it for a new install, so nobody has chosen one yet; only known when not saved
 
 
 _token_lock = threading.RLock()  # guards auth.json, and the two names below
@@ -71,11 +72,11 @@ def set_token_change_listener(listener: Callable[[], None]) -> None:
     _token_change_listener = listener
 
 
-def _remember_token(token: str, *, saved: bool) -> None:
+def _remember_token(token: str, *, saved: bool, generated: bool = False) -> None:
     """Hold ``token`` as the one in use, and tell the listener when it replaces another."""
     global _known_token
     previous = _known_for_auth_file()
-    _known_token = _KnownToken(AUTH_FILE, token, saved)
+    _known_token = _KnownToken(AUTH_FILE, token, saved, generated)
     if previous is not None and previous.token != token and _token_change_listener is not None:
         _token_change_listener()
 
@@ -212,7 +213,7 @@ def _make_token(*, first: bool) -> tuple[str, bool]:
     try:
         _save_token(token, generated=first)
     except TokenNotSavedError as e:
-        _remember_token(token, saved=False)
+        _remember_token(token, saved=False, generated=first)
         logger.error(
             "{} Until then the app uses a token nobody can read, and makes another one at each start. To choose the "
             "token yourself, set the WEB_AUTH_TOKEN environment variable.",
@@ -507,7 +508,7 @@ def _token_is_generated() -> bool:
         return False
     known = _known_for_auth_file()
     if known and not known.saved:
-        return True
+        return known.generated
     try:
         # Only the app writes this. A file without it was written by hand or by an older version: it may hold a token
         # somebody uses.

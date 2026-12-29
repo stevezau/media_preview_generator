@@ -84,7 +84,10 @@ class _Install:
         assert client.get("/api/settings").status_code == 401
         sign_in(client)
         response = client.get("/")
-        return "wizard" if response.headers.get("Location") == "/setup" else "dashboard"
+        if response.status_code == 200:
+            return "dashboard"
+        assert (response.status_code, response.headers["Location"]) == (302, "/setup")
+        return "wizard"
 
     def saved(self) -> dict:
         return json.loads((self.config_dir / "settings.json").read_text())

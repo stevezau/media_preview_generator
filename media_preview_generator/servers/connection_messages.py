@@ -2,11 +2,10 @@
 
 import ssl
 from collections.abc import Iterator
-from urllib.parse import urlsplit
 
 import requests
 
-from ..utils import is_docker_environment, redact_secrets
+from ..utils import is_docker_environment, is_loopback_url, redact_secrets
 
 NOT_PLEX_DATA = "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
 
@@ -55,14 +54,6 @@ def _plain_reason(error: object) -> str:
     return next(system, str(error))
 
 
-def _is_this_container(url: str) -> bool:
-    try:
-        host = urlsplit(url).hostname or ""
-    except ValueError:
-        return False
-    return host in ("localhost", "::1") or host.startswith("127.")
-
-
 def ssl_failed_message(reason: object) -> str:
     handshake = _handshake_error(reason)
     if isinstance(handshake, ssl.SSLCertVerificationError):
@@ -90,7 +81,7 @@ def timed_out_message(name: str, url: str, seconds: float | None = None) -> str:
 def unreachable_message(name: str, url: str, reason: object) -> str:
     advice = (
         "Inside Docker, localhost is this app's own container. Use your server's IP address."
-        if is_docker_environment() and _is_this_container(url)
+        if is_docker_environment() and is_loopback_url(url)
         else "Check the URL, that the server is running, and that no firewall or VPN blocks it from this container."
     )
     return redact_secrets(f"Couldn't connect to {name} at {url}: {_plain_reason(reason)}. {advice}")

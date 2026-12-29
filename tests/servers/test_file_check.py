@@ -253,7 +253,7 @@ class TestStalledShare:
 
     def test_its_library_says_so_and_the_others_are_checked(self, container, stalled):
         here, away = container.add("/media/a.mkv"), container.add("/nas/b.mkv")
-        stalled("user_path_within", str(container.root / "nas"))
+        stalled("user_file_within", str(container.root / "nas"))
         tv = Library(id="2", name="TV", remote_paths=(str(container.root / "nas"),), kind="tvshows")
 
         rows = _check({"1": [here], "2": [away]}, _movies(str(container.root / "media")), tv)["files"]
@@ -352,6 +352,49 @@ class TestWhichFiles:
         result = _check({"1": [here] * 5 + ["/uhd/b.mkv"]}, library)
 
         assert [row["status"] for row in result["files"]] == ["ok", "not_found"]
+
+    @pytest.mark.parametrize(
+        ("second", "found"),
+        [
+            pytest.param("/media/old", [], id="here"),
+            pytest.param("/uhd", [("not_found", "/uhd", "/uhd")], id="not-here"),
+        ],
+    )
+    def test_a_folder_with_none_of_the_first_files_is_looked_for_itself(self, container, second, found):
+        """A big library lists its first folder's films first, so the second one's are never seen here."""
+        here = container.add("/media/new/a.mkv")
+        container.add("/media/old/z.mkv")
+        folder = str(container.root) + second if found == [] else second
+        library = Library(
+            id="1", name="Movies", remote_paths=(str(container.root / "media/new"), folder), kind="movies"
+        )
+
+        result = _check({"1": [here] * 300}, library)
+
+        rows = [(row["status"], row["server_path"], row["local_path"]) for row in result["files"]]
+        assert rows == [("ok", here, here), *found]
+        assert result["suggested_mappings"] == []
+
+    @pytest.mark.parametrize(
+        ("server_type", "statuses"), [(ServerType.EMBY, ["ok", "read_only"]), (ServerType.PLEX, ["ok"])]
+    )
+    def test_such_a_folder_on_a_read_only_mount_is_said_when_previews_go_beside_the_video(
+        self, container, monkeypatch, server_type, statuses
+    ):
+        here, old = container.add("/media/a.mkv"), container.mount("/old")
+        monkeypatch.setattr(file_check, "mount_type_and_read_only", lambda path: ("ext4", path == old))
+        library = Library(id="1", name="Movies", remote_paths=(str(container.root / "media"), old), kind="movies")
+
+        result = _check({"1": [here]}, library, type=server_type)
+
+        assert [row["status"] for row in result["files"]] == statuses
+
+    def test_folders_say_nothing_when_the_server_names_its_files_another_way(self, container):
+        here = container.add("/media/a.mkv")
+
+        result = _check({"1": [here]}, _movies("//nas/films"))
+
+        assert [row["status"] for row in result["files"]] == ["ok"]
 
     def test_a_library_that_is_off_is_not_asked_about(self, container):
         server = FakeServer({"1": ["/data/movies/a.mkv"]})

@@ -13,10 +13,10 @@ from functools import partial
 from itertools import islice
 from typing import Any
 
-from ..allowed_paths import MEDIA_ROOT, user_path_within
+from ..allowed_paths import MEDIA_ROOT, user_file_within, user_path_within
 from ..config.paths import normalize_prefix, path_matches_prefix
 from ..filesystem import NAS_FOLDERS, PROC_MOUNTINFO, mount_points, mount_type_and_read_only, read_within
-from ..path_mapping import apply_path_mappings, path_after_prefix
+from ..path_mapping import apply_path_mappings, library_local_folders, path_after_prefix
 from ..utils import get_config_dir
 from .base import Library, MediaItem, MediaServer, ServerConfig
 
@@ -34,6 +34,9 @@ _DISK_BUDGET_S = 10.0
 
 def check_files(server: MediaServer, config: ServerConfig, mappings: list[dict[str, Any]]) -> dict[str, Any]:
     """Check one file from each folder of the server's enabled libraries.
+
+    A folder that none of the library's first files is in is looked for itself, and gets a row only when it can't be
+    used.
 
     Args:
         server: The live client the files are listed with.
@@ -63,19 +66,22 @@ def check_files(server: MediaServer, config: ServerConfig, mappings: list[dict[s
         listed.extend((library, folder, items) for folder, items in by_folder.items())
 
     checks: list[Callable[[], dict[str, Any]]] = [
-        partial(_check_folder, library, items, config, mappings) for library, _, items in listed
+        partial(_check_files_of, library, items, config, mappings)
+        if items
+        else partial(_check_folder_itself, library, folder, config, mappings)
+        for library, folder, items in listed
     ]
     rows = [
-        row or _timed_out(library, items[0], mappings)
-        for row, (library, _, items) in zip(read_within(_DISK_BUDGET_S, checks), listed, strict=True)
+        _timed_out(library, items[0].remote_path if items else folder, mappings) if row is None else row
+        for row, (library, folder, items) in zip(read_within(_DISK_BUDGET_S, checks), listed, strict=True)
     ]
     missing = [
         (items[0].remote_path, folder)
         for row, (_, folder, items) in zip(rows, listed, strict=True)
-        if row["status"] == "not_found"
+        if items and row["status"] == "not_found"
     ]
     order = [library.id for library in config.libraries]
-    files = sorted(rows + unlisted, key=lambda row: order.index(row["library_id"]))
+    files = sorted([row for row in rows if row] + unlisted, key=lambda row: order.index(row["library_id"]))
     return {"files": files, "suggested_mappings": _suggest(missing)}
 
 
@@ -93,7 +99,11 @@ def _suggest(missing: list[tuple[str, str]]) -> list[dict[str, str]]:
 
 
 def _files_by_folder(server: MediaServer, library: Library) -> dict[str, list[MediaItem]]:
-    """The first few files in each of the library's folders; a file outside all of them counts under ""."""
+    """The first few files in each of the library's folders, none for a folder whose files come later in the listing.
+
+    A file outside all of them counts under "", and then nothing is said of the folders without one: the server names
+    its files another way. Empty when the library is.
+    """
     by_folder: dict[str, list[MediaItem]] = {}
     expected = max(1, len(library.remote_paths))
     for item in islice(server.list_items(library.id), _ITEMS_READ):
@@ -103,58 +113,87 @@ def _files_by_folder(server: MediaServer, library: Library) -> dict[str, list[Me
             items.append(item)
         if len(by_folder) >= expected and all(len(items) == _FILES_PER_FOLDER for items in by_folder.values()):
             break
+    if by_folder and "" not in by_folder:
+        for folder in library.remote_paths:
+            by_folder.setdefault(folder, [])
     return by_folder
 
 
 def _row(
-    library: Library, status: str, item: MediaItem | None = None, local: str = "", *, reason: str = "", size: int = 0
+    library: Library,
+    status: str,
+    server_path: str = "",
+    local: str = "",
+    *,
+    title: str = "",
+    reason: str = "",
+    size: int = 0,
 ) -> dict[str, Any]:
     return {
         "library_id": library.id,
         "library": library.name,
-        "server_path": item.remote_path if item else "",
+        "server_path": server_path,
         "local_path": local,
         "status": status,
         "reason": reason,
-        "title": item.title if item else "",
+        "title": title,
         "size": size,
     }
 
 
-def _find_here(item: MediaItem, mappings: list[dict[str, Any]]) -> str | None:
-    """Where this app has the file: one server folder can be spread over several disks here, so each is tried."""
-    for local in apply_path_mappings(item.remote_path, mappings):
-        path = user_path_within(local, MEDIA_ROOT)
-        if path and os.path.isfile(path):
-            return path
-    return None
-
-
-def _check_folder(
+def _check_files_of(
     library: Library, items: list[MediaItem], config: ServerConfig, mappings: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """The row for one library folder: its smallest file that is here, or why none of them is any use."""
-    found = [(os.path.getsize(path), path, item) for item in items if (path := _find_here(item, mappings))]
+    """The row for one library folder: the smallest of ``items`` that is here, or why none of them is any use."""
+    found = []
+    for item in items:
+        # One server folder can be spread over several disks here, so each place it may be in is tried.
+        for local in apply_path_mappings(item.remote_path, mappings):
+            if path := user_file_within(local, MEDIA_ROOT):
+                found.append((os.path.getsize(path), path, item))
+                break
     if not found:
-        return _row(library, "not_found", items[0], apply_path_mappings(items[0].remote_path, mappings)[0])
+        server_path = items[0].remote_path
+        return _row(library, "not_found", server_path, apply_path_mappings(server_path, mappings)[0])
     size, path, item = min(found, key=lambda entry: entry[0])
+    row = partial(_row, library, server_path=item.remote_path, local=path, title=item.title, size=size)
     if not os.access(path, os.R_OK):
-        reason = "This app can't read that file. Check PUID and PGID on this app's container."
-        return _row(library, "unreadable", item, path, reason=reason, size=size)
+        return row(
+            status="unreadable", reason="This app can't read that file. Check PUID and PGID on this app's container."
+        )
     if config.saves_beside_the_video and not os.access(os.path.dirname(path), os.W_OK):
-        return _row(library, "read_only", item, path, reason=_why_not_writable(os.path.dirname(path)), size=size)
-    return _row(library, "ok", item, path, size=size)
+        return row(status="read_only", reason=_why_not_writable(os.path.dirname(path)))
+    return row(status="ok")
 
 
-def _timed_out(library: Library, item: MediaItem, mappings: list[dict[str, Any]]) -> dict[str, Any]:
-    local = apply_path_mappings(item.remote_path, mappings)[0]
+def _check_folder_itself(
+    library: Library, folder: str, config: ServerConfig, mappings: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The row for a library folder with none of the listed files in it; empty when nothing is wrong with it."""
+    locals_ = library_local_folders(folder, mappings)
+    here = [path for local in locals_ if (path := user_path_within(local, MEDIA_ROOT)) and os.path.isdir(path)]
+    if not here:
+        return _row(library, "not_found", folder, locals_[0])
+    for path in here if config.saves_beside_the_video else []:
+        # Previews go into the folders inside this one, which can be writable when it isn't. Not on a read-only mount.
+        if _is_mounted_read_only(path):
+            return _row(library, "read_only", folder, path, reason=_why_not_writable(path))
+    return {}
+
+
+def _timed_out(library: Library, server_path: str, mappings: list[dict[str, Any]]) -> dict[str, Any]:
+    local = apply_path_mappings(server_path, mappings)[0]
     reason = f"{local} didn't answer within {_DISK_BUDGET_S:g} seconds. Check the disk or network share it is on."
-    return _row(library, "unreadable", item, local, reason=reason)
+    return _row(library, "unreadable", server_path, local, reason=reason)
+
+
+def _is_mounted_read_only(folder: str) -> bool:
+    mount = mount_type_and_read_only(os.path.realpath(folder))
+    return mount is not None and mount[1]
 
 
 def _why_not_writable(folder: str) -> str:
-    mount = mount_type_and_read_only(os.path.realpath(folder))
-    if mount and mount[1]:
+    if _is_mounted_read_only(folder):
         return f"{folder} is mounted read-only. Remove :ro from the media volume and recreate the container."
     return f"This app can't write to {folder}. Check PUID and PGID on this app's container."
 
@@ -222,9 +261,9 @@ def _mappings_for(server_path: str, library_folder: str, folders: list[str]) -> 
             mapping = {"remote_prefix": remote, "local_prefix": folder}
             if apply_path_mappings(server_path, [mapping]) != [local]:
                 continue
-            found = user_path_within(local, MEDIA_ROOT)
+            found = user_file_within(local, MEDIA_ROOT)
             # The same folder mounted twice is one place.
-            if found and os.path.isfile(found) and not any(os.path.samefile(found, other) for other, _ in fits):
+            if found and not any(os.path.samefile(found, other) for other, _ in fits):
                 fits.append((found, mapping))
         if fits:
             return [mapping for _, mapping in fits]

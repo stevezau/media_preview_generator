@@ -121,3 +121,9 @@ def user_path_within(user_path: str, allowed_root: str) -> str | None:
         return None
     # POSIX keeps two leading slashes, and "//media/TV" is in no library either.
     return absolute[1:] if absolute.startswith("//") else absolute
+
+
+def user_file_within(user_path: str, allowed_root: str) -> str | None:
+    """:func:`user_path_within`, None as well when no file is there."""
+    path = user_path_within(user_path, allowed_root)
+    return path if path and os.path.isfile(path) else None
