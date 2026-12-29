@@ -6,7 +6,8 @@ Before, every webhook made a preview job and the Intro & Credits job hung off it
 times; a Plex webhook for a library that's off in the app (#422) made a preview job that retried "file not found".
 
 Real app, real JobManager (jobs.db), real webhook handlers and restart revival, real Intro & Credits and loudness job
-creation. Only the preview work (``run_processing``) and the Intro & Credits and loudness runs are stubbed.
+creation. Only the preview work (``run_processing``) and the Intro & Credits, loudness and voice activity runs are
+stubbed.
 """
 
 from __future__ import annotations
@@ -16,7 +17,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
+from media_preview_generator.job_kinds import (
+    JOB_KIND_INTRO_CREDITS,
+    JOB_KIND_LOUDNESS,
+    JOB_KIND_PREVIEWS,
+    JOB_KIND_VOICE,
+)
 from media_preview_generator.jobs.lifecycle import WEBHOOK_FILES
 from media_preview_generator.jobs.run_result import RunResult
 
@@ -30,7 +36,7 @@ UNKNOWN = "/elsewhere/tv/Show (2020)/Season 01/Show (2020) - S01E01.mkv"
 TOKEN = "test-token-12345678"
 
 
-def _server(sid, stype, *, previews=True, markers=True, loudness=False):
+def _server(sid, stype, *, previews=True, markers=True, loudness=False, voice=False):
     entry = {
         "id": sid,
         "type": stype,
@@ -44,6 +50,7 @@ def _server(sid, stype, *, previews=True, markers=True, loudness=False):
         ],
         "markers": {"enabled": markers, "library_ids": ["1"] if markers else None},
         "loudness": {"enabled": loudness, "library_ids": None},
+        "voice": {"enabled": voice, "library_ids": None},
     }
     if stype == "plex":
         entry["markers"]["plex"] = {"db_write_confirmed_at": "2026-10-01T00:00:00+00:00"}
@@ -78,10 +85,11 @@ def previews():
 
 @pytest.fixture(autouse=True)
 def feature_runs():
-    """Intro & Credits and loudness jobs are created and started for real; their runs are out of scope here."""
+    """Every feature's jobs are created and started for real; their runs are out of scope here."""
     with (
         patch("media_preview_generator.markers.job_runner.run_intro_credits_job") as markers,
         patch("media_preview_generator.loudness.job.run_loudness_job") as loudness,
+        patch("media_preview_generator.voice.job.run_voice_job"),
     ):
         yield markers, loudness
 
@@ -321,6 +329,129 @@ class TestPreviewsOn:
         assert _jobs(JOB_KIND_LOUDNESS) == []
         (line,) = [line for line in lines if "ignored: no library on your servers holds" in line]
         assert UNKNOWN in line
+
+
+class TestTheJobsOfOneFileShareItsTitle:
+    """A webhook's title names every job it makes, so the Dashboard shows one film under one name."""
+
+    MOVIE = "/data/tv/Daughters (2024)/Daughters (2024) {imdb-tt12336480} - [WEBDL-2160p][HDR10][h265]-GRP.mkv"
+
+    def _post(self, app, route, payload):
+        with patch("threading.Timer", MagicMock()):
+            response = app.test_client().post(f"/api/webhooks/{route}", json=payload, headers={"X-Auth-Token": TOKEN})
+        assert response.status_code == 202
+
+    def _names(self):
+        kinds = (JOB_KIND_PREVIEWS, JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE)
+        return [[job.library_name for job in _jobs(kind)] for kind in kinds]
+
+    @pytest.mark.parametrize("previews_on", [True, False], ids=["previews-on", "previews-off"])
+    @pytest.mark.parametrize(
+        ("route", "payload", "title"),
+        [
+            (
+                "radarr",
+                {"eventType": "Download", "movie": {"title": "Daughters"}, "movieFile": {"path": MOVIE}},
+                "Daughters",
+            ),
+            (
+                "sonarr",
+                {
+                    "eventType": "Download",
+                    "series": {"title": "Show"},
+                    "episodes": [{"seasonNumber": 1, "episodeNumber": 1}],
+                    "episodeFile": {"path": EPISODE},
+                },
+                "Show S01E01",
+            ),
+            ("custom", {"title": "My film", "file_path": MOVIE}, "My film"),
+            (
+                "incoming",
+                {"eventType": "Download", "movie": {"title": "Daughters"}, "movieFile": {"path": MOVIE}},
+                "Daughters",
+            ),
+            ("incoming", {"path": MOVIE}, "Daughters (2024)"),
+            ("radarr", {"eventType": "Download", "movieFile": {"path": MOVIE}}, "Daughters (2024)"),
+            (
+                "radarr",  # a film really called that
+                {"eventType": "Download", "movie": {"title": "Unknown"}, "movieFile": {"path": MOVIE}},
+                "Unknown",
+            ),
+            (
+                "sonarr",
+                {
+                    "eventType": "Download",
+                    "episodes": [{"seasonNumber": 1, "episodeNumber": 1}],
+                    "episodeFile": {"path": EPISODE},
+                },
+                "Show S01E01",
+            ),
+            ("custom", {"file_path": MOVIE}, "Daughters (2024)"),
+        ],
+        ids=[
+            "radarr",
+            "sonarr",
+            "custom",
+            "radarr-shared-address",
+            "shared-address-untitled",
+            "radarr-untitled",
+            "radarr-film-called-unknown",
+            "sonarr-untitled",
+            "custom-untitled",
+        ],
+    )
+    def test_every_job_shows_the_same_title(self, make_app, route, payload, title, previews_on):
+        app = make_app([_server("plex-1", "plex", previews=previews_on, loudness=True, voice=True)])
+        self._post(app, route, payload)
+        assert self._names() == [
+            [title] if previews_on else [],
+            [f"Intro & Credits · {title}"],
+            [f"Plex loudness · {title}"],
+            [f"Plex voice activity · {title}"],
+        ]
+
+    def test_a_file_the_payload_does_not_name_is_not_called_after_another_one(self, make_app):
+        """Loudness is on for one of the two libraries, so its job has one file: the delivery's second."""
+        plex = _server("plex-1", "plex", loudness=True)
+        plex["libraries"][1]["enabled"] = True
+        plex["loudness"]["library_ids"] = ["2"]
+        self._post(make_app([plex]), "custom", {"file_paths": [EPISODE, MOVIE_4K]})
+        (loudness,) = _jobs(JOB_KIND_LOUDNESS)
+        assert loudness.config["file_paths"] == [MOVIE_4K]
+        assert loudness.library_name == "Plex loudness · Casino Royale (2006)"
+
+    def test_a_shows_title_does_not_name_the_job_of_one_of_its_files(self, make_app):
+        from media_preview_generator.web import webhook_batching
+
+        plex = _server("plex-1", "plex", loudness=True)
+        plex["libraries"][1]["enabled"] = True
+        plex["loudness"]["library_ids"] = ["2"]
+        app = make_app([plex])
+        with app.app_context():
+            webhook_batching.create_vendor_webhook_job(
+                source="plex",
+                canonical_path=EPISODE,
+                server_id="plex-1",
+                title="Show",
+                extra_files=[(MOVIE_4K, {})],
+            )
+        (loudness,) = _jobs(JOB_KIND_LOUDNESS)
+        assert loudness.library_name == "Plex loudness · Casino Royale (2006).mkv"
+
+    def test_a_job_of_several_files_shows_their_count(self, make_app):
+        from media_preview_generator.web import webhook_batching
+
+        app = make_app([_server("plex-1", "plex", loudness=True)])
+        with app.app_context():
+            webhook_batching.create_vendor_webhook_job(
+                source="plex",
+                canonical_path=EPISODE,
+                server_id="plex-1",
+                title="Show",
+                extra_files=[(EPISODE_2, {})],
+            )
+        (loudness,) = _jobs(JOB_KIND_LOUDNESS)
+        assert loudness.library_name == "Plex loudness · 2 files"
 
 
 class TestABatchStaysOneJobOfEachKind:

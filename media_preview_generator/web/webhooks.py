@@ -183,7 +183,7 @@ def queue_webhook_files(
                 options["file_id"] = found.file_ids[path]
             if found.deleted_paths:
                 options["deleted_paths"] = found.deleted_paths
-            if schedule_webhook_job(source, found.title or "Unknown", path, **options):
+            if schedule_webhook_job(source, found.title, path, **options):
                 queued.append(path)
         if queued:
             nudge_once_per_folder(cast(list[str], queued), source, server_id)
@@ -294,7 +294,7 @@ def _receive_arr(source: str, label: str, advice: str):
     files = found.files if event.paths else [("", {})]
     queued = queue_webhook_files(
         source,
-        replace(found, files=files, title=event.title),
+        replace(found, files=files),
         grouping=Grouping.BATCHED,
         server_id=server_id,
         delay=g.webhook_delay,
@@ -485,11 +485,13 @@ def custom_webhook():
             400,
         )
 
-    title = str(data.get("title", "")).strip() or os.path.basename(paths[0])
+    sent_title = str(data.get("title", "")).strip()
+    title = sent_title or os.path.basename(paths[0])
 
     queued = queue_webhook_files(
         "custom",
-        Resolution(files=[(path, {}) for path in paths], title=title),
+        # Without a title each job is named after its own file, not after the delivery's first.
+        Resolution(files=[(path, {}) for path in paths], title=sent_title or None),
         grouping=Grouping.BATCHED,
         server_id=url_server_id(),
         delay=g.webhook_delay,
