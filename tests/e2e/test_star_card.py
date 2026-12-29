@@ -1,0 +1,58 @@
+"""E2E: the Dashboard's star card. Either button removes it, and it stays gone."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+
+import pytest
+from playwright.sync_api import BrowserContext, Page, expect
+
+from media_preview_generator.web.jobs import JobManager
+
+from ._mocks import _fulfill_json
+from .conftest import _capture_session_cookie, _seed_settings_complete, e2e_app
+
+REPO = "https://github.com/stevezau/media_preview_generator"
+
+
+@pytest.fixture
+def star_app(tmp_path) -> Generator[str, None, None]:
+    """An app of its own per test: answering the card is for good."""
+    config_dir = str(tmp_path / "config")
+    _seed_settings_complete(config_dir)
+    manager = JobManager(config_dir=config_dir)
+    job = manager.create_job(library_name="Movies")
+    manager.set_job_outcome(job.id, {"generated": 12345})
+    manager.complete_job(job.id)
+    manager.close()
+    with e2e_app(config_dir) as url:
+        yield url
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize("button", ["Star on GitHub", "No thanks"])
+def test_either_button_removes_the_card_for_good(
+    page: Page, context: BrowserContext, star_app: str, button: str
+) -> None:
+    context.add_cookies([_capture_session_cookie(star_app)])
+    # The new tab the Star link opens stays off the network.
+    context.route(f"{REPO}**", lambda route: route.fulfill(body="GitHub", content_type="text/html"))
+    page.route("**/api/system/whats-new", lambda route: _fulfill_json(route, {"has_new": False, "entries": []}))
+    page.goto(f"{star_app}/")
+    card = page.locator("#starCard")
+    expect(card).to_contain_text("12,000 files have new previews")
+    control = card.get_by_text(button, exact=True)
+
+    with page.expect_response("**/api/system/star-card/answered") as answered:
+        if button == "Star on GitHub":
+            with context.expect_page() as new_tab:
+                control.click()
+            expect(new_tab.value).to_have_url(REPO)
+        else:
+            control.click()
+
+    assert answered.value.ok
+    expect(card).to_be_hidden()
+    page.reload()
+    expect(page.locator(".dashboard-summary-row")).to_be_visible()
+    expect(card).to_have_count(0)

@@ -21,6 +21,13 @@ document.addEventListener('DOMContentLoaded', function() {
     window._initBootstrapTooltips(document);
 });
 
+// Either button on the star card answers it. Hidden, not removed: a link taken out of the page during its own click
+// doesn't open.
+function answerStarCard() {
+    document.getElementById('starCard').hidden = true;
+    apiPost('/api/system/star-card/answered').catch((err) => console.warn('Could not save the star card answer', err));
+}
+
 async function loadDashboardVersionInfo() {
     const badge = document.getElementById('dashboardUpdateBadge');
     try {

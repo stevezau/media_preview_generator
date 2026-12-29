@@ -31,6 +31,24 @@
     </div>
 </div>
 
+{% if star_card_files %}
+<section id="starCard" class="card dash-card dash-star-card" aria-labelledby="starCardTitle">
+    <div class="card-body">
+        <span class="dash-star-ico" aria-hidden="true"><i class="bi bi-star-fill"></i></span>
+        <div class="dash-star-text">
+            <h2 id="starCardTitle">{{ "{:,}".format(star_card_files) }} files have new previews</h2>
+            <p>If this app saves you time, a star on GitHub helps other Plex, Emby and Jellyfin owners find it.</p>
+        </div>
+        <div class="dash-star-actions">
+            <a class="btn btn-primary dash-btn-primary" href="https://github.com/stevezau/media_preview_generator"
+               target="_blank" rel="noopener noreferrer" onclick="answerStarCard()"
+               onauxclick="if (event.button === 1) answerStarCard()">Star on GitHub</a>
+            <button type="button" class="btn btn-outline-secondary dash-btn" onclick="answerStarCard()">No thanks</button>
+        </div>
+    </div>
+</section>
+{% endif %}
+
 <div class="dashboard-summary-row">
     <!-- System card: servers, a read-only line per worker group and the build version. The header pill is the one status. -->
     <section class="card dash-card dashboard-system-card" aria-labelledby="systemCardTitle">

@@ -316,3 +316,78 @@ def test_the_settings_page_shows_the_hand_edited_number_the_app_runs_with(authed
     days = authed_client.get("/api/settings", headers=_api_headers()).get_json()["job_history_days"]
 
     assert days == 2
+
+
+class TestStarCard:
+    """The Dashboard asks for a GitHub star once 1,000 files have new previews."""
+
+    @staticmethod
+    def _finished_job(generated: int, **job_args) -> None:
+        from media_preview_generator.web.jobs import get_job_manager
+
+        manager = get_job_manager()
+        job = manager.create_job(**job_args)
+        manager.set_job_outcome(job.id, {"generated": generated, "skipped_bif_exists": 5000, "failed": 40})
+        manager.complete_job(job.id)
+
+    @staticmethod
+    def _dashboard(client) -> str:
+        response = client.get("/")
+        assert response.status_code == 200
+        return response.data.decode()
+
+    def test_no_card_below_1000_files(self, authed_client):
+        self._finished_job(999)
+
+        assert 'id="starCard"' not in self._dashboard(authed_client)
+
+    @pytest.mark.parametrize(
+        ("generated", "title"),
+        [(1000, "1,000 files have new previews"), (12345, "12,000 files have new previews")],
+    )
+    def test_card_shows_the_total_rounded_down_to_a_thousand(self, authed_client, generated, title):
+        self._finished_job(generated)
+
+        body = self._dashboard(authed_client)
+
+        assert title in body
+        assert (
+            "If this app saves you time, a star on GitHub helps other Plex, Emby and Jellyfin owners find it." in body
+        )
+        card = body[body.index('id="starCard"') : body.index('class="dashboard-summary-row"')]
+        assert body.index('id="noServersEmptyState"') < body.index('id="starCard"')
+        assert 'href="https://github.com/stevezau/media_preview_generator"' in card
+        assert 'target="_blank"' in card and 'rel="noopener noreferrer"' in card
+        assert "Star on GitHub" in card and "No thanks" in card
+
+    def test_no_card_once_answered(self, authed_client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        self._finished_job(1000)
+        get_settings_manager().set("star_card_answered", True)
+
+        assert 'id="starCard"' not in self._dashboard(authed_client)
+
+    def test_resetting_dismissed_notifications_does_not_bring_it_back(self, authed_client):
+        self._finished_job(1000)
+        assert authed_client.post("/api/system/star-card/answered").status_code == 200
+
+        assert authed_client.post("/api/system/notifications/reset-dismissed").status_code == 200
+
+        assert 'id="starCard"' not in self._dashboard(authed_client)
+
+    def test_other_job_kinds_do_not_count(self, authed_client):
+        self._finished_job(600)
+        self._finished_job(600, kind="intro_credits")
+
+        assert 'id="starCard"' not in self._dashboard(authed_client)
+
+    def test_dashboard_still_renders_when_counting_fails(self, authed_client, loguru_caplog):
+        from media_preview_generator.web.jobs import get_job_manager
+
+        with patch.object(get_job_manager(), "generated_preview_count", side_effect=RuntimeError("boom")):
+            body = self._dashboard(authed_client)
+
+        assert 'id="starCard"' not in body
+        assert 'class="dashboard-summary-row"' in body
+        assert "Couldn't count the files with new previews" in loguru_caplog.text
