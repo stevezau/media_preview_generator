@@ -21,7 +21,7 @@ from media_preview_generator.nodes import protocol
 from media_preview_generator.nodes.server import app as node_app
 from tests.helpers.waiting import wait_for
 
-KEY = "test-key-123"
+KEY = "test-key-0123456789abcdef0123456789"  # as long as the keys a node makes
 HEADERS = {"Authorization": f"Bearer {KEY}", protocol.PROTOCOL_HEADER: "1"}
 
 
@@ -131,7 +131,7 @@ class TestAuth:
     def test_delete_needs_the_key(self, make_app):
         assert make_app().test_client().delete("/v1/tasks/x").status_code == 401
 
-    def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_even_with_the_right_one(self, make_app):
+    def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_until_it_sends_the_right_one(self, make_app):
         from media_preview_generator.nodes.server import identity
 
         client = make_app().test_client()
@@ -140,14 +140,13 @@ class TestAuth:
         for _ in range(identity.WRONG_KEY_BURST):
             assert client.get("/v1/info", headers=wrong, environ_base=guesser).status_code == 401
 
-        # Its key isn't compared any more, so the right one can't be told from a wrong one; but an app with the right
-        # key behind that address (NAT, a proxy) is told to wait, not that its key is wrong...
-        for headers in (wrong, HEADERS):
-            response = client.get("/v1/info", headers=headers, environ_base=guesser)
-            assert response.status_code == 429
-            assert response.get_json()["error"] == {"kind": protocol.KIND_RATE_LIMITED}
-            assert 1 <= int(response.headers["Retry-After"]) <= identity.WRONG_KEY_REFILL_S + 1
-        # ...while the app, at another address, is answered as always.
+        response = client.get("/v1/info", headers=wrong, environ_base=guesser)
+        assert response.status_code == 429
+        assert response.get_json()["error"] == {"kind": protocol.KIND_RATE_LIMITED}
+        assert 1 <= int(response.headers["Retry-After"]) <= identity.WRONG_KEY_REFILL_S + 1
+        # The app behind the same address (a proxy, a Docker that hides the callers' addresses) isn't cut off...
+        assert client.get("/v1/info", headers=HEADERS, environ_base=guesser).status_code == 200
+        # ...and neither is one at another address.
         assert client.get("/v1/info", headers=HEADERS, environ_base=app_address).status_code == 200
 
 

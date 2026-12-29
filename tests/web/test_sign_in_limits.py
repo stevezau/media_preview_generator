@@ -42,6 +42,19 @@ def test_a_client_over_its_limit_leaves_the_others_alone(client, route):
     assert _attempt(client, route, TOKEN, "203.0.113.2") == signed_in
 
 
+@pytest.mark.parametrize("route", ROUTES)
+def test_writing_somebody_elses_address_does_not_lock_them_out(client, route):
+    """Without a proxy the header is anybody's to write, and names whoever they like."""
+    url, *_, limit, refused, signed_in = ROUTES[route]
+    owner = "192.0.2.7"
+    assert [_attempt(client, route, "wrong", owner) for _ in range(limit)] == [refused] * limit
+
+    body = {"json": {"token": TOKEN}} if route == "api" else {"data": {"token": TOKEN}}
+    response = client.post(url, environ_base={"REMOTE_ADDR": owner}, **body)
+
+    assert response.status_code == signed_in
+
+
 def test_a_new_forwarded_address_per_guess_still_runs_out(client):
     """The header is the client's to write, so 60 wrong tokens on one connection address end it on both routes."""
     for attempt in range(60):

@@ -29,7 +29,7 @@ from tests.markers.plex_db_fixture import _make_db, _mountinfo
 from tests.nodes.fake_answers import fake_answer
 from tests.nodes.recording import recording
 
-TOKEN = "lab-shared-key-0123456789"
+TOKEN = "lab-shared-key-0123456789-0123456789abcdef"
 AUTH = {"Authorization": f"Bearer {TOKEN}", remote.PROTOCOL_HEADER: str(remote.AGENT_PROTOCOL)}
 NODE_URL = "http://plex-host.lan:9494"
 _ENTRY_POINT = Path(__file__).resolve().parents[2] / "nodes" / "standalone" / "plex_db_node.py"

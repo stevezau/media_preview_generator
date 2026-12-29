@@ -2,7 +2,8 @@
 
 import os
 from typing import NamedTuple
-from urllib.parse import urlparse
+
+from urllib3.util import parse_url
 
 from ..allowed_paths import clean_absolute_path
 
@@ -39,13 +40,16 @@ def _merge_auth(existing: dict, incoming: dict | None) -> dict:
 
 
 def _origin(url: str) -> tuple[str, str, int | None] | None:
-    """The scheme, host and port a URL sends requests to, or None when it can't be read."""
+    """The scheme, host and port a URL sends requests to, or None when it can't be read.
+
+    Read with the parser ``requests`` connects by: ``urllib`` finds another host in an address like
+    ``http://one\\@two``, and the saved secret would go to the one it didn't see.
+    """
     try:
-        parsed = urlparse(url)
-        port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
+        parsed = parse_url(url)
     except ValueError:
         return None
-    return parsed.scheme, parsed.hostname or "", port
+    return parsed.scheme or "", parsed.host or "", parsed.port or {"http": 80, "https": 443}.get(parsed.scheme or "")
 
 
 def auth_block(data: dict, base: dict, url: str, *, is_update: bool) -> dict:
@@ -61,7 +65,8 @@ def auth_block(data: dict, base: dict, url: str, *, is_update: bool) -> dict:
     else:
         auth = dict(posted) if isinstance(posted, dict) else dict(stored)
 
-    if not base or _origin(url) == _origin(str(base.get("url") or "")):
+    saved_url = str(base.get("url") or "")
+    if not base or url == saved_url or (_origin(url) and _origin(url) == _origin(saved_url)):
         return auth
     if not any(stored.get(key) for key in SECRET_AUTH_KEYS):
         return auth

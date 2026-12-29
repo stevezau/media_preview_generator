@@ -80,7 +80,7 @@ from ..protocol import (
     whole_number,
 )
 from .app import MAX_REQUEST_BODY_BYTES, SERVER_THREADS
-from .identity import WrongKeyLimit, check_key, key_accepted, wrong_key_limit
+from .identity import WrongKeyLimit, check_caller, check_key, wrong_key_limit
 
 # This build's version. The app refuses a node older than its ``plex_db.remote.MIN_AGENT_VERSION`` and says both
 # numbers, so an image left behind on the Plex host is a message, never a wrong write.
@@ -602,12 +602,14 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
 
     @bp.before_request
     def _guard() -> Any:
-        caller = request.remote_addr or ""
-        wait_s = role.wrong_keys.blocked_for(caller)
-        if wait_s:
+        checked = check_caller(
+            request.headers.get("Authorization", ""), role.shared_key, role.wrong_keys, request.remote_addr or ""
+        )
+        if checked.wait_s:
             error = {"kind": KIND_RATE_LIMITED}
-            return jsonify({"ok": False, "agent": agent_block(), "error": error}), 429, {"Retry-After": str(wait_s)}
-        if not key_accepted(request.headers.get("Authorization", ""), role.shared_key, role.wrong_keys, caller):
+            held_back = {"ok": False, "agent": agent_block(), "error": error}
+            return jsonify(held_back), 429, {"Retry-After": str(checked.wait_s)}
+        if not checked.accepted:
             # No detail: an unauthenticated caller learns nothing about this Plex.
             return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": KIND_AUTH}}), 401
         role.on_asked()
