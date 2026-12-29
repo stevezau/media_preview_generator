@@ -151,6 +151,19 @@ def capture_servers_save(
     return captured
 
 
+def record_server_patches(page: Page, server_id: str) -> list[dict]:
+    """The bodies of PATCH /api/servers/<id>, in order. The mock or route registered before it answers them."""
+    patched: list[dict] = []
+
+    def record(route: Route) -> None:
+        if route.request.method == "PATCH":
+            patched.append(route.request.post_data_json)
+        route.fallback()
+
+    page.route(f"**/api/servers/{server_id}", record)
+    return patched
+
+
 def mock_servers_test_connection(
     page: Page,
     ok: bool = True,
@@ -414,11 +427,12 @@ def mock_first_preview(
     reason: str = "",
     preview: dict | None = None,
     ends: str = "completed",
+    error: str | None = None,
 ) -> list[dict]:
     """The job the wizard's last step starts, its result and its preview. Returns the bodies that started it.
 
-    The job runs for two polls, so a check that looks once a second sees it. Then it has the status ``ends``, and its
-    file ends with ``outcome`` and ``reason``.
+    The job runs for two polls, so a check that looks once a second sees it. Then it has the status ``ends`` and the
+    job's own ``error``, and its file ends with ``outcome`` and ``reason``; ``outcome=""`` leaves the file out.
     ``preview`` is what the app then finds for the file: a Plex BIF of 40 thumbnails by default, ``{}`` for nothing.
     """
     started: list[dict] = []
@@ -433,7 +447,7 @@ def mock_first_preview(
 
     def job(route: Route) -> None:
         polls.append(route.request.url)
-        done = {"status": ends, "progress": {"percent": 100}}
+        done = {"status": ends, "progress": {"percent": 100}, "error": error}
         running = {"status": "running", "progress": {"percent": 42.4}}
         _fulfill_json(route, {"id": "job-1", "error": None, **(running if len(polls) < 3 else done)})
 
@@ -441,7 +455,7 @@ def mock_first_preview(
     page.route("**/api/jobs/job-1", job)
     page.route(
         "**/api/jobs/job-1/files",
-        lambda route: _fulfill_json(route, {"files": [{"outcome": outcome, "reason": reason}]}),
+        lambda route: _fulfill_json(route, {"files": [{"outcome": outcome, "reason": reason}] if outcome else []}),
     )
     page.route("**/api/inspector/file?**", lambda route: _fulfill_json(route, {"preview": preview or None}))
     pixel = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")

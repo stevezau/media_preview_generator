@@ -2666,11 +2666,16 @@
         set_scheduled_trickplay: (args) => ['scheduled-trickplay', { enabled: !!args.enabled }],
     };
 
-    async function _dispatchCheckAction(serverId, action) {
+    // Sends one action. `more` are other apply_flag actions to send in the same request.
+    async function _dispatchCheckAction(serverId, action, ...more) {
         if (!Object.hasOwn(CHECK_ACTION_REQUESTS, action.action)) {
             return { ok: false, error: `Unknown action: ${action.action}`, status: 0 };
         }
         const [path, body] = CHECK_ACTION_REQUESTS[action.action](action.args || {}, action);
+        for (const { set, confirm } of more.map((other) => CHECK_ACTION_REQUESTS.apply_flag(other.args || {}, other)[1])) {
+            body.set.push(...set);
+            if (confirm) body.confirm = { ...body.confirm, ...confirm };
+        }
         const r = await api('POST', `/api/servers/${encodeURIComponent(serverId)}/${path}`, body);
         return { ok: r.ok && !!(r.data && r.data.ok), error: r.data && r.data.error, status: r.status };
     }
@@ -2799,13 +2804,44 @@
         return plan;
     }
 
+    // The plan's items, those that go out as one request together: every option of one library. The server saves them
+    // at once, so none is changed without the others. Jellyfin with "save beside the media" on but its previews still
+    // off deletes the previews it finds beside a video.
+    function _fixRequests(plan) {
+        const requests = [];
+        const byLibrary = new Map();
+        for (const item of plan) {
+            const { action, args } = item.fixAction;
+            const library = action === 'apply_flag' ? ((args || {}).library_ids || []).join() : '';
+            if (byLibrary.has(library)) {
+                byLibrary.get(library).push(item);
+                continue;
+            }
+            requests.push([item]);
+            if (library) byLibrary.set(library, requests.at(-1));
+        }
+        return requests;
+    }
+
+    // Applies the changes of a fix plan, a refused one included, and says how each went. One request at a time:
+    // installing a Jellyfin plugin restarts the server, and changes sent meanwhile would fail.
+    async function _applyFixPlan(serverId, plan) {
+        const outcomes = [];
+        for (const items of _fixRequests(plan)) {
+            let answer;
+            try {
+                answer = await _dispatchCheckAction(serverId, ...items.map((item) => item.fixAction));
+            } catch (exc) {
+                answer = { ok: false, error: (exc && exc.message) || 'no reason given' };
+            }
+            const error = answer.ok ? '' : answer.error || `HTTP ${answer.status}`;
+            outcomes.push(...items.map((item) => ({ item, ok: answer.ok, error })));
+        }
+        return outcomes;
+    }
+
     // Open the bulk fix-plan modal. Preview lists every change about to
-    // happen (label + current → recommended). On Apply: dispatches each
-    // item through _dispatchCheckAction sequentially, then re-probes.
-    //
-    // Sequential not parallel — installing a Jellyfin plugin restarts
-    // the server, so subsequent calls have to wait. Parallel would
-    // race the restart and half the calls would 502.
+    // happen (label + current → recommended). On Apply: makes them, then re-probes.
     async function _runFixPlanWithPreview(serverId, serverType, plan, label) {
         if (!plan.length) return;
         const modalEl = document.getElementById('readinessFixPlanModal');
@@ -2858,16 +2894,7 @@
             newApplyBtn.disabled = true;
             if (cancelBtn) cancelBtn.disabled = true;
             newApplyBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Applying…';
-            const outcomes = [];
-            for (let i = 0; i < plan.length; i++) {
-                const item = plan[i];
-                try {
-                    const res = await _dispatchCheckAction(serverId, item.fixAction);
-                    outcomes.push({ item, ok: !!res.ok, error: res.error });
-                } catch (exc) {
-                    outcomes.push({ item, ok: false, error: (exc && exc.message) || '' });
-                }
-            }
+            const outcomes = await _applyFixPlan(serverId, plan);
             const okCount = outcomes.filter((o) => o.ok).length;
             const failCount = outcomes.length - okCount;
             if (resultsEl) {
@@ -2880,7 +2907,7 @@
                     html += '<ul class="mb-0 ps-3">';
                     for (const o of outcomes) {
                         if (o.ok) continue;
-                        html += `<li>${escapeHtml(o.item.check.label || o.item.check.id || '')}: ${escapeHtml(o.error || 'no reason given')}</li>`;
+                        html += `<li>${escapeHtml(o.item.check.label || o.item.check.id || '')}: ${escapeHtml(o.error)}</li>`;
                     }
                     html += '</ul>';
                 }
@@ -3122,5 +3149,5 @@
     window.MPGShared.loadReadiness = loadReadiness;
     window.MPGShared.fixDirection = _fixDirection;
     window.MPGShared.buildFixPlan = _buildFixPlan;
-    window.MPGShared.applyCheckAction = _dispatchCheckAction;
+    window.MPGShared.applyFixPlan = _applyFixPlan;
 })();

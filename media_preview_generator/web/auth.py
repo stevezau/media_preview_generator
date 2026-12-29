@@ -246,7 +246,7 @@ def _save_token(token: str, *, generated: bool = False) -> None:
 
     Args:
         token: The access token.
-        generated: The app made it by itself, so nobody has chosen one yet (setup then asks for one).
+        generated: The app made it by itself, so nobody has chosen one yet (the first visitor is asked to).
 
     Raises:
         TokenNotSavedError: The file couldn't be copied or written. It is as it was.
@@ -346,6 +346,17 @@ def _saved_token() -> str | None:
     except (OSError, ValueError):
         return None
     return config["token"].strip() if config else None
+
+
+def token_typed_twice(token: Any, confirm_token: Any) -> Any | None:
+    """The new token when both fields hold the same one, else None.
+
+    Without the spaces around it, which the saved token loses. Anything but text is left as it is, for
+    :func:`set_auth_token` to refuse.
+    """
+    if isinstance(token, str) and isinstance(confirm_token, str):
+        token, confirm_token = token.strip(), confirm_token.strip()
+    return token if token == confirm_token else None
 
 
 def set_auth_token(new_token: Any) -> dict:

@@ -135,9 +135,7 @@ You can close the wizard at any step and carry on later.
 4. On **Hardware**, check that your GPU is listed. Each GPU that works gets one worker. If yours isn't listed, recreate the container with its [GPU flags](#gpu-acceleration).
 5. On **Try it**, click **Make previews** to make one video's previews and see them. Under **What to do next**, **Change them** fixes server settings that would hide your previews, and **Start** makes previews for all your libraries.
 
-**Skip for now** on the first step ends the wizard. You can then add servers yourself.
-
-Add more servers with **Servers → Add server**.
+**Skip for now** on the first step ends the wizard. Add servers at any time with **Servers → Add server**.
 
 ---
 

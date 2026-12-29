@@ -779,6 +779,35 @@ class TestEditModalShowsWhatIsTrue:
         expect(row).not_to_contain_text("Apply recommended")
         expect(authed_page.locator("#editReadinessFixControls")).to_be_hidden()
 
+    def test_the_fix_plan_sends_the_changes_to_one_library_together(self, authed_page: Page, app_url: str) -> None:
+        def flag(name: str, library_id: str, **confirm: str) -> dict:
+            args = {"flag": name, "value": True, "library_ids": [library_id]}
+            action = {"action": "apply_flag", "args": args, "confirm": confirm}
+            return _row(f"{name}-{library_id}", actions={"enable": action})
+
+        sent: list[dict] = []
+
+        def apply(route: Route) -> None:
+            sent.append(route.request.post_data_json)
+            _fulfill_json(route, {"ok": True} if len(sent) > 1 else {"ok": False, "error": "nope"})
+
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(
+            authed_page, _readiness_of(flag("a", "1"), flag("a", "2"), flag("b", "1", kind="type", phrase="YES"))
+        )
+        authed_page.route("**/health-check/apply", apply)
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        authed_page.locator("#editReadinessFixAllBtn").click()
+        authed_page.locator("#readinessFixPlanApplyBtn").click()
+
+        results = authed_page.locator("#readinessFixPlanResults")
+        expect(results).to_contain_text("1/3 applied")
+        expect(results.locator("li")).to_have_text(["a-1: nope", "b-1: nope"])
+        changes = [{"flag": name, "value": True, "library_ids": [library]} for name, library in ("a1", "b1", "a2")]
+        assert sent == [{"set": changes[:2], "confirm": {"b": "YES"}}, {"set": changes[2:]}]
+
     def test_the_fix_plan_reads_cancel_again_after_an_earlier_apply(self, authed_page: Page, app_url: str) -> None:
         _mock_api(authed_page, [_server("emby")])
         _answer_readiness(authed_page, _readiness_of(_row("a")))

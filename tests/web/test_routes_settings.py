@@ -891,7 +891,7 @@ class TestThePlexFolderAboveTheRealOne:
         answer = self._ask(client, tmp_path)
 
         assert answer["suggested_folder"] == ""
-        assert "Is this the Plex config folder?" in answer["error"]
+        assert "Enter the Plex config folder, which has one." in answer["error"]
 
 
 class TestValidatePlexConfigFolder:
@@ -939,7 +939,7 @@ class TestValidatePlexConfigFolder:
         assert body["valid_plex_structure"] is False
         # The whole message: other errors also mention "media".
         assert "No Media folder inside it" in body["error"], body["error"]
-        assert "Is this the Plex config folder?" in body["error"], body["error"]
+        assert "Enter the Plex config folder, which has one." in body["error"], body["error"]
 
     def test_outside_root_existing_folder_suggests_docker_bind(self, client, tmp_path, monkeypatch):
         """A real folder outside PLEX_DATA_ROOT gets the Docker mount to add."""
@@ -1010,7 +1010,7 @@ class TestValidatePlexConfigFolder:
                 {
                     "exists": True,
                     "valid_plex_structure": False,
-                    "error": "No Media/localhost folder inside it. Is this the Plex config folder?",
+                    "error": "No Media/localhost folder inside it. Enter the Plex config folder, which has one.",
                 },
             ),
             (

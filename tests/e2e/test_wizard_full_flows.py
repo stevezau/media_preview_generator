@@ -9,10 +9,10 @@ mechanics are covered in the per-step files; this file covers the
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, Route, expect
+from playwright.sync_api import Page, expect
 
 from ._helpers import add_emby_server, drive_wizard_to, expect_wizard_step
-from ._mocks import capture_servers_save, mock_check_files, mock_wizard
+from ._mocks import capture_servers_save, mock_check_files, mock_wizard, record_server_patches
 
 # What the step 4 fields are changed to (the defaults are 10 s, quality 4 and 2 FFmpeg threads).
 _DEVICES = [{"device": f"/dev/nvidia{n}", "name": f"Test GPU {n}", "type": "nvidia"} for n in (0, 1)]
@@ -107,15 +107,7 @@ class TestEmbyHappyPath:
     def test_emby_skips_step2_visits_step3(self, wizard_page: Page, app_url_wizard: str) -> None:
         mocks = mock_wizard(wizard_page)
         created = capture_servers_save(wizard_page, vendor="emby")
-        patched: list[dict] = []
-
-        def record_patch(route: Route) -> None:
-            if route.request.method == "PATCH":
-                patched.append(route.request.post_data_json)
-            route.fallback()
-
-        wizard_page.route("**/api/servers/srv-test-1", record_patch)
-
+        patched = record_server_patches(wizard_page, "srv-test-1")
         asked = mock_check_files(wizard_page, saves_beside=True)
 
         # Only Plex has step 2: libraries are ticked on step 3, and there is no Plex config folder.
