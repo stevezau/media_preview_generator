@@ -210,6 +210,8 @@ def _make_token(damage: ValueError | None = None) -> str:
             e,
         )
         return token
+    if damage is None and needs_first_token():
+        return token  # nobody will sign in with this one: the first visitor chooses, as log_token_on_startup says
     if damage is None:
         logger.info("Made a new access token ({}) and saved it to {}", mask_token(token), AUTH_FILE)
     else:
@@ -659,6 +661,10 @@ def log_token_on_startup() -> None:
         return  # get_auth_token has logged why, and what to do
     known = _known_for_auth_file()
     logger.info("=" * 60)
+    if needs_first_token():
+        _log_where_to_read_token()
+        logger.info("=" * 60)
+        return
     logger.info("ACCESS TOKEN")
     logger.info("=" * 60)
     logger.info("Token: {}", mask_token(token))
@@ -680,7 +686,7 @@ def log_token_on_startup() -> None:
     elif known is not None and not known.saved:
         logger.info("Source: made by the app and not saved. The error above says what to do.")
     else:
-        logger.info("Source: {} (auto-generated or set via the setup wizard).", AUTH_FILE)
+        logger.info("Source: {}", AUTH_FILE)
         _log_where_to_read_token()
         logger.info("Set the WEB_AUTH_TOKEN environment variable to pin your own token.")
     logger.info("=" * 60)

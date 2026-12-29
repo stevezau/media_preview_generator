@@ -31,12 +31,13 @@ Install and first-time setup are in [Getting started](getting-started.md). Exact
 
 ### Setup wizard
 
-The first time you open the web interface, the setup wizard connects a server and sets your access token.
+The first time you open the web interface, you choose an access token. The setup wizard then connects a server, checks
+that the app can open its files and makes a first preview.
 [Getting started](getting-started.md#step-3-complete-the-setup-wizard) explains each step. Add more servers later from
 the **Servers** page.
 
-To test a path mapping, open the **Paths** step, paste a path under **Check a real file** and choose **Check file**. It
-shows the container path and whether that file can be read. It doesn't check which library owns the file: run a one-file
+To test one path in the wizard, open **Advanced** on the **Files** step, paste it under **Check one path** and choose
+**Check file**. It shows the container path and whether that file can be read. It doesn't check which library owns the file: run a one-file
 job for that.
 
 ### Open the dashboard
@@ -402,11 +403,11 @@ Traefik v2 and later forwards WebSocket upgrades by itself. A standard HTTP rout
 
 ### Authentication
 
-The web interface signs in with an access token. It is generated on first run (saved in `/config/auth.json`), set in the
-setup wizard's **Security** step, or fixed by the `WEB_AUTH_TOKEN` environment variable, which overrides the wizard.
+You sign in to the web interface with an access token. You choose it the first time you open the app, and it is saved in
+`/config/auth.json`. The `WEB_AUTH_TOKEN` environment variable overrides it.
 
-**Sign out** signs out this browser only. Changing the access token signs out every browser, except the one that changed
-it in the setup wizard or by restoring a full backup. If a button says the page's security token is out of date, reload
+**Sign out** signs out this browser only. Changing the access token signs out every browser, except one that changed it by
+restoring a full backup. If a button says the page's security token is out of date, reload
 the page.
 
 Scripts send the token in a header on every request. A cookie from `POST /api/auth/login` doesn't work for changes:

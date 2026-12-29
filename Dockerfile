@@ -237,6 +237,9 @@ ENV PUID=1000 \
 # utils.is_docker_environment reads it where an engine leaves no marker file.
 ENV DOCKER_CONTAINER=true
 
+# The app sets its own log level once it has read its settings. Until then, keep debug lines out of `docker logs`.
+ENV LOGURU_LEVEL=INFO
+
 # Tell s6-overlay to preserve environment variables
 ENV S6_KEEP_ENV=1
 

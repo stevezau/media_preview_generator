@@ -286,7 +286,7 @@ A file a GPU can't process tries your other GPUs, then the CPU
 | `UMASK` | `022` | Permission mask for the files the app and a node write, previews included. `002` makes them group-writable. |
 | `CORS_ORIGINS` | `*` | Allowed CORS origins, comma-separated. |
 | `HTTPS` | `false` | Set `true` when served over HTTPS, to mark session cookies secure. |
-| `WEB_AUTH_TOKEN` | Auto-generated | A fixed access token. Overrides the token set in the wizard. |
+| `WEB_AUTH_TOKEN` | none | A fixed access token. Overrides the one chosen when the app was first opened. |
 | `AUTH_METHOD` | `internal` | `proxy`: [your reverse proxy signs users in](#reverse-proxy-sign-in-auth_methodproxy). `external`: [built-in sign-in off](#external-authentication-auth_methodexternal). |
 | `AUTH_PROXY_SECRET` | none | Required with `AUTH_METHOD=proxy`: a random string of at least 32 characters that only your proxy sends. |
 | `AUTH_PROXY_SECRET_HEADER` | `X-MPG-Proxy-Secret` | Header your proxy puts `AUTH_PROXY_SECRET` in. |
@@ -909,8 +909,7 @@ Every endpoint needs the access token, except these:
 | `POST /api/auth/logout` | End this browser's session. |
 
 Webhook receivers (`/api/webhooks/...`) take the webhook secret or the access token (see
-[Webhook endpoints](#webhook-endpoints)). Until the setup wizard is finished, most setup, settings, Plex sign-in,
-server, worker-group, system and log-history routes also answer without a token.
+[Webhook endpoints](#webhook-endpoints)).
 
 ### Authentication
 
@@ -937,8 +936,7 @@ token gets `400`:
   refused even with a valid CSRF token.
 - A browser session lasts up to 7 days after its last visit.
 - **Sign out** (`POST /logout`) ends this browser's session only.
-- Changing the access token signs out every browser. The browser that sets the token in the setup wizard, or restores a
-  full backup, stays signed in.
+- Changing the access token signs out every browser. One that restores a full backup stays signed in.
 
 ### Setup & settings endpoints
 
@@ -954,6 +952,7 @@ No token needed. Returns `configured`, `setup_complete`, `current_step` and `ple
 | POST | `/api/setup/state` | Save wizard progress. Body `{"step": 2, "data": {...}}`. `400` for a bad value. |
 | POST | `/api/setup/complete` | Mark setup complete. Returns `{"success": true, "redirect": "/"}`. |
 | POST | `/api/setup/skip` | Finish setup without adding a server. |
+| POST | `/api/setup/workers` | Give each GPU that works a worker. Does nothing once setup is finished. |
 
 #### POST /api/setup/preview-file-path
 
@@ -975,29 +974,6 @@ be mapped. The result must stay within `MEDIA_ROOT`, symlinks included.
 video validity). A missing file is a valid result. `400` with `error` for an invalid path or mapping, or a path outside
 `MEDIA_ROOT`. Limits: 4,096 characters per path, 100 mapping rows, 100 webhook aliases per row, no `..` segments or
 NUL characters.
-
-#### GET /api/setup/token-info
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `env_controlled` | boolean | `true` when `WEB_AUTH_TOKEN` sets the token. |
-| `token` | string | `****` and the last four characters. `****` alone for a token under 12 characters. |
-| `token_length` | number | Length of the token. |
-| `source` | string | `"environment"` or `"config"`. |
-| `generated` | boolean | `true` while the token is the one the app made on first start. |
-| `auth_method` | string | `"internal"`, `"proxy"` or `"external"` (`AUTH_METHOD`). |
-
-#### POST /api/setup/set-token
-
-Body `{"token": "...", "confirm_token": "..."}`. Returns `{"success": true}`, or `400`
-`{"success": false, "error": "..."}`:
-
-- `Access tokens do not match.`
-- `The access token must be text.`
-- `Token must be at least 8 characters long.`
-- `New token must be different from the current one.`
-- `Token is controlled by WEB_AUTH_TOKEN environment variable and cannot be changed.`
-- `Couldn't save the access token to ...`
 
 #### GET /api/settings
 
@@ -1728,7 +1704,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 |---|---|---|
 | PUT | `/api/settings/log-level` | `{"log_level": "DEBUG"\|"INFO"\|"WARNING"\|"ERROR"\|"CRITICAL"}`. |
 | POST | `/api/settings/validate-local-path` | `{"path"}`. Returns `exists`, `readable`, `error`. |
-| POST | `/api/settings/validate-plex-config-folder` | `{"path"}`. Looks for `Media/localhost`. Returns `exists`, `valid_plex_structure`, `shard_count`, `writable`, `detail`, `error`. |
+| POST | `/api/settings/validate-plex-config-folder` | `{"path"}`. Looks for `Media/localhost`. Returns `exists`, `valid_plex_structure`, `shard_count`, `writable`, `detail`, `error`, and `suggested_folder` when Plex's folder is further in. |
 | POST | `/api/settings/validate-jellyfin-config-folder` | `{"path"}`. Returns `exists`, `valid_jellyfin_structure`, `writable`, `detail`, `error`. |
 | GET | `/api/settings/backups` | `files`: the backups of `settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`. `markers_restore_pending`: a database restore waits for a restart. |
 | POST | `/api/settings/backups/restore` | `{"file", "backup"}`; without `backup`, the newest. The current file is backed up first. `404` for no such backup, `409` for one that is unreadable or from a newer version (nothing changes). |
@@ -1740,6 +1716,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/api/servers/{id}/test-connection` | Test a saved server. Optional `{url, verify_ssl, auth}` is tested, not saved. A new scheme, host or port needs `auth`. |
+| POST | `/api/servers/{id}/check-files` | Look for one video of each enabled library on this app's disk. Optional `path_mappings` and `library_ids` are used instead of the saved ones, not saved. Returns `files` (`library_id`, `library`, `server_path`, `local_path`, `status`, `reason`, `title`, `kind`, `size`) and `suggested_mappings` (`remote_prefix`, `local_prefix`). `status` is `ok`, `read_only`, `unreadable`, `not_found`, `empty` or `unlisted`. |
 | PATCH | `/api/servers/{id}/enabled` | `{"enabled": bool}`. |
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during scans on or off. `{"scan_extraction": bool}`, optional `library_ids`. Returns `ok`, `results`, `ok_count`, `error_count`, `total`, `error`. |
 | POST | `/api/servers/{id}/scheduled-trickplay` | Jellyfin only. `{"enabled": bool}` for its scheduled trickplay task. |

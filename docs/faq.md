@@ -180,7 +180,7 @@ The usual cause is `init: true` in your Docker Compose file, or `--init` on `doc
 
 ### Why can't the container find my files?
 
-If the job log says a file wasn't found, the server and this container see the media at different paths. Add a path mapping: see [Path mappings](reference.md#path-mappings).
+Either the media isn't mounted into this container, or your server and this container see it at different paths. The setup wizard's **Files** step tells you which. After setup, compare the path in the job log with the container's [volume mounts](getting-started.md#volume-mounts), and add a [path mapping](reference.md#path-mappings) if they differ.
 
 ### Where do I find the access token?<a id="how-do-i-get-the-authentication-token"></a>
 

@@ -38,7 +38,7 @@ description: Install Media Preview Generator with Docker or Docker Compose, then
   <ol class="setup-path__steps" aria-label="First-run sequence">
     <li>Check prerequisites</li>
     <li>Run the container</li>
-    <li>Get the access token</li>
+    <li>Choose an access token</li>
     <li>Complete the setup wizard</li>
     <li>Check server settings</li>
     <li>Add webhooks or a schedule</li>
@@ -84,7 +84,7 @@ Install the app with Docker, connect your servers and choose your GPU.
 | `/plex` | Plex's config folder, where Plex keeps its previews | `rw` | When you add a Plex server |
 | `/config` | This app's settings, schedules and job history | `rw` | Always |
 
-Emby and default-layout Jellyfin previews are written next to each video, so those need `/media` as `rw`. With `ro`, each file fails for that server with "Could not write preview file: … Read-only file system". Other servers that have the same file still get their previews. These files are not retried: fix the mount and run the job again with **Missing only**. No setup check warns about this in advance.
+Emby and default-layout Jellyfin previews are written next to each video, so those need `/media` as `rw`. With `ro`, each file fails for that server with "Could not write preview file: … Read-only file system". Other servers that have the same file still get their previews. These files are not retried: fix the mount and run the job again with **Missing only**. The setup wizard warns you about a read-only mount.
 
 To keep Jellyfin's media read-only, use [off-media mode](guides/previews-readiness.md#jellyfin-config-folder). It needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here.
 
@@ -99,43 +99,43 @@ docker run -d \
   --name media-preview-generator \
   --restart unless-stopped \
   -p 8080:8080 \
+  --device /dev/dri:/dev/dri \
   -e PUID=1000 \
   -e PGID=1000 \
-  -v /path/to/media:/media:ro \
+  -v /path/to/media:/media:rw \
   -v /path/to/plex/config:/plex:rw \
   -v /path/to/app/config:/config:rw \
   stevezzau/media_preview_generator:latest
 ```
 
-Replace the three paths with your own. For Emby or Jellyfin, change the media mount to `:rw`. Leave out the `/plex` line if you have no Plex server. Optional [environment variables](reference.md#environment-variables) are in the reference.
+Replace the three paths with your own, then change what doesn't fit your machine:
 
-On Linux, also add:
+- `--device /dev/dri:/dev/dri` is for an Intel or AMD GPU on Linux. Delete the line if you have neither, or on Windows and macOS. NVIDIA needs [other flags](#gpu-acceleration).
+- The media mount can be `:ro` if you only use Plex. Emby and Jellyfin previews are saved beside each video.
+- Delete the `/plex` line if you have no Plex server.
+- For local time in logs and schedules, add `-v /etc/localtime:/etc/localtime:ro` on Linux. If your host has no `/etc/localtime` (some NAS devices), use `-e TZ=America/New_York` with your [timezone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) instead.
 
-- `-v /etc/localtime:/etc/localtime:ro`, so logs and schedules use your local time. If your host has no `/etc/localtime` (some NAS devices), use `-e TZ=America/New_York` with your [timezone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) instead.
-- `--device /dev/dri:/dev/dri` to use an Intel or AMD GPU. Other GPUs are in [GPU acceleration](#gpu-acceleration).
+If you mount your media at the same path your server uses, you need no path mappings. More [environment variables](reference.md#environment-variables) are in the reference.
 
-### Step 2: Get your access token
+### Step 2: Choose an access token
 
-On first start the app creates a random access token and saves it in `auth.json` in your `/config` folder. The logs show only its last 4 characters, so read it from the file:
+Open `http://YOUR_SERVER_IP:8080` and choose an access token of at least 8 characters. You sign in with it from then on.
 
-```bash
-docker exec media-preview-generator cat /config/auth.json
-```
-
-To choose your own token instead, set `WEB_AUTH_TOKEN` on the container.
+Whoever opens the page first chooses, so do this right after you start the container. If the page asks you to sign in instead, a token is already set: [read it from the container](#authentication-token).
 
 ### Step 3: Complete the setup wizard
 
-1. Open `http://YOUR_SERVER_IP:8080` and enter the access token.
-2. Follow the wizard. Its steps are **Server type**, **Connect**, **Paths**, **Options** and **Security**:
-   - **Server type:** click **Plex**, **Emby** or **Jellyfin**. **Skip for now** ends the wizard so you can add servers later.
-     - **Plex:** click **Sign in with Plex**, then **Next**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually**, enter the URL and token, and click **Test connection**.
-     - **Emby:** enter the server URL, then choose **Username and password** or **API key**. Click **Test connection**, then **Save server**.
-     - **Jellyfin:** enter the server URL, then choose **Quick Connect**, **Username and password** or **API key**. For Quick Connect, a Jellyfin admin must first turn it on under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
-   - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
-   - **Paths:** for Plex, confirm the Plex config folder (usually `/plex`). **Check a real file** confirms this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and excluded paths if you need them.
-   - **Options:** set up your worker groups under **GPU device tuning** (**Rescan GPUs** detects GPUs again), then the preview interval and quality under **Thumbnails**.
-   - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If you already chose one, leave both fields blank to keep it. If `WEB_AUTH_TOKEN` is set, the token is fixed.
+You can close the wizard at any step and carry on later.
+
+1. On **Server type**, click **Plex**, **Emby** or **Jellyfin** and connect.
+   - For Plex, click **Sign in with Plex**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually** and enter the URL and token.
+   - For Emby and Jellyfin, enter the server's URL with its IP address, sign in, and click **Test connection**. Jellyfin's **Quick Connect** needs an admin to turn it on first, under **Server → Quick Connect** in Jellyfin.
+2. On **Connect** (Plex only), pick the server and tick the libraries that get previews.
+3. On **Files**, the app opens one video from each library, to check that its container can read them. For Emby and Jellyfin you also tick the libraries here. If your server and this container use different folders, click **Use this mapping**. If the media isn't mounted, or is mounted read-only, it says which volume to change.
+4. On **Hardware**, check that your GPU is listed. If it isn't, recreate the container with its [GPU flags](#gpu-acceleration). The wizard continues at this step.
+5. On **Try it**, click **Make previews** to make one video's previews and see them. **What to do next** changes the server settings that would hide your previews, and starts a job for all your libraries.
+
+**Skip for now** on the first step ends the wizard. You can then add servers yourself.
 
 Add more servers with **Servers → Add server**.
 
@@ -157,7 +157,13 @@ Next, add [Sonarr and Radarr webhooks](guides.md#webhook-integration) to process
 
 ## Access token<a id="authentication-token"></a>
 
-The access token signs you in to this app. Read it with the command in [Step 2](#step-2-get-your-access-token), or set `WEB_AUTH_TOKEN=your-token` on the container to fix it yourself.
+The access token signs you in to this app. You choose it the first time you open the app, in [Step 2](#step-2-choose-an-access-token). If you forgot it, read it from the container:
+
+```bash
+docker exec media-preview-generator cat /config/auth.json
+```
+
+To set another one, add `WEB_AUTH_TOKEN=your-token` to the container's environment. It overrides the one you chose.
 
 ---
 
@@ -282,7 +288,7 @@ A **worker** processes one file at a time. More workers process more files at on
 
 ## Unraid
 
-Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Config Folder** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). For an NVIDIA GPU, install the Nvidia-Driver plugin, add `--runtime=nvidia` to the template's **Extra Parameters**, and set **NVIDIA Visible Devices** to `all`. Then open `http://YOUR_UNRAID_IP:8080`, sign in with the token from `auth.json` in the app's config folder (or set `WEB_AUTH_TOKEN`), and complete the [setup wizard](#step-3-complete-the-setup-wizard).
+Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Config Folder** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). For an NVIDIA GPU, install the Nvidia-Driver plugin, add `--runtime=nvidia` to the template's **Extra Parameters**, and set **NVIDIA Visible Devices** to `all`. Then open `http://YOUR_UNRAID_IP:8080`, [choose an access token](#step-2-choose-an-access-token) and complete the [setup wizard](#step-3-complete-the-setup-wizard).
 
 ### Manual docker run (Intel iGPU)
 

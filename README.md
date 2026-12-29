@@ -82,7 +82,7 @@ docker run -d \
 
 - Intel or AMD: keep `--device /dev/dri` as above. NVIDIA: use `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all` instead. No GPU, or on Windows or macOS: delete the `--device /dev/dri` line.
 - Plex writes into `/plex`, so the media mount can be `:ro`. Emby, and Jellyfin in its default layout, write next to each video, so for them the media mount must be read-write. Without Plex, drop the `/plex` mount.
-- Open `http://YOUR_IP:8080`, sign in with the access token from `auth.json` in your app config folder (or set your own with `-e WEB_AUTH_TOKEN=...`), and follow the setup wizard.
+- Open `http://YOUR_IP:8080`, choose an access token and follow the setup wizard. It checks that the app can open your files, finds your GPU and makes a first preview.
 - The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image gets no updates. Switch to this one.
 
 Docker Compose, Unraid and GPU details: [Getting started](docs/getting-started.md).

@@ -189,7 +189,8 @@ class TestStartUpLog:
         auth.log_token_on_startup()
 
         assert "Open the app in a browser to choose your access token." in loguru_caplog.text
-        assert "docker exec" not in loguru_caplog.text
+        # Nobody signs in with the token the app made for itself, so naming it would only puzzle a new user.
+        assert not [text for text in ("docker exec", "****", "WEB_AUTH_TOKEN") if text in loguru_caplog.text]
 
     def test_a_chosen_token_can_be_read_from_its_file(self, client, loguru_caplog):
         _choose(client)
