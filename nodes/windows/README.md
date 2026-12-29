@@ -1,8 +1,8 @@
 # Plex database node for Windows
 
 A small program that runs beside Plex Media Server on Windows. It lets Media Preview Generator, running on another
-machine, write into Plex's database: Intro & Credits markers, chapter thumbnails, loudness,
-voice activity (node 1.3.0 or newer) and Library Health counts.
+machine, write into Plex's database: Intro & Credits markers, chapter thumbnails, loudness, voice activity (node 1.3.0 or
+newer) and Library Health counts.
 
 ## Do you need it?
 
@@ -12,8 +12,7 @@ Yes, when both of these are true:
   by default `%LOCALAPPDATA%\Plex Media Server`).
 - The app runs somewhere else: a NAS, a Linux server, or Docker, including Docker Desktop on the same PC.
 
-SQLite's locks only work between programs on one machine. Writing to Plex's database from Docker Desktop or over a
-network share can corrupt it.
+Writing to Plex's database from Docker Desktop or over a network share can corrupt it.
 
 No, when:
 
@@ -31,8 +30,8 @@ No, when:
 
 ## Install
 
-The app writes a PowerShell command that does all of this: **Settings → Nodes → Add node → Open Plex's database →
-Windows**. By hand:
+The app can write a PowerShell command that downloads and installs the node: **Settings → Nodes → Add node → Open Plex's
+database**, then choose **Windows**. To install by hand:
 
 1. Unzip `PlexDbNode-windows.zip` anywhere and keep its files together.
 2. Sign in to Windows as the user Plex runs as. Open PowerShell in the unzipped folder and run:
@@ -41,26 +40,29 @@ Windows**. By hand:
    powershell -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-   It copies the program to `%LOCALAPPDATA%\Programs\MediaPreviewGenerator\PlexDbNode`, makes it start at every logon
-   of this user, starts it, adds [its icon](#the-icon), and prints an **address** and a **key**.
-3. If the app runs on another machine, Windows may ask whether to allow `PlexDbNode.exe` through the firewall. Allow it
-   on private networks. Or run the installer with `-AddFirewallRule` (below). With Docker Desktop on the same PC no
-   rule is needed.
+3. If Windows asks whether to allow `PlexDbNode.exe` through the firewall and the app is on another machine, allow it on
+   private networks. You can use `-AddFirewallRule` instead (see [Install options](#install-options)).
+
+The installer prints an **address** and a **key**. The node starts at every logon of this user and gets
+[an icon](#the-icon). The program goes in `%LOCALAPPDATA%\Programs\MediaPreviewGenerator\PlexDbNode`.
+
+With the app in Docker Desktop on the same PC, you need no firewall rule.
 
 ## Add it in the app
 
-With the app's own command, click **Connect** on the same screen. Otherwise:
+If you used the app's command, click **Connect** on the same screen. Otherwise:
 
 1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
-2. Enter the address and the key the installer printed. The address is `http://<this PC>:9494`. For the app in Docker
-   Desktop on the same PC, use `http://host.docker.internal:9494`.
+2. Enter the address (`http://<this PC>:9494`) and the key the installer printed. For the app in Docker Desktop on the
+   same PC, the address is `http://host.docker.internal:9494`.
 3. Click **Connect**, pick your Plex under **Use it for**, then click **Add node**.
 
 ## The icon
 
-**Media Preview Node** sits in the notification area of the user who installed the node (Windows may put it behind the
-**^** arrow). Its menu shows whether the node is ready and when the app last asked it something, and its name and
-version.
+**Media Preview Node** sits in the notification area of the user who installed the node. Windows may put it behind the
+**^** arrow.
+
+Its menu shows whether the node is ready, when the app last asked it something, and its name and version.
 
 - **Show log** opens `node.log`.
 - **Restart** stops the node and starts it again. It also starts a stopped node.
@@ -81,15 +83,42 @@ Add these to the install command.
 | `-Port 9500` | Listens on another port. |
 | `-PlexConfigDir "D:\PlexData\Plex Media Server"` | Names Plex's config folder. |
 
-`-AtStartup`: use it when Plex runs as a Windows service or starts at boot. The user must be an administrator, and the installer asks for administrator rights once. If you decline, the node keeps starting at logon. Windows can't show its firewall question to a program started before sign-in, so add `-AddFirewallRule` when the app is on another machine.
+### Start the node before anyone signs in
 
-`-AddFirewallRule`: asks for administrator rights once. It also removes the block Windows adds when its firewall question is dismissed.
+Use `-AtStartup` when Plex runs as a Windows service or starts at boot.
 
-`-PlexConfigDir`: you rarely need it. The node finds the folder from Plex's own `LocalAppDataPath` registry value, else `%LOCALAPPDATA%\Plex Media Server`. Name only that folder. Plex on Windows keeps its server id in the registry, so for any other folder the node can't tell which Plex it belongs to and refuses loudness and chapter thumbnails.
+- The user must be an administrator. The installer asks for administrator rights once, and if you decline, the node
+  starts at logon.
+- Windows can't show its firewall question before sign-in. If the app is on another machine, add `-AddFirewallRule` too.
 
-The node keeps its id, key, log and loudness undo record in `%LOCALAPPDATA%\MediaPreviewGenerator\node`
-(`node.json`, `logs\node.log`, `loudness-writes.jsonl`). The icon's own log is `logs\tray.log`. To use a key of your
-own, set it before installing (`$env:NODE_KEY = "..."`). The installer saves it in `node.json`, so it survives a reboot.
+### Open the Windows firewall
+
+`-AddFirewallRule` asks for administrator rights once. It also removes the block Windows adds when you dismiss its
+firewall question.
+
+### Plex's data in another Windows folder
+
+You rarely need `-PlexConfigDir`. The node reads the folder from Plex's `LocalAppDataPath` registry value, or uses
+`%LOCALAPPDATA%\Plex Media Server`.
+
+Name only the folder Plex uses. For any other folder, the node can't tell which Plex it belongs to and refuses loudness
+and chapter thumbnails.
+
+### Your own key on Windows
+
+Set it in PowerShell before installing, then run the installer in the same window:
+
+```powershell
+$env:NODE_KEY = "your-key"
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The installer saves it, so it survives a reboot.
+
+### Where the Windows node keeps its files
+
+The folder is `%LOCALAPPDATA%\MediaPreviewGenerator\node`. It holds the key and id (`node.json`), the logs
+(`logs\node.log`, and `logs\tray.log` for the icon) and the loudness undo record (`loudness-writes.jsonl`).
 
 ## Update
 
@@ -97,8 +126,8 @@ own, set it before installing (`$env:NODE_KEY = "..."`). The installer saves it 
 2. Run `install.ps1` again as the same user, with the options you installed with (`-Port`, `-PlexConfigDir`,
    `-AtStartup`, `-NoIcon`).
 
-It replaces the program and keeps the key and the undo record. The node's version doesn't have to match the app's.
-The app shows **Update needed** when the node is too old.
+The key and the undo record stay. The node's version doesn't have to match the app's, and the app shows **Update
+needed** when the node is too old.
 
 ## Uninstall
 
@@ -109,29 +138,37 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\MediaPrevie
 ```
 
 This removes the program, its icon, the Start menu shortcut and the startup entries, plus the boot task and firewall
-rule if you added them. It keeps the node's data folder.
-`-RemoveData` also deletes the key and log, but keeps the loudness undo record, the only way to put Plex's audio
-tracks back. Add `-RemoveUndoRecord` to delete the loudness undo record too. To undo loudness writes after removing
-the node, install it again first.
+rule if you added them. The node's data folder stays.
 
 Then delete the node under **Settings → Nodes** in the app.
 
+### Delete the Windows node's data too
+
+The loudness undo record is the only way to put Plex's audio tracks back. To undo loudness writes after removing the
+node, install it again first.
+
+| Option | What it deletes |
+|---|---|
+| `-RemoveData` | The key and log. The undo record stays. |
+| `-RemoveUndoRecord` | The loudness undo record. |
+
 ## Undoing loudness writes
 
-Stop Plex, then in PowerShell:
+Stop Plex. Then count what would be put back, in PowerShell:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\MediaPreviewGenerator\PlexDbNode\PlexDbNode-debug.exe" --undo-loudness --dry-run
 ```
 
-`--dry-run` only counts what would be put back. Run it again without `--dry-run` to restore. What it restores and what it leaves alone is in
-[Undoing it](../../docs/plex-loudness-normalization.md#undoing-it).
+Run it again without `--dry-run` to restore. [Undoing it](../../docs/plex-loudness-normalization.md#undoing-it) says what
+it restores and what it leaves alone.
 
 ## Why it runs as your user
 
-The node runs as the Windows user Plex runs as, because Plex's database files belong to that user. By default it starts
-at that user's logon and needs no administrator rights. With `-AtStartup` it starts at boot through a scheduled task,
-without a stored password. That task has the user's full administrator rights and can't open network shares.
-Uninstalling removes it.
+Plex's database files belong to the Windows user Plex runs as, so the node runs as that user. By default it starts at
+the user's logon and needs no administrator rights.
+
+With `-AtStartup` it starts at boot through a scheduled task, with no stored password. That task has the user's full
+administrator rights and can't open network shares, and uninstalling removes it.
 
 To build the node yourself, see [CONTRIBUTING.md](../../CONTRIBUTING.md#building-the-windows-node).
