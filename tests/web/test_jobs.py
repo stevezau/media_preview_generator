@@ -2327,12 +2327,13 @@ class TestGeneratedPreviewCount:
 
         assert manager.generated_preview_count() == 0
 
-    def test_a_job_that_stays_on_disk_is_not_counted_twice_after_a_restart(self, config_dir):
+    @pytest.mark.parametrize("write", ["DELETE ON jobs", "INSERT ON totals"])
+    def test_a_job_that_stays_on_disk_is_not_counted_twice_after_a_restart(self, config_dir, write):
         """The job's removal and the total are saved together: a failed removal can't count it twice."""
         first = JobManager(config_dir=config_dir)
         job = self._finished_job(first, {"generated": 600})
         with sqlite3.connect(first.jobs_db_path) as other:
-            other.execute("CREATE TRIGGER no_total BEFORE INSERT ON totals BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            other.execute(f"CREATE TRIGGER full BEFORE {write} BEGIN SELECT RAISE(ABORT, 'disk full'); END")
         first.delete_job(job.id)
         assert first.generated_preview_count() == 600
         first.close()

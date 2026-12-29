@@ -163,8 +163,8 @@ class JobStorage:
         """
         with self._lock, self._conn:  # the connection commits, or rolls back on an error
             self._conn.execute("BEGIN IMMEDIATE")
-            removed = self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,)).rowcount
-            if removed and previews_made:
+            self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+            if previews_made:
                 self._conn.execute(
                     "INSERT INTO totals (name, value) VALUES (?, ?) "
                     "ON CONFLICT(name) DO UPDATE SET value = value + excluded.value",
