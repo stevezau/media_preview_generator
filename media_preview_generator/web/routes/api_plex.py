@@ -6,7 +6,7 @@ from flask import jsonify, request
 from loguru import logger
 
 from ... import __version__
-from ...servers.base import ServerConfig, ServerType
+from ...servers.base import ServerConfig, ServerType, chosen_name
 from ...servers.plex import PlexServer
 from ...utils import redact_secrets
 from ..auth import api_token_required
@@ -191,7 +191,7 @@ def get_plex_servers():
 
             servers.append(
                 {
-                    "name": resource.get("name"),
+                    "name": chosen_name(resource.get("name")),
                     "machine_id": resource.get("clientIdentifier"),
                     "host": best_conn.get("address"),
                     "port": best_conn.get("port", 32400),
@@ -271,4 +271,4 @@ def test_plex_connection():
     if not result.ok:
         logger.error("Plex connection test failed for {}: {}", redact_secrets(plex_url), result.message)
         return jsonify({"success": False, "server_name": None, "error": result.message})
-    return jsonify({"success": True, "server_name": result.server_name or "Unknown Server", "error": None})
+    return jsonify({"success": True, "server_name": result.server_name, "error": None})
