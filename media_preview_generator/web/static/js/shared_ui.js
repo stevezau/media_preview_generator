@@ -198,6 +198,8 @@
     window.MPGShared.infoIcon = infoIcon;
     window.MPGShared.isServerType = isServerType;
     window.MPGShared.serverTypeName = serverTypeName;
+    // A Plex server that nobody has named, in a list of servers to pick from.
+    window.MPGShared.UNNAMED_PLEX = 'Unnamed Plex';
     window.MPGShared.thumbnailUrl = thumbnailUrl;
     window.MPGShared.health = { splitChecks, appendBuckets, checkRow, formatValue };
 })();

@@ -17,6 +17,7 @@ import requests
 import urllib3
 
 from ..utils import redact_secrets
+from .base import chosen_name
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
 # These show up in the server's "Devices" UI; keep them stable so users
@@ -183,6 +184,6 @@ def authenticate_with_password(
         access_token=access_token,
         user_id=str(user.get("Id") or "") or None,
         server_id=str(server_id or "") or None,
-        server_name=str(user.get("ServerName") or "") or None,
+        server_name=chosen_name(user.get("ServerName")),
         message="Authenticated",
     )
