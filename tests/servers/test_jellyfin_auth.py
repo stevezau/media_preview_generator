@@ -286,6 +286,28 @@ def test_an_address_requests_rejects_with_a_value_error_is_reported_not_raised(c
         assert "label empty or too long" in call()
 
 
+@pytest.mark.parametrize(("reported", "name"), [("Family Jellyfin", "Family Jellyfin"), ("191548e7bef2", None)])
+@pytest.mark.parametrize(
+    ("module", "sign_in"),
+    [
+        (
+            "_mediabrowser_auth",
+            lambda: authenticate_jellyfin_with_password(base_url="http://jf", username="a", password="p"),
+        ),
+        ("jellyfin_auth", lambda: exchange_quick_connect(base_url="http://jf", secret="s")),
+    ],
+    ids=["password", "quick-connect"],
+)
+def test_signing_in_never_names_the_server_after_its_container(module, sign_in, reported, name):
+    with patch(f"media_preview_generator.servers.{module}.requests.post") as post:
+        post.return_value = MagicMock(status_code=200)
+        post.return_value.json.return_value = {"AccessToken": "t", "User": {"Id": "1", "ServerName": reported}}
+
+        result = sign_in()
+
+    assert (result.ok, result.server_name) == (True, name)
+
+
 def test_exchange_with_a_user_that_is_not_an_object_still_signs_in():
     with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
         response = MagicMock(status_code=200)

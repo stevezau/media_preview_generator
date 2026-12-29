@@ -1023,7 +1023,7 @@ apply. A bad value returns `400` with `error` and saves nothing. The accepted ke
 | POST | `/api/plex/auth/pin/{id}` | Returns `{"authenticated": bool, "auth_token": "..." \| null}`. Nothing is saved. |
 | GET | `/api/plex/servers` | The account's Plex servers, using the saved token or the `X-Plex-Token` header. `400` without a token. |
 | POST | `/api/plex/libraries` | Body `{"url", "token", "verify_ssl"}`, all optional. Returns `{"libraries": [{"id", "name", "type"}]}`. |
-| POST | `/api/plex/test` | Body `{"url", "token", "verify_ssl"}`. Returns `{"success", "server_name", "error"}`. |
+| POST | `/api/plex/test` | Body `{"url", "token", "verify_ssl"}`. Returns `{"success", "server_name", "error"}`. `server_name` is `null` when nobody has named the server. |
 
 Both `POST` routes default to the saved values, but send the saved token only to the saved URL. `400` when no URL or
 token is available.

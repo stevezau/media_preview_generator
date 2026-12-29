@@ -99,6 +99,16 @@ class TestTestConnection:
         assert result.server_name == "Home Plex"
         assert result.version == "1.40.0"
 
+    def test_a_container_id_is_not_a_name(self, plex_wrapper):
+        with patch("media_preview_generator.servers.plex_connection.requests.get") as get:
+            get.return_value.json.return_value = {
+                "MediaContainer": {"machineIdentifier": "abc123", "friendlyName": "0f3c9a7d21be"}
+            }
+
+            result = plex_wrapper.test_connection()
+
+        assert (result.ok, result.server_id, result.server_name) == (True, "abc123", None)
+
     @pytest.mark.parametrize(
         ("url", "token"), [("", ""), ("http://plex:32400", ""), ("", "t")], ids=["neither", "url-only", "token-only"]
     )
