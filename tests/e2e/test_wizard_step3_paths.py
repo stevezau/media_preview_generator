@@ -36,6 +36,7 @@ from ._mocks import (
     mock_validate_local_path,
     mock_validate_plex_config_folder,
     mock_wizard,
+    record_server_patches,
 )
 from .conftest import accept_app_confirm
 
@@ -548,14 +549,7 @@ class TestReadingANewServersLibraries:
 
         other = {"id": "B films", "name": "B films", "remote_paths": ["/b"], "enabled": True}
         capture_servers_save(wizard_page, vendor="jellyfin", server_id="srv-b", extra_response={"libraries": [other]})
-        patched: list[dict] = []
-
-        def record(route: Route) -> None:
-            if route.request.method == "PATCH":
-                patched.append(route.request.post_data_json)
-            route.fallback()
-
-        wizard_page.route("**/api/servers/srv-b", record)
+        patched = record_server_patches(wizard_page, "srv-b")
         wizard_page.locator('.wizard-vendor-btn[data-vendor="jellyfin"]').click()
         wizard_page.locator("#serverUrl").fill("http://jellyfin.local:8096")
         wizard_page.locator('label[for="auth-key"]').click()

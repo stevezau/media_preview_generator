@@ -45,12 +45,11 @@ def check_files(server: MediaServer, config: ServerConfig, mappings: list[dict[s
 
     Returns:
         ``files``, a row for each library folder (``library_id``, ``library``, ``server_path``, ``local_path``,
-        ``status``, ``reason``, ``title``, ``size``), ``saves_beside_the_video``, whether that is where this server's
-        previews go, and ``suggested_mappings``, the mappings that would make its
-        missing files found; two with one ``remote_prefix`` are copies to choose between. ``status`` is ``ok``,
-        ``read_only`` (previews go beside the video and can't be saved there), ``unreadable`` (or its disk didn't
-        answer in time), ``not_found``, ``empty`` (the library has no videos) or ``unlisted`` (the server didn't list
-        it; ``reason`` says why).
+        ``status``, ``reason``, ``title``, ``size``); ``saves_beside_the_video``, whether that is where this server's
+        previews go; and ``suggested_mappings``, the mappings that would make its missing files found (two with one
+        ``remote_prefix`` are copies to choose between). ``status`` is ``ok``, ``read_only`` (previews go beside the
+        video and can't be saved there), ``unreadable`` (or its disk didn't answer in time), ``not_found``, ``empty``
+        (the library has no videos) or ``unlisted`` (the server didn't list it; ``reason`` says why).
     """
     listed: list[tuple[Library, str, list[MediaItem]]] = []
     unlisted: list[dict[str, Any]] = []

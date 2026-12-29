@@ -1539,7 +1539,7 @@ else from Plex by `ratingKey`. Registering creates a webhook secret if there is 
 
 #### POST /api/settings/plex_webhook/register
 
-The three `plex_webhook` routes need the token or a session, even before setup is finished.
+The three `plex_webhook` routes need the token or a session.
 
 ```json
 {"server_id": "plex-household", "public_url": "http://your-host:8080"}

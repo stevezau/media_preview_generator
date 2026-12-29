@@ -2799,13 +2799,23 @@
         return plan;
     }
 
+    // Applies each change of a fix plan, a refused one included, and says how each went. One at a time: installing a
+    // Jellyfin plugin restarts the server, and changes sent meanwhile would fail.
+    async function _applyFixPlan(serverId, plan) {
+        const outcomes = [];
+        for (const item of plan) {
+            try {
+                const { ok, error, status } = await _dispatchCheckAction(serverId, item.fixAction);
+                outcomes.push({ item, ok, error: ok ? '' : error || `HTTP ${status}` });
+            } catch (exc) {
+                outcomes.push({ item, ok: false, error: (exc && exc.message) || 'no reason given' });
+            }
+        }
+        return outcomes;
+    }
+
     // Open the bulk fix-plan modal. Preview lists every change about to
-    // happen (label + current → recommended). On Apply: dispatches each
-    // item through _dispatchCheckAction sequentially, then re-probes.
-    //
-    // Sequential not parallel — installing a Jellyfin plugin restarts
-    // the server, so subsequent calls have to wait. Parallel would
-    // race the restart and half the calls would 502.
+    // happen (label + current → recommended). On Apply: makes them, then re-probes.
     async function _runFixPlanWithPreview(serverId, serverType, plan, label) {
         if (!plan.length) return;
         const modalEl = document.getElementById('readinessFixPlanModal');
@@ -2858,16 +2868,7 @@
             newApplyBtn.disabled = true;
             if (cancelBtn) cancelBtn.disabled = true;
             newApplyBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Applying…';
-            const outcomes = [];
-            for (let i = 0; i < plan.length; i++) {
-                const item = plan[i];
-                try {
-                    const res = await _dispatchCheckAction(serverId, item.fixAction);
-                    outcomes.push({ item, ok: !!res.ok, error: res.error });
-                } catch (exc) {
-                    outcomes.push({ item, ok: false, error: (exc && exc.message) || '' });
-                }
-            }
+            const outcomes = await _applyFixPlan(serverId, plan);
             const okCount = outcomes.filter((o) => o.ok).length;
             const failCount = outcomes.length - okCount;
             if (resultsEl) {
@@ -2880,7 +2881,7 @@
                     html += '<ul class="mb-0 ps-3">';
                     for (const o of outcomes) {
                         if (o.ok) continue;
-                        html += `<li>${escapeHtml(o.item.check.label || o.item.check.id || '')}: ${escapeHtml(o.error || 'no reason given')}</li>`;
+                        html += `<li>${escapeHtml(o.item.check.label || o.item.check.id || '')}: ${escapeHtml(o.error)}</li>`;
                     }
                     html += '</ul>';
                 }
@@ -3122,5 +3123,5 @@
     window.MPGShared.loadReadiness = loadReadiness;
     window.MPGShared.fixDirection = _fixDirection;
     window.MPGShared.buildFixPlan = _buildFixPlan;
-    window.MPGShared.applyCheckAction = _dispatchCheckAction;
+    window.MPGShared.applyFixPlan = _applyFixPlan;
 })();

@@ -26,8 +26,10 @@ from media_preview_generator.servers._mediabrowser_auth import MediaBrowserAuthR
 from media_preview_generator.servers.base import ConnectionResult, Library
 from media_preview_generator.servers.emby import EmbyServer
 from media_preview_generator.servers.jellyfin_auth import QuickConnectInitiation
+from media_preview_generator.web.jobs import get_job_manager
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
+from tests.conftest import write_bif
 from tests.helpers.sign_in import sign_in
 
 from . import _inspector_fixtures as fx
@@ -267,15 +269,20 @@ def test_full_backup_restore_mock_answers_with_the_keys_of_the_real_route(
 def test_first_preview_mock_answers_with_the_keys_of_the_real_routes(
     real_api: FlaskClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The job is only created: these routes answer the same whether or not it runs.
+    # The job never runs: its result and its preview are put where it would leave them.
     monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.start_job_async", lambda *_, **__: None)
     page = _Page()
     _mocks.mock_first_preview(page)
     video = str(tmp_path / "Film.mkv")
     body = {"file_paths": [video], "server_id": "emby-1"}
+    films = {"id": "1", "name": "Films", "remote_paths": [str(tmp_path)], "enabled": True}
 
     started = real_api.post("/api/jobs/manual", json=body)
     job_id = started.get_json()["id"]
+    get_job_manager().record_file_result(job_id, video, "generated", "CPU fallback after GPU error")
+    get_settings_manager().update({"media_servers": [{**_EMBY, "id": "emby-1", "enabled": True, "libraries": [films]}]})
+    Path(video).write_bytes(b"video")
+    write_bif(tmp_path / "Film-320-10.bif", frames=40)
     requests = [
         ("POST", "/api/jobs/manual", body, started),
         ("GET", "/api/jobs/job-1", None, real_api.get(f"/api/jobs/{job_id}")),
@@ -287,7 +294,16 @@ def test_first_preview_mock_answers_with_the_keys_of_the_real_routes(
         mocked = page.request(method, path, sent)
         assert mocked is not None, path
         assert mocked[0] == real.status_code, real.get_data(as_text=True)
-        assert set(mocked[1]) - set(real.get_json()) == set(), path
+        assert _names(mocked[1]) - _names(real.get_json()) == set(), path
+
+
+def _names(answer: Any, where: str = "") -> set[str]:
+    """Every name in an answer, the nested ones as ``preview.kind``; a list counts as its first entry."""
+    if isinstance(answer, list):
+        return _names(answer[0], where) if answer else set()
+    if not isinstance(answer, dict):
+        return set()
+    return {where + key for key in answer}.union(*(_names(value, f"{where}{key}.") for key, value in answer.items()))
 
 
 def test_every_shared_mock_has_a_contract() -> None:

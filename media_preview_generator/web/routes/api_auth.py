@@ -10,6 +10,7 @@ from ..auth import (
     mask_token,
     regenerate_token,
     start_signed_in_session,
+    token_typed_twice,
     validate_token,
 )
 from . import api
@@ -111,16 +112,10 @@ def api_set_token():
         return refused
 
     data = read_json_object()
-    new_token = data.get("token") or ""
-    confirm_token = data.get("confirm_token") or ""
-
-    if not new_token:
+    if not data.get("token"):
         return jsonify({"success": False, "error": "Access token is required."}), 400
-    # Compared without the spaces around them, which the saved token loses. Anything but text is left as it is,
-    # for set_auth_token to refuse.
-    if isinstance(new_token, str) and isinstance(confirm_token, str):
-        new_token, confirm_token = new_token.strip(), confirm_token.strip()
-    if new_token != confirm_token:
+    new_token = token_typed_twice(data["token"], data.get("confirm_token"))
+    if new_token is None:
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
     result = set_auth_token(new_token)

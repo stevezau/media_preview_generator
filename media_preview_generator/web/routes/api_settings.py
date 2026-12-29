@@ -1064,7 +1064,7 @@ def validate_plex_config_folder():
         if inside := plex_folder_inside(path):
             error = f"Plex's config folder is inside it, at {inside}. Enter that path instead."
             return _resp(exists=True, writable=writable, error=error, suggested=inside)
-        error = f"No {missing} folder inside it. Is this the Plex config folder?"
+        error = f"No {missing} folder inside it, so this isn't Plex's config folder. Enter the folder that has one."
         return _resp(exists=True, writable=writable, error=error)
     shard_count = layout.hash_folders if layout else 0
     if not writable:
@@ -1077,7 +1077,7 @@ def validate_plex_config_folder():
 
     detail = "Plex config folder found, and this app can write to it."
     if shard_count < 10:
-        detail += " It holds few previews so far, as on a new Plex."
+        detail += " It holds few previews so far, which is normal on a new Plex server."
 
     return _resp(exists=True, valid=True, shard_count=shard_count, writable=True, detail=detail)
 

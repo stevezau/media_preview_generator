@@ -14,6 +14,7 @@ from ..auth import (
     proxy_logout_url,
     signed_in_by_proxy,
     start_signed_in_session,
+    token_typed_twice,
     validate_token,
 )
 from . import main
@@ -94,8 +95,8 @@ def choose_token():
         return redirect(url_for("main.login"))
     if request.method == "GET":
         return render_template("choose_token.html")
-    token = request.form.get("token", "").strip()
-    if token != request.form.get("confirm_token", "").strip():
+    token = token_typed_twice(request.form.get("token", ""), request.form.get("confirm_token", ""))
+    if token is None:
         return render_template("choose_token.html", error="The two access tokens don't match. Type them again."), 400
     saved = choose_first_token(token)
     if not saved["success"]:

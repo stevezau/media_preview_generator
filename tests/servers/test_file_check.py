@@ -244,8 +244,8 @@ class TestStalledShare:
             real = getattr(file_check, name)
 
             def read(paths, *args):
-                if folder in str(paths):
-                    over.wait(20)
+                if folder in str(paths) and not over.wait(20):
+                    raise AssertionError(f"the check waited for {folder}")
                 return real(paths, *args)
 
             monkeypatch.setattr(file_check, name, read)

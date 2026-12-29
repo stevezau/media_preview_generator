@@ -240,9 +240,7 @@ You can close the wizard at any step and carry on later.
 4. On **Hardware**, check that your GPU is listed. Each GPU that works gets one worker. If yours isn't listed, recreate the container with its [GPU flags](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration).
 5. On **Try it**, click **Make previews** to make one video's previews and see them. Under **What to do next**, **Change them** fixes server settings that would hide your previews, and **Start** makes previews for all your libraries.
 
-**Skip for now** on the first step ends the wizard. You can then add servers yourself.
-
-Add more servers with **Servers → Add server**.
+**Skip for now** on the first step ends the wizard. Add servers at any time with **Servers → Add server**.
 
 ---
 
@@ -4648,7 +4646,7 @@ else from Plex by `ratingKey`. Registering creates a webhook secret if there is 
 
 #### POST /api/settings/plex_webhook/register
 
-The three `plex_webhook` routes need the token or a session, even before setup is finished.
+The three `plex_webhook` routes need the token or a session.
 
 ```json
 {"server_id": "plex-household", "public_url": "http://your-host:8080"}

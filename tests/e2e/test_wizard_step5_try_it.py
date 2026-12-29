@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 from media_preview_generator.servers.plex_scheduled_jobs import HOLD_PREVIEWS_CHECK_ID
 
@@ -137,6 +137,65 @@ class TestFirstPreview:
         expect(wizard_page.locator("#tryTitle")).to_have_text("It works")
         expect(wizard_page.locator("#tryError")).to_be_hidden()
 
+    @pytest.mark.parametrize(
+        ("error", "says"),
+        [
+            ("Home Plex didn't answer", "Home Plex didn't answer"),
+            (None, "the job made no preview. The Dashboard has its log."),
+        ],
+        ids=["the-job-says-why", "no-reason"],
+    )
+    def test_a_job_that_failed_before_it_reached_the_file_says_why(
+        self, wizard_page: Page, app_url_wizard: str, error: str | None, says: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        mock_first_preview(wizard_page, outcome="", ends="failed", error=error, preview={})
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+
+        wizard_page.locator("#tryStart").click()
+
+        expect(wizard_page.locator("#tryError")).to_have_text(f"Couldn't make the previews: {says}")
+        expect(wizard_page.get_by_role("button", name="Retry")).to_be_enabled()
+
+    def test_an_app_too_busy_to_answer_for_a_while_is_asked_again(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_first_preview(wizard_page)
+        busy = [1, 2]
+
+        def job(route: Route) -> None:
+            if busy:
+                busy.pop()
+                _fulfill_json(route, {"error": "busy"}, status=503)
+            else:
+                route.fallback()
+
+        wizard_page.route("**/api/jobs/job-1", job)
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+
+        wizard_page.locator("#tryStart").click()
+
+        expect(wizard_page.locator("#tryTitle")).to_have_text("It works", timeout=15_000)
+        assert busy == []
+
+    def test_an_app_that_no_longer_answers_is_said(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_first_preview(wizard_page)
+        asked: list[str] = []
+        wizard_page.route(
+            "**/api/jobs/job-1",
+            lambda route: asked.append(route.request.url) or _fulfill_json(route, {"error": "Gone away"}, status=503),
+        )
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+        wizard_page.clock.install()
+
+        wizard_page.locator("#tryStart").click()
+        for _ in range(10):
+            with wizard_page.expect_response("**/api/jobs/job-1"):
+                wizard_page.clock.run_for(1000)
+
+        expect(wizard_page.locator("#tryError")).to_have_text("Couldn't make the previews: Gone away")
+        assert len(asked) == 10
+
     def test_a_cancelled_job_says_so(self, wizard_page: Page, app_url_wizard: str) -> None:
         mock_wizard(wizard_page)
         mock_first_preview(wizard_page, ends="cancelled")
@@ -174,7 +233,7 @@ class TestFirstPreview:
         wizard_page.locator("#tryStart").click()
 
         expect(wizard_page.locator("#tryError")).to_have_text(
-            "Couldn't show the previews: Home Plex knows an older copy of this video. "
+            "Couldn't show the previews: Home Plex still has an older copy of this video. "
             "Scan the library in Home Plex, then try again."
         )
 
@@ -246,7 +305,9 @@ class TestNextSteps:
             {"set": [{"flag": "trickplay", "value": True, "library_ids": [library_id]}]} for library_id in ("1", "2")
         ]
 
-    def test_a_refused_change_says_why_and_keeps_the_button(self, wizard_page: Page, app_url_wizard: str) -> None:
+    def test_a_refused_change_says_why_and_the_others_are_still_made(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
         mock_wizard(wizard_page)
         mock_readiness(wizard_page, [trickplay_off("1"), trickplay_off("2")])
         applied: list[dict] = []
@@ -254,7 +315,11 @@ class TestNextSteps:
             "**/api/servers/plex-1/health-check/apply",
             lambda route: (
                 applied.append(route.request.post_data_json)
-                or _fulfill_json(route, {"ok": False, "error": "Jellyfin refused"}, status=502)
+                or _fulfill_json(
+                    route,
+                    {"ok": True} if len(applied) > 1 else {"ok": False, "error": "Jellyfin refused"},
+                    status=200 if len(applied) > 1 else 502,
+                )
             ),
         )
         drive_wizard_to(wizard_page, app_url_wizard, 5)
@@ -263,8 +328,7 @@ class TestNextSteps:
 
         expect(wizard_page.locator(".toast")).to_contain_text("Jellyfin refused")
         expect(wizard_page.get_by_role("button", name="Change them")).to_be_enabled()
-        # The second library isn't asked for once the first was refused.
-        assert applied == [{"set": [{"flag": "trickplay", "value": True, "library_ids": ["1"]}]}]
+        assert [change["set"][0]["library_ids"] for change in applied] == [["1"], ["2"]]
 
     def test_plex_showing_previews_only_at_night_is_said_and_can_be_changed(
         self, wizard_page: Page, app_url_wizard: str

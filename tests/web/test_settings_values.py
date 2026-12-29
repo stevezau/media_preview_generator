@@ -321,11 +321,17 @@ def test_a_worker_group_of_the_wrong_shape_is_a_400(client, auth_headers, member
     assert resp.get_json()["error"]
 
 
+_FEW_PREVIEWS = (
+    "Plex config folder found, and this app can write to it. "
+    "It holds few previews so far, which is normal on a new Plex server."
+)
+
+
 @pytest.mark.parametrize(
     ("shards", "detail"),
     [
-        (0, "Plex config folder found, and this app can write to it. It holds few previews so far, as on a new Plex."),
-        (9, "Plex config folder found, and this app can write to it. It holds few previews so far, as on a new Plex."),
+        (0, _FEW_PREVIEWS),
+        (9, _FEW_PREVIEWS),
         (10, "Plex config folder found, and this app can write to it."),
     ],
 )
