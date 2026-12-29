@@ -58,7 +58,7 @@ def _node_key_required(view: Callable) -> Callable:
             return record is not None and is_linked(record) and bool(key) and tokens_match(key, record.get("key"))
 
         try:
-            # The right key first: a stranger may use up the limit, or send the node's address as their own.
+            # The right key first: a stranger behind the same proxy or router may use up the limit.
             if not matches() and not check_credentials(matches, scope=_WRONG_KEYS):
                 return refuse_node(wire.KIND_AUTH, wire.UNKNOWN_KEY)
         except TooManyRequests:

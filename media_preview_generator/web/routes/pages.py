@@ -2,12 +2,13 @@
 
 from urllib.parse import urlencode
 
-from flask import redirect, render_template, request, session, url_for
+from flask import redirect, render_template, request, url_for
 from loguru import logger
 
 from ...jobs import routing
 from ..auth import (
     choose_first_token,
+    end_session,
     is_authenticated,
     login_required,
     needs_first_token,
@@ -117,7 +118,7 @@ def logout():
     """
     if request.method == "POST":
         by_proxy = signed_in_by_proxy()
-        session.clear()
+        end_session()
         if not by_proxy:
             return redirect(url_for("main.login"))
         if proxy_logout_url():

@@ -325,12 +325,13 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
     def _guard() -> Any:
         if request.path == protocol.ROUTE_HEALTH:
             return None
-        caller = request.remote_addr or ""
-        wait_s = wrong_keys.blocked_for(caller)
-        if wait_s:
+        checked = identity.check_caller(
+            request.headers.get("Authorization", ""), key_bytes, wrong_keys, request.remote_addr or ""
+        )
+        if checked.wait_s:
             body, status = refuse(protocol.KIND_RATE_LIMITED, 429)
-            return body, status, {"Retry-After": str(wait_s)}
-        if not identity.key_accepted(request.headers.get("Authorization", ""), key_bytes, wrong_keys, caller):
+            return body, status, {"Retry-After": str(checked.wait_s)}
+        if not checked.accepted:
             # No reason given. The node block that comes with it is what /v1/health answers without a key.
             return refuse(protocol.KIND_AUTH, 401)
         if request.path in (protocol.ROUTE_STATUS, protocol.ROUTE_PAUSE):

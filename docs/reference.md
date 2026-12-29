@@ -350,7 +350,7 @@ A file a GPU can't process tries your other GPUs, then the CPU
 | `PGID` | `1000` | Group ID (Unraid: `100`). |
 | `TZ` | host's | Timezone, for example `America/New_York`. |
 | `UMASK` | `022` | Permission mask for files the app and nodes write. `002` makes them group-writable. |
-| `CORS_ORIGINS` | `*` | Allowed CORS origins, comma-separated. |
+| `CORS_ORIGINS` | `*`, or none with `AUTH_METHOD=external` | Other sites whose pages may read this app's API in a browser, comma-separated. |
 | `HTTPS` | `false` | Set `true` when served over HTTPS, to mark session cookies secure. |
 | `WEB_AUTH_TOKEN` | none | A fixed access token. Overrides the one chosen when the app was first opened. |
 | `AUTH_METHOD` | `internal` | `internal`, `proxy` or `external`. |
@@ -454,7 +454,8 @@ environment:
 
 > [!CAUTION]
 > Use `AUTH_METHOD=external` only when a proxy or VPN already controls access. Anyone who can reach port 8080 has full
-> access, including people who bypass your proxy. If that port has to stay open, use `AUTH_METHOD=proxy`.
+> access: people who bypass your proxy, and a website open in the browser of someone who can reach the port. If that port
+> has to stay open, use `AUTH_METHOD=proxy`.
 
 ### Variables copied on the first start
 
@@ -1107,7 +1108,7 @@ A session request that the browser marks as coming from another origin (`Sec-Fet
 #### Browser sessions
 
 - A session lasts up to 7 days after its last visit.
-- **Sign out** (`POST /logout`) ends this browser's session only.
+- **Sign out** (`POST /logout`) ends this browser's session. Any copy of its cookie stops working as well.
 - Changing the access token signs out every browser. A browser that restores a full backup stays signed in.
 
 ### Setup & settings endpoints
@@ -1955,7 +1956,7 @@ Reads Plex, Emby, Jellyfin, Sonarr, Radarr or `{"path": "..."}` bodies. It sends
 An Emby or Jellyfin event goes to the sender only.
 
 `202` with `status: "queued"`, `kind`, `canonical_path`, `job_id` and `message`. Several files return `jobs` plus
-`version_count` or `file_count`.
+`version_count` or `file_count`. `canonical_path` is left out when the body gives an item's id and no path.
 
 | Result | Meaning |
 |---|---|

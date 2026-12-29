@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "nodes/**"
+      - "docker/build-requirements.txt" # the build scripts install it
       - "!nodes/macos/install-worker.sh"
       - "!nodes/macos/uninstall-worker.sh"
       - "!nodes/macos/README-worker.md"
