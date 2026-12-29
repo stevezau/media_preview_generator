@@ -399,11 +399,13 @@ def mock_setup_workers(page: Page) -> list[bool]:
     return called
 
 
-def mock_first_preview(page: Page, *, reason: str = "", preview: dict | None = None) -> list[dict]:
+def mock_first_preview(
+    page: Page, *, outcome: str = "generated", reason: str = "", preview: dict | None = None
+) -> list[dict]:
     """The job the wizard's last step starts, its result and its preview. Returns the bodies that started it.
 
-    Without ``reason`` the job runs for one poll and makes ``preview`` (a Plex BIF of 40 thumbnails by default);
-    with one, the file fails for that reason.
+    The job runs for one poll and its file ends with ``outcome`` and ``reason``. ``preview`` is what the app then finds
+    for the file: a Plex BIF of 40 thumbnails by default, ``{}`` for nothing.
     """
     started: list[dict] = []
     polls: list[str] = []
@@ -425,11 +427,9 @@ def mock_first_preview(page: Page, *, reason: str = "", preview: dict | None = N
     page.route("**/api/jobs/job-1", job)
     page.route(
         "**/api/jobs/job-1/files",
-        lambda route: _fulfill_json(
-            route, {"files": [{"outcome": "failed" if reason else "generated", "reason": reason}]}
-        ),
+        lambda route: _fulfill_json(route, {"files": [{"outcome": outcome, "reason": reason}]}),
     )
-    page.route("**/api/inspector/file?**", lambda route: _fulfill_json(route, {"preview": None if reason else preview}))
+    page.route("**/api/inspector/file?**", lambda route: _fulfill_json(route, {"preview": preview or None}))
     pixel = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
     page.route("**/api/bif/**", lambda route: route.fulfill(content_type="image/gif", body=pixel))
     return started
@@ -658,7 +658,7 @@ def mock_validate_plex_config_folder(
         "valid_plex_structure": True,
         "shard_count": 16,
         "writable": True,
-        "detail": "Looks like a valid Plex install (16/16 shards)",
+        "detail": "Plex config folder found, and this app can write to it.",
         "error": None,
     }
     missing = {

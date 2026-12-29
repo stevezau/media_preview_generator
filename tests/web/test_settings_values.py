@@ -324,12 +324,12 @@ def test_a_worker_group_of_the_wrong_shape_is_a_400(client, auth_headers, member
 @pytest.mark.parametrize(
     ("shards", "detail"),
     [
-        (0, "new Plex config folder: Media/localhost has no hash folders yet. They appear as previews are made."),
-        (3, "new Plex config folder: only 3 of 16 hash folders so far. The rest appear as previews are made."),
-        (10, "valid Plex structure (10 of 16 hash folders under Media/localhost)"),
+        (0, "Plex config folder found, and this app can write to it. It holds few previews so far, as on a new Plex."),
+        (9, "Plex config folder found, and this app can write to it. It holds few previews so far, as on a new Plex."),
+        (10, "Plex config folder found, and this app can write to it."),
     ],
 )
-def test_the_plex_folder_detail_reads_after_looks_like_a(post, tmp_path, monkeypatch, shards, detail):
+def test_a_plex_folder_that_works_says_so_and_when_it_looks_new(post, tmp_path, monkeypatch, shards, detail):
     monkeypatch.setattr(api_settings, "PLEX_DATA_ROOT", str(tmp_path))
     (tmp_path / "Media" / "localhost").mkdir(parents=True)
     for shard in "0123456789abcdef"[:shards]:

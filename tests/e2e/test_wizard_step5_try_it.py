@@ -17,14 +17,46 @@ from ._mocks import (
 )
 from .conftest import accept_app_confirm
 
-TRICKPLAY_OFF = {
-    "id": "trickplay_movies",
-    "label": "Movies: trickplay image extraction",
+
+def trickplay_off(library_id: str = "1", **changes: object) -> dict:
+    """Jellyfin's readiness row for a library whose trickplay is off, with the fix it offers."""
+    return {
+        "id": f"trickplay_{library_id}",
+        "label": f"Library {library_id}: trickplay",
+        "ok": False,
+        "severity": "critical",
+        "reason": "Jellyfin hides previews while this is off.",
+        "recommended": True,
+        "actions": {
+            "enable": {
+                "action": "apply_flag",
+                "args": {"flag": "trickplay", "value": True, "library_ids": [library_id]},
+                "confirm": {"kind": "button", "phrase": "", "body": "Turns on <code>trickplay</code>."},
+            }
+        },
+        **changes,
+    }
+
+
+SHOWN_AT_NIGHT = {
+    "id": "plex_scheduled_jobs_hold_previews",
+    "label": "New previews only show in Plex after its maintenance window (2:00 to 5:00)",
     "ok": False,
-    "severity": "critical",
-    "reason": "Jellyfin hides previews while this is off.",
-    "recommended": True,
-    "actions": {"enable": {"action": "apply_flag", "args": {"flag": "trickplay", "value": True, "library_ids": ["1"]}}},
+    "severity": "recommended",
+    "reason": "Plex runs chapter thumbnails as a scheduled task.",
+    "bulk": False,
+    "fix_action": "enable",
+    "actions": {
+        "enable": {
+            "action": "set_plex_jobs_for_previews",
+            "args": {},
+            "confirm": {
+                "kind": "button",
+                "phrase": "",
+                "body": "<ul><li>Chapter thumbnails: when media is added</li></ul>",
+            },
+        }
+    },
 }
 
 
@@ -85,7 +117,7 @@ class TestFirstPreview:
 
     def test_a_failed_file_says_why_and_can_be_tried_again(self, wizard_page: Page, app_url_wizard: str) -> None:
         mock_wizard(wizard_page)
-        mock_first_preview(wizard_page, reason="FFmpeg couldn't read this file")
+        mock_first_preview(wizard_page, outcome="failed", reason="FFmpeg couldn't read this file", preview={})
         drive_wizard_to(wizard_page, app_url_wizard, 5)
 
         wizard_page.locator("#tryStart").click()
@@ -97,6 +129,32 @@ class TestFirstPreview:
         wizard_page.get_by_role("button", name="Try again").click()
         expect(wizard_page.locator("#tryTitle")).to_have_text("It works")
         expect(wizard_page.locator("#tryError")).to_be_hidden()
+
+    def test_a_video_the_cpu_made_after_the_gpu_failed_counts_as_made(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        mock_first_preview(wizard_page, reason="CPU fallback after GPU error: no decoder")
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+
+        wizard_page.locator("#tryStart").click()
+
+        expect(wizard_page.locator("#tryTitle")).to_have_text("It works")
+        expect(wizard_page.locator("#tryError")).to_be_hidden()
+
+    def test_a_made_preview_the_server_has_no_file_for_asks_for_a_scan(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        mock_first_preview(wizard_page, reason="CPU fallback after GPU error: no decoder", preview={})
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+
+        wizard_page.locator("#tryStart").click()
+
+        expect(wizard_page.locator("#tryError")).to_have_text(
+            "Couldn't show the previews: Home Plex knows an older copy of this video. "
+            "Scan the library in Home Plex, then try again."
+        )
 
     def test_without_a_usable_file_there_is_nothing_to_try(self, wizard_page: Page, app_url_wizard: str) -> None:
         mock_wizard(wizard_page)
@@ -125,42 +183,105 @@ class TestNextSteps:
         expect(wizard_page.locator("#setupNextSteps")).to_contain_text("The job has started")
         assert jobs == [{"libraries": [{"server_id": "plex-1", "library_id": "1"}]}]
 
-    def test_a_server_setting_that_hides_previews_is_fixed_here(self, wizard_page: Page, app_url_wizard: str) -> None:
+    def test_the_settings_that_hide_previews_are_changed_with_one_button(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
         mock_wizard(wizard_page)
-        mock_readiness(wizard_page, [TRICKPLAY_OFF])
+        mock_readiness(wizard_page, [trickplay_off("1"), trickplay_off("2")])
         applied: list[dict] = []
         wizard_page.route(
             "**/api/servers/plex-1/health-check/apply",
             lambda route: applied.append(route.request.post_data_json) or _fulfill_json(route, {"ok": True}),
         )
         drive_wizard_to(wizard_page, app_url_wizard, 5)
-        first = wizard_page.locator("#setupNextSteps > li").first
-        expect(first).to_contain_text("Jellyfin hides previews while this is off.")
+        rows = wizard_page.locator("#setupNextSteps > li[data-setting]")
+        expect(rows).to_have_count(1)
+        expect(rows).to_contain_text("Settings to change in Home Plex")
+        # Two libraries, one change: it is described once.
+        expect(rows.get_by_text("Turns on trickplay.")).to_have_count(1)
 
-        first.get_by_role("button", name="Fix").click()
+        mock_readiness(wizard_page)
+        rows.get_by_role("button", name="Change them").click()
 
-        expect(first).to_have_attribute("data-tone", "ok")
-        assert applied == [{"set": [{"flag": "trickplay", "value": True, "library_ids": ["1"]}]}]
+        expect(rows).to_have_text("Home Plex is set up to show these previews")
+        assert applied == [
+            {"set": [{"flag": "trickplay", "value": True, "library_ids": [library_id]}]} for library_id in ("1", "2")
+        ]
+
+    def test_a_refused_change_says_why_and_keeps_the_button(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_readiness(wizard_page, [trickplay_off("1"), trickplay_off("2")])
+        applied: list[dict] = []
+        wizard_page.route(
+            "**/api/servers/plex-1/health-check/apply",
+            lambda route: (
+                applied.append(route.request.post_data_json)
+                or _fulfill_json(route, {"ok": False, "error": "Jellyfin refused"}, status=502)
+            ),
+        )
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+
+        wizard_page.get_by_role("button", name="Change them").click()
+
+        expect(wizard_page.locator(".toast")).to_contain_text("Jellyfin refused")
+        expect(wizard_page.get_by_role("button", name="Change them")).to_be_enabled()
+        assert len(applied) == 1
+
+    def test_plex_showing_previews_only_at_night_is_said_and_can_be_changed(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        other = {**SHOWN_AT_NIGHT, "id": "scheduled_scan", "label": "Scan my library periodically"}
+        mock_readiness(wizard_page, [SHOWN_AT_NIGHT, other])
+        changed: list[str] = []
+        wizard_page.route(
+            "**/api/servers/plex-1/plex-scheduled-jobs",
+            lambda route: changed.append(route.request.method) or _fulfill_json(route, {"ok": True, "error": ""}),
+        )
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+        # Other recommendations wait on the Servers page.
+        rows = wizard_page.locator("#setupNextSteps > li[data-setting]")
+        expect(rows).to_have_count(1)
+        expect(rows).to_contain_text("New previews only show in Plex after its maintenance window (2:00 to 5:00)")
+        expect(rows).to_contain_text("Chapter thumbnails: when media is added")
+
+        mock_readiness(wizard_page)
+        rows.get_by_role("button", name="Change them").click()
+
+        expect(rows).to_have_attribute("data-tone", "ok")
+        assert changed == ["POST"]
+
+    def test_plex_settings_this_app_may_not_change_are_still_explained(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        mock_readiness(wizard_page, [{**SHOWN_AT_NIGHT, "actions": {}}])
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+
+        rows = wizard_page.locator("#setupNextSteps > li[data-setting]")
+        expect(rows).to_contain_text("Plex runs chapter thumbnails as a scheduled task.")
+        expect(rows.locator("a, button")).to_have_count(0)
 
     @pytest.mark.parametrize(
         "action",
         [
             {"action": "install_plugin"},
-            {"action": "apply_flag", "args": {"flag": "x"}, "confirm": {"kind": "button"}},
+            {"action": "apply_flag", "args": {"flag": "x"}, "confirm": {"kind": "type", "phrase": "delete"}},
             None,
         ],
-        ids=["plugin", "needs-a-confirmation", "by-hand"],
+        ids=["plugin", "typed-confirmation", "by-hand"],
     )
     def test_a_setting_that_is_no_plain_switch_is_left_to_the_servers_page(
         self, wizard_page: Page, app_url_wizard: str, action: dict | None
     ) -> None:
         mock_wizard(wizard_page)
-        mock_readiness(wizard_page, [{**TRICKPLAY_OFF, "actions": {"enable": action} if action else {}}])
+        mock_readiness(wizard_page, [trickplay_off(actions={"enable": action} if action else {})])
         drive_wizard_to(wizard_page, app_url_wizard, 5)
 
-        first = wizard_page.locator("#setupNextSteps > li").first
-        expect(first.get_by_role("link", name="Open Servers")).to_have_attribute("href", "/servers")
-        expect(first.get_by_role("button")).to_have_count(0)
+        rows = wizard_page.locator("#setupNextSteps > li[data-setting]")
+        expect(rows).to_contain_text("Jellyfin hides previews while this is off.")
+        expect(rows.get_by_role("link", name="Open Servers")).to_have_attribute("href", "/servers")
+        expect(rows.get_by_role("button")).to_have_count(0)
 
     def test_a_check_that_fails_says_so(self, wizard_page: Page, app_url_wizard: str) -> None:
         mock_wizard(wizard_page)

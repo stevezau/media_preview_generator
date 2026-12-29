@@ -1964,7 +1964,7 @@
             input.classList.remove('is-invalid');
             input.classList.add('is-valid');
             if (success && useStructuralCheck && data.detail) {
-                success.textContent = `Looks like a ${data.detail}`;
+                success.textContent = data.detail;
             } else if (success && isPlexCfg) {
                 success.textContent = 'Valid Plex config folder';
             } else if (success && isJellyfinCfg) {

@@ -166,7 +166,10 @@
         }
     }
 
-    // The preview the job made for `path`, or an error with the job's reason for there being none.
+    const MADE = ['generated', 'skipped_bif_exists'];
+
+    // The preview the job made for `path`; null when it was made but the server knows an older copy of the video, so
+    // looks for its preview elsewhere. Throws the reason when the job made none.
     async function previewFrom(job, path) {
         if (job.status === 'cancelled') throw new Error('the job was cancelled.');
         const [{ files }, details] = await Promise.all([
@@ -175,8 +178,11 @@
         ]);
         const result = files[0] || {};
         const { preview } = details;
-        if (job.status === 'completed' && result.outcome !== 'failed' && preview && preview.frame_count) return preview;
-        throw new Error(result.reason || job.error || 'the job made no preview. The Dashboard has its log.');
+        // A made file can carry a reason too: it says why the CPU took over from the GPU.
+        if (!MADE.includes(result.outcome)) {
+            throw new Error(result.reason || job.error || 'the job made no preview. The Dashboard has its log.');
+        }
+        return preview && preview.frame_count ? preview : null;
     }
 
     function drawThumbnails(preview) {
@@ -203,50 +209,101 @@
         $('tryError').hidden = true;
         $('tryProgress').hidden = false;
         showProgress({ status: 'pending' });
-        try {
-            const job = await apiPost('/api/jobs/manual', { file_paths: [file.local_path], server_id: server.id });
-            drawThumbnails(await previewFrom(await followJob(job.id, showProgress), file.local_path));
-            $('tryTitle').textContent = 'It works';
-            $('tryLead').innerHTML = `The previews for <strong>${escapeHtml(nameOf(file))}</strong> are ready.`;
-            start.hidden = true;
-        } catch (error) {
-            $('tryError').textContent = `Couldn't make the previews: ${error.message}`;
+        const failed = (message) => {
+            $('tryError').textContent = message;
             $('tryError').hidden = false;
             start.disabled = false;
             start.textContent = 'Try again';
+        };
+        try {
+            const job = await apiPost('/api/jobs/manual', { file_paths: [file.local_path], server_id: server.id });
+            const preview = await previewFrom(await followJob(job.id, showProgress), file.local_path);
+            if (preview) {
+                drawThumbnails(preview);
+                $('tryTitle').textContent = 'It works';
+                $('tryLead').innerHTML = `The previews for <strong>${escapeHtml(nameOf(file))}</strong> are ready.`;
+                start.hidden = true;
+            } else {
+                failed(`Couldn't show the previews: ${server.name} knows an older copy of this video. Scan the library in ${server.name}, then try again.`);
+            }
+        } catch (error) {
+            failed(`Couldn't make the previews: ${error.message}`);
         }
         $('tryProgress').hidden = true;
     }
 
-    // A server setting that hides previews: fixed here when it is a plain switch, else on the Servers page.
-    function settingRow(server, setting) {
+    // Installing a plugin restarts the server and a typed confirmation guards a loss: both stay on the Servers page.
+    function plainFix(setting) {
         const action = (setting.actions || {})[window.MPGShared.fixDirection(setting)];
-        const oneClick = action && !action.confirm && !['install_plugin', 'update_plugin', 'uninstall_plugin'].includes(action.action);
-        const fix = oneClick
-            ? button(setting.fix_label || 'Fix', async (el) => {
-                el.disabled = true;
-                const answer = await window.MPGShared.applyCheckAction(server.id, action);
-                if (answer.ok) {
-                    line.replaceWith(row({ tone: 'ok', title: setting.label, detail: 'Done.' }));
-                    return;
-                }
-                el.disabled = false;
-                showFailure('change the setting', answer.error || `HTTP ${answer.status}`);
-            })
-            : link('Open Servers', '/servers');
-        const line = row({ tone: 'bad', title: setting.label, detail: escapeHtml(setting.reason || ''), action: fix });
-        return line;
+        const elsewhere = !action || (action.confirm && action.confirm.kind === 'type')
+            || ['install_plugin', 'update_plugin', 'uninstall_plugin'].includes(action.action);
+        return elsewhere ? null : action;
     }
 
+    // One row with one button that makes several changes. Each change is described once, however many libraries it
+    // covers.
+    function fixesRow(server, title, fixes) {
+        const changes = new Set(fixes.map(({ setting, action }) => (
+            action.confirm && action.confirm.body ? sanitizeNotificationHtml(action.confirm.body) : escapeHtml(setting.reason || setting.label)
+        )));
+        return row({
+            tone: 'bad', title, detail: [...changes].map((change) => `<div>${change}</div>`).join(''),
+            action: button('Change them', async (el) => {
+                el.disabled = true;
+                el.textContent = 'Changing…';
+                for (const { action } of fixes) {
+                    const answer = await window.MPGShared.applyCheckAction(server.id, action);
+                    if (!answer.ok) {
+                        showFailure('change the settings', answer.error || `HTTP ${answer.status}`);
+                        break;
+                    }
+                }
+                await drawSettings(server, true);
+            }),
+        });
+    }
+
+    // Plex's own defaults hide new previews until the night. The Servers page only recommends changing that, but
+    // someone who has just made their first preview goes to look for it.
+    const SHOWN_AT_NIGHT = 'plex_scheduled_jobs_hold_previews';
+
+    // The server's settings that hide previews.
     async function settingRows(server) {
+        const openServers = () => link('Open Servers', '/servers');
         const { data, error } = await window.MPGShared.loadReadiness(server.id);
         if (error) {
             return [row({
-                tone: 'bad', title: `Couldn't check the settings of ${server.name}`, detail: escapeHtml(error),
-                action: link('Open Servers', '/servers'),
+                tone: 'bad', title: `Couldn't check the settings of ${server.name}`, detail: escapeHtml(error), action: openServers(),
             })];
         }
-        return health.splitChecks(data.sections).mustFix.map((item) => settingRow(server, item.check));
+        const { mustFix, recommended } = health.splitChecks(data.sections);
+        const withFix = (items) => items.map(({ check: setting }) => ({ setting, action: plainFix(setting) }));
+        const settings = withFix(mustFix);
+        const fixes = settings.filter(({ action }) => action);
+        const byHand = settings.filter(({ action }) => !action);
+        const atNight = withFix(recommended.filter((item) => item.check.id === SHOWN_AT_NIGHT));
+        return [
+            ...(fixes.length ? [fixesRow(server, `Settings to change in ${server.name}`, fixes)] : []),
+            ...byHand.map(({ setting }) => row({
+                tone: 'bad', title: setting.label, detail: escapeHtml(setting.reason || ''), action: openServers(),
+            })),
+            // Without permission to change Plex's settings the row still says when previews appear.
+            ...atNight.map((fix) => (fix.action
+                ? fixesRow(server, fix.setting.label, [fix])
+                : row({ tone: 'bad', title: fix.setting.label, detail: escapeHtml(fix.setting.reason || '') }))),
+        ];
+    }
+
+    // Draws those rows above the other next steps. `changed` is true after a change made here.
+    async function drawSettings(server, changed = false) {
+        const rows = await settingRows(server);
+        if (changed && !rows.length) {
+            rows.push(row({ tone: 'ok', title: `${server.name} is set up to show these previews` }));
+        }
+        rows.forEach((line) => { line.dataset.setting = ''; });
+        const steps = $('setupNextSteps');
+        steps.querySelectorAll('[data-setting]').forEach((line) => line.remove());
+        steps.prepend(...rows);
     }
 
     function everythingRow(server) {
@@ -278,15 +335,14 @@
             $('tryTitle').textContent = 'Setup is finished';
             $('tryLead').textContent = 'There is no video to try yet: this app couldn\'t open one from your libraries. Their paths are on the Servers page.';
         }
-        const steps = $('setupNextSteps');
-        steps.replaceChildren(
+        $('setupNextSteps').replaceChildren(
             ...(file ? [everythingRow(server)] : []),
             row({
                 tone: 'todo', title: 'Connect Sonarr and Radarr', detail: 'New films and episodes get their previews as they arrive.',
                 action: link('Open Automation', '/automation'),
             }),
         );
-        steps.prepend(...await settingRows(server));
+        await drawSettings(server);
     }
 
     window.SetupSteps = { row, checkFiles, filesProblem, smallestFile, tryIt };

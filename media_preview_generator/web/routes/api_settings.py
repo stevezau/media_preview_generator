@@ -1085,16 +1085,9 @@ def validate_plex_config_folder():
             error="This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
         )
 
-    # The page shows these after "Looks like a ".
-    if shard_count >= 10:
-        detail = f"valid Plex structure ({shard_count} of 16 hash folders under Media/localhost)"
-    elif shard_count > 0:
-        detail = (
-            f"new Plex config folder: only {shard_count} of 16 hash folders so far. "
-            "The rest appear as previews are made."
-        )
-    else:
-        detail = "new Plex config folder: Media/localhost has no hash folders yet. They appear as previews are made."
+    detail = "Plex config folder found, and this app can write to it."
+    if shard_count < 10:
+        detail += " It holds few previews so far, as on a new Plex."
 
     return _resp(exists=True, valid=True, shard_count=shard_count, writable=True, detail=detail)
 
@@ -1139,7 +1132,7 @@ def validate_jellyfin_config_folder():
         exists=check.exists,
         valid=check.valid,
         writable=check.writable,
-        detail="" if check.error else "valid Jellyfin config folder",
+        detail="" if check.error else "Jellyfin config folder found.",
         error=check.error or None,
     )
 
