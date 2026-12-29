@@ -317,6 +317,25 @@ class TestApplyFlagValues:
         assert len(post_calls) == 1
         assert post_calls[0].kwargs["json_body"]["Id"] == "m"
 
+    @pytest.mark.parametrize("refused", [False, True])
+    def test_a_librarys_settings_are_saved_together_or_not_at_all(self, jelly, refused):
+        # The page counts on it: with only the second one saved, Jellyfin deletes the previews beside the videos.
+        flags = ("EnableTrickplayImageExtraction", "SaveTrickplayWithMedia")
+        library = {"Name": "Movies", "ItemId": "m", "LibraryOptions": dict.fromkeys(flags, False)}
+        posted: list[dict] = []
+
+        def fake_request(method, url, **kwargs):
+            if method == "GET":
+                return MagicMock(status_code=200, json=MagicMock(return_value=[library]))
+            posted.append(kwargs["json_body"])
+            return MagicMock(raise_for_status=MagicMock(side_effect=OSError("no") if refused else None))
+
+        with patch.object(JellyfinServer, "_request", side_effect=fake_request):
+            results = jelly.apply_flag_values([{"flag": flag, "value": True, "library_ids": ["m"]} for flag in flags])
+
+        assert posted == [{"Id": "m", "LibraryOptions": dict.fromkeys(flags, True)}]
+        assert results == {f"m:{flag}": "error: no" if refused else "ok" for flag in flags}
+
     def test_no_ops_when_flag_already_at_requested_value(self, jelly):
         """Same-value short-circuit — avoids spurious POSTs."""
         opts = {"EnableRealtimeMonitor": False}

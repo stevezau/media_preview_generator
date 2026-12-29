@@ -258,10 +258,9 @@
             action: button('Change them', async (el) => {
                 el.disabled = true;
                 el.textContent = 'Changing…';
-                const refused = (await window.MPGShared.applyFixPlan(server.id, fixes))
-                    .filter(({ ok, skipped }) => !ok && !skipped);
+                const refused = (await window.MPGShared.applyFixPlan(server.id, fixes)).filter(({ ok }) => !ok);
                 if (refused.length) {
-                    showFailure('change every setting', [...new Set(refused.map(({ error }) => error.replace(/\.?$/, '.')))].join(' '));
+                    showFailure('change the settings', [...new Set(refused.map(({ error }) => error.replace(/\.?$/, '.')))].join(' '));
                 }
                 await drawSettings(server, true);
             }),

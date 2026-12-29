@@ -305,7 +305,7 @@ class TestNextSteps:
             {"set": [{"flag": "trickplay", "value": True, "library_ids": [library_id]}]} for library_id in ("1", "2")
         ]
 
-    def test_a_library_that_refuses_a_change_gets_no_more_and_the_others_do(
+    def test_a_library_that_refuses_its_changes_says_why_and_the_others_are_made(
         self, wizard_page: Page, app_url_wizard: str
     ) -> None:
         mock_wizard(wizard_page)
@@ -336,9 +336,11 @@ class TestNextSteps:
 
         expect(wizard_page.locator(".toast")).to_contain_text("Jellyfin refused")
         expect(wizard_page.get_by_role("button", name="Change them")).to_be_enabled()
-        # With only the second of its settings changed, Jellyfin would delete library 1's previews.
+        # One request for each library, so Jellyfin never gets half of one's settings.
+        trickplay = {"flag": "trickplay", "value": True}
         assert applied == [
-            {"set": [{"flag": "trickplay", "value": True, "library_ids": [library_id]}]} for library_id in ("1", "2")
+            {"set": [{**trickplay, "library_ids": ["1"]}, save_beside]},
+            {"set": [{**trickplay, "library_ids": ["2"]}]},
         ]
 
     def test_plex_showing_previews_only_at_night_is_said_and_can_be_changed(

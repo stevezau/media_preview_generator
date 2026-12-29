@@ -2666,11 +2666,16 @@
         set_scheduled_trickplay: (args) => ['scheduled-trickplay', { enabled: !!args.enabled }],
     };
 
-    async function _dispatchCheckAction(serverId, action) {
+    // Sends one action. `more` are other apply_flag actions to send in the same request.
+    async function _dispatchCheckAction(serverId, action, ...more) {
         if (!Object.hasOwn(CHECK_ACTION_REQUESTS, action.action)) {
             return { ok: false, error: `Unknown action: ${action.action}`, status: 0 };
         }
         const [path, body] = CHECK_ACTION_REQUESTS[action.action](action.args || {}, action);
+        for (const { set, confirm } of more.map((other) => CHECK_ACTION_REQUESTS.apply_flag(other.args || {}, other)[1])) {
+            body.set.push(...set);
+            if (confirm) body.confirm = { ...body.confirm, ...confirm };
+        }
         const r = await api('POST', `/api/servers/${encodeURIComponent(serverId)}/${path}`, body);
         return { ok: r.ok && !!(r.data && r.data.ok), error: r.data && r.data.error, status: r.status };
     }
@@ -2799,28 +2804,38 @@
         return plan;
     }
 
-    // Applies the changes of a fix plan in its order and says how each went. One at a time: installing a Jellyfin
-    // plugin restarts the server, and changes sent meanwhile would fail.
-    //
-    // A library that refused one change gets none after it (`skipped`). Its options belong together: Jellyfin with
-    // "save beside the media" on but its previews still off deletes the previews it finds beside a video.
-    async function _applyFixPlan(serverId, plan) {
-        const outcomes = [];
-        const refusedBy = new Set();
+    // The plan's items, those that go out as one request together: every option of one library. The server saves them
+    // at once, so none is changed without the others. Jellyfin with "save beside the media" on but its previews still
+    // off deletes the previews it finds beside a video.
+    function _fixRequests(plan) {
+        const requests = [];
+        const byLibrary = new Map();
         for (const item of plan) {
-            const libraries = (item.fixAction.args || {}).library_ids || [];
-            if (libraries.some((id) => refusedBy.has(id))) {
-                outcomes.push({ item, ok: false, skipped: true, error: 'not changed, because this library refused an earlier change' });
+            const { action, args } = item.fixAction;
+            const library = action === 'apply_flag' ? ((args || {}).library_ids || []).join() : '';
+            if (byLibrary.has(library)) {
+                byLibrary.get(library).push(item);
                 continue;
             }
+            requests.push([item]);
+            if (library) byLibrary.set(library, requests.at(-1));
+        }
+        return requests;
+    }
+
+    // Applies the changes of a fix plan, a refused one included, and says how each went. One request at a time:
+    // installing a Jellyfin plugin restarts the server, and changes sent meanwhile would fail.
+    async function _applyFixPlan(serverId, plan) {
+        const outcomes = [];
+        for (const items of _fixRequests(plan)) {
             let answer;
             try {
-                answer = await _dispatchCheckAction(serverId, item.fixAction);
+                answer = await _dispatchCheckAction(serverId, ...items.map((item) => item.fixAction));
             } catch (exc) {
                 answer = { ok: false, error: (exc && exc.message) || 'no reason given' };
             }
-            if (!answer.ok) libraries.forEach((id) => refusedBy.add(id));
-            outcomes.push({ item, ok: answer.ok, skipped: false, error: answer.ok ? '' : answer.error || `HTTP ${answer.status}` });
+            const error = answer.ok ? '' : answer.error || `HTTP ${answer.status}`;
+            outcomes.push(...items.map((item) => ({ item, ok: answer.ok, error })));
         }
         return outcomes;
     }
