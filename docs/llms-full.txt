@@ -560,7 +560,7 @@ Both playback features need Plex Pass.
 
 ## Other tools you may see suggested
 
-- The "MediaInfo for Emby" plugin is suggested for HDR-to-SDR tone mapping of BIF thumbnails. Its HDR thumbnail generator is disabled: Emby 4.8 and newer does this itself. [E3][e3]
+- The "MediaInfo for Emby" plugin isn't needed for HDR-to-SDR tone mapping of BIF thumbnails. Emby 4.8 and newer does this itself, and the plugin's own HDR thumbnail generator is disabled. [E3][e3]
 - [Intro Skipper](https://github.com/intro-skipper/intro-skipper) is a Jellyfin plugin that finds intros and credits inside Jellyfin, with no extra container. Its current version needs Jellyfin 12.4.0 or newer. If Jellyfin is your only server and it has CPU to spare, start there. [T1][t1]
 - [EmbyCredits](https://github.com/yocksers/EmbyCredits) is an Emby plugin that finds the end credits of TV episodes from on-screen text, audio or black frames. [T2][t2]
 - TheIntroDB has an [Emby plugin](https://github.com/TheIntroDB/emby-plugin) that fetches intro and credits times from its online database. It doesn't analyse your files. [T3][t3]
@@ -1150,7 +1150,7 @@ Files already analysed keep their data, so Normalize Loudness still works on the
 
 Plex reads every audio track from start to finish, so the time grows with the size of your library.
 
-- Update Plex Media Server to 1.43.6 or newer, where the loudness analysis of video files is faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)). One user saw it go from one movie at a time to ten, with more CPU use ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)).
+- Update Plex Media Server to 1.43.6 or newer. Its loudness analysis of video files is faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)). One user saw it go from one movie at a time to ten, with more CPU use ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)).
 - Give Plex a longer maintenance window in **Settings → Scheduled Tasks** ([Plex Support](https://support.plex.tv/articles/202197488-scheduled-server-maintenance/)).
 - [Run it on this app's workers](https://mediapreviewgenerator.dev/plex-loudness-normalization/#run-it-on-this-apps-workers), which can be on another machine.
 
