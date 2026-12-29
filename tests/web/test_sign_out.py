@@ -9,6 +9,7 @@ import pytest
 from media_preview_generator.web import auth
 from media_preview_generator.web.app import create_app, socketio
 from media_preview_generator.web.browser_sessions import ENDED_SESSIONS_FILE, EndedSessions
+from media_preview_generator.web.routes import socketio_handlers
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.sign_in import sign_in
 
@@ -111,6 +112,45 @@ def test_sign_out_closes_the_live_updates_of_that_browser_only(app):
 
     assert not any(sock.is_connected(ns) for ns, sock in mine.items())
     assert all(sock.is_connected(ns) for ns, sock in theirs.items())
+
+
+def test_a_connection_left_open_cannot_rejoin_the_live_updates(app):
+    """Flask-SocketIO keeps the session it read when the connection opened, and asks nobody about it again."""
+    browser = _browser(app)
+    sock = socketio.test_client(app, namespace="/jobs", flask_test_client=browser)
+    browser.post("/logout")
+
+    # What a client sends to join "/jobs" on a connection it already has. The test client's own connect() opens another.
+    socketio.server._handle_eio_message(sock.eio_sid, "0/jobs,")
+
+    assert not list(socketio.server.manager.get_participants("/jobs", None))
+
+
+@pytest.mark.parametrize("namespace", ["/jobs", "/logs"])
+def test_a_connection_that_opens_during_the_sign_out_is_closed(app, monkeypatch, namespace):
+    browser = _browser(app)
+    really_signed_in = socketio_handlers.is_authenticated
+
+    def signs_out_right_after_the_check():
+        answer = really_signed_in()
+        browser.post("/logout")
+        return answer
+
+    monkeypatch.setattr(socketio_handlers, "is_authenticated", signs_out_right_after_the_check)
+
+    socketio.test_client(app, namespace=namespace, flask_test_client=browser)
+
+    assert not list(socketio.server.manager.get_participants(namespace, None))
+
+
+def test_signing_in_twice_leaves_no_session_behind(app):
+    browser = _browser(app)
+    first = _cookie(browser)
+
+    assert browser.post("/login", data={"token": auth.get_auth_token()}).status_code == 302
+
+    assert _signed_in(browser)
+    assert not _signed_in(_browser(app, first))
 
 
 def test_a_session_without_an_id_signs_in_again(app):

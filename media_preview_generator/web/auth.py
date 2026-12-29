@@ -568,14 +568,20 @@ def _token_fingerprint(token: str) -> str:
     return hmac.new(key_bytes, token.encode(errors="surrogatepass"), hashlib.sha256).hexdigest()
 
 
-def _session_is_signed_in() -> bool:
-    """True when this browser's session signed in with the access token that is in use now.
+def _browser_sessions() -> BrowserSessions:
+    return cast(BrowserSessions, current_app.session_interface)
 
-    A session that was signed out never gets here: :class:`BrowserSessions` opens an empty one in its place. One without
-    an id couldn't be signed out, so it doesn't count.
+
+def _session_is_signed_in() -> bool:
+    """True when this browser's session signed in with the access token that is in use now and hasn't been signed out.
+
+    A session without an id couldn't be signed out, so it doesn't count. A web request never brings a signed-out one
+    (:class:`BrowserSessions` opens an empty one in its place), but a live-updates connection keeps the session it
+    opened with.
     """
     stamp = session.get(_SESSION_KEY)
-    if not stamp or not session.get(SESSION_ID_KEY):
+    session_id = session.get(SESSION_ID_KEY)
+    if not stamp or not session_id or session_id in _browser_sessions().ended:
         return False
     token = get_auth_token()
     return token is not None and tokens_match(stamp, _token_fingerprint(token))
@@ -586,9 +592,10 @@ def start_signed_in_session() -> None:
 
     Nothing from before the sign-in carries over, the CSRF secret above all: another app on this host (a different
     port is the same site for cookies) can plant a ``session`` cookie whose token it read from /login. Kept, that token
-    would stay valid for the whole signed-in session.
+    would stay valid for the whole signed-in session. A session this browser was already signed in with ends: signing
+    out later could only reach the new one.
     """
-    session.clear()
+    end_session()
     session[_SESSION_KEY] = _token_fingerprint(get_auth_token() or "")
     session[SESSION_ID_KEY] = secrets.token_hex(16)
     session.permanent = True
@@ -600,7 +607,7 @@ def end_session() -> None:
     session.clear()
     if not session_id:
         return
-    cast(BrowserSessions, current_app.session_interface).ended.add(session_id)
+    _browser_sessions().ended.add(session_id)
     if _sign_out_listener:
         _sign_out_listener(session_id)
 
