@@ -1,21 +1,45 @@
 """uv.lock is the one list of Python package versions: the image, CI and Dependabot use it, and CI fails on drift.
 
-The macOS worker installer's use of it is tested in tests/nodes/test_macos_lock.py.
+What builds a release (uv, setuptools, ...) is locked by hash in docker/build-requirements.txt.
+The macOS worker installer's use of uv.lock is tested in tests/nodes/test_macos_lock.py.
 """
 
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.tooling
 
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 ACTION = ROOT / ".github" / "actions" / "install-app" / "action.yml"
+BUILD_LOCK = ROOT / "docker" / "build-requirements.txt"
+PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+DOCKERFILES = [ROOT / "Dockerfile", ROOT / "nodes" / "plex-db" / "Dockerfile"]
+
+
+def _build_pins() -> dict[str, str]:
+    pins = re.findall(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", BUILD_LOCK.read_text(encoding="utf-8"), re.M)
+    return {canonicalize_name(name): version for name, version in pins}
+
+
+def _publishing_steps() -> list[tuple[str, list[dict]]]:
+    """The steps of every job that builds what gets published."""
+    found = []
+    for workflow in WORKFLOWS:
+        for name, job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].items():
+            steps = job.get("steps", [])
+            logs_in = any(step.get("uses", "").startswith("docker/login-action@") for step in steps)
+            if logs_in or workflow.name == "marker-agent.yml":
+                found.append((f"{workflow.name}:{name}", steps))
+    return found
 
 
 def test_the_image_installs_only_what_the_lock_has():
@@ -58,3 +82,77 @@ def test_dependabot_updates_the_lock():
     assert (app["package-ecosystem"], app["directory"]) == ("uv", "/")
     # Without it only the packages pyproject.toml names are proposed, and the ones they bring in never move.
     assert app["allow"] == [{"dependency-type": "all"}]
+
+
+def test_the_build_lock_has_the_uv_the_dev_extras_pin():
+    [pin] = [r for r in PYPROJECT["project"]["optional-dependencies"]["dev"] if r.startswith("uv==")]
+
+    assert _build_pins()["uv"] == pin.removeprefix("uv==")
+
+
+@pytest.mark.parametrize("entry", PYPROJECT["build-system"]["requires"])
+def test_the_build_lock_has_what_building_the_app_requires(entry):
+    wanted = Requirement(entry)
+    version = _build_pins().get(canonicalize_name(wanted.name))
+
+    assert version, f"{wanted.name} is in [build-system] requires but not in {BUILD_LOCK.name}"
+    assert wanted.specifier.contains(version), f"{BUILD_LOCK.name} has {wanted.name}=={version}, not {entry}"
+
+
+@pytest.mark.parametrize("path", DOCKERFILES, ids=["app", "plex-db"])
+def test_an_image_builds_our_wheel_only_with_the_locked_build_tools(path):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    text = "\n".join(lines)
+    wheels = [line for line in lines if re.search(r"pip3? wheel ", line) and not line.startswith("#")]
+    app = [line for line in wheels if re.search(r"\s\.(;|$)", line)]
+
+    assert "COPY docker/build-requirements.txt ./" in text
+    assert re.search(r"pip3? install [^\n]*--require-hashes -r build-requirements\.txt", text)
+    assert app and all("--no-build-isolation" in line for line in app), app
+    # A dependency published only as an sdist would fetch its build backend without a hash.
+    assert all("--only-binary=:all:" in line for line in wheels if line not in app), wheels
+
+
+def test_no_job_that_builds_a_release_installs_a_package_without_a_hash():
+    jobs = _publishing_steps()
+    assert {"ci.yml:build", "marker-agent.yml:resolve"} <= {name for name, _ in jobs}
+    unhashed = [
+        (name, line.strip())
+        for name, steps in jobs
+        for step in steps
+        for line in step.get("run", "").splitlines()
+        if re.search(r"\b(pip3?|npm) (install|i)\b", line) and "--require-hashes" not in line
+    ]
+
+    assert unhashed == []
+
+
+def test_the_image_version_is_worked_out_before_any_credentials_exist():
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = jobs["build"]["steps"]
+    [version] = [i for i, step in enumerate(steps) if step.get("id") == "pkgver"]
+    later = [
+        i
+        for i, step in enumerate(steps)
+        if step.get("uses", "").startswith(("docker/login-action@", "./.github/actions/setup-buildx"))
+    ]
+
+    assert len(later) == 2
+    assert version < min(later)
+
+
+@pytest.mark.parametrize(
+    ("script", "variable"), [("windows/build.ps1", "$Locked"), ("macos/build.sh", '"${locked[@]}"')]
+)
+def test_a_node_build_installs_only_hash_locked_packages(script, variable):
+    lines = (ROOT / "nodes" / script).read_text(encoding="utf-8").splitlines()
+    platform = script.split("/")[0]
+    installs = [line for line in lines if '"-r"' in line or " -r " in line]
+    [defined] = [line for line in lines if line.startswith(("$Locked =", "locked=("))]
+
+    assert "--require-hashes" in defined and "--only-binary=:all:" in defined
+    assert len(installs) == 2 and all(variable in line for line in installs), installs
+    assert f"requirements-{platform}.lock.txt" in installs[0]
+    assert "build-requirements.txt" in installs[1]
+    [own] = [line for line in lines if "--no-deps" in line]
+    assert "--no-build-isolation" in own

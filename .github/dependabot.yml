@@ -24,7 +24,7 @@ updates:
 
   # pyproject.toml and uv.lock, which the image, CI and the macOS worker install from. "all": the packages that come in
   # through a direct dependency are locked too, so they need proposing as well. The uv==x pin in the dev extras is the
-  # uv all three run.
+  # uv all three run. docker/build-requirements.txt locks the same uv by hash: a test fails until it is made again.
   - package-ecosystem: uv
     directory: /
     allow:
