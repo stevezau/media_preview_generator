@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 from unittest.mock import MagicMock, call
 
+import pytest
+
 from media_preview_generator.markers.progress import FileProgress, StepProgress, one_of, read_progress
 from tests.markers.fakes import SettableClock
 
@@ -119,6 +121,16 @@ def test_speed_and_remaining_are_computed_from_the_clock():
     percent, done, total, speed, remaining = callback.call_args.args
     assert (percent, done, total, speed) == (20.0, 20.0, 100.0, "4.0x")
     assert remaining == 20.0  # 80 s left at 4 media seconds per second
+
+
+@pytest.mark.parametrize(("total_s", "speed", "remaining"), [(1.0, None, None), (4.9, None, None), (5.0, "0.5x", 5.0)])
+def test_a_step_of_a_few_seconds_has_no_speed(total_s, speed, remaining):
+    # FFmpeg takes about as long to start as a clip that short takes to read: the speed would be the start's.
+    clock, callback = SettableClock(100.0), MagicMock()
+    step = StepProgress(callback, total_s=total_s, clock=clock)
+    clock.now += total_s  # twice as long as the half it read
+    step.update(total_s / 2)
+    assert callback.call_args.args == (50.0, total_s / 2, total_s, speed, remaining)
 
 
 def test_speed_comes_from_the_pause_aware_clock_not_ffmpegs():

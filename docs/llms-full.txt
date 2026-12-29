@@ -5045,6 +5045,8 @@ Typical use per worker with hardware decoding:
 | 4K HDR10 or Dolby Vision Profile 7 and 8 | About 250 to 300 MB |
 | 4K Dolby Vision Profile 5 | About 350 to 500 MB |
 
+Reading on-screen credit text adds about 200 MB per worker. On a GPU worker it also takes up to 1 GB of GPU memory (system RAM on an integrated GPU). A GPU without room for all its workers reads credits for some of them in turn.
+
 ### What does thumbnail quality 1-10 change?
 
 Lower numbers give higher quality and larger files.
