@@ -186,7 +186,7 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
     def test_the_profile_tag_reaches_the_video_track(self):
         stream = {"color_transfer": "bt709", "side_data_list": [{"dv_profile": 8, "dv_bl_signal_compatibility_id": 1}]}
         with (
-            patch("pymediainfo.MediaInfo.parse", side_effect=ET.ParseError),
+            patch("media_preview_generator.processing.media_details.MediaInfo.parse", side_effect=ET.ParseError),
             patch(
                 "media_preview_generator.processing.media_details.ffprobe_output",
                 return_value=json.dumps({"streams": [stream]}),

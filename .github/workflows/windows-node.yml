@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - "nodes/**"
+      - "docker/build-requirements.txt" # the build scripts install it
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"
       - "media_preview_generator/plex_db/**"

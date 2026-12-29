@@ -14,13 +14,13 @@ from unittest.mock import MagicMock
 import pytest
 from loguru import logger
 from PIL import Image
-from pymediainfo import MediaInfo
 
 from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.plex_db.errors import Capability
 from media_preview_generator.processing import chapters, ffmpeg_runner, multi_server, preview_publish
 from media_preview_generator.processing.ffmpeg_exits import CancellationError
+from media_preview_generator.processing.media_details import MediaInfo
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus, PublisherStatus
 from media_preview_generator.servers.base import Library

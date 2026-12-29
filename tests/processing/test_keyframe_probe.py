@@ -31,7 +31,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from pymediainfo import MediaInfo
 
 from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.processing.keyframes import (
@@ -48,7 +47,7 @@ from media_preview_generator.processing.keyframes import (
     probe_max_keyframe_gap,
     video_duration_seconds,
 )
-from media_preview_generator.processing.media_details import ffprobe_output, is_avi_container, is_mpeg4_part2
+from media_preview_generator.processing.media_details import MediaInfo, ffprobe_output, is_avi_container, is_mpeg4_part2
 from tests.helpers.fake_ffmpeg import make_integration_config, run_with_fake_ffmpeg
 from tests.helpers.skips import needs_ffmpeg
 

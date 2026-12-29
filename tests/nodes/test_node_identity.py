@@ -455,7 +455,7 @@ class TestWrongKeyLimit:
         finally:
             identity.logger.remove(sink)
         named = [line for line in lines if "10.0.0.66" in line]
-        assert len(named) == 2 and "wait, even with the right key" in named[0]
+        assert len(named) == 2 and "asks callers there to wait" in named[0]
 
     @pytest.mark.parametrize(
         "prefix", ["2001:db8:1:2::", "fd12:3456:789a:1::", "fe80::"], ids=["isp", "ula", "link-local"]

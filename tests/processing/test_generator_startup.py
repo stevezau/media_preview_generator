@@ -7,9 +7,9 @@ import sys
 
 import pytest
 from loguru import logger
-from pymediainfo import MediaInfo
 
 from media_preview_generator.processing import media_details
+from media_preview_generator.processing.media_details import MediaInfo
 
 # pymediainfo's own way of saying the library is missing: ``can_parse`` returns False, it never raises.
 _IMPORT_WITHOUT_THE_LIBRARY = """

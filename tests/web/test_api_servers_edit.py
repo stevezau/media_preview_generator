@@ -60,6 +60,8 @@ class TestSavedTokenOnlyGoesToItsAddress:
             {"url": "http://attacker:8096"},
             {"url": "https://old-host:8096"},
             {"url": "http://old-host:9999"},
+            # urllib reads the host after the "@", requests connects to the one before the backslash.
+            {"url": "http://attacker:9000\\@old-host:8096"},
             {"url": "http://attacker:8096", "auth": {"token": "***REDACTED***", "api_key": "***REDACTED***"}},
         ],
     )

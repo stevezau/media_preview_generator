@@ -298,6 +298,7 @@ def _resolve_to_canonical_paths(
         ],
         title=title if one_job else None,
         one_job=one_job,
+        looked_up=True,
     )
 
 
@@ -649,9 +650,13 @@ def _dispatch_resolved(
         delay=delay,
     )
     if found.one_job or len(found.files) == 1:
-        return jsonify(_job_result(kind, found.files[0][0], job_ids[0], len(found.files))), 202
+        path = None if found.looked_up else found.files[0][0]
+        return jsonify(_job_result(kind, path, job_ids[0], len(found.files))), 202
 
-    jobs = [_job_result(kind, path, job_id) for (path, _), job_id in zip(found.files, job_ids, strict=True)]
+    jobs = [
+        _job_result(kind, None if found.looked_up else path, job_id)
+        for (path, _), job_id in zip(found.files, job_ids, strict=True)
+    ]
     statuses = [job["status"] for job in jobs]
     if "queued" in statuses:
         status = "queued"
@@ -671,27 +676,31 @@ def _dispatch_resolved(
     )
 
 
-def _job_result(kind: str, canonical_path: str, job_id: str | None, file_count: int = 1) -> dict[str, Any]:
-    """One job's part of the answer, from what :func:`.webhook_batching.create_vendor_webhook_job` returned."""
+def _job_result(kind: str, canonical_path: str | None, job_id: str | None, file_count: int = 1) -> dict[str, Any]:
+    """One job's part of the answer, from what :func:`.webhook_batching.create_vendor_webhook_job` returned.
+
+    ``canonical_path`` is None for a file the sender didn't name (``Resolution.looked_up``).
+    """
+    named = {"canonical_path": canonical_path} if canonical_path else {}
     if job_id is None:
         return {
             "status": "ignored_duplicate",
             "kind": kind,
-            "canonical_path": canonical_path,
+            **named,
             "message": "Skipped: a recent webhook for this file already started a job.",
         }
     if not job_id:
         return {
             "status": "ignored",
             "kind": kind,
-            "canonical_path": canonical_path,
+            **named,
             "message": "No job created: no feature is on for this file's library, or no library holds it.",
         }
-    files = f"{file_count} files" if file_count > 1 else canonical_path
+    files = f"{file_count} files" if file_count > 1 else canonical_path or "1 file"
     return {
         "status": "queued",
         "kind": kind,
-        "canonical_path": canonical_path,
+        **named,
         "job_id": job_id,
         "message": f"Job {job_id[:8]} created for {files}",
     }
