@@ -31,11 +31,12 @@ OLD_VERSION = "5.8.1"
 OLD_COMMIT = "f" * 40
 FILES = ("install-worker.sh", "_common.sh", "micromamba.pins", "worker-env.lock", "uninstall-worker.sh")
 
-# Records its environment and arguments, then does what the files in HOME tell it to.
+# Records its environment and arguments, then does what the files in HOME tell it to. The arguments come last: the tests
+# wait for them, and then read the rest.
 INSTALLER = """#!/bin/bash
 env > "$HOME/env.txt"
-printf '%s\\n' "$@" > "$HOME/args.txt"
 echo "installer says hello"
+printf '%s\\n' "$@" > "$HOME/args.txt"
 while [[ -f "$HOME/hold" ]]; do sleep 0.05; done
 [[ ! -f "$HOME/fail" ]] || { cp "$HOME/fail" "$MPG_FAILURE_FILE"; exit 1; }
 [[ ! -f "$HOME/die" ]] || exit 3
