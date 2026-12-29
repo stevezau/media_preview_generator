@@ -519,6 +519,10 @@ class TestNodeWorkerLogLines:
         lines = self._lines(Worker(**worker_args), (40.0, 4.0, 10.0, "3.0x", 2.0))
         assert lines == [f"{tag} Started processing /m/film.mkv", f"{tag} Film - 40.0% (speed=3.0x)"]
 
+    def test_a_progress_line_before_a_speed_is_known_names_none(self):
+        lines = self._lines(Worker(worker_id=3, worker_type="CPU"), (40.0, 0.4, 1.0, None, None))
+        assert lines == ["[CPU]: Started processing /m/film.mkv", "[CPU]: Film - 40.0%"]
+
     @pytest.mark.parametrize(
         ("worker_args", "tag"),
         [
