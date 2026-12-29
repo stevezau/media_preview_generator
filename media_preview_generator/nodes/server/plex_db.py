@@ -606,8 +606,9 @@ def _add_guard(bp: Blueprint, role: PlexDbRole) -> None:
             request.headers.get("Authorization", ""), role.shared_key, role.wrong_keys, request.remote_addr or ""
         )
         if checked.wait_s:
-            body = {"ok": False, "agent": agent_block(), "error": {"kind": KIND_RATE_LIMITED}}
-            return jsonify(body), 429, {"Retry-After": str(checked.wait_s)}
+            error = {"kind": KIND_RATE_LIMITED}
+            held_back = {"ok": False, "agent": agent_block(), "error": error}
+            return jsonify(held_back), 429, {"Retry-After": str(checked.wait_s)}
         if not checked.accepted:
             # No detail: an unauthenticated caller learns nothing about this Plex.
             return jsonify({"ok": False, "agent": agent_block(), "error": {"kind": KIND_AUTH}}), 401
