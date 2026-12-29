@@ -421,7 +421,7 @@ To use a Mac's Apple silicon GPU, install a [worker node](remote-nodes.md) on th
 
 Previews work as they are. Intro & Credits, chapter thumbnails, loudness analysis, voice activity and full Library Health counts also need a [Plex database node](remote-nodes.md#set-up-a-plex-database-node) beside Plex.
 
-The node needs a Mac with Apple silicon. Its address is `http://host.docker.internal:9494`.
+The node needs a Mac with Apple silicon. Its address is `http://host.docker.internal:9494`, or with the port the installer printed.
 
 ### Worker configuration
 
@@ -608,4 +608,4 @@ See the [releases page](https://github.com/stevezau/media_preview_generator/rele
 
 ---
 
-[Back to Docs](README.md) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](README.md) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)

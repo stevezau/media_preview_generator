@@ -25,7 +25,7 @@ You need Plex 1.43.4 or newer, and Plex must be running.
 
 ## Running it
 
-New files in enabled libraries get a voice activity job from webhooks. Scheduled scans and the Recently added scan make one when **Plex voice activity** is ticked on the schedule.
+New files in enabled libraries get a voice activity job from webhooks. A schedule makes one when **Plex voice activity** is ticked on it.
 
 The job doesn't wait for the file's previews. A webhook's job first waits for the webhook delay.
 
