@@ -30,6 +30,9 @@ updates:
     directory: /
     allow:
       - dependency-type: "all"
+    # Raised by hand, together with the Windows and macOS node locks that share its packages.
+    exclude-paths:
+      - docker/**
     target-branch: dev
     schedule:
       interval: weekly

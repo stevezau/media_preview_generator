@@ -108,8 +108,10 @@ jobs:
         # describes from the last app release — that is the point, not a bug.
         run: |
           set -euo pipefail
+          # The lock of the commit this workflow runs from: an older tag, built again by hand, has none.
+          git show "$GITHUB_SHA:docker/build-requirements.txt" > "$RUNNER_TEMP/build-requirements.txt"
           python3 -m venv "$RUNNER_TEMP/scm"
-          "$RUNNER_TEMP/scm/bin/pip" install --quiet --only-binary=:all: --require-hashes -r docker/build-requirements.txt
+          "$RUNNER_TEMP/scm/bin/pip" install --quiet --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/build-requirements.txt"
           version="$("$RUNNER_TEMP/scm/bin/python" -m setuptools_scm 2>/dev/null || true)"
           if [[ -z "$version" ]]; then
             echo "::warning::setuptools-scm could not describe this commit; baking 0.0.0.dev0"

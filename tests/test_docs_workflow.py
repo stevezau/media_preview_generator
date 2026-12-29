@@ -98,8 +98,14 @@ class TestDeployOrder:
         assert ruby["with"] == {"working-directory": "docs", "bundler-cache": False}
         _, install = _step(steps, "Install gems")
         assert install["run"].startswith("bundle install")
-        assert (REPO_ROOT / "docs" / "Gemfile.lock").is_file()
         assert (REPO_ROOT / "docs" / ".ruby-version").is_file()
+
+    def test_every_gem_has_its_hash_in_the_lockfile(self) -> None:
+        lock = (REPO_ROOT / "docs" / "Gemfile.lock").read_text(encoding="utf-8")
+        gems = re.findall(r"^    (\S+ \([^)]+\))$", lock.split("\nPLATFORMS\n")[0], re.M)
+        checksums = lock.split("\nCHECKSUMS\n")[1].split("\n\n")[0]
+
+        assert gems and not [gem for gem in gems if f"  {gem} sha256=" not in checksums]
 
     def test_deploys_are_serialised_in_the_pages_group(self) -> None:
         job = _load("docs.yml")["jobs"]["deploy"]

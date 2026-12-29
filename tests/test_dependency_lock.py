@@ -6,6 +6,7 @@ The macOS worker installer's use of uv.lock is tested in tests/nodes/test_macos_
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -24,6 +25,10 @@ WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 ACTION = ROOT / ".github" / "actions" / "install-app" / "action.yml"
 BUILD_LOCK = ROOT / "docker" / "build-requirements.txt"
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+PLUGINS = {
+    "emby/MediaPreviewBridge.Emby.csproj": ("EmbyAbi", ["4.9", "4.10", "4.11"]),
+    "jellyfin/Jellyfin.Plugin.MediaPreviewBridge.csproj": ("JellyfinAbi", ["10.11", "12.0"]),
+}
 DOCKERFILES = [ROOT / "Dockerfile", ROOT / "nodes" / "plex-db" / "Dockerfile"]
 
 
@@ -81,6 +86,8 @@ def test_dependabot_updates_the_lock():
     assert app["allow"] == [{"dependency-type": "all"}]
     # A new uv minor version needs the build lock raised by hand, which must not hold back the week's other updates.
     assert app["groups"]["python-minor-patch"]["exclude-patterns"] == ["uv"]
+    # Raising a package there alone would leave the Windows and macOS node locks behind.
+    assert app["exclude-paths"] == ["docker/**"]
 
 
 def test_the_image_builds_with_a_uv_that_reads_the_lock_the_dev_extras_uv_writes():
@@ -156,3 +163,20 @@ def test_a_node_build_installs_only_hash_locked_packages(script, variable):
     assert "build-requirements.txt" in installs[1]
     [own] = [line for line in lines if "--no-deps" in line]
     assert "--no-build-isolation" in own
+
+
+@pytest.mark.parametrize("project", PLUGINS)
+def test_a_plugin_build_on_github_takes_only_packages_whose_hash_is_locked(project):
+    path = ROOT / "plugins" / project
+    abi, versions = PLUGINS[project]
+    text = path.read_text(encoding="utf-8")
+
+    assert "<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>" in text
+    assert f"<NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.$({abi}).lock.json</NuGetLockFilePath>" in text
+    assert """<RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>""" in text
+    assert sorted(lock.name for lock in path.parent.glob("packages.*.lock.json")) == sorted(
+        f"packages.{version}.lock.json" for version in versions
+    )
+    for lock in path.parent.glob("packages.*.lock.json"):
+        for packages in json.loads(lock.read_text(encoding="utf-8"))["dependencies"].values():
+            assert packages and all(package.get("contentHash") for package in packages.values()), lock.name
