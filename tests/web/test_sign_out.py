@@ -118,28 +118,36 @@ def test_a_connection_left_open_cannot_rejoin_the_live_updates(app):
     """Flask-SocketIO keeps the session it read when the connection opened, and asks nobody about it again."""
     browser = _browser(app)
     sock = socketio.test_client(app, namespace="/jobs", flask_test_client=browser)
+
+    def rejoins() -> bool:
+        # What a client sends to join on a connection it already has. The test client's own connect() opens another.
+        socketio.server._handle_eio_message(sock.eio_sid, "0/jobs,")
+        return bool(list(socketio.server.manager.get_participants("/jobs", None)))
+
+    sock.disconnect(namespace="/jobs")
+    assert rejoins()
+
     browser.post("/logout")
 
-    # What a client sends to join "/jobs" on a connection it already has. The test client's own connect() opens another.
-    socketio.server._handle_eio_message(sock.eio_sid, "0/jobs,")
-
-    assert not list(socketio.server.manager.get_participants("/jobs", None))
+    assert not rejoins()
 
 
 @pytest.mark.parametrize("namespace", ["/jobs", "/logs"])
 def test_a_connection_that_opens_during_the_sign_out_is_closed(app, monkeypatch, namespace):
     browser = _browser(app)
     really_signed_in = socketio_handlers.is_authenticated
+    answers = []
 
     def signs_out_right_after_the_check():
-        answer = really_signed_in()
+        answers.append(really_signed_in())
         browser.post("/logout")
-        return answer
+        return answers[-1]
 
     monkeypatch.setattr(socketio_handlers, "is_authenticated", signs_out_right_after_the_check)
 
     socketio.test_client(app, namespace=namespace, flask_test_client=browser)
 
+    assert answers == [True]
     assert not list(socketio.server.manager.get_participants(namespace, None))
 
 
