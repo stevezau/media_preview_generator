@@ -79,6 +79,19 @@ def plex_folder_layout(folder: str) -> PlexFolderLayout:
     )
 
 
+# Where Plex's own folder sits when the folder above it was mounted: Plex's and LinuxServer's images, then others.
+_PLEX_FOLDER_INSIDE = ("Library/Application Support/Plex Media Server", "Plex Media Server")
+
+
+def plex_folder_inside(folder: str) -> str:
+    """Plex's config folder somewhere below ``folder``, where the common Plex images keep it; "" when it isn't there."""
+    for inside in _PLEX_FOLDER_INSIDE:
+        candidate = os.path.join(folder, inside)
+        if os.path.isdir(os.path.join(candidate, "Media")):
+            return candidate
+    return ""
+
+
 def validate_plex_config(
     plex_url: str,
     plex_token: str,

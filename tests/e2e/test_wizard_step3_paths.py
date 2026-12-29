@@ -90,12 +90,7 @@ class TestPlexConfigFolderValidation:
         wizard_page.locator("#step3Next").click()
 
         expect(dialog).to_contain_text("Folder not found. Jobs won't start until this folder is right.")
-        # Bootstrap ignores a close asked for while the dialog is still fading in.
-        wizard_page.wait_for_function(
-            "() => !bootstrap.Modal.getInstance(document.getElementById('appConfirmModal'))._isTransitioning"
-        )
-        wizard_page.locator("#appConfirmModalCancelBtn").click()
-        expect(dialog).to_be_hidden()
+        _close_dialog_with(wizard_page, "#appConfirmModalCancelBtn")
         expect(wizard_page.locator('[data-step="3"].setup-step')).to_be_visible()
         expect(wizard_page.locator("#step3Next")).to_be_enabled()
         assert saved == []
@@ -477,6 +472,28 @@ class TestSuggestedMappings:
 
         assert [(m["remote_prefix"], m["local_prefix"]) for m in asked[-1]["path_mappings"]] == [("/data", "/backup")]
         expect(wizard_page.locator(".pm-local")).to_have_value("/backup")
+
+    def test_a_mapping_that_works_stays_beside_a_new_one_for_the_same_folder(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        """One server folder over two disks: correcting the first row would lose the library it finds."""
+        mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        mock_settings_get(
+            wizard_page,
+            settings={"path_mappings": [{"remote_prefix": "/data", "local_prefix": "/disk1/"}], "gpu_config": []},
+        )
+        files = [checked_file(local_path="/disk1/movies/a.mkv"), checked_file("TV", status="not_found")]
+        asked = mock_check_files(wizard_page, files, [{"remote_prefix": "/data", "local_prefix": "/disk2"}])
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+
+        with wizard_page.expect_response("**/check-files"):
+            wizard_page.get_by_role("button", name="Use this mapping").click()
+
+        assert [(m["remote_prefix"], m["local_prefix"]) for m in asked[-1]["path_mappings"]] == [
+            ("/data", "/disk2"),
+            ("/data", "/disk1/"),
+        ]
 
     def test_different_server_folders_are_used_together(self, wizard_page: Page, app_url_wizard: str) -> None:
         mock_wizard(wizard_page)

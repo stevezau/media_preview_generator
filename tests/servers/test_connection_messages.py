@@ -5,6 +5,7 @@ import socket
 import pytest
 import requests
 
+from media_preview_generator.servers import connection_messages
 from media_preview_generator.servers.connection_messages import ssl_failed_message, unreachable_message
 from tests.conftest import tls_error
 
@@ -61,7 +62,8 @@ class TestUnreachableMessage:
     @pytest.mark.parametrize(
         "url", ["http://localhost:8096", "https://LOCALHOST", "http://127.0.0.1:8096", "http://[::1]:8096/emby"]
     )
-    def test_says_what_localhost_means_inside_a_container(self, url):
+    def test_says_what_localhost_means_inside_a_container(self, url, monkeypatch):
+        monkeypatch.setattr(connection_messages, "is_docker_environment", lambda: True)
         message = unreachable_message("Jellyfin", url, "Connection refused")
 
         assert message == (
@@ -69,6 +71,15 @@ class TestUnreachableMessage:
             "Inside Docker, localhost is this app's own container. Use your server's IP address."
         )
 
+    def test_localhost_is_the_right_address_outside_a_container(self, monkeypatch):
+        monkeypatch.setattr(connection_messages, "is_docker_environment", lambda: False)
+        message = unreachable_message("Jellyfin", "http://localhost:8096", "Connection refused")
+
+        assert message.startswith(
+            "Couldn't connect to Jellyfin at http://localhost:8096: Connection refused. Check the URL"
+        )
+
     @pytest.mark.parametrize("url", ["http://localhost.example.org:8096", "http://[broken", "10.0.0.5"])
-    def test_any_other_address_gets_the_general_advice(self, url):
+    def test_any_other_address_gets_the_general_advice(self, url, monkeypatch):
+        monkeypatch.setattr(connection_messages, "is_docker_environment", lambda: True)
         assert "localhost is" not in unreachable_message("Jellyfin", url, "Connection refused")

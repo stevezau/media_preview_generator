@@ -143,10 +143,9 @@ def _jellyfin_sheet_dir(
     Raises:
         ValueError: The off-media path can't be built (no config folder or item GUID).
     """
-    output = cfg.output or {}
-    if bool(output.get("save_with_media", True)):
+    if cfg.saves_beside_the_video:
         return preview_file(cfg, canonical_path).parent, Path(canonical_path).parent, _MEDIA_FOLDER
-    folder = str(output.get("jellyfin_config_folder") or "")
+    folder = str((cfg.output or {}).get("jellyfin_config_folder") or "")
     if not row.get("path"):
         return None
     # The GUID is the folder above the sheet folder; the path built from it must be the one the lookup gave.

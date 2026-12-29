@@ -16,7 +16,7 @@ from typing import Any
 from ..allowed_paths import MEDIA_ROOT, user_path_within
 from ..config.paths import normalize_prefix, path_matches_prefix
 from ..filesystem import NAS_FOLDERS, PROC_MOUNTINFO, mount_points, mount_type_and_read_only, read_within
-from ..path_mapping import path_after_prefix, path_to_canonical_local
+from ..path_mapping import apply_path_mappings, path_after_prefix
 from ..utils import get_config_dir
 from .base import Library, MediaItem, MediaServer, ServerConfig
 
@@ -121,18 +121,22 @@ def _row(
     }
 
 
+def _find_here(item: MediaItem, mappings: list[dict[str, Any]]) -> str | None:
+    """Where this app has the file: one server folder can be spread over several disks here, so each is tried."""
+    for local in apply_path_mappings(item.remote_path, mappings):
+        path = user_path_within(local, MEDIA_ROOT)
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
 def _check_folder(
     library: Library, items: list[MediaItem], config: ServerConfig, mappings: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """The row for one library folder: its smallest file that is here, or why none of them is any use."""
-    found = []
-    for item in items:
-        local = path_to_canonical_local(item.remote_path, mappings)
-        path = user_path_within(local, MEDIA_ROOT)
-        if path and os.path.isfile(path):
-            found.append((os.path.getsize(path), path, item))
+    found = [(os.path.getsize(path), path, item) for item in items if (path := _find_here(item, mappings))]
     if not found:
-        return _row(library, "not_found", items[0], path_to_canonical_local(items[0].remote_path, mappings))
+        return _row(library, "not_found", items[0], apply_path_mappings(items[0].remote_path, mappings)[0])
     size, path, item = min(found, key=lambda entry: entry[0])
     if not os.access(path, os.R_OK):
         reason = "This app can't read that file. Check PUID and PGID on this app's container."
@@ -143,7 +147,7 @@ def _check_folder(
 
 
 def _timed_out(library: Library, item: MediaItem, mappings: list[dict[str, Any]]) -> dict[str, Any]:
-    local = path_to_canonical_local(item.remote_path, mappings)
+    local = apply_path_mappings(item.remote_path, mappings)[0]
     reason = f"{local} didn't answer within {_DISK_BUDGET_S:g} seconds. Check the disk or network share it is on."
     return _row(library, "unreadable", item, local, reason=reason)
 
@@ -216,7 +220,7 @@ def _mappings_for(server_path: str, library_folder: str, folders: list[str]) -> 
         for folder in folders:
             local = os.path.join(folder, *parts[start:])
             mapping = {"remote_prefix": remote, "local_prefix": folder}
-            if path_to_canonical_local(server_path, [mapping]) != local:
+            if apply_path_mappings(server_path, [mapping]) != [local]:
                 continue
             found = user_path_within(local, MEDIA_ROOT)
             # The same folder mounted twice is one place.

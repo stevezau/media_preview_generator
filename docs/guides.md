@@ -32,7 +32,7 @@ Install and first-time setup are in [Getting started](getting-started.md). Exact
 ### Setup wizard
 
 The first time you open the web interface, you choose an access token. The setup wizard then connects a server, checks
-that the app can open its files and makes a first preview.
+that the app can open its files and lets you make a first preview.
 [Getting started](getting-started.md#step-3-complete-the-setup-wizard) explains each step. Add more servers later from
 the **Servers** page.
 

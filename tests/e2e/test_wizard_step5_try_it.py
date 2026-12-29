@@ -82,6 +82,10 @@ class TestFirstPreview:
         accept_app_confirm(wizard_page)  # one library can't be used
         wizard_page.locator("#step4Next").click()
         expect_wizard_step(wizard_page, 5)
+        looked_up: list[str] = []
+        wizard_page.on(
+            "request", lambda r: looked_up.append(r.url.split("?")[1]) if "/api/inspector/file?" in r.url else None
+        )
 
         # Setup is saved before the job: leaving here leaves a working app.
         assert mocks.completed == [True]
@@ -92,6 +96,7 @@ class TestFirstPreview:
         expect(wizard_page.locator("#tryTitle")).to_have_text("It works")
         expect(wizard_page.locator("#tryLead")).to_have_text("The previews for Short film are ready.")
         assert started == [{"file_paths": ["/media/s.mkv"], "server_id": "plex-1"}]
+        assert looked_up == ["path=%2Fmedia%2Fs.mkv"]
         # Spread over the film: the middle of each quarter.
         assert wizard_page.locator("#tryThumbnails img").evaluate_all("all => all.map(i => i.getAttribute('src'))") == [
             f"/api/bif/frame?path=%2Fplex%2Findex-sd.bif&index={index}" for index in (5, 15, 25, 35)
@@ -243,7 +248,8 @@ class TestNextSteps:
 
         expect(wizard_page.locator(".toast")).to_contain_text("Jellyfin refused")
         expect(wizard_page.get_by_role("button", name="Change them")).to_be_enabled()
-        assert len(applied) == 1
+        # The second library isn't asked for once the first was refused.
+        assert applied == [{"set": [{"flag": "trickplay", "value": True, "library_ids": ["1"]}]}]
 
     def test_plex_showing_previews_only_at_night_is_said_and_can_be_changed(
         self, wizard_page: Page, app_url_wizard: str

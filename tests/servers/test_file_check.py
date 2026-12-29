@@ -130,6 +130,27 @@ class TestSuggestedMapping:
         assert again["files"][0]["status"] == "ok"
         assert again["suggested_mappings"] == []
 
+    def test_one_server_folder_spread_over_two_disks_needs_both_mappings(self, container):
+        """Two rows with one server folder: jobs try each, so a file on the second disk is found too."""
+        disks = [
+            container.mount("/disk1", "movies/" + FILM),
+            container.mount("/disk2", "tv/Show/Season 01/Show S01E01.mkv"),
+        ]
+        tv = Library(id="2", name="TV", remote_paths=("/data/tv",), kind="tvshows")
+        listing = {"1": ["/data/movies/" + FILM], "2": ["/data/tv/Show/Season 01/Show S01E01.mkv"]}
+        mappings = [{"remote_prefix": "/data", "local_prefix": disk} for disk in disks]
+
+        first = _check(listing, _movies(), tv, mappings=mappings[:1])
+        assert [row["status"] for row in first["files"]] == ["ok", "not_found"]
+        assert first["suggested_mappings"] == mappings[1:]
+
+        both = _check(listing, _movies(), tv, mappings=mappings)
+        assert [(row["status"], row["local_path"]) for row in both["files"]] == [
+            ("ok", f"{disks[0]}/movies/{FILM}"),
+            ("ok", f"{disks[1]}/tv/Show/Season 01/Show S01E01.mkv"),
+        ]
+        assert both["suggested_mappings"] == []
+
     def test_two_libraries_in_one_tree_need_one_mapping(self, container):
         container.mount("/media", "movies/" + FILM, "tv/Show/Season 01/Show S01E01.mkv")
         tv = Library(id="2", name="TV", remote_paths=("/data/tv",), kind="tvshows")
@@ -205,7 +226,7 @@ class TestSuggestedMapping:
         os.rmdir(file)
         Path(file).write_text("nameserver 1.1.1.1")
 
-        assert file not in file_check._folders_to_search()
+        assert file_check._folders_to_search() == [str(container.root / "media"), str(container.root / "media/movies")]
 
 
 class TestStalledShare:

@@ -916,7 +916,7 @@ class TestValidatePlexConfigFolder:
         assert body["exists"] is True
         assert body["valid_plex_structure"] is True
         assert body["shard_count"] == 16
-        assert "16 of 16" in body["detail"]
+        assert body["detail"] == "Plex config folder found, and this app can write to it."
 
     def test_missing_media_folder_reports_clear_error(self, client, tmp_path, monkeypatch):
         not_plex = tmp_path / "random"

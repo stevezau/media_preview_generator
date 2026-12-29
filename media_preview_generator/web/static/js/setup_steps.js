@@ -88,7 +88,7 @@
             // Copies of a library are offered one by one: only the user knows which one the server plays.
             for (const offer of copies ? mappings.map((mapping) => [mapping]) : [mappings]) {
                 const pairs = offer.map((m) => `${escapeHtml(server)}: ${code(m.remote_prefix)}<br>This app: ${code(m.local_prefix)}`);
-                const use = button(offer.length === 1 ? 'Use this mapping' : 'Use these mappings', () => onUseMapping(offer));
+                const use = button(offer.length === 1 ? 'Use this mapping' : 'Use these mappings', () => onUseMapping(offer, answer.files));
                 use.className = 'btn btn-primary btn-sm';
                 fix.append(row({
                     tone: 'bad',
@@ -107,7 +107,8 @@
     }
 
     // Asks the app to look for one video of each library, and draws the answer. `body` is what check-files takes;
-    // `onUseMapping` puts the suggested mappings into the wizard's rows. A later call replaces this one.
+    // `onUseMapping` puts the suggested mappings into the wizard's rows; it also gets the checked files. A later call
+    // replaces this one.
     function checkFiles({ serverId, serverType, body = {}, onUseMapping }) {
         const mine = { files: null, error: '' };
         const status = $('fileCheckStatus');

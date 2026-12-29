@@ -636,7 +636,7 @@ class TestStoredSettingsLoguruCantRead:
         finally:
             reset_settings_manager()
 
-        assert app.test_client().get("/login").status_code == 200
+        assert app.test_client().get("/choose-token").status_code == 200
         assert "the app is up" in self._log_and_read(console, "INFO", "the app is up")
 
     def test_a_reload_that_fails_keeps_the_handlers_it_had(self, console):

@@ -681,12 +681,15 @@ document.addEventListener('DOMContentLoaded', function() {
         fileCheckTimer = setTimeout(runFileCheck, 600);
     }
 
-    // A row for the same server folder is corrected; a new one goes first, where it wins over a broader one.
-    function useMappings(mappings) {
+    // A row that found none of the files is corrected. One that did stays, and the new one goes beside it: a server
+    // folder can be spread over several disks here.
+    function useMappings(mappings, files) {
         const rows = setupCollectPathMappingRows();
+        const works = ({ local_prefix }) => local_prefix && files.some(file => file.status !== 'not_found'
+            && `${file.local_path}/`.startsWith(`${local_prefix.replace(/\/+$/, '')}/`));
         for (const mapping of mappings) {
-            const same = rows.find(row => row.remote_prefix === mapping.remote_prefix);
-            if (same) same.local_prefix = mapping.local_prefix;
+            const wrong = rows.find(row => row.remote_prefix === mapping.remote_prefix && !works(row));
+            if (wrong) wrong.local_prefix = mapping.local_prefix;
             else rows.unshift(mapping);
         }
         window.MPGShared.pathRows.renderMappings(setupMappingsBody(), rows, setupMappingOptions);

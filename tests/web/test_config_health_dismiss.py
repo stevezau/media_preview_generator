@@ -182,8 +182,7 @@ class TestDismissEndpoint:
             {"kind": "not_writable"},
             {"kind": "read_only_mount"},
             # Unhashable / wrong-typed values must 400, never 500: ``x in
-            # frozenset`` raises TypeError on a list/dict, and this route is
-            # reachable unauthenticated before setup.
+            # frozenset`` raises TypeError on a list/dict.
             {"kind": ["network_fs"]},
             {"kind": {"a": 1}},
             {"kind": 123},

@@ -141,3 +141,27 @@ def test_initial_setup_needs_the_access_token_too(client, media_root):
 
     sign_in(client)
     assert client.post(ENDPOINT, json={"path": str(media_root)}).status_code == 200
+
+
+def test_default_root_still_requires_absolute_path(authed_client, media_root, monkeypatch):
+    monkeypatch.setattr("media_preview_generator.web.routes.api_settings.MEDIA_ROOT", "/")
+    assert authed_client.post(ENDPOINT, json={"path": str(media_root)}).status_code == 200
+    assert authed_client.post(ENDPOINT, json={"path": "relative"}).status_code == 400
+
+
+def test_request_body_limit(authed_client):
+    body = '{"path":"' + "a" * (1024 * 1024) + '"}'
+    assert authed_client.post(ENDPOINT, data=body, content_type="application/json").status_code == 413
+
+
+@pytest.mark.parametrize("prefix", ["relative", "Z:Movies"])
+def test_relative_server_path_cannot_be_made_absolute_by_mapping(authed_client, media_root, prefix):
+    response = authed_client.post(
+        ENDPOINT,
+        json={
+            "path": f"{prefix}/file.mkv",
+            "path_mappings": [{"remote_prefix": prefix, "local_prefix": str(media_root)}],
+        },
+    )
+    assert response.status_code == 400
+    assert "absolute" in response.json["error"]

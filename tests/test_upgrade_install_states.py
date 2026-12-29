@@ -1,7 +1,7 @@
-"""Whether an install is open, in setup or behind sign-in must survive the upgrade that drops the old flat keys.
+"""Whether an install is still in setup must survive the upgrade that drops the old flat keys.
 
-Each state is a settings.json as an older build left it. The app is started on it, and started again, and an
-anonymous ``GET /api/settings`` says which side of the sign-in it is on: 200 only while setup isn't finished.
+Each state is a settings.json as an older build left it. The app is started on it, and started again, and where the
+Dashboard's address leads says whether setup is finished.
 """
 
 import json
@@ -11,6 +11,7 @@ import pytest
 from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
+from tests.helpers.sign_in import sign_in
 
 _FLAT_KEYS = (
     "plex_url",
@@ -74,12 +75,16 @@ class _Install:
     def __init__(self, config_dir):
         self.config_dir = config_dir
 
-    def start(self) -> int:
-        """Start the app and return what an anonymous ``GET /api/settings`` answers."""
+    def start(self) -> str:
+        """Start the app and return the page a signed-in browser gets at ``/``: the "wizard" or the "dashboard"."""
         reset_settings_manager()
         app = create_app(config_dir=str(self.config_dir))
         app.config["TESTING"] = True
-        return app.test_client().get("/api/settings").status_code
+        client = app.test_client()
+        assert client.get("/api/settings").status_code == 401
+        sign_in(client)
+        response = client.get("/")
+        return "wizard" if response.headers.get("Location") == "/setup" else "dashboard"
 
     def saved(self) -> dict:
         return json.loads((self.config_dir / "settings.json").read_text())
@@ -113,8 +118,8 @@ class TestUpgradeStates:
     def test_a_fresh_install_is_in_setup(self, make_install):
         install = make_install(None)
 
-        assert install.start() == 200
-        assert install.start() == 200
+        assert install.start() == "wizard"
+        assert install.start() == "wizard"
 
         saved = install.saved()
         assert saved["media_servers"] == []
@@ -125,8 +130,8 @@ class TestUpgradeStates:
     def test_a_3x_install_with_only_flat_keys_stays_finished_and_keeps_its_server(self, make_install, setup_step):
         install = make_install({"_env_migrated": True, **_FLAT_PLEX}, setup_step=setup_step)
 
-        assert install.start() == 401
-        assert install.start() == 401
+        assert install.start() == "dashboard"
+        assert install.start() == "dashboard"
 
         saved = install.saved()
         assert saved["setup_complete"] is True
@@ -149,8 +154,8 @@ class TestUpgradeStates:
             {"_env_migrated": True, "_schema_version": 27, "media_servers": [entry], **_FLAT_PLEX, **flag}
         )
 
-        assert install.start() == 401
-        assert install.start() == 401
+        assert install.start() == "dashboard"
+        assert install.start() == "dashboard"
 
         saved = install.saved()
         assert saved["setup_complete"] is True
@@ -163,8 +168,8 @@ class TestUpgradeStates:
     def test_an_emby_only_install_stays_finished_and_gets_no_plex_server(self, make_install, flat):
         install = make_install({"_env_migrated": True, "_schema_version": 27, "media_servers": [_emby_entry()], **flat})
 
-        assert install.start() == 401
-        assert install.start() == 401
+        assert install.start() == "dashboard"
+        assert install.start() == "dashboard"
 
         saved = install.saved()
         assert [server["type"] for server in saved["media_servers"]] == ["emby"]
@@ -182,8 +187,8 @@ class TestUpgradeStates:
             setup_step=setup_step,
         )
 
-        assert install.start() == 401
-        assert install.start() == 401
+        assert install.start() == "dashboard"
+        assert install.start() == "dashboard"
 
         saved = install.saved()
         assert saved["media_servers"] == []

@@ -18,7 +18,7 @@ from ...allowed_paths import (
 )
 from ...config import VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
 from ...config.limits import DEFAULT_SERVER_TIMEOUT, SETTING_INT_RANGES, VALID_LOG_LEVELS
-from ...config.validation import PlexFolderLayout, plex_folder_layout
+from ...config.validation import PlexFolderLayout, plex_folder_inside, plex_folder_layout
 from ...job_kinds import PRIORITY_HIGH
 from ...jobs import group_settings, routing, shared_pool
 from ...markers.settings import mask_global
@@ -990,19 +990,6 @@ def _missing_plex_folder(layout: PlexFolderLayout | None) -> str:
     return "Media/localhost" if layout.media else "Media"
 
 
-# Where Plex's own folder sits when the folder above it was mounted: Plex's and LinuxServer's images, then others.
-_PLEX_FOLDER_INSIDE = ("Library/Application Support/Plex Media Server", "Plex Media Server")
-
-
-def _plex_folder_inside(folder: str) -> str:
-    """Plex's config folder somewhere below ``folder``, where the common Plex images keep it; "" when it isn't there."""
-    for inside in _PLEX_FOLDER_INSIDE:
-        candidate = os.path.join(folder, inside)
-        if os.path.isdir(os.path.join(candidate, "Media")):
-            return candidate
-    return ""
-
-
 @api.route("/settings/validate-plex-config-folder", methods=["POST"])
 @api_token_required
 def validate_plex_config_folder():
@@ -1071,7 +1058,7 @@ def validate_plex_config_folder():
     layout = _plex_layout(resolved)
     writable = os.access(resolved, os.W_OK)
     if missing := _missing_plex_folder(layout):
-        if inside := _plex_folder_inside(path):
+        if inside := plex_folder_inside(path):
             error = f"Plex's config folder is further in: {inside}"
             return _resp(exists=True, writable=writable, error=error, suggested=inside)
         error = f"No {missing} folder inside it. Is this the Plex config folder?"

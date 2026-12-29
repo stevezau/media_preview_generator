@@ -51,11 +51,10 @@ def adapter_for_server(server_config: ServerConfig) -> OutputAdapter | None:
     if name == "emby_sidecar":
         return EmbyBifAdapter(frame_interval=frame_interval)
     if name == "jellyfin_trickplay":
-        # ``save_with_media`` defaults true (the media-adjacent layout). When false, ``jellyfin_config_folder`` is
-        # this container's RW mount of the Jellyfin config dir; the adapter then publishes into the off-media data
-        # folder and needs the item GUID first.
+        # Off-media, ``jellyfin_config_folder`` is this container's RW mount of the Jellyfin config dir; the adapter
+        # then publishes into the off-media data folder and needs the item GUID first.
         return JellyfinTrickplayAdapter(
-            save_with_media=bool(output.get("save_with_media", True)),
+            save_with_media=server_config.saves_beside_the_video,
             jellyfin_config_folder=(str(output.get("jellyfin_config_folder") or "") or None),
         )
 

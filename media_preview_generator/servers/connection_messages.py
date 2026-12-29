@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ..utils import redact_secrets
+from ..utils import is_docker_environment, redact_secrets
 
 NOT_PLEX_DATA = "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
 
@@ -90,7 +90,7 @@ def timed_out_message(name: str, url: str, seconds: float | None = None) -> str:
 def unreachable_message(name: str, url: str, reason: object) -> str:
     advice = (
         "Inside Docker, localhost is this app's own container. Use your server's IP address."
-        if _is_this_container(url)
+        if is_docker_environment() and _is_this_container(url)
         else "Check the URL, that the server is running, and that no firewall or VPN blocks it from this container."
     )
     return redact_secrets(f"Couldn't connect to {name} at {url}: {_plain_reason(reason)}. {advice}")

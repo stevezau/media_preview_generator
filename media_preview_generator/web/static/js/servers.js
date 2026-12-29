@@ -682,6 +682,7 @@
             vendorLabel.textContent = serverTypeName(vendor);
         }
         $('#serverName').placeholder = `Uses ${serverTypeName(vendor)}'s own name when empty`;
+        showTestFailed(false);
         showStep('step-connect');
         configureAuthForType(vendor);
     }
@@ -796,6 +797,7 @@
             onSuccess: async (token) => {
                 btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Looking for servers…';
                 wizard.plexToken = token;
+                showTestFailed(false);
                 // The token entered last wins: this sign-in replaces one pasted earlier.
                 $('#plexToken').value = '';
                 const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token }, signInOn401: false });
@@ -942,6 +944,7 @@
             onApproved: ({ access_token, user_id }) => {
                 wizard.accessToken = access_token;
                 wizard.userId = user_id;
+                showTestFailed(false);
             },
         });
         whileBusy($('#quickConnectStart'), () => wizard.quickConnect.started);
@@ -951,6 +954,7 @@
     const saveAnywayButton = () => document.getElementById('step-connect-save');
 
     function showTestFailed(failed) {
+        if (!failed) wizard._lastTestPayload = null;
         $('#step-connect-test-label').textContent = failed ? 'Test again' : 'Test connection';
         saveAnywayButton()?.classList.toggle('d-none', !failed);
     }
@@ -983,6 +987,8 @@
         }
 
         const r = await api('POST', '/api/servers/test-connection', payload);
+        // Back, then another server type, while it was being tested.
+        if (wizard.type !== payload.type) return undefined;
         wizard._lastTestPayload = payload;
         if (!(r.ok && r.data && r.data.ok)) {
             showFormError(reasonOf(r) || `Couldn't connect to ${typeName}.`);

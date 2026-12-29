@@ -323,10 +323,7 @@ class TestLogHistoryAPI:
                 f.write(_json.dumps(e) + "\n")
 
     def test_log_history_requires_auth(self, client):
-        # @setup_or_auth_required returns 401 (Unauthorized) — not 403 — when
-        # setup is complete and no token is supplied. Pin to the actual code so
-        # we don't silently accept a regression flipping to 403 (Forbidden) which
-        # implies a different auth model (token present but insufficient).
+        # @api_token_required answers 401 (no token), not 403 (a token that isn't enough).
         resp = client.get("/api/logs/history")
         assert resp.status_code == 401
 
