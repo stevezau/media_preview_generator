@@ -6,18 +6,26 @@ description: Built-in generators need no setup. Media Preview Generator adds GPU
 facts_checked: 2026-12-29
 ---
 
-This is my project, so weigh this page accordingly. Each claim about a built-in generator links its source (such as [P1][p1], listed under Sources). Forum posts are marked as user reports. Spot something wrong or out of date? [Open an issue](https://github.com/stevezau/media_preview_generator/issues/new?labels=docs&title=Comparison%20correction) and I'll fix it.
+This is my project, so weigh this page accordingly. Claims about the built-in generators link to their source, such as [P1][p1], and the full list is under [Sources](#sources). Spot something wrong or out of date? [Open an issue](https://github.com/stevezau/media_preview_generator/issues/new?labels=docs&title=Comparison%20correction) and I'll fix it.
 
-If your server's built-in preview generator keeps up with your library, keep using it. Media Preview Generator is for when it doesn't. It runs FFmpeg with GPU decoding in its own Docker container, and starts on each new file when Sonarr, Radarr or the media server reports it. If you run more than one of Plex, Emby and Jellyfin, it decodes each file once and writes each server's own format. The cost is setup: a container, GPU passthrough, and write access to where each server keeps its previews.
+If your server's own preview generator keeps up with your library, keep using it. Media Preview Generator is for when it doesn't:
+
+- It makes previews on a GPU, in its own Docker container.
+- It starts on each new file as soon as Sonarr, Radarr or the media server reports it.
+- If you run more than one of Plex, Emby and Jellyfin, it reads each file once and writes each server's own format.
+
+The cost is setup. You run a container, give it your GPU, and let it write where each server keeps its previews.
 
 ## First, decide which problem you have
 
-- Previews take days to appear across a big library. The built-ins run on the CPU by default ([P1][p1], [J1][j1], [E1][e1]). Tune [Plex's settings](plex-preview-thumbnails-gpu.md#speed-it-up-with-plexs-own-settings) or [Jellyfin's](jellyfin-trickplay-gpu.md#start-with-jellyfins-own-settings) first, then move the work to a GPU.
-- A new episode has no previews for hours. The built-ins work on a schedule or a library scan ([P2][p2], [J2][j2], [E2][e2]), not when Sonarr or Radarr imports a file.
-- HDR previews look grey, or Dolby Vision looks green. See the HDR / Dolby Vision row below.
-- You run more than one of Plex, Emby and Jellyfin. Each built-in decodes the file again for its own server.
-- Plex is busy "Generating loudness data". You can [turn that off or move it to another CPU](plex-loudness-normalization.md).
-- Skip Intro or Skip Credits never shows up, or only on some titles. See the Skip Intro row below, and [the other tools that make markers](#other-tools-you-may-see-suggested).
+| Problem | Why it happens | What to do |
+|---|---|---|
+| Previews take days across a big library | The built-ins run on the CPU by default. [P1][p1] [J1][j1] [E1][e1] | Tune [Plex's settings](plex-preview-thumbnails-gpu.md#speed-it-up-with-plexs-own-settings) or [Jellyfin's](jellyfin-trickplay-gpu.md#start-with-jellyfins-own-settings) first. Then try a GPU. |
+| A new episode has no previews for hours | The built-ins wait for a schedule or a library scan. [P2][p2] [J2][j2] [E2][e2] | [Start on import](sonarr-radarr-preview-thumbnails.md) from Sonarr or Radarr. |
+| HDR previews look grey, or Dolby Vision looks green | The colours weren't converted for a normal picture. | See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md). |
+| Two or three servers hold the same files | Each server reads every file again for itself. | Let this app read it once for all of them. |
+| Plex is busy "Generating loudness data" | Plex measures the audio of every file. | [Turn it off or move it to another CPU](plex-loudness-normalization.md). |
+| Skip Intro or Skip Credits is missing | It depends on the server and your subscription. | See [Skip Intro and Skip Credits](#skip-intro-and-skip-credits) below. |
 
 If none of these apply, keep the built-in.
 
@@ -25,19 +33,45 @@ If none of these apply, keep the built-in.
 
 | | Media Preview Generator | Plex built-in | Jellyfin trickplay (10.9+) | Emby built-in |
 |---|---|---|---|---|
-| **GPU decoding** | Yes: NVIDIA, Intel and AMD on Linux, NVIDIA on Windows, Apple silicon through a macOS worker node. The CPU takes over if GPU decode fails. [Platforms](getting-started.md#gpu-acceleration) | No GPU option documented. Plex calls it CPU-intensive. [P1][p1] | Optional hardware decode and MJPEG encode. Both off by default. [J1][j1] | No GPU option. An Emby developer wrote in 2023 that tests found no benefit from one. [E1][e1] |
-| **Where it runs** | Its own container, on the media server's host or another machine. Other machines can join as [worker nodes](remote-nodes.md). | Inside Plex Media Server | Inside Jellyfin, one video at a time. By default FFmpeg runs at below-normal priority with 1 thread. [J1][j1] | Inside Emby Server |
-| **When it runs** | Per file on a webhook (Sonarr, Radarr, Plex, Emby, Jellyfin, Tdarr, custom). Also Recently Added polling, cron/interval schedules, or manual. | During scheduled maintenance, and optionally when media is added [P2][p2] | A scheduled task, and optionally during library scans [J1][j1] [J2][j2] | A scheduled task and library scans [E2][e2] |
-| **Servers covered** | Plex, Emby and Jellyfin, any mix and number. One decode per file. | Plex | Jellyfin | Emby |
-| **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver. | Not tone-mapped, Plex staff said in 2021. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] With it off, Dolby Vision can look green. [J4][j4] | Tone-mapped since Emby 4.8. [E3][e3] |
-| **Output location** | Each server's own location: Plex config folder; Emby BIF next to the video; Jellyfin trickplay next to the video, or in Jellyfin's data folder with the plugin | BIF files in the Plex config folder [P4][p4] [P2][p2] | Jellyfin's data folder, or next to the video when "save with media" is on [J1][j1] | Next to the video or in Emby's metadata folder [E4][e4] |
-| **Skip Intro / Skip Credits** | Plex, Emby and Jellyfin, detected once per file. Plex needs Plex Pass on the server and for viewers. Emby and Jellyfin need this app's plugin. Emby Skip Intro needs Premiere. You can move, add or lock a marker by hand. [Requirements](skip-intro-credits.md) | TV intros, and credits on episodes and movies. Needs Plex Pass for the server's admin and for each viewer (or their Plex Home). [P7][p7] [P8][p8] | No detection of its own. Jellyfin 10.10 and later store skip segments that a plugin makes, and its web player offers to skip them. Jellyfin's own plugin makes them from chapter names. [J6][j6] | Detects TV intros, one season at a time. Skip Intro is an Emby Premiere feature. [E6][e6] [E5][e5] The 4.11 beta also detects credits. [E7][e7] |
-| **Setup** | Docker container, GPU passthrough, mounts, path mappings if paths differ, server sign-in | One setting | Per-library setting plus trickplay options | Per-library setting |
-| **Price** | Free, MIT licence | Free. No Plex Pass needed. [P5][p5] | Free, open source | Free. No Emby Premiere needed. [E5][e5] |
+| **GPU decoding** | Yes, with the CPU as fallback | None documented [P1][p1] | Optional, off by default [J1][j1] | No [E1][e1] |
+| **Where it runs** | Its own container, on any machine | Inside Plex | Inside Jellyfin | Inside Emby |
+| **When it runs** | When a file arrives, on a schedule, or by hand | In scheduled maintenance, and optionally when media is added [P2][p2] | A scheduled task, and optionally library scans [J1][j1] [J2][j2] | A scheduled task and library scans [E2][e2] |
+| **Servers covered** | Plex, Emby and Jellyfin | Plex | Jellyfin | Emby |
+| **HDR and Dolby Vision** | Converted to normal colours | Not converted, Plex staff said in 2021 [P3][p3] | Converted if tone mapping is on [J3][j3] | Converted since Emby 4.8 [E3][e3] |
+| **Skip Intro and Skip Credits** | All three servers | Yes, with Plex Pass [P7][p7] [P8][p8] | Needs a plugin [J6][j6] | Intros, with Premiere [E6][e6] [E5][e5] |
+| **Setup** | A container, a GPU and folder access | One setting | Library settings | One library setting |
+| **Price** | Free, MIT licence | Free, no Plex Pass needed [P5][p5] | Free, open source | Free, no Premiere needed [E5][e5] |
 
-The mounts depend on the server: the Plex config folder read-write for Plex, and the media folder read-write for Emby and for Jellyfin's default layout. Jellyfin output needs Jellyfin 10.10 or newer. See [Volume mounts](getting-started.md#volume-mounts) and [Setup Health](guides/previews-readiness.md#version).
+### GPUs
 
-With several servers, each still gets its own format and place ([Per-vendor output formats](multi-server.md#per-vendor-output-formats)).
+This app uses NVIDIA, Intel and AMD GPUs on Linux and NVIDIA on Windows. A Mac with Apple silicon can join as a [worker node](remote-nodes.md). See [which GPUs work](getting-started.md#gpu-acceleration).
+
+- Plex calls the job CPU-intensive. [P1][p1]
+- Jellyfin works on one video at a time. By default FFmpeg runs with 1 thread and below-normal priority. Hardware decoding and hardware MJPEG encoding are two separate settings. [J1][j1]
+- An Emby developer wrote in 2023 that their tests found no benefit from GPU decoding. [E1][e1]
+
+### HDR and Dolby Vision
+
+This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver.
+
+- Plex users report washed-out HDR and green Dolby Vision. [P3][p3]
+- Jellyfin follows its transcoding tone mapping setting. With it off, Dolby Vision can look green. [J4][j4]
+
+### Where previews are saved
+
+- Plex previews are BIF files in Plex's config folder, from Plex and from this app. [P4][p4] [P2][p2]
+- Emby keeps BIF files next to the video or in its metadata folder. [E4][e4] This app saves them next to the video.
+- Jellyfin keeps trickplay images in its data folder, or next to the video when "save with media" is on. [J1][j1] This app saves them next to the video, or in Jellyfin's data folder with this app's plugin.
+
+So this app needs write access to Plex's config folder for Plex, and to the media folder for Emby and for Jellyfin's default layout. Jellyfin must be 10.10 or newer. See [Volume mounts](getting-started.md#volume-mounts).
+
+### Skip Intro and Skip Credits
+
+This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. See [what each server needs](skip-intro-credits.md).
+
+- Plex finds TV intros, and credits on episodes and movies. The server's admin and each viewer (or their Plex Home) need Plex Pass, with this app too. [P7][p7] [P8][p8]
+- Jellyfin 10.10 and later shows skip buttons but needs a plugin to find the times. Jellyfin's own plugin takes them from chapter names. [J6][j6]
+- Emby finds TV intros, one season at a time, and Skip Intro needs Emby Premiere. [E6][e6] [E5][e5] The 4.11 beta also finds credits. [E7][e7]
 
 ## Loudness and voice activity in Plex
 
@@ -50,26 +84,30 @@ Both playback features need Plex Pass.
 
 ## What the built-ins do better
 
-- They are already in the server. There is no container to run, no GPU to pass through and no path mapping to get right.
-- There is one system to maintain.
-- They already have write access to where previews are stored. This app needs write access to the Plex config folder, or to your media folders for Emby and Jellyfin.
-- Jellyfin has hardware options of its own. On a Jellyfin-only server with a spare Intel or AMD GPU, its own settings may be enough. See [Jellyfin trickplay](jellyfin-trickplay-gpu.md).
+- They are already in the server. You don't run a container, pass through a GPU or map paths.
+- You have one system to maintain.
+- They can already write where previews are saved.
+- Jellyfin can use a GPU itself. On a Jellyfin-only server with a spare Intel or AMD GPU, [its own settings](jellyfin-trickplay-gpu.md) may be enough.
 
 ## Which should you use?
 
-- One server, a small or slow-growing library, and overnight is soon enough: use the built-in.
-- Jellyfin only: first try Jellyfin's hardware decoding, key-frame-only extraction and a higher thread count. Move to this app if a backlog still takes too long, or you want the work on another machine.
-- Plex with a large backlog, or new files that should have previews within minutes: use this app. See [Plex preview thumbnails and GPUs](plex-preview-thumbnails-gpu.md).
-- Two or more servers holding the same files: use this app.
-- Emby with a large library: use this app if your storage is fast enough to keep a GPU busy. If disks are the bottleneck, neither option will be fast. See [Emby BIF thumbnails](emby-bif-thumbnails-gpu.md).
-- HDR or Dolby Vision thumbnails look wrong: see [HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md).
-- Windows with an AMD or Intel GPU, or a Mac: Docker can't reach those GPUs, so this app runs on the CPU there. A Mac with Apple silicon can use its GPU as a [worker node](remote-nodes.md). Otherwise the built-in is simpler, unless you run the container on a Linux host ([Getting started](getting-started.md#windows)).
-- No Docker, or you can't give a container write access to where previews are stored: use the built-in. For Jellyfin, [off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs write access to Jellyfin's config folder instead of the media.
-- You need Plex chapter thumbnails: they are optional, off by default, made on the CPU and support Plex 1.43.4 or newer. See the [requirements and limits](guides.md#plex-chapter-thumbnails).
-- You need a single BIF for a Roku app or one file: a small tool such as [bifgen](https://github.com/entrez/bifgen) is enough.
+| Your setup | Use |
+|---|---|
+| One server, and previews by the next morning are soon enough | The built-in |
+| Plex with a large backlog, or you want previews within minutes of an import | [This app](plex-preview-thumbnails-gpu.md) |
+| Jellyfin only | [Jellyfin's own GPU settings](jellyfin-trickplay-gpu.md) first. This app if a backlog still takes too long, or to use another machine. |
+| Emby with a large library | [This app](emby-bif-thumbnails-gpu.md), if your disks are fast enough to keep a GPU busy |
+| Two or more servers with the same files | This app |
+| Windows with an AMD or Intel GPU, or an Intel Mac | The built-in, unless you have a Linux machine for this app. Docker can't reach those GPUs, so this app would use the CPU. |
+| A Mac with Apple silicon | This app, with the Mac as a [worker node](remote-nodes.md) |
+| No Docker, or no write access to where previews are saved | The built-in |
+| You want Plex chapter thumbnails made by this app's CPU workers | [This app](guides.md#plex-chapter-thumbnails), with Plex 1.43.4 or newer |
+| One preview file for a Roku app | A small tool such as [bifgen](https://github.com/entrez/bifgen) |
+
+For Jellyfin without write access to the media, this app can save to [Jellyfin's config folder](guides/previews-readiness.md#jellyfin-config-folder) instead.
 
 > [!NOTE]
-> Speed depends on the GPU, codec, storage and frame interval. This app defaults to one frame every 10 seconds, and Plex documents a default of one every 2 seconds, read from key frames only [P6][p6], so compare at the same interval.
+> Compare speed at the same frame interval. This app makes one thumbnail every 10 seconds by default. Plex makes one every 2 seconds, from key frames only. [P6][p6]
 
 ## Other tools you may see suggested
 

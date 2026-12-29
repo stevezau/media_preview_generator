@@ -80,10 +80,25 @@ docker run -d \
   stevezzau/media_preview_generator:latest
 ```
 
-- Intel or AMD: keep `--device /dev/dri` as above. NVIDIA: use `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all` instead. No GPU, or on Windows or macOS: delete the `--device /dev/dri` line.
-- Plex writes into `/plex`, so the media mount can be `:ro`. Emby, and Jellyfin in its default layout, write next to each video, so for them the media mount must be read-write. Without Plex, drop the `/plex` mount.
-- Open `http://YOUR_IP:8080`, choose an access token and follow the setup wizard. It checks that the app can open your files, finds your GPU and lets you make a first preview.
-- The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image gets no updates. Switch to this one.
+Change three paths to yours: your media folder, Plex's config folder and a folder for this app's own settings. Without
+Plex, leave out the `/plex` line.
+
+Then match the GPU line to your machine:
+
+| Your machine | The `--device /dev/dri:/dev/dri` line |
+| --- | --- |
+| Intel or AMD GPU on Linux | Keep it. |
+| NVIDIA GPU | Replace it with `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all`. |
+| No GPU, Docker on a Mac, or Windows without NVIDIA | Delete it. |
+
+Plex previews are saved in `/plex`, so with Plex alone you can mount the media read-only (`:ro`). Emby and Jellyfin
+previews are saved next to each video, so the media folder must be writable.
+
+When the container runs, open `http://YOUR_IP:8080`, choose an access token and follow the setup wizard. It checks that the
+app can open your files, finds your GPU and lets you make a first preview.
+
+The Docker Hub account is `stevezzau`, with two z's. If you still use the old `plex_generate_vid_previews` image, switch to
+this one: the old one gets no updates.
 
 Docker Compose, Unraid and GPU details: [Getting started](docs/getting-started.md).
 
