@@ -779,6 +779,36 @@ class TestEditModalShowsWhatIsTrue:
         expect(row).not_to_contain_text("Apply recommended")
         expect(authed_page.locator("#editReadinessFixControls")).to_be_hidden()
 
+    def test_the_fix_plan_leaves_the_rest_of_a_library_that_refused_a_change(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        def flag(name: str, library_id: str) -> dict:
+            args = {"flag": name, "value": True, "library_ids": [library_id]}
+            return _row(f"{name}-{library_id}", actions={"enable": {"action": "apply_flag", "args": args}})
+
+        sent: list[tuple[str, str]] = []
+
+        def apply(route: Route) -> None:
+            [change] = route.request.post_data_json["set"]
+            sent.append((change["flag"], change["library_ids"][0]))
+            _fulfill_json(route, {"ok": False, "error": "nope"} if sent[-1] == ("a", "1") else {"ok": True})
+
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(authed_page, _readiness_of(flag("a", "1"), flag("b", "1"), flag("a", "2")))
+        authed_page.route("**/health-check/apply", apply)
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        authed_page.locator("#editReadinessFixAllBtn").click()
+        authed_page.locator("#readinessFixPlanApplyBtn").click()
+
+        results = authed_page.locator("#readinessFixPlanResults")
+        expect(results).to_contain_text("1/3 applied")
+        expect(results.locator("li")).to_have_text(
+            ["a-1: nope", "b-1: not changed, because this library refused an earlier change"]
+        )
+        assert sent == [("a", "1"), ("a", "2")]
+
     def test_the_fix_plan_reads_cancel_again_after_an_earlier_apply(self, authed_page: Page, app_url: str) -> None:
         _mock_api(authed_page, [_server("emby")])
         _answer_readiness(authed_page, _readiness_of(_row("a")))

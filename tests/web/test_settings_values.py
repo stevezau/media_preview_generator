@@ -323,7 +323,7 @@ def test_a_worker_group_of_the_wrong_shape_is_a_400(client, auth_headers, member
 
 _FEW_PREVIEWS = (
     "Plex config folder found, and this app can write to it. "
-    "It holds few previews so far, which is normal on a new Plex server."
+    "It holds few previews so far. A new Plex server starts this way."
 )
 
 

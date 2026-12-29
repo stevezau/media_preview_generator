@@ -258,7 +258,8 @@
             action: button('Change them', async (el) => {
                 el.disabled = true;
                 el.textContent = 'Changing…';
-                const refused = (await window.MPGShared.applyFixPlan(server.id, fixes)).filter(({ ok }) => !ok);
+                const refused = (await window.MPGShared.applyFixPlan(server.id, fixes))
+                    .filter(({ ok, skipped }) => !ok && !skipped);
                 if (refused.length) {
                     showFailure('change every setting', [...new Set(refused.map(({ error }) => error.replace(/\.?$/, '.')))].join(' '));
                 }

@@ -1077,7 +1077,7 @@ def validate_plex_config_folder():
 
     detail = "Plex config folder found, and this app can write to it."
     if shard_count < 10:
-        detail += " It holds few previews so far, which is normal on a new Plex server."
+        detail += " It holds few previews so far. A new Plex server starts this way."
 
     return _resp(exists=True, valid=True, shard_count=shard_count, writable=True, detail=detail)
 

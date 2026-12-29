@@ -2799,17 +2799,28 @@
         return plan;
     }
 
-    // Applies each change of a fix plan, a refused one included, and says how each went. One at a time: installing a
-    // Jellyfin plugin restarts the server, and changes sent meanwhile would fail.
+    // Applies the changes of a fix plan in its order and says how each went. One at a time: installing a Jellyfin
+    // plugin restarts the server, and changes sent meanwhile would fail.
+    //
+    // A library that refused one change gets none after it (`skipped`). Its options belong together: Jellyfin with
+    // "save beside the media" on but its previews still off deletes the previews it finds beside a video.
     async function _applyFixPlan(serverId, plan) {
         const outcomes = [];
+        const refusedBy = new Set();
         for (const item of plan) {
-            try {
-                const { ok, error, status } = await _dispatchCheckAction(serverId, item.fixAction);
-                outcomes.push({ item, ok, error: ok ? '' : error || `HTTP ${status}` });
-            } catch (exc) {
-                outcomes.push({ item, ok: false, error: (exc && exc.message) || 'no reason given' });
+            const libraries = (item.fixAction.args || {}).library_ids || [];
+            if (libraries.some((id) => refusedBy.has(id))) {
+                outcomes.push({ item, ok: false, skipped: true, error: 'not changed, because this library refused an earlier change' });
+                continue;
             }
+            let answer;
+            try {
+                answer = await _dispatchCheckAction(serverId, item.fixAction);
+            } catch (exc) {
+                answer = { ok: false, error: (exc && exc.message) || 'no reason given' };
+            }
+            if (!answer.ok) libraries.forEach((id) => refusedBy.add(id));
+            outcomes.push({ item, ok: answer.ok, skipped: false, error: answer.ok ? '' : answer.error || `HTTP ${answer.status}` });
         }
         return outcomes;
     }

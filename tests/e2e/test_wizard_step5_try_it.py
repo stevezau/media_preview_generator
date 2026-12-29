@@ -305,11 +305,19 @@ class TestNextSteps:
             {"set": [{"flag": "trickplay", "value": True, "library_ids": [library_id]}]} for library_id in ("1", "2")
         ]
 
-    def test_a_refused_change_says_why_and_the_others_are_still_made(
+    def test_a_library_that_refuses_a_change_gets_no_more_and_the_others_do(
         self, wizard_page: Page, app_url_wizard: str
     ) -> None:
         mock_wizard(wizard_page)
-        mock_readiness(wizard_page, [trickplay_off("1"), trickplay_off("2")])
+        save_beside = {"flag": "beside", "value": True, "library_ids": ["1"]}
+        mock_readiness(
+            wizard_page,
+            [
+                trickplay_off("1"),
+                trickplay_off(id="beside_1", actions={"enable": {"action": "apply_flag", "args": save_beside}}),
+                trickplay_off("2"),
+            ],
+        )
         applied: list[dict] = []
         wizard_page.route(
             "**/api/servers/plex-1/health-check/apply",
@@ -328,7 +336,10 @@ class TestNextSteps:
 
         expect(wizard_page.locator(".toast")).to_contain_text("Jellyfin refused")
         expect(wizard_page.get_by_role("button", name="Change them")).to_be_enabled()
-        assert [change["set"][0]["library_ids"] for change in applied] == [["1"], ["2"]]
+        # With only the second of its settings changed, Jellyfin would delete library 1's previews.
+        assert applied == [
+            {"set": [{"flag": "trickplay", "value": True, "library_ids": [library_id]}]} for library_id in ("1", "2")
+        ]
 
     def test_plex_showing_previews_only_at_night_is_said_and_can_be_changed(
         self, wizard_page: Page, app_url_wizard: str
