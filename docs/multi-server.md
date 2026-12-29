@@ -212,7 +212,7 @@ What happens to each server when a webhook arrives for a file:
 | Situation | Result |
 |---|---|
 | The path is in no library of this server with **Previews** on | The server is skipped for that file. |
-| The server hasn't scanned the file yet | Plex and Emby previews are written anyway. Jellyfin's plugin step and Plex chapter thumbnails are retried. |
+| The server hasn't scanned the file yet | Previews are written anyway, except Jellyfin's in off-media mode. Those, Jellyfin's plugin step and Plex chapter thumbnails are retried. |
 | The server is unreachable | Plex and Emby previews can still be written. The rest fails or waits. |
 
 One server failing doesn't stop the others. If Jellyfin's write fails, or its preview folder isn't mounted, the Emby

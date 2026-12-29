@@ -93,7 +93,7 @@ How to mount `/media` depends on your server:
 | Jellyfin, default layout | `rw` |
 | Jellyfin, [off-media mode](guides/previews-readiness.md#jellyfin-config-folder) | `ro` |
 
-Emby and Jellyfin previews are saved next to each video. On a read-only mount, each file fails for that server with "Could not write preview file: … Read-only file system". Other servers that have the same file still get their previews.
+Emby previews, and Jellyfin's by default, are saved next to each video. On a read-only mount, each file fails for that server with "Could not write preview file: … Read-only file system". Other servers that have the same file still get their previews.
 
 Those failed files are not retried. Fix the mount, then run the job again with **Missing only**.
 
@@ -208,7 +208,7 @@ You can choose **Username and password** (an admin account) or **API key** inste
 
 1. On **Files**, check the **Plex config folder** (Plex only, usually `/plex`).
 2. For Emby and Jellyfin, tick the libraries that get previews.
-3. Wait while the app tries to open one video from each library. Fix what it reports, then click **Next**.
+3. Wait while the app tries to open one video from each library folder. Fix what it reports, then click **Next**.
 4. On **Hardware**, check that your GPU is listed, then click **Next**. Each GPU that works gets one worker.
 5. On **Try it**, click **Make previews** to make one video's previews and see them.
 

@@ -198,7 +198,7 @@ How to mount `/media` depends on your server:
 | Jellyfin, default layout | `rw` |
 | Jellyfin, [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) | `ro` |
 
-Emby and Jellyfin previews are saved next to each video. On a read-only mount, each file fails for that server with "Could not write preview file: … Read-only file system". Other servers that have the same file still get their previews.
+Emby previews, and Jellyfin's by default, are saved next to each video. On a read-only mount, each file fails for that server with "Could not write preview file: … Read-only file system". Other servers that have the same file still get their previews.
 
 Those failed files are not retried. Fix the mount, then run the job again with **Missing only**.
 
@@ -313,7 +313,7 @@ You can choose **Username and password** (an admin account) or **API key** inste
 
 1. On **Files**, check the **Plex config folder** (Plex only, usually `/plex`).
 2. For Emby and Jellyfin, tick the libraries that get previews.
-3. Wait while the app tries to open one video from each library. Fix what it reports, then click **Next**.
+3. Wait while the app tries to open one video from each library folder. Fix what it reports, then click **Next**.
 4. On **Hardware**, check that your GPU is listed, then click **Next**. Each GPU that works gets one worker.
 5. On **Try it**, click **Make previews** to make one video's previews and see them.
 
@@ -756,7 +756,7 @@ If none of these apply, keep the built-in.
 | **Servers covered** | Plex, Emby and Jellyfin | Plex | Jellyfin | Emby |
 | **HDR and Dolby Vision** | Converted to normal colours | Not converted, Plex staff said in 2021 [P3][p3] | Converted if tone mapping is on [J3][j3] | Converted since Emby 4.8 [E3][e3] |
 | **Skip Intro and Skip Credits** | All three servers | Yes, with Plex Pass [P7][p7] [P8][p8] | Needs a plugin [J6][j6] | Intros, with Premiere [E6][e6] [E5][e5] |
-| **Setup** | A container, a GPU and folder access | One setting | Library settings | One library setting |
+| **Setup** | A container and folder access. A GPU is optional | One setting | Library settings | One library setting |
 | **Price** | Free, MIT licence | Free, no Plex Pass needed [P5][p5] | Free, open source | Free, no Premiere needed [E5][e5] |
 
 ### GPUs
@@ -784,7 +784,7 @@ So this app needs write access to Plex's config folder for Plex, and to the medi
 
 ### Skip Intro and Skip Credits
 
-This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. See [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
+This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. Emby and Jellyfin need this app's plugin, and Skip Intro in Emby needs Emby Premiere. See [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
 
 - Plex finds TV intros, and credits on episodes and movies. The server's admin and each viewer (or their Plex Home) need Plex Pass, with this app too. [P7][p7] [P8][p8]
 - Jellyfin 10.10 and later shows skip buttons but needs a plugin to find the times. Jellyfin's own plugin takes them from chapter names. [J6][j6]
@@ -818,7 +818,7 @@ Both playback features need Plex Pass.
 | Windows with an AMD or Intel GPU, or an Intel Mac | The built-in, unless you have a Linux machine for this app. Docker can't reach those GPUs, so this app would use the CPU. |
 | A Mac with Apple silicon | This app, with the Mac as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/) |
 | No Docker, or no write access to where previews are saved | The built-in |
-| You want Plex chapter thumbnails made by this app's CPU workers | [This app](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails), with Plex 1.43.4 or newer |
+| You want Plex chapter thumbnails (off by default, made on the CPU) | [This app](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails), with Plex 1.43.4 or newer |
 | One preview file for a Roku app | A small tool such as [bifgen](https://github.com/entrez/bifgen) |
 
 For Jellyfin without write access to the media, this app can save to [Jellyfin's config folder](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) instead.
@@ -954,18 +954,18 @@ Media Preview Generator decodes each video with FFmpeg on the GPU and writes the
 
 A new import gets its previews without waiting for Plex's maintenance window. This app makes one thumbnail every 10 seconds by default, so compare speeds at the same interval ([comparison](https://mediapreviewgenerator.dev/comparison/)).
 
-Add your GPU to the container. For NVIDIA:
+Add your GPU to the `docker run` command. For NVIDIA:
 
 ```bash
---gpus all
--e NVIDIA_VISIBLE_DEVICES=all
--e NVIDIA_DRIVER_CAPABILITIES=all
+  --gpus all \
+  -e NVIDIA_VISIBLE_DEVICES=all \
+  -e NVIDIA_DRIVER_CAPABILITIES=all \
 ```
 
 For Intel or AMD:
 
 ```bash
---device /dev/dri:/dev/dri
+  --device /dev/dri:/dev/dri \
 ```
 
 [Getting started](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration) has the `docker run` and Compose files, Unraid, Windows and macOS. A GPU in another machine can join as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/).
@@ -1110,9 +1110,9 @@ Details are in [Output formats per server](https://mediapreviewgenerator.dev/mul
 What it needs:
 
 - Jellyfin 10.10 or newer ([why](https://mediapreviewgenerator.dev/guides/previews-readiness/#version)). Skip Intro and Skip Credits need 10.11 or 12.0 ([requirements](https://mediapreviewgenerator.dev/skip-intro-credits/)).
-- For files next to the media: the media folder mounted read-write, with `PUID` and `PGID` matching the media's owner.
+- For files next to the media: **Save trickplay images next to media** on in each library, and the media folder mounted read-write, with `PUID` and `PGID` matching the media's owner.
 - For files off the media drive: the Jellyfin config folder mounted read-write.
-- **Enable trickplay image extraction** on in each library. With it off, Jellyfin [deletes the images](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/#where-the-images-are-and-how-to-turn-trickplay-off). Set **Save trickplay images next to media** and scan-time extraction as described [below](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/#when-you-need-the-media-preview-bridge-plugin).
+- **Enable trickplay image extraction** on in each library. With it off, Jellyfin [deletes the images](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/#where-the-images-are-and-how-to-turn-trickplay-off). Set scan-time extraction as described [below](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/#when-you-need-the-media-preview-bridge-plugin).
 - Tile settings that match Jellyfin's server trickplay options. **Apply recommended** on the Jellyfin server sets them ([details](https://mediapreviewgenerator.dev/guides/previews-readiness/#trickplay-options)).
 
 The [**Setup Health**](https://mediapreviewgenerator.dev/guides/previews-readiness/) tab (**Servers → Edit**) checks these and can fix them.
@@ -3684,9 +3684,9 @@ server. The tab notices it within an hour.
 | **Matching audio across a season** | Use the amd64 Docker image. The arm64 image and some custom ffmpeg builds lack chromaprint. |
 | **On-screen credit text** | Use the Docker image. A check that timed out clears itself after 10 minutes. |
 
-#### Log: "Credit text detection on \<device\>: CPU" on a GPU host
+#### Credit text is read on the CPU on a GPU host
 
-Check the GPU is passed into the container. If the reason is "this app can't read credits on this type of GPU", there is
+The log says "Credit text detection on … : CPU". Check the GPU is passed into the container. If the reason is "this app can't read credits on this type of GPU", there is
 nothing to fix. The arm64 image always uses the CPU.
 
 #### Log: "read on the CPU until the app restarts" or a GPU crash
@@ -3712,9 +3712,9 @@ On other Linux hosts:
 2. Rebuild the initramfs.
 3. Reboot.
 
-#### Log: "Credits decoding on \<device\> doesn't match the reference decode"
+#### Credits decoding doesn't match the reference decode
 
-For a decode error, check the GPU is passed into the container. If frames differ, open an issue with the line.
+The log says "Credits decoding on … doesn't match the reference decode". For a decode error, check the GPU is passed into the container. If frames differ, open an issue with the line.
 
 #### Log: fingerprint ffmpegs or ffprobes "are still stuck"
 
@@ -3778,7 +3778,7 @@ Set it in **Settings → Processing options → Thumbnails → HDR tone mapping*
 | CPU only | Previews have a green and purple tint. |
 
 > [!IMPORTANT]
-> NVIDIA users: set `NVIDIA_DRIVER_CAPABILITIES=all` (or include `graphics`). Without it, a Profile 5 file that CUDA tone mapping fails on gets a green and purple tint.
+> NVIDIA users: set `NVIDIA_DRIVER_CAPABILITIES=all` (or include `graphics`). Without it, Profile 5 files get a green and purple tint if CUDA tone mapping fails or isn't in your FFmpeg.
 
 To set it:
 
@@ -3860,7 +3860,7 @@ ls -la "/path/to/Library/Application Support/Plex Media Server"
 
 | What you see | Cause | What to do |
 |---|---|---|
-| `VAAPI device … permission denied` | The container can't open the GPU. | Pass the whole `/dev/dri` folder to the container. |
+| `VAAPI device … permission denied` | The container can't open the GPU. | Pass the whole `/dev/dri` folder to the container. If you already do, run `ls -l /dev/dri` on the host and check that the device's group can read and write it. |
 | Green and purple Dolby Vision Profile 5 previews on Intel or AMD | The container has no GPU it can use for them. | Add `--device /dev/dri:/dev/dri`. |
 | Green and purple Dolby Vision Profile 5 previews on NVIDIA | CUDA tone mapping failed and there is no Vulkan. | Set `NVIDIA_DRIVER_CAPABILITIES=all`. If that doesn't help, start the container with `--runtime=nvidia`. |
 
@@ -4625,7 +4625,7 @@ What happens to each server when a webhook arrives for a file:
 | Situation | Result |
 |---|---|
 | The path is in no library of this server with **Previews** on | The server is skipped for that file. |
-| The server hasn't scanned the file yet | Plex and Emby previews are written anyway. Jellyfin's plugin step and Plex chapter thumbnails are retried. |
+| The server hasn't scanned the file yet | Previews are written anyway, except Jellyfin's in off-media mode. Those, Jellyfin's plugin step and Plex chapter thumbnails are retried. |
 | The server is unreachable | Plex and Emby previews can still be written. The rest fails or waits. |
 
 One server failing doesn't stop the others. If Jellyfin's write fails, or its preview folder isn't mounted, the Emby
@@ -6140,7 +6140,7 @@ A job object:
     "current_item": "Movie Title",
     "total_items": 100,
     "processed_items": 45,
-    "speed": "0.0x",
+    "speed": "...",
     "current_file": "/media/movies/Movie Title.mkv",
     "current_files": [],
     "outcome": {"generated": 40, "skipped_bif_exists": 5},

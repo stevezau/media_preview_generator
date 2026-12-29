@@ -1460,7 +1460,7 @@ A job object:
     "current_item": "Movie Title",
     "total_items": 100,
     "processed_items": 45,
-    "speed": "0.0x",
+    "speed": "...",
     "current_file": "/media/movies/Movie Title.mkv",
     "current_files": [],
     "outcome": {"generated": 40, "skipped_bif_exists": 5},

@@ -41,18 +41,18 @@ Media Preview Generator decodes each video with FFmpeg on the GPU and writes the
 
 A new import gets its previews without waiting for Plex's maintenance window. This app makes one thumbnail every 10 seconds by default, so compare speeds at the same interval ([comparison](comparison.md)).
 
-Add your GPU to the container. For NVIDIA:
+Add your GPU to the `docker run` command. For NVIDIA:
 
 ```bash
---gpus all
--e NVIDIA_VISIBLE_DEVICES=all
--e NVIDIA_DRIVER_CAPABILITIES=all
+  --gpus all \
+  -e NVIDIA_VISIBLE_DEVICES=all \
+  -e NVIDIA_DRIVER_CAPABILITIES=all \
 ```
 
 For Intel or AMD:
 
 ```bash
---device /dev/dri:/dev/dri
+  --device /dev/dri:/dev/dri \
 ```
 
 [Getting started](getting-started.md#gpu-acceleration) has the `docker run` and Compose files, Unraid, Windows and macOS. A GPU in another machine can join as a [worker node](remote-nodes.md).

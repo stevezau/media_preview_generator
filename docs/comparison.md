@@ -39,7 +39,7 @@ If none of these apply, keep the built-in.
 | **Servers covered** | Plex, Emby and Jellyfin | Plex | Jellyfin | Emby |
 | **HDR and Dolby Vision** | Converted to normal colours | Not converted, Plex staff said in 2021 [P3][p3] | Converted if tone mapping is on [J3][j3] | Converted since Emby 4.8 [E3][e3] |
 | **Skip Intro and Skip Credits** | All three servers | Yes, with Plex Pass [P7][p7] [P8][p8] | Needs a plugin [J6][j6] | Intros, with Premiere [E6][e6] [E5][e5] |
-| **Setup** | A container, a GPU and folder access | One setting | Library settings | One library setting |
+| **Setup** | A container and folder access. A GPU is optional | One setting | Library settings | One library setting |
 | **Price** | Free, MIT licence | Free, no Plex Pass needed [P5][p5] | Free, open source | Free, no Premiere needed [E5][e5] |
 
 ### GPUs
@@ -67,7 +67,7 @@ So this app needs write access to Plex's config folder for Plex, and to the medi
 
 ### Skip Intro and Skip Credits
 
-This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. See [what each server needs](skip-intro-credits.md).
+This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. Emby and Jellyfin need this app's plugin, and Skip Intro in Emby needs Emby Premiere. See [what each server needs](skip-intro-credits.md).
 
 - Plex finds TV intros, and credits on episodes and movies. The server's admin and each viewer (or their Plex Home) need Plex Pass, with this app too. [P7][p7] [P8][p8]
 - Jellyfin 10.10 and later shows skip buttons but needs a plugin to find the times. Jellyfin's own plugin takes them from chapter names. [J6][j6]
@@ -101,7 +101,7 @@ Both playback features need Plex Pass.
 | Windows with an AMD or Intel GPU, or an Intel Mac | The built-in, unless you have a Linux machine for this app. Docker can't reach those GPUs, so this app would use the CPU. |
 | A Mac with Apple silicon | This app, with the Mac as a [worker node](remote-nodes.md) |
 | No Docker, or no write access to where previews are saved | The built-in |
-| You want Plex chapter thumbnails made by this app's CPU workers | [This app](guides.md#plex-chapter-thumbnails), with Plex 1.43.4 or newer |
+| You want Plex chapter thumbnails (off by default, made on the CPU) | [This app](guides.md#plex-chapter-thumbnails), with Plex 1.43.4 or newer |
 | One preview file for a Roku app | A small tool such as [bifgen](https://github.com/entrez/bifgen) |
 
 For Jellyfin without write access to the media, this app can save to [Jellyfin's config folder](guides/previews-readiness.md#jellyfin-config-folder) instead.

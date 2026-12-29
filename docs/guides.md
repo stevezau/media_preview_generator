@@ -1653,9 +1653,9 @@ server. The tab notices it within an hour.
 | **Matching audio across a season** | Use the amd64 Docker image. The arm64 image and some custom ffmpeg builds lack chromaprint. |
 | **On-screen credit text** | Use the Docker image. A check that timed out clears itself after 10 minutes. |
 
-#### Log: "Credit text detection on \<device\>: CPU" on a GPU host
+#### Credit text is read on the CPU on a GPU host
 
-Check the GPU is passed into the container. If the reason is "this app can't read credits on this type of GPU", there is
+The log says "Credit text detection on … : CPU". Check the GPU is passed into the container. If the reason is "this app can't read credits on this type of GPU", there is
 nothing to fix. The arm64 image always uses the CPU.
 
 #### Log: "read on the CPU until the app restarts" or a GPU crash
@@ -1681,9 +1681,9 @@ On other Linux hosts:
 2. Rebuild the initramfs.
 3. Reboot.
 
-#### Log: "Credits decoding on \<device\> doesn't match the reference decode"
+#### Credits decoding doesn't match the reference decode
 
-For a decode error, check the GPU is passed into the container. If frames differ, open an issue with the line.
+The log says "Credits decoding on … doesn't match the reference decode". For a decode error, check the GPU is passed into the container. If frames differ, open an issue with the line.
 
 #### Log: fingerprint ffmpegs or ffprobes "are still stuck"
 
@@ -1747,7 +1747,7 @@ Set it in **Settings → Processing options → Thumbnails → HDR tone mapping*
 | CPU only | Previews have a green and purple tint. |
 
 > [!IMPORTANT]
-> NVIDIA users: set `NVIDIA_DRIVER_CAPABILITIES=all` (or include `graphics`). Without it, a Profile 5 file that CUDA tone mapping fails on gets a green and purple tint.
+> NVIDIA users: set `NVIDIA_DRIVER_CAPABILITIES=all` (or include `graphics`). Without it, Profile 5 files get a green and purple tint if CUDA tone mapping fails or isn't in your FFmpeg.
 
 To set it:
 
@@ -1829,7 +1829,7 @@ ls -la "/path/to/Library/Application Support/Plex Media Server"
 
 | What you see | Cause | What to do |
 |---|---|---|
-| `VAAPI device … permission denied` | The container can't open the GPU. | Pass the whole `/dev/dri` folder to the container. |
+| `VAAPI device … permission denied` | The container can't open the GPU. | Pass the whole `/dev/dri` folder to the container. If you already do, run `ls -l /dev/dri` on the host and check that the device's group can read and write it. |
 | Green and purple Dolby Vision Profile 5 previews on Intel or AMD | The container has no GPU it can use for them. | Add `--device /dev/dri:/dev/dri`. |
 | Green and purple Dolby Vision Profile 5 previews on NVIDIA | CUDA tone mapping failed and there is no Vulkan. | Set `NVIDIA_DRIVER_CAPABILITIES=all`. If that doesn't help, start the container with `--runtime=nvidia`. |
 

@@ -1836,8 +1836,8 @@ class TestTheReference:
     def test_every_field_of_a_node_row_is_in_the_reference(self, client, nodes):
         node_id = _add(client).get_json()["id"]
         text = self.REFERENCE.read_text(encoding="utf-8")
-        paragraph = text.split("\nA `NODE_ROW` ", 1)[1].split("\n\n", 1)[0]
-        assert sorted(key for key in _row(client, node_id) if f"`{key}`" not in paragraph) == []
+        section = text.split("\n#### NODE_ROW fields\n", 1)[1].split("\n#### ", 1)[0]
+        assert sorted(key for key in _row(client, node_id) if f"`{key}`" not in section) == []
 
     def test_every_nodes_route_the_app_serves_is_in_the_reference(self, client):
         text = self.REFERENCE.read_text(encoding="utf-8")

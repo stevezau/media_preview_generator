@@ -81,8 +81,8 @@ Then match the GPU line to your machine:
 | NVIDIA GPU | Replace it with `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all`. |
 | No GPU, Docker on a Mac, or Windows without NVIDIA | Delete it. |
 
-Plex previews are saved in `/plex`, so with Plex alone you can mount the media read-only (`:ro`). Emby and Jellyfin
-previews are saved next to each video, so the media folder must be writable.
+Plex previews are saved in `/plex`, so with Plex alone you can mount the media read-only (`:ro`). Emby previews,
+and Jellyfin's by default, are saved next to each video, so for those the media folder must be writable.
 
 When the container runs, open `http://YOUR_IP:8080`, choose an access token and follow the setup wizard. It checks that the
 app can open your files, finds your GPU and lets you make a first preview.

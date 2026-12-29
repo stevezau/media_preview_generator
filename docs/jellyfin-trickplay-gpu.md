@@ -81,9 +81,9 @@ Details are in [Output formats per server](multi-server.md#per-vendor-output-for
 What it needs:
 
 - Jellyfin 10.10 or newer ([why](guides/previews-readiness.md#version)). Skip Intro and Skip Credits need 10.11 or 12.0 ([requirements](skip-intro-credits.md)).
-- For files next to the media: the media folder mounted read-write, with `PUID` and `PGID` matching the media's owner.
+- For files next to the media: **Save trickplay images next to media** on in each library, and the media folder mounted read-write, with `PUID` and `PGID` matching the media's owner.
 - For files off the media drive: the Jellyfin config folder mounted read-write.
-- **Enable trickplay image extraction** on in each library. With it off, Jellyfin [deletes the images](#where-the-images-are-and-how-to-turn-trickplay-off). Set **Save trickplay images next to media** and scan-time extraction as described [below](#when-you-need-the-media-preview-bridge-plugin).
+- **Enable trickplay image extraction** on in each library. With it off, Jellyfin [deletes the images](#where-the-images-are-and-how-to-turn-trickplay-off). Set scan-time extraction as described [below](#when-you-need-the-media-preview-bridge-plugin).
 - Tile settings that match Jellyfin's server trickplay options. **Apply recommended** on the Jellyfin server sets them ([details](guides/previews-readiness.md#trickplay-options)).
 
 The [**Setup Health**](guides/previews-readiness.md) tab (**Servers → Edit**) checks these and can fix them.
