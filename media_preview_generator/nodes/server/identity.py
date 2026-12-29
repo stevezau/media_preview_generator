@@ -21,7 +21,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from loguru import logger
 
@@ -191,25 +191,19 @@ def _key_matches(authorization: str, key: bytes) -> bool:
     return bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), key)
 
 
-def seconds_to_wait(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, caller: str) -> int:
-    """How long this caller is held back for wrong keys; 0 when its key may be checked now.
+class KeyCheck(NamedTuple):
+    """Whether a request's key lets it in; ``wait_s`` is above 0 for a caller held back for wrong keys."""
 
-    The right key is let through, or a stranger at the same address (behind the same proxy, or a Docker that hides the
-    callers' addresses) could cut the app off. Not a short one: there, a right guess would show through the limit.
-
-    Args:
-        authorization: The request's ``Authorization`` header ("" without one).
-        key: The node's key, UTF-8 encoded.
-        wrong_keys: The node app's limit (:func:`wrong_key_limit`).
-        caller: The caller's address as the server saw it.
-    """
-    if len(key) >= UNGUESSABLE_KEY_LENGTH and _key_matches(authorization, key):
-        return 0
-    return wrong_keys.blocked_for(caller)
+    accepted: bool
+    wait_s: int = 0
 
 
-def key_accepted(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, caller: str) -> bool:
-    """Whether a request carries the node's key; one that doesn't is counted against its caller.
+def check_caller(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, caller: str) -> KeyCheck:
+    """Check the key a request carries; a wrong one is counted against its caller.
+
+    A caller over the limit still gets in with the right key, or a stranger at the same address (behind the same proxy,
+    or a Docker that hides the callers' addresses) could cut the app off. Not with a short one: there, a right guess
+    would show through the limit.
 
     Args:
         authorization: The request's ``Authorization`` header ("" without one).
@@ -217,10 +211,15 @@ def key_accepted(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, call
         wrong_keys: The node app's limit (:func:`wrong_key_limit`).
         caller: The caller's address as the server saw it.
     """
-    ok = _key_matches(authorization, key)
-    if not ok:
+    right = _key_matches(authorization, key)
+    if right and len(key) >= UNGUESSABLE_KEY_LENGTH:
+        return KeyCheck(True)
+    wait_s = wrong_keys.blocked_for(caller)
+    if wait_s:
+        return KeyCheck(False, wait_s)
+    if not right:
         wrong_keys.note_wrong(caller)
-    return ok
+    return KeyCheck(right)
 
 
 @dataclass(frozen=True)

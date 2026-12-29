@@ -1,6 +1,6 @@
 """Sign-in and access token API routes."""
 
-from flask import Response, jsonify, session
+from flask import Response, jsonify
 
 from ..auth import (
     TokenNotSavedError,
@@ -74,7 +74,7 @@ def _token_env_controlled_response() -> tuple[Response, int] | None:
 def api_regenerate_token():
     """Replace the access token and answer with the new one, the only time it is shown.
 
-    The session is cleared, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token, 500
+    The session ends, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token, 500
     when the new one can't be saved (the old one stays, and so does the session).
     """
     refused = _token_env_controlled_response()
@@ -84,7 +84,7 @@ def api_regenerate_token():
         new_token = regenerate_token()
     except TokenNotSavedError as e:
         return api_error(str(e), 500, success=False)
-    session.clear()
+    end_session()
     response = jsonify({"success": True, "token": new_token})
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -102,7 +102,7 @@ def api_set_token():
     ``WEB_AUTH_TOKEN`` env var is set (env always wins; tell the user to
     remove it first).
 
-    On success the session is cleared so all open browser tabs land on the
+    On success the session ends, so all open browser tabs land on the
     login page and have to re-enter the new token — same behaviour as
     /api/token/regenerate.
     """
@@ -123,5 +123,5 @@ def api_set_token():
     if not result.get("success"):
         return jsonify(result), 400
 
-    session.clear()
+    end_session()
     return jsonify({"success": True, "token": mask_token(new_token)})

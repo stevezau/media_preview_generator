@@ -332,6 +332,9 @@ class TestPlexWebhook:
 
         assert response.status_code == 202, response.get_data(as_text=True)
         assert response.get_json()["kind"] == "plex"
+        assert response.get_json()["status"] == "queued"
+        # The sender gave an id. Whoever holds the webhook secret could count through them, so no path goes back.
+        assert "/data/" not in response.get_data(as_text=True)
         proc.assert_called_once()
         item_id_by_server = proc.call_args.kwargs["item_id_by_server"]
         assert item_id_by_server == {"plex-1": "557676"}, (

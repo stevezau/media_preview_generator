@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from pymediainfo import MediaInfo
 
 from media_preview_generator.processing import media_details
 from media_preview_generator.processing.hdr_detection import track_dynamic_range
@@ -63,6 +64,10 @@ def test_a_playlist_named_like_a_video_reaches_no_address(tmp_path):
         f"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nhttp://127.0.0.1:{server.server_port}/reboot\n#EXT-X-ENDLIST\n"
     )
     try:
+        MediaInfo.parse(str(movie))
+        if not asked:
+            pytest.skip("this MediaInfo can't fetch an address, so there is nothing to check")
+        asked.clear()
         read_media_info(str(movie))
     finally:
         server.shutdown()
