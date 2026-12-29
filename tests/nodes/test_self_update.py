@@ -119,16 +119,24 @@ class Clock:
 @pytest.fixture
 def make(tmp_path, github, home):
     folder = tmp_path / "config" / "update"
+    over = threading.Event()
 
     def build(running=lambda: 0, version=OLD_VERSION, commit=OLD_COMMIT, **kwargs) -> self_update.SelfUpdate:
         kwargs.setdefault("api_url", f"{github.url}/api")
         kwargs.setdefault("raw_url", f"{github.url}/raw")
         kwargs.setdefault("session", direct_session())
         kwargs.setdefault("poll_s", 0.01)
-        return self_update.SelfUpdate(str(folder), running, version, commit, **kwargs)
+        return self_update.SelfUpdate(str(folder), lambda: 0 if over.is_set() else running(), version, commit, **kwargs)
 
     build.folder = folder
-    return build
+    yield build
+    # An update still waiting would go on sleeping in the tests after this one: it goes on, and finds no such commit.
+    github.compare = dict.fromkeys(github.compare, (404, ""))
+    over.set()
+    for thread in threading.enumerate():
+        if thread.name == "node-update":
+            thread.join(10)
+            assert not thread.is_alive()
 
 
 def _state(update: self_update.SelfUpdate, state: str) -> dict:

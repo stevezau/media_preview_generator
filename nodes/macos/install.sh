@@ -11,8 +11,9 @@
 # without this shell's environment.
 #
 # The download's menu bar icon goes to ~/Applications/Media Preview Node.app; --no-icon leaves it out.
+# The node uses port 9494, or the next free one, and an update keeps its port; --port sets another.
 #
-# Usage: ./install.sh [--port 9494] [--plex-config-dir "<folder>"] [--allow-firewall] [--no-icon]
+# Usage: ./install.sh [--port 9500] [--plex-config-dir "<folder>"] [--allow-firewall] [--no-icon]
 #                     [--source <PlexDbNode folder>]
 set -euo pipefail
 # Not part of --help: it needs _common.sh next to it (the download has both).
@@ -28,7 +29,7 @@ readonly here
 # shellcheck source=nodes/macos/_common.sh
 source "$here/_common.sh"
 
-port=9494
+port=""
 plex_config_dir=""
 allow_firewall=false
 with_icon=true
@@ -41,15 +42,17 @@ while [[ $# -gt 0 ]]; do
         --allow-firewall) allow_firewall=true; shift ;;
         --no-icon) with_icon=false; shift ;;
         --source) source="${2:?--source needs a folder}"; shift 2 ;;
-        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "Unknown option $1. Run $0 --help for the options." ;;
     esac
 done
 
 require_mac "This installs the macOS node. For Linux, use the Docker image (nodes/plex-db)." node \
     "Run this as the macOS user Plex runs as, without sudo: the node must run as that user."
-require_port "$port"
-port="$((10#$port))"
+if [[ -n "$port" ]]; then
+    require_port "$port"
+    port="$((10#$port))"
+fi
 
 if [[ -z "$source" ]]; then
     for candidate in "$here/PlexDbNode" "$here" "$here/../../dist/PlexDbNode"; do
@@ -71,6 +74,7 @@ fi
 # The node's current port, when it is installed: arguments are <program> --port <port> ...
 old_port=""
 [[ ! -f "$agent" ]] || old_port="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
+[[ -n "$port" ]] || port="$(default_port "$old_port")"
 if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi
@@ -133,4 +137,7 @@ if [[ "$with_icon" == true && -f "$here/$icon_zip_name" ]]; then
 fi
 
 print_connection "Plex database node" "$port" "$key"
+if [[ "$port" != 9494 ]]; then
+    echo "If the app shows port 9494 for this node, change it to $port."
+fi
 firewall_hint "$allow_firewall"

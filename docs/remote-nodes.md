@@ -17,7 +17,8 @@ schedules, your server tokens and every write to your servers.
 | Plex is on another machine, or installed on Windows or macOS without Docker. | A **Plex database node** |
 | The app, the GPU and Plex in Docker are all on one machine. | No node |
 
-You only need the Plex database node for Intro & Credits markers, chapter thumbnails, loudness or voice activity in Plex.
+You only need the Plex database node for Intro & Credits markers, chapter thumbnails, loudness or voice activity in Plex,
+and for Library Health's counts of them.
 For previews alone, mounting Plex's config folder is enough.
 
 ## Two kinds of node
@@ -68,7 +69,7 @@ A worker node must run the same version as the app. After you update the app,
 6. Under **Use it for**, pick your Plex server, then click **Add node**.
 
 The app calls this node, so the app must be able to reach port 9494 on it. With the app in Docker Desktop on the same
-Windows PC or Mac, the address is `http://host.docker.internal:9494`.
+Windows PC or Mac, the address is `http://host.docker.internal:9494`. On a Mac, use the port the installer printed.
 
 You can change the node later in **Servers → your Plex → Edit → Connection → Plex database**.
 

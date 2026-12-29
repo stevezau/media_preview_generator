@@ -46,8 +46,8 @@ Run these, with the app's version in place of both `X.Y.Z`:
 
 ```bash
 mkdir -p ~/mpg-node && cd ~/mpg-node
-curl -fsSLO --fail-early "https://raw.githubusercontent.com/stevezau/media_preview_generator/X.Y.Z/nodes/macos/{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}"
-chmod +x install-worker.sh uninstall-worker.sh
+curl -fsSLO --fail-early "https://raw.githubusercontent.com/stevezau/media_preview_generator/X.Y.Z/nodes/macos/{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}" &&
+chmod +x install-worker.sh uninstall-worker.sh &&
 ./install-worker.sh --version X.Y.Z
 ```
 
@@ -60,12 +60,11 @@ The installer prints an address and a key. Then [finish in the app](#finish-in-t
 | `--app http://192.168.1.10:8080` | The app's address. The node calls the app there. |
 | `--code XXXX-XXXX` | The code from **Add node**. Needed the first time with `--app`. |
 | `--name gaming-pc` | The name the app shows for this node. |
-| `--port 9495` | Uses another port (default 9494). |
+| `--port 9495` | Uses this port. Without it, a new node takes 9494 or the next free port, and an update keeps the node's port. |
 | `--no-icon` | Leaves out the menu bar icon. |
 | `--allow-firewall` | Lets other machines reach the node when the macOS firewall is on. |
 
-Use `--port` if the Plex database node runs on the same Mac. `--allow-firewall` is only for a node added by address, and
-asks for your password once.
+`--allow-firewall` is only for a node added by address, and asks for your password once.
 
 ### HDR files fail on a Mac
 
@@ -84,8 +83,8 @@ Run these, with the new version in place of both `X.Y.Z`:
 
 ```bash
 mkdir -p ~/mpg-node && cd ~/mpg-node
-curl -fsSLO --fail-early "https://raw.githubusercontent.com/stevezau/media_preview_generator/X.Y.Z/nodes/macos/{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}"
-chmod +x install-worker.sh uninstall-worker.sh
+curl -fsSLO --fail-early "https://raw.githubusercontent.com/stevezau/media_preview_generator/X.Y.Z/nodes/macos/{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}" &&
+chmod +x install-worker.sh uninstall-worker.sh &&
 ./install-worker.sh --version X.Y.Z
 ```
 

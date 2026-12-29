@@ -147,9 +147,9 @@ docker rm -f plex-marker-agent
 
 Add `-v plex-db-node-config:/config` to your `docker run`, or the compose file's `volumes:` line.
 
-### Replace the Plex marker agent
+### If your `.env` has `AGENT_TOKEN`<a id="replace-the-plex-marker-agent"></a>
 
-Replace the old compose file with this one and run `docker compose up -d`. Your `.env` with `AGENT_TOKEN` keeps working.
+Keep that `.env`: it still works. Use this page's compose file and run `docker compose up -d`.
 
 ## Remove
 

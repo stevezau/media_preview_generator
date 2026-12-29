@@ -47,9 +47,9 @@ run here. The node keeps its settings, and its port unless --port names another.
 --app and --code make the node connect to the app. A first install without them prints the node's address and key to
 type into the app. --name is the name the app shows. --allow-firewall lets other machines reach the node when the macOS firewall
 is on (asks for your password once). The node gets a menu bar icon, ~/Applications/Media Preview Node.app;
---no-icon leaves it out.
+--no-icon leaves it out. The node uses port 9494, or the next free one, and an update keeps its port; --port sets another.
 
-Usage: ./install-worker.sh --version X.Y.Z [--commit SHA] [--app URL --code CODE] [--name NAME] [--port 9494]
+Usage: ./install-worker.sh --version X.Y.Z [--commit SHA] [--app URL --code CODE] [--name NAME] [--port 9500]
                            [--allow-firewall] [--no-icon]
 EOF
 }
@@ -161,8 +161,10 @@ check_version
 macos="$(sw_vers -productVersion)"
 (( ${macos%%.*} >= prebuilt_macos )) || echo "This Mac has macOS $macos. Before macOS $prebuilt_macos the install has to" \
     "compile OpenCV: it takes much longer and needs Xcode's command line tools (xcode-select --install)."
-# A --port that is wrong stops here; keep_port settles the one in use once the installed node's is read.
-[[ -z "$port" ]] || require_port "$port"
+if [[ -n "$port" ]]; then
+    require_port "$port"
+    port="$((10#$port))"
+fi
 
 # plist_value <key path> <plist or JSON file>: nothing when the file or the key isn't there.
 plist_value() {
@@ -387,14 +389,6 @@ if [[ -f "$agent" ]]; then
     old_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$agent" 2>/dev/null || true)"
 fi
 
-# keep_port: without --port the installed node keeps its port, so the app still finds it.
-keep_port() {
-    port="${port:-${old_port:-9494}}"
-    require_port "$port"
-    port="$((10#$port))"
-}
-keep_port
-
 # keep_link_settings: what this run wasn't given stays as the login item has it.
 keep_link_settings() {
     [[ -n "$app_url" ]] || app_url="$(plist_value EnvironmentVariables.APP_URL "$agent")"
@@ -406,6 +400,7 @@ keep_link_settings
 old_real_python="$(real_python "$old_python" || true)"
 listed_before=false
 firewall_lists "$old_real_python" && listed_before=true
+[[ -n "$port" ]] || port="$(default_port "$old_port")"
 health="http://127.0.0.1:$port/v1/health"
 # Checked again once the old node is stopped; this only saves a long build when another program has the port.
 if [[ "$old_port" != "$port" ]] && port_busy "$port"; then

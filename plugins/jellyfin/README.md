@@ -105,7 +105,7 @@ Content-Type: application/json
 - `type` is `Intro`, `Outro` (credits), `Recap` or `Preview`, in any letter case. Numbers are rejected.
 - Times are ticks (1 ms = 10,000 ticks).
 - `segments` is required. Each POST replaces everything stored for the item, and `{"segments": []}` clears it like `DELETE`.
-- `fileSize` (optional, bytes) is the size of the file the markers were detected on. While the file on disk has a different size, the markers aren't served and `GET` reports `stale: true`.
+- `fileSize` (optional, bytes) is the size of the file the markers were detected on. While the file on disk has a different size, the markers aren't served.
 - Without `fileSize`, or when the file can't be read, the markers are always served.
 
 #### Marker errors
@@ -114,7 +114,7 @@ A POST answers 400 with `{"error": "…"}` for:
 
 - Missing `segments`.
 - More than 64 segments.
-- An unsupported type.
+- An entry in `segments` that isn't an object, or has an unsupported type.
 - A negative start, or `endTicks <= startTicks`.
 - `fileSize <= 0`.
 - A non-video item.

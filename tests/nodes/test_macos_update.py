@@ -418,27 +418,9 @@ def test_recovery_removes_a_login_item_that_had_no_previous(tmp_path):
     assert "recovery_stopped=false" in (tmp_path / "out").read_text()
 
 
-@pytest.mark.parametrize(
-    ("given", "installed", "port"),
-    [("", "9700", "9700"), ("", "", "9494"), ("9800", "9700", "9800"), ("", "010", "10"), ("010", "", "10")],
-    ids=["update-keeps", "first-install", "asked", "installed-decimal", "asked-decimal"],
-)
-def test_without_port_the_installed_node_keeps_its_port(given, installed, port):
-    result = run_bash(
-        f"""set -euo pipefail
-source ./_common.sh
-port="{given}"; old_port="{installed}"
-{function_source(INSTALLER, "keep_port")}
-keep_port
-echo "$port"
-"""
-    )
-    assert (result.returncode, result.stdout) == (0, f"{port}\n"), result.stderr
-
-
 def test_the_port_is_settled_from_the_installed_node_before_it_is_used():
     read = TEXT.index('old_port="$(plutil')
-    assert read < TEXT.index("\nkeep_port\n") < TEXT.index('health="http://127.0.0.1:$port')
+    assert read < TEXT.index('port="$(default_port "$old_port")"') < TEXT.index('health="http://127.0.0.1:$port')
 
 
 def _lock(tmp_path: Path, lock: Path) -> object:

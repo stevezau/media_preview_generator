@@ -245,3 +245,30 @@ def test_a_failure_file_that_cant_be_written_changes_nothing(tmp_path):
     env = {**os.environ, "MPG_FAILURE_FILE": str(tmp_path / "missing" / "failure")}
     result = run_bash('set -euo pipefail\nsource ./_common.sh\nfail "No disk space."', env=env)
     assert (result.returncode, result.stderr) == (1, "No disk space.\n")
+
+
+@pytest.mark.parametrize(
+    ("installed", "first_free", "chosen"),
+    [
+        ("", 9494, "9494"),
+        ("", 9496, "9496"),
+        ("9500", 9494, "9500"),
+        ("9500", 9600, "9500"),
+        ("Could not extract value", 9495, "9495"),
+    ],
+)
+def test_default_port_keeps_the_nodes_port_or_takes_the_first_free_one(installed, first_free, chosen):
+    # 9500 busy is the node itself: it still runs while the installer picks.
+    result = _run(
+        f'source ./_common.sh\nport_busy() {{ (( $1 < {first_free} )); }}\ndefault_port "{installed}"',
+    )
+    assert (result.returncode, result.stdout) == (0, f"{chosen}\n")
+
+
+def test_default_port_says_when_every_port_it_tries_is_taken():
+    result = _run(
+        'set -euo pipefail\nsource ./_common.sh\nport_busy() { true; }\nport="$(default_port "")"\necho reached'
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "Pass --port" in result.stderr

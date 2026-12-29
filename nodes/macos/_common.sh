@@ -60,7 +60,22 @@ port_busy() {
 }
 
 fail_port_busy() {
-    fail "Port $1 is in use (the Docker worker and the Plex database node both default to 9494). Pass --port with another number."
+    fail "Port $1 is in use. Pass --port with another number."
+}
+
+# default_port <installed node's port, or nothing>: the port when --port isn't given. An installed node keeps its own;
+# a new one gets the first free port from 9494, so both kinds of node install on one Mac. Anything but a number counts as
+# nothing: plutil prints its error where the port would be.
+default_port() {
+    local _c_port
+    if [[ "$1" =~ ^[0-9]+$ ]]; then
+        echo "$1"
+        return 0
+    fi
+    for (( _c_port = 9494; _c_port < 9514; _c_port++ )); do
+        port_busy "$_c_port" || { echo "$_c_port"; return 0; }
+    done
+    fail "Ports 9494 to 9513 are all in use. Pass --port with another number."
 }
 
 # bootout_agent <label>: stop a launchd agent by its label alone and wait (up to 30 s) until launchd no longer has it.
