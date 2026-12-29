@@ -1487,7 +1487,7 @@ Reads Plex, Emby, Jellyfin, Sonarr, Radarr or `{"path": "..."}` bodies and sends
 it (an Emby or Jellyfin event: only the sender).
 
 `202` with `status: "queued"`, `kind`, `canonical_path`, `job_id` and `message`. `canonical_path` is left out when the
-body names an item by its id. Several files return `jobs` plus `version_count` or `file_count`. `status` is
+body gives an item's id and no path. Several files return `jobs` plus `version_count` or `file_count`. `status` is
 `ignored_duplicate` for a repeat and `ignored` for anything not acted on (with webhooks turned off too). `400` for an
 unrecognised payload, `413` above 1 MiB.
 

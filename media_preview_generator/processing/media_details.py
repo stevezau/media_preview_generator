@@ -255,8 +255,7 @@ def read_media_info(video_file: str, *, ffmpeg_path: str | None = None, **parse_
         The file's details, or a video track holding ffprobe's when MediaInfo's answer can't be read.
 
     Raises:
-        OSError: The file is missing, or the MediaInfo library can't be loaded.
-        RuntimeError: MediaInfo couldn't open the file.
+        OSError: The file is missing or can't be opened, or the MediaInfo library can't be loaded.
     """
     try:
         media_info = MediaInfo.parse(video_file, **parse_options)

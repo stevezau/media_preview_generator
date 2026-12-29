@@ -339,8 +339,8 @@ Two notices can appear here and in the bell:
 
 ### Reverse proxy
 
-The app serves HTTP on port `8080`. A reverse proxy must forward WebSocket upgrade requests, which carry the
-[live updates](reference.md#websocket-events). A proxy with its own sign-in can
+The app serves HTTP on port `8080`. Its [live updates](reference.md#websocket-events) are ordinary HTTP requests, so the
+proxy needs no WebSocket settings. A proxy with its own sign-in can
 [sign users in](reference.md#reverse-proxy-sign-in-auth_methodproxy) here too.
 
 If the proxy has its own sign-in, let `/api/webhooks/` and `/api/node-link/` through without it, or give Radarr, Sonarr
@@ -352,8 +352,6 @@ and [worker nodes](remote-nodes.md) the app's direct address. Both check their o
 location / {
     proxy_pass http://localhost:8080;
     proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -365,7 +363,7 @@ location / {
 Enable the required modules first:
 
 ```bash
-sudo a2enmod proxy proxy_http proxy_wstunnel rewrite headers
+sudo a2enmod ssl proxy proxy_http headers
 sudo systemctl restart apache2
 ```
 
@@ -383,10 +381,6 @@ Example HTTPS virtual host:
     RequestHeader set X-Forwarded-Proto https
     RequestHeader set X-Forwarded-Ssl on
 
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule /(.*) ws://127.0.0.1:8080/$1 [P,L]
-
     ProxyPass / http://127.0.0.1:8080/
     ProxyPassReverse / http://127.0.0.1:8080/
 
@@ -399,7 +393,7 @@ Example HTTPS virtual host:
 
 #### Traefik
 
-Traefik v2 and later forwards WebSocket upgrades by itself. A standard HTTP router and service is enough.
+A standard HTTP router and service is enough.
 
 ### Authentication
 
@@ -566,7 +560,8 @@ docker run -d --name media-preview-node -p 9494:9494 \
 
 This is for a node added by address. Over plain `http` the app sends it the node's key unencrypted; `https` keeps the key
 private. Send only this app's traffic to the node through the proxy: the node sees every request as coming from the
-proxy, and it limits the connections open from one address.
+proxy, and it limits the connections open from one address. Use a key of 32 characters or more, or wrong keys sent by
+others through the proxy can hold the app back too.
 
 If the node's https certificate is self-signed or from your own certificate authority, put a file in the app's container
 with the usual public authorities plus yours (for example your host's `/etc/ssl/certs/ca-certificates.crt` with your

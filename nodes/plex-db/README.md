@@ -191,7 +191,8 @@ answer but `/v1/log`'s carries `{"agent": {"version", "protocols", "capabilities
 
 Status codes: `200` a result, `400` a body the node can't read, `401` no key or a wrong one, `409` a refusal (network
 filesystem, unknown schema, missing marker tag, Plex busy, unknown protocol, `wrong_node`), `413` a body over 512 KB,
-`429` `rate_limited` with `Retry-After` after too many wrong keys from one address.
+`429` `rate_limited` with `Retry-After` after too many wrong keys from one address (a right key of 32 characters or more
+still gets in).
 
 `agent.capabilities` can list `chapters_v1`, `loudness_v1`, `library_health_v1`, `remove_own_markers`, `voice_v1` and
 `library_health_photo_v1`.
