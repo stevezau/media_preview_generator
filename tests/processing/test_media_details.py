@@ -1,5 +1,7 @@
 """The colours of a Dolby Vision Profile 5 file, read from real files with the installed MediaInfo."""
 
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -37,3 +39,30 @@ def test_a_file_without_a_profile_5_record_keeps_what_mediainfo_says():
     assert track.transfer_characteristics == "PQ"
     assert track.matrix_coefficients == "BT.2020 non-constant"
     assert track_dynamic_range(track) == "hdr"
+
+
+def test_a_playlist_named_like_a_video_reaches_no_address(tmp_path):
+    """Given a file's name, MediaInfo fetches what a playlist lists, so any file in a library could send requests."""
+    asked = []
+
+    class Listener(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_error(404)
+
+        def log_message(self, *args):
+            """Keep the test's output quiet."""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Listener)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    movie = tmp_path / "Movie.mkv"
+    movie.write_text(
+        f"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nhttp://127.0.0.1:{server.server_port}/reboot\n#EXT-X-ENDLIST\n"
+    )
+    try:
+        read_media_info(str(movie))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert asked == []

@@ -17,7 +17,7 @@ from ..subprocesses import bounded_process
 from .hdr_detection import is_profile_5
 
 try:
-    from pymediainfo import MediaInfo
+    from pymediainfo import MediaInfo as MediaInfoByName
 except ImportError:
     logger.error(
         "The pymediainfo package is missing, so the app can't read video metadata and will exit. "
@@ -25,6 +25,20 @@ except ImportError:
         "For local development, run: pip install pymediainfo"
     )
     sys.exit(1)
+
+
+class MediaInfo(MediaInfoByName):
+    """MediaInfo that is given a file's bytes and never its name.
+
+    Given a name, it follows the addresses in a playlist, over the network too, and a playlist in a library can be named
+    like a video.
+    """
+
+    @classmethod
+    def parse(cls, filename: str, **options: Any) -> "MediaInfo":  # type: ignore[override]  # paths only
+        """Read a file's details; the options are pymediainfo's."""
+        with open(filename, "rb") as opened:
+            return super().parse(opened, **options)
 
 
 def _exit_without_mediainfo() -> None:

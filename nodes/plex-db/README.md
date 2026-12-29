@@ -87,6 +87,8 @@ tab and need neither the marker confirmation nor Plex Pass.
 - Run one node per Plex.
 - The key is all that stands between a caller and Plex's database. Keep the port on your LAN and never publish it to
   the internet.
+- Over plain `http` the key is sent unencrypted. If others on your network could read its traffic, put the node
+  [behind an `https` proxy](https://mediapreviewgenerator.dev/guides/#a-node-behind-a-reverse-proxy).
 
 ## Update
 

@@ -2,7 +2,7 @@
 
 from typing import Any, cast
 
-from flask import request
+from flask import Flask, Response, request
 from flask_socketio import disconnect, join_room, leave_room
 from loguru import logger
 
@@ -40,6 +40,25 @@ def _client_sid() -> str:
     """The Socket.IO id of the client whose event is being handled."""
     # Flask-SocketIO adds ``sid`` to Flask's request while it runs an event handler; Flask's types don't know it.
     return cast(Any, request).sid
+
+
+def require_sign_in_for_live_updates(app: Flask) -> None:
+    """Refuse each Socket.IO request of a client that may not connect, before Socket.IO sees it.
+
+    Socket.IO takes anybody's connection and asks who it is only when it joins a namespace. Every open one keeps a
+    server thread waiting, so a few dozen from a stranger would leave none for the pages.
+    """
+    answer = app.wsgi_app
+
+    def guarded(environ, start_response):
+        if environ.get("PATH_INFO", "").startswith("/socket.io/"):
+            with app.request_context(environ):
+                allowed = _may_connect()
+            if not allowed:
+                return Response(status=401)(environ, start_response)
+        return answer(environ, start_response)
+
+    app.wsgi_app = guarded  # type: ignore[method-assign]  # Flask-documented WSGI wrapping idiom
 
 
 def register_socketio_handlers(socketio):

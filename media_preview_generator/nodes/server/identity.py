@@ -34,6 +34,10 @@ PLACEHOLDER_MARK = "change-me"
 # A key set with NODE_KEY is new, so it must be long enough not to be guessed. A Plex helper's AGENT_TOKEN predates the
 # rule: it keeps working whatever its length (with a warning), so an upgrade never locks the app out.
 MIN_KEY_LENGTH = 16
+
+# A key at least this long can't be guessed at any rate, so the right one is taken from an address that is held back.
+# The keys the app and the node make are longer.
+UNGUESSABLE_KEY_LENGTH = 32
 MAKE_A_KEY = "openssl rand -hex 24"
 # Wrong keys one caller address may send at once, then one more every WRONG_KEY_REFILL_S: guessing even a short
 # AGENT_TOKEN runs at 20 keys a minute instead of hundreds a second. The app sends the right key and spends none, but
@@ -167,8 +171,8 @@ class WrongKeyLimit:
                 self._logged &= set(self._owed)
         for counted in named:
             logger.warning(
-                "Too many wrong keys came from {}, so this node asks everything there to wait, even with the right "
-                "key. Something there has an old key: give it the right one, or stop it.",
+                "Too many wrong keys came from {}, so this node asks callers there to wait. Something there has an old "
+                "key: give it the right one, or stop it.",
                 f"addresses in {counted}" if "/" in counted else counted,
             )
 
@@ -176,6 +180,31 @@ class WrongKeyLimit:
 def wrong_key_limit(app: Any) -> WrongKeyLimit:
     """The node app's one :class:`WrongKeyLimit`, shared by the node routes' guard and the Plex database role's."""
     return app.extensions.setdefault(_WRONG_KEYS_EXTENSION, WrongKeyLimit())
+
+
+def _key_matches(authorization: str, key: bytes) -> bool:
+    """Whether an ``Authorization`` header carries ``key``."""
+    offered = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    # Compared as BYTES: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str holding
+    # anything above U+007F, so a stray non-ASCII byte would 500 on the auth path instead of 401.
+    return bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), key)
+
+
+def seconds_to_wait(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, caller: str) -> int:
+    """How long this caller is held back for wrong keys; 0 when its key may be checked now.
+
+    The right key is let through, or a stranger at the same address (behind the same proxy, or a Docker that hides the
+    callers' addresses) could cut the app off. Not a short one: there, a right guess would show through the limit.
+
+    Args:
+        authorization: The request's ``Authorization`` header ("" without one).
+        key: The node's key, UTF-8 encoded.
+        wrong_keys: The node app's limit (:func:`wrong_key_limit`).
+        caller: The caller's address as the server saw it.
+    """
+    if len(key) >= UNGUESSABLE_KEY_LENGTH and _key_matches(authorization, key):
+        return 0
+    return wrong_keys.blocked_for(caller)
 
 
 def key_accepted(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, caller: str) -> bool:
@@ -187,10 +216,7 @@ def key_accepted(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, call
         wrong_keys: The node app's limit (:func:`wrong_key_limit`).
         caller: The caller's address as the server saw it.
     """
-    offered = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
-    # Compared as BYTES: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str holding
-    # anything above U+007F, so a stray non-ASCII byte would 500 on the auth path instead of 401.
-    ok = bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), key)
+    ok = _key_matches(authorization, key)
     if not ok:
         wrong_keys.note_wrong(caller)
     return ok

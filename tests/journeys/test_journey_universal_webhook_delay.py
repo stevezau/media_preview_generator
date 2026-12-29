@@ -110,7 +110,8 @@ def test_all_router_payloads_wait_then_forward_real_config(vendor_flow, provider
     result = response.get_json()
     assert result["status"] == "queued"
     assert result["kind"] == provider
-    assert result["canonical_path"] == _PATH
+    # Plex, Emby and Jellyfin name an id, not the file, so the path isn't theirs to be told.
+    assert result.get("canonical_path") == (None if provider in ("plex", "emby", "jellyfin") else _PATH)
     job = jobs.get_job_manager().get_job(result["job_id"])
     assert job.status == job_models.JobStatus.PENDING
     assert job.config["webhook_paths"] == [_PATH]
@@ -196,7 +197,8 @@ def test_multi_version_jobs_wait_independently_and_preserve_hints_and_regenerati
     body = response.get_json()
     assert body["status"] == "queued" and body["version_count"] == 2
     assert len({row["job_id"] for row in body["jobs"]}) == 2
-    assert [row["canonical_path"] for row in body["jobs"]] == paths
+    created = [jobs.get_job_manager().get_job(row["job_id"]).config["webhook_paths"] for row in body["jobs"]]
+    assert created == [[path] for path in paths]
     assert len(flow.timers) == 2
     flow.run.assert_not_called()
     flow.clock.now += timedelta(seconds=30)

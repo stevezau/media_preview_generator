@@ -374,6 +374,8 @@ class TestPlexWebhook:
         assert body["status"] == "queued"
         assert body["version_count"] == 2
         assert len(body["jobs"]) == 2
+        # The sender gave an id. Whoever holds the webhook secret could count through them, so no path goes back.
+        assert "/data/" not in response.get_data(as_text=True)
         # One create call per version, each with that version's distinct path.
         assert proc.call_count == 2
         dispatched_paths = {c.kwargs["canonical_path"] for c in proc.call_args_list}

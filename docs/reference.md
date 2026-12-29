@@ -284,7 +284,7 @@ A file a GPU can't process tries your other GPUs, then the CPU
 | `PGID` | `1000` | Group ID (Unraid: `100`). |
 | `TZ` | Host | Timezone, for example `America/New_York`. |
 | `UMASK` | `022` | Permission mask for the files the app and a node write, previews included. `002` makes them group-writable. |
-| `CORS_ORIGINS` | `*` | Allowed CORS origins, comma-separated. |
+| `CORS_ORIGINS` | `*`, or none with `AUTH_METHOD=external` | Other sites whose pages may read this app's API in a browser, comma-separated. |
 | `HTTPS` | `false` | Set `true` when served over HTTPS, to mark session cookies secure. |
 | `WEB_AUTH_TOKEN` | none | A fixed access token. Overrides the one chosen when the app was first opened. |
 | `AUTH_METHOD` | `internal` | `proxy`: [your reverse proxy signs users in](#reverse-proxy-sign-in-auth_methodproxy). `external`: [built-in sign-in off](#external-authentication-auth_methodexternal). |
@@ -366,7 +366,8 @@ environment:
 
 > [!CAUTION]
 > Use `AUTH_METHOD=external` only when a proxy or VPN already controls access. Anyone who can reach port 8080 has full
-> access, including people who bypass your proxy. If that port has to stay open, use `AUTH_METHOD=proxy`.
+> access: people who bypass your proxy, and a website open in the browser of someone who can reach the port. If that port
+> has to stay open, use `AUTH_METHOD=proxy`.
 
 ### Variables copied on the first start
 
@@ -1485,9 +1486,9 @@ Waits survive a restart while **Restart recovery** is on. **Start now** skips on
 Reads Plex, Emby, Jellyfin, Sonarr, Radarr or `{"path": "..."}` bodies and sends each file to every server that owns
 it (an Emby or Jellyfin event: only the sender).
 
-`202` with `status: "queued"`, `kind`, `canonical_path`, `job_id` and `message`. Several files return `jobs` plus
-`version_count` or `file_count`. `status` is `ignored_duplicate` for a repeat and `ignored` for anything not acted on
-(with webhooks turned off too). `400` for an unrecognised payload, `413` above 1 MiB.
+`202` with `status: "queued"`, `kind`, `canonical_path`, `job_id` and `message`. `canonical_path` is left out when the
+body names an item by its id. Several files return `jobs` plus `version_count` or `file_count`. `status` is
+`ignored_duplicate` for a repeat and `ignored` for anything not acted on (with webhooks turned off too). `400` for an unrecognised payload, `413` above 1 MiB.
 
 #### POST /api/webhooks/server/{server_id}
 

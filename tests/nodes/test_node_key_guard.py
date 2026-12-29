@@ -31,3 +31,15 @@ def test_the_nodes_key_is_taken_and_costs_the_caller_nothing(limit, header):
 def test_anything_else_is_refused_and_counted_against_the_caller(limit, header):
     assert identity.key_accepted(header, KEY, limit, CALLER) is False
     assert limit.blocked_for(CALLER) > 0
+
+
+@pytest.mark.parametrize(
+    ("key", "sent", "waits"),
+    [("k" * 32, "k" * 32, False), ("k" * 32, "wrong", True), ("k" * 31, "k" * 31, True)],
+    ids=["right", "wrong", "right-but-short"],
+)
+def test_a_held_back_caller_gets_in_only_with_a_right_key_nobody_could_guess(limit, key, sent, waits):
+    """With a short key, letting the right one in would tell a guesser over the limit which guess it was."""
+    limit.note_wrong(CALLER)
+
+    assert (identity.seconds_to_wait(f"Bearer {sent}", key.encode(), limit, CALLER) > 0) is waits
