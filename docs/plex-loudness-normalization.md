@@ -22,7 +22,7 @@ Files already analysed keep their data, so Normalize Loudness still works on the
 
 ## Why it takes so long
 
-Plex reads every audio track from start to finish, so the time grows with the size of your library. Plex Media Server 1.43.6 made it faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)), and users report it now reads several files at once, with a busier CPU to match ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)). If it gets in the way of playback, pick the scheduled task option without "and when media is added" in the same setting, so it runs only during your maintenance hours.
+Plex reads every audio track from start to finish, so the time grows with the size of your library. Plex Media Server 1.43.6 made it faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)). Users report that it now reads several files at once and uses more CPU ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)). If it gets in the way of playback, pick the scheduled task option without "and when media is added" in the same setting, so it runs only during your maintenance hours.
 
 ## Run it on this app's workers
 

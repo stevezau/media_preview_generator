@@ -54,7 +54,7 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
         <h2>What it takes over from Plex, Emby and Jellyfin</h2>
         <p class="section__lede">Your media server keeps streaming and gets the finished results.</p>
       </div>
-      <div class="table-scroll">
+      <div class="table-scroll table-scroll--jobs">
         <table>
           <thead>
             <tr><th>Job</th><th>Runs on</th><th>Plex</th><th>Emby</th><th>Jellyfin</th></tr>
@@ -62,7 +62,7 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
           <tbody>
             {%- for j in site.data.jobs %}
             <tr>
-              <td><a href="{{ j.url | relative_url }}">{{ j.name }}</a>{% if j.note %}, {{ j.note }}{% endif %}</td>
+              <td><a href="{{ j.url | relative_url }}">{{ j.name }}</a>{% if j.note %}<span class="job-note">{{ j.note }}</span>{% endif %}</td>
               <td>{{ j.runs_on }}</td>
               <td>Yes</td>
               <td>{% if j.plex_only %}No{% else %}Yes{% endif %}</td>

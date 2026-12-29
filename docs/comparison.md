@@ -77,7 +77,7 @@ Both playback features need Plex Pass.
 - [Intro Skipper](https://github.com/intro-skipper/intro-skipper) is a Jellyfin plugin that finds intros and credits inside Jellyfin, with no extra container. Its current version needs Jellyfin 12.4.0 or newer. If Jellyfin is your only server and it has CPU to spare, start there. [T1][t1]
 - [EmbyCredits](https://github.com/yocksers/EmbyCredits) is an Emby plugin that finds the end credits of TV episodes from on-screen text, audio or black frames. [T2][t2]
 - TheIntroDB has an [Emby plugin](https://github.com/TheIntroDB/emby-plugin) that fetches intro and credits times from its online database. It doesn't analyse your files. [T3][t3]
-- [plex-loudness](https://github.com/Jarsky/plex-loudness) fills in Plex's loudness data with FFmpeg, on one or several machines. It does that one job. [T4][t4]
+- [plex-loudness](https://github.com/Jarsky/plex-loudness) fills in Plex's loudness data with FFmpeg, on one or several machines. [T4][t4]
 - Small BIF CLIs: [entrez/bifgen](https://github.com/entrez/bifgen), [amankumarsingh77/bif-generator](https://github.com/amankumarsingh77/bif-generator), shell scripts such as [this gist](https://gist.github.com/Voldrix/a66cb5c66dfae00e3f1e931e7a368adf), and [Roku's biftool](https://developer.roku.com/dev/docs/bif-file-creation). Each makes one BIF from one file. None has a GPU decode path, and none knows where a media server expects the file.
 - Jellyscrub, the Jellyfin plugin that trickplay replaced, is not maintained after Jellyfin 10.9.0. [J5][j5]
 

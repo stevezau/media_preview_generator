@@ -53,10 +53,10 @@ Your media server keeps streaming and gets the finished results. The work can ru
 
 ## You decide how it's done
 
-- **Previews:** a picture every 1 to 60 seconds, how sharp they are, and how HDR and Dolby Vision are converted.
-- **Intros and credits:** which sources to trust. In the Inspector you can see every marker on the video, and move, add
-  or lock one by hand.
-- **Your hardware:** which GPU or CPU does which job, how many files at once, and at what hours.
+- Set how often a preview picture is taken (every 1 to 60 seconds), how sharp it is, and how HDR is converted.
+- Pick which sources to trust for intros and credits. The Inspector shows every marker on the video, and you can move,
+  add or lock one by hand.
+- Pick which GPU or CPU does which job, how many files at once, and at what hours.
 
 ## Quick start
 
@@ -105,8 +105,8 @@ Docker Compose, Unraid and GPU details: [Getting started](docs/getting-started.m
 
 ### Starts when a file arrives
 
-Sonarr, Radarr, Tdarr and your media server can tell the app about new files, so tonight's episode doesn't wait for a
-maintenance window. Schedules and the Recently added scan catch the rest. See
+Sonarr, Radarr, Tdarr and your media server can tell the app about new files, so a new episode doesn't wait for the server's
+nightly maintenance. Schedules and the Recently added scan catch the rest. See
 [webhooks and schedules](docs/guides.md).
 
 ### One file, every server
@@ -114,10 +114,11 @@ maintenance window. Schedules and the Recently added scan catch the rest. See
 When several servers hold a file, it is decoded once and each server gets its own format. Files with current previews
 are skipped, and a replaced file, such as a Radarr upgrade, is redone.
 
-### Previews for every kind of file
+### HDR, Dolby Vision and awkward files
 
-If one GPU can't read a file, your other GPUs try, then the CPU. HDR and Dolby Vision keep their colors (see
-[HDR](docs/hdr-dolby-vision-thumbnails.md)). On Plex, videos in a
+HDR and Dolby Vision are tone-mapped, so previews don't come out grey or green (see
+[HDR](docs/hdr-dolby-vision-thumbnails.md)). If one GPU can't read a file, your
+other GPUs try, then the CPU. On Plex, videos in a
 [Photo library](docs/faq.md#can-i-make-previews-for-videos-in-a-plex-photo-library) get previews too, once you switch that library on.
 
 ### Intros and credits from several sources

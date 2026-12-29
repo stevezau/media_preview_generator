@@ -7,12 +7,12 @@
   url: /skip-intro-credits/
   runs_on: GPU or CPU
 - name: Loudness analysis
-  note: for even volume
+  note: For even volume
   url: /plex-loudness-normalization/
   runs_on: CPU
   plex_only: true
 - name: Voice activity
-  note: for subtitle sync
+  note: For subtitle sync
   url: /plex-subtitle-auto-sync/
   runs_on: CPU
   plex_only: true
