@@ -6,6 +6,7 @@ from collections.abc import Generator
 
 import pytest
 from playwright.sync_api import BrowserContext, Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from media_preview_generator.web.jobs import JobManager
 
@@ -40,7 +41,7 @@ def test_any_answer_removes_the_card_for_good(page: Page, context: BrowserContex
     page.route("**/api/system/whats-new", lambda route: _fulfill_json(route, {"has_new": False, "entries": []}))
     page.goto(f"{star_app}/")
     card = page.locator("#starCard")
-    expect(card).to_contain_text("12,000+ files have new previews")
+    expect(card).to_contain_text("12,000+ new previews made")
     control = {
         "card link": card.get_by_role("link", name="Star on GitHub"),
         "top bar link": page.locator("#navStarBtn"),
@@ -48,12 +49,15 @@ def test_any_answer_removes_the_card_for_good(page: Page, context: BrowserContex
     }[answer.partition(",")[0]]
 
     with page.expect_response("**/api/system/star-card/answered") as answered:
-        if answer != "Dismiss":
-            with context.expect_page() as new_tab:
-                control.click(button="middle" if "middle" in answer else "left")
-            expect(new_tab.value).to_have_url(REPO)
-        else:
+        if "middle" in answer:
+            # Playwright can hang on the background tab a middle click opens, so only the answer is checked.
+            control.click(button="middle")
+        elif answer == "Dismiss":
             control.click()
+        else:
+            with context.expect_page() as new_tab:
+                control.click()
+            expect(new_tab.value).to_have_url(REPO)
 
     assert answered.value.ok
     expect(card).to_be_hidden()
@@ -75,4 +79,6 @@ def test_top_bar_star_keeps_you_on_the_page_when_your_session_has_expired(
         with context.expect_page():
             page.locator("#navStarBtn").click()
 
-    assert page.url.startswith(f"{star_app}/settings")
+    # The sign-in page would load a moment after the warning.
+    with pytest.raises(PlaywrightTimeoutError):
+        page.wait_for_url(lambda url: "/settings" not in url, timeout=2000)

@@ -319,7 +319,7 @@ def test_the_settings_page_shows_the_hand_edited_number_the_app_runs_with(authed
 
 
 class TestStarCard:
-    """The Dashboard asks for a GitHub star once 1,000 files have new previews."""
+    """The Dashboard asks for a GitHub star once it has made 1,000 new previews."""
 
     @staticmethod
     def _finished_job(generated: int, **job_args) -> None:
@@ -343,7 +343,7 @@ class TestStarCard:
 
     @pytest.mark.parametrize(
         ("generated", "title"),
-        [(1000, "1,000+ files have new previews"), (12345, "12,000+ files have new previews")],
+        [(1000, "1,000+ new previews made"), (12345, "12,000+ new previews made")],
     )
     def test_card_shows_the_total_rounded_down_to_a_thousand(self, authed_client, generated, title):
         self._finished_job(generated)

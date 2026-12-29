@@ -57,6 +57,9 @@ At most 3 jobs start up (load settings and list files) at a time. The others sho
 and then oldest first. A job that no open worker group can run waits without holding up other jobs. A schedule that comes
 due while its previous job is unfinished reuses that job.
 
+After 1,000 new previews, the Dashboard asks once for a GitHub star. **Dismiss** or either star link hides the card for
+good.
+
 ### Choosing media for a library scan
 
 In **Start new job**, select your libraries and open **Filter media**:
