@@ -1,6 +1,7 @@
 """SocketIO event handlers for real-time job and log updates."""
 
 from typing import Any, cast
+from urllib.parse import parse_qs
 
 from flask import Flask, Response, request, session
 from flask_socketio import disconnect, join_room, leave_room
@@ -49,11 +50,16 @@ def _client_sid() -> str:
     return cast(Any, request).sid
 
 
-def require_sign_in_for_live_updates(app: Flask) -> None:
-    """Refuse each Socket.IO request of a client that may not connect, before Socket.IO sees it.
+def guard_live_updates(app: Flask) -> None:
+    """Decide which Socket.IO requests reach Socket.IO: a signed-in client's ordinary polls.
 
     Socket.IO takes anybody's connection and asks who it is only when it joins a namespace. Every open one keeps a
-    server thread waiting, so a few dozen from a stranger would leave none for the pages.
+    server thread waiting, so a few dozen from a stranger would leave none for the pages. A WebSocket holds its thread
+    for as long as it is open, and Socket.IO opens one for any poll with an ``Upgrade`` header, whatever ``transports``
+    says.
+
+    It also answers a poll with ``j`` in its address as a script (JSONP). Any site can load a script from here, and over
+    plain http the browser doesn't say that another site asked, so that one would read the live jobs and logs.
     """
     answer = app.wsgi_app
 
@@ -63,6 +69,9 @@ def require_sign_in_for_live_updates(app: Flask) -> None:
                 allowed = _may_connect()
             if not allowed:
                 return Response(status=401)(environ, start_response)
+            if "j" in parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True):
+                return Response(status=400)(environ, start_response)
+            environ.pop("HTTP_UPGRADE", None)
         return answer(environ, start_response)
 
     app.wsgi_app = guarded  # type: ignore[method-assign]  # Flask-documented WSGI wrapping idiom

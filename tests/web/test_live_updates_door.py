@@ -72,7 +72,27 @@ def test_a_websocket_is_refused(client):
     assert resp.status_code == 400 and b"Invalid transport" in resp.data
 
 
+def test_a_poll_never_becomes_a_websocket(client):
+    sign_in(client)
+    sid = client.get(POLL).data.split(b'"sid":"')[1].split(b'"')[0].decode()
+    client.post(f"{POLL}&sid={sid}", data="40/jobs,")
+
+    resp = client.get(f"{POLL}&sid={sid}", headers={"Connection": "Upgrade", "Upgrade": "websocket"})
+
+    assert resp.status_code == 200 and b"40/jobs," in resp.data
+
+
 class TestAnotherSitesPage:
+    @pytest.mark.parametrize("method", ["internal", "external"])
+    def test_it_cannot_load_live_updates_as_a_script(self, build, method):
+        """A script needs no CORS, and over plain http nothing in the request says that another site asked."""
+        client = build(AUTH_METHOD=method)
+        sign_in(client)
+
+        resp = client.get(f"{POLL}&j=0")
+
+        assert resp.status_code == 400 and b"___eio" not in resp.data
+
     def test_it_cannot_read_live_updates_with_the_browsers_cookie(self, client):
         sign_in(client)
 

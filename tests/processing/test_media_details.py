@@ -1,11 +1,14 @@
 """The colours of a Dolby Vision Profile 5 file, read from real files with the installed MediaInfo."""
 
+import errno
+import io
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from media_preview_generator.processing import media_details
 from media_preview_generator.processing.hdr_detection import track_dynamic_range
 from media_preview_generator.processing.media_details import read_media_info
 
@@ -66,3 +69,25 @@ def test_a_playlist_named_like_a_video_reaches_no_address(tmp_path):
         server.server_close()
 
     assert asked == []
+
+
+def test_a_spot_that_cannot_be_read_costs_only_the_details_after_it(monkeypatch):
+    """A bad sector: FFmpeg gets most of such a file, so its details mustn't fail it first."""
+
+    class BadSector(io.FileIO):
+        def read(self, size=-1):
+            if self.tell() >= 4096:
+                raise OSError(errno.EIO, "Input/output error")
+            return super().read(size)
+
+    monkeypatch.setattr(media_details, "_READ_SIZE", 4096)
+    monkeypatch.setattr(media_details, "open", BadSector, raising=False)
+
+    (track,) = read_media_info(str(CLIPS / "hdr10_tiny.mkv")).video_tracks
+
+    assert track.transfer_characteristics == "PQ"
+
+
+def test_a_file_that_is_gone_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        read_media_info(str(tmp_path / "gone.mkv"))

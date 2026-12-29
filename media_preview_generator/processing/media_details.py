@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from typing import Any
+from typing import Any, BinaryIO
 
 from loguru import logger
 
@@ -27,6 +27,26 @@ except ImportError:
     sys.exit(1)
 
 
+# How much of a file is read at once. A smaller read costs a turn at Python's lock more often: with other threads busy,
+# at 64 KB a video of a few hundred megabytes took many seconds.
+_READ_SIZE = 1 << 20
+
+
+class _UntilUnreadable:
+    """An open file that ends at the first spot that can't be read, as a file MediaInfo opens itself does: a bad sector
+    costs the details after it, not the whole file."""
+
+    def __init__(self, opened: BinaryIO) -> None:
+        self._opened = opened
+        self.seek, self.tell = opened.seek, opened.tell
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            return self._opened.read(size)
+        except OSError:
+            return b""
+
+
 class MediaInfo(MediaInfoByName):
     """MediaInfo that is given a file's bytes and never its name.
 
@@ -38,7 +58,7 @@ class MediaInfo(MediaInfoByName):
     def parse(cls, filename: str, **options: Any) -> "MediaInfo":  # type: ignore[override]  # paths only
         """Read a file's details; the options are pymediainfo's."""
         with open(filename, "rb") as opened:
-            return super().parse(opened, **options)
+            return super().parse(_UntilUnreadable(opened), buffer_size=_READ_SIZE, **options)
 
 
 def _exit_without_mediainfo() -> None:

@@ -42,7 +42,7 @@ from .auth import is_auth_external, log_token_on_startup, validate_proxy_auth_co
 from .browser_sessions import ENDED_SESSIONS_FILE, BrowserSessions, EndedSessions
 from .job_models import JobStatus
 from .jobs import get_job_manager
-from .routes.socketio_handlers import require_sign_in_for_live_updates
+from .routes.socketio_handlers import guard_live_updates
 from .scheduler import get_schedule_manager
 
 if TYPE_CHECKING:
@@ -782,8 +782,9 @@ def _init_extensions(app: Flask) -> None:
     #      freezes and Pause/Refresh fetches fail with "Failed to fetch".
     # HTTP long-polling sidesteps both: short-lived requests release threads
     # naturally; dead clients simply stop polling. allow_upgrades=False
-    # keeps a polling client from being offered a WebSocket, and transports
-    # refuses one that asks for it straight away. See
+    # keeps a polling client from being offered a WebSocket, transports
+    # refuses one that asks for it straight away, and guard_live_updates
+    # one that asks for it in the middle. See
     # commit 59d862a for the original validation; the setting was lost in
     # the plex_generate_previews → media_preview_generator rename.
     socketio.init_app(
@@ -798,7 +799,7 @@ def _init_extensions(app: Flask) -> None:
         allow_upgrades=False,
         transports=["polling"],
     )
-    require_sign_in_for_live_updates(app)
+    guard_live_updates(app)
 
 
 def _load_settings(config_dir: str) -> "SettingsManager":
