@@ -27,7 +27,6 @@ from ..job_kinds import (
     PRIORITY_NORMAL,
     parse_job_kind,
 )
-from ..processing.failures import ProcessingResult
 from ..results_versions.registry import REDO_MARKER
 from ..shutdown import is_shutting_down
 from ..utils import get_config_dir, redact_secrets
@@ -51,7 +50,7 @@ from .job_models import (
     retry_parent_id_of,
 )
 from .job_recovery import JobRecoveryMixin
-from .job_retention import JobRetentionMixin
+from .job_retention import JobRetentionMixin, previews_made
 from .job_storage import JobStorage
 
 # This module's clock, so a test can freeze it without freezing every other thread's.
@@ -159,6 +158,7 @@ class JobManager(JobRecoveryMixin, JobControlMixin, JobLogsMixin, JobRetentionMi
         self._jobs_load_failed = False
         # Saved jobs this build couldn't read: not loaded, but their logs and results are not orphans either.
         self._unreadable_job_ids = set()
+        self._removed_jobs_previews = 0
         # The last failure of each piece of background work, so a repeating one is warned about once.
         self._background_failures = {}
 
@@ -219,6 +219,7 @@ class JobManager(JobRecoveryMixin, JobControlMixin, JobLogsMixin, JobRetentionMi
 
         try:
             stored_jobs = self._storage.all_jobs()
+            self._removed_jobs_previews = self._storage.removed_jobs_previews()
         except sqlite3.Error as e:
             logger.error(
                 "Could not read jobs from {} ({}: {}). Starting this session with an empty jobs list: "
@@ -747,16 +748,12 @@ class JobManager(JobRecoveryMixin, JobControlMixin, JobLogsMixin, JobRetentionMi
             return job
 
     def generated_preview_count(self) -> int:
-        """How many files the stored preview jobs made previews for.
+        """How many files preview jobs made previews for, jobs since removed from the history included.
 
         A file counts once per job however many servers it went to. A file made again by a later job counts again.
         """
         with self._lock:
-            return sum(
-                (job.progress.outcome or {}).get(ProcessingResult.GENERATED.value, 0)
-                for job in self._jobs.values()
-                if job.kind == JOB_KIND_PREVIEWS
-            )
+            return self._removed_jobs_previews + sum(previews_made(job) for job in self._jobs.values())
 
     def set_job_cpu_fallback_files(self, job_id: str, count: int) -> Optional["Job"]:
         """Store how many of a job's files ran on the CPU because the GPU failed.

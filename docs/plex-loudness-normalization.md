@@ -24,7 +24,7 @@ Files already analysed keep their data, so Normalize Loudness still works on the
 
 Plex reads every audio track from start to finish, so the time grows with the size of your library.
 
-- Update Plex Media Server to 1.43.6 or newer, which analyses video files faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)). One user saw it go from one movie at a time to ten, with more CPU use ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)).
+- Update Plex Media Server to 1.43.6 or newer, where the loudness analysis of video files is faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)). One user saw it go from one movie at a time to ten, with more CPU use ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)).
 - Give Plex a longer maintenance window in **Settings → Scheduled Tasks** ([Plex Support](https://support.plex.tv/articles/202197488-scheduled-server-maintenance/)).
 - [Run it on this app's workers](#run-it-on-this-apps-workers), which can be on another machine.
 

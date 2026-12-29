@@ -2252,7 +2252,7 @@ class TestParkedCheckpointsGoWithTheirJob:
 
 
 class TestGeneratedPreviewCount:
-    """The Dashboard's star card counts files whose previews were made, from the saved jobs."""
+    """The Dashboard's star card counts every file whose previews were made, removed jobs included."""
 
     def _finished_job(self, manager, outcome, **job_args):
         job = manager.create_job(**job_args)
@@ -2281,3 +2281,62 @@ class TestGeneratedPreviewCount:
         first.close()
 
         assert JobManager(config_dir=config_dir).generated_preview_count() == 1200
+
+    @staticmethod
+    def _expire(manager, job):
+        job.completed_at = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+        manager._enforce_log_retention()
+
+    @pytest.mark.parametrize(
+        "remove",
+        [
+            lambda manager, job: manager.delete_job(job.id),
+            lambda manager, job: manager.clear_completed_jobs(),
+            lambda manager, job: manager.clear_finished_jobs_by_id([job.id]),
+            _expire,
+        ],
+        ids=["deleted", "all cleared", "selected cleared", "expired"],
+    )
+    def test_a_removed_job_still_counts_now_and_after_restarts(self, config_dir, remove):
+        first = JobManager(config_dir=config_dir)
+        job = self._finished_job(first, {"generated": 600, "failed": 9})
+        remove(first, job)
+        assert first.get_job(job.id) is None
+        self._finished_job(first, {"generated": 50})
+        assert first.generated_preview_count() == 650
+        first.close()
+
+        second = JobManager(config_dir=config_dir)
+        assert second.generated_preview_count() == 650
+        second.clear_completed_jobs()
+        second.close()
+
+        assert JobManager(config_dir=config_dir).generated_preview_count() == 650
+
+    def test_a_job_with_a_damaged_count_can_still_be_removed(self, config_dir):
+        manager = JobManager(config_dir=config_dir)
+        job = self._finished_job(manager, {"generated": "many"})
+
+        assert manager.delete_job(job.id) is True
+        assert manager.generated_preview_count() == 0
+
+    @pytest.mark.parametrize("kind", [k for k in JOB_KINDS if k != JOB_KIND_PREVIEWS])
+    def test_a_removed_job_of_another_kind_adds_nothing(self, config_dir, kind):
+        manager = JobManager(config_dir=config_dir)
+        manager.delete_job(self._finished_job(manager, {"generated": 500}, kind=kind).id)
+
+        assert manager.generated_preview_count() == 0
+
+    def test_a_job_that_stays_on_disk_is_not_counted_twice_after_a_restart(self, config_dir):
+        """The job's removal and the total are saved together: a failed removal can't count it twice."""
+        first = JobManager(config_dir=config_dir)
+        job = self._finished_job(first, {"generated": 600})
+        with sqlite3.connect(first.jobs_db_path) as other:
+            other.execute("CREATE TRIGGER no_total BEFORE INSERT ON totals BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        first.delete_job(job.id)
+        assert first.generated_preview_count() == 600
+        first.close()
+
+        second = JobManager(config_dir=config_dir)
+        assert second.get_job(job.id) is not None
+        assert second.generated_preview_count() == 600

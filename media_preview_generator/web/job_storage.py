@@ -13,6 +13,9 @@ from ..job_kinds import (
 from ..sqlite_maintenance import add_missing_columns, ensure_incremental_autovacuum, reclaim_space
 from .job_models import Job
 
+# The row of ``totals`` that adds up what removed preview jobs made.
+_REMOVED_JOBS_PREVIEWS = "removed_jobs_previews"
+
 
 class JobStorage:
     """SQLite-backed persistence for jobs.
@@ -53,6 +56,8 @@ class JobStorage:
             kind                TEXT NOT NULL DEFAULT 'previews'
         );
         """,
+        # Counts that outlive the jobs they came from.
+        "CREATE TABLE IF NOT EXISTS totals (name TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         "CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);",
         "CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at);",
     )
@@ -149,9 +154,28 @@ class JobStorage:
                 ),
             )
 
-    def delete(self, job_id: str) -> None:
+    def delete(self, job_id: str, previews_made: int = 0) -> None:
+        """Delete a job and keep its previews in the total, both or neither.
+
+        Args:
+            job_id: The job.
+            previews_made: How many files it made previews for.
+        """
+        with self._lock, self._conn:  # the connection commits, or rolls back on an error
+            self._conn.execute("BEGIN IMMEDIATE")
+            removed = self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,)).rowcount
+            if removed and previews_made:
+                self._conn.execute(
+                    "INSERT INTO totals (name, value) VALUES (?, ?) "
+                    "ON CONFLICT(name) DO UPDATE SET value = value + excluded.value",
+                    (_REMOVED_JOBS_PREVIEWS, previews_made),
+                )
+
+    def removed_jobs_previews(self) -> int:
+        """How many files the jobs deleted so far made previews for."""
         with self._lock:
-            self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+            row = self._conn.execute("SELECT value FROM totals WHERE name = ?", (_REMOVED_JOBS_PREVIEWS,)).fetchone()
+        return int(row["value"]) if row else 0
 
     def references_file_input(self, reference: str) -> bool:
         """Keep inputs used by durable records even if an earlier deletion failed."""
