@@ -1108,6 +1108,10 @@ figcaption {
   white-space: normal;
 }
 
+.prose .table-scroll thead th {
+  white-space: normal;
+}
+
 /* `anywhere` lets a column shrink until it splits `/media` into letters. */
 .prose .table-scroll code {
   overflow-wrap: break-word;

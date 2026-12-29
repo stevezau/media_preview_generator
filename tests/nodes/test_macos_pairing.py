@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import plistlib
+import re
+import socket
 import subprocess
 import sys
 import threading
@@ -81,6 +84,60 @@ def _refused(mac: Path, result: subprocess.CompletedProcess[str], message: str) 
     assert "K7QF" not in result.stdout + result.stderr
     assert not (mac / "downloads").exists()
     assert not (mac / "home" / "Library").exists()
+
+
+@pytest.fixture
+def port_9494_taken():
+    """Something listens on 9494, as a Plex database node on the same Mac does (or already did on this host)."""
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind(("127.0.0.1", 9494))
+            listener.listen()
+        except OSError as exc:
+            assert exc.errno == errno.EADDRINUSE
+        yield
+
+
+def _agent(mac: Path, label: str, content: dict) -> None:
+    folder = mac / "home/Library/LaunchAgents"
+    folder.mkdir(parents=True)
+    (folder / f"{label}.plist").write_bytes(plistlib.dumps(content))
+
+
+@pytest.mark.parametrize("installed_port", [None, "9500"], ids=["a first install", "an update"])
+def test_the_command_from_add_node_installs_beside_a_plex_database_node(mac, port_9494_taken, installed_port):
+    if installed_port:
+        label = re.search(r'^readonly label="(.+)"$', TEXT, re.MULTILINE)[1]
+        _agent(mac, label, {"ProgramArguments": [], "EnvironmentVariables": {"NODE_PORT": installed_port}})
+    result = _install(mac, "--app", APP, "--code", CODE)
+    assert "is in use" not in result.stderr
+    assert (mac / "downloads").exists(), result.stderr
+
+
+def test_the_plex_database_node_installs_beside_a_worker_node(mac, port_9494_taken):
+    build = mac / "PlexDbNode"
+    _stub(build, "PlexDbNode", "#!/bin/sh\nexit 0\n")
+    (build / "_internal").mkdir()
+    env = {**os.environ, "HOME": str(mac / "home"), "PATH": f"{mac / 'bin'}:{os.environ['PATH']}"}
+    result = subprocess.run(
+        ["bash", str(MACOS / "install.sh"), "--source", str(build), "--no-icon"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=BASH_TIMEOUT_S,
+    )
+    assert "is in use" not in result.stderr
+    assert (mac / "home/Library/Application Support/MediaPreviewGenerator/PlexDbNode/PlexDbNode").exists(), (
+        result.stderr
+    )
+
+
+def test_a_port_the_user_picked_is_never_swapped_for_another(mac, port_9494_taken):
+    result = _install(mac, "--app", APP, "--code", CODE, "--port", "9494")
+    assert result.returncode == 1
+    assert "Port 9494 is in use" in result.stderr
 
 
 @pytest.mark.parametrize(

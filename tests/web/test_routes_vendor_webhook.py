@@ -146,6 +146,15 @@ class TestVendorWebhookInfo:
         )
         assert not any("Settings → Authentication" in step for step in data["plugin"]["config_steps"])
 
+    def test_the_jellyfin_steps_make_the_plugin_send_a_body(self):
+        """Without a template the plugin renders an empty body, which names no file; "Send All Properties" is the body
+        this app reads. The other names are the plugin's own, from its config page."""
+        from media_preview_generator.web.routes.api_vendor_webhook import _PLUGIN_INSTRUCTIONS
+
+        steps = " ".join(_PLUGIN_INSTRUCTIONS["jellyfin"]["config_steps"])
+        for label in ("Send All Properties (ignores template)", "Add Request Header", "'Movies'", "'Episodes'"):
+            assert label in steps
+
     def test_info_reports_webhook_secret_unset_when_empty(self, client):
         from media_preview_generator.web.settings_manager import get_settings_manager
 

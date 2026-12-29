@@ -74,7 +74,7 @@ the `media_servers` array of `settings.json`:
 | `timeout` | Request timeout in seconds, 1 or more. Default `30`. |
 | `libraries[].enabled` | The **Previews** switch for that library on the Libraries tab. |
 | `path_mappings` | See [Path mappings](#path-mappings). |
-| `exclude_paths` | A list of `{"value": "...", "type": "path"\|"regex"}`. See [Exclude paths](#exclude-paths). |
+| `exclude_paths` | A list of `{"value", "type"}`. `type` is `path` or `regex`. See [Exclude paths](#exclude-paths). |
 | `server_identity` | The server's own id, used to route webhooks. |
 | `markers` | See [Per-server settings](#per-server-settings-media_serversmarkers). |
 | `loudness` | Plex only. See [Plex loudness](#plex-loudness). |
@@ -289,7 +289,7 @@ Set `sort_by` on a job or schedule (**Processing order**). A preview job or sche
 
 | `sort_by` | Order |
 |---|---|
-| `default` | Server order. |
+| `default` | Previews: the server's order. Loudness and voice activity: folder by folder. |
 | `newest` | Newest added to the library first. |
 | `oldest` | Oldest added to the library first. |
 | `random` | Shuffles the selected libraries and servers together. |
@@ -579,7 +579,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | On Plex, needs `plex.db_write_confirmed_at`. |
+| `enabled` | bool | `false` | On Plex, needs the confirmation in the third row. |
 | `library_ids` | array of strings or `null` | `null` | `null` = every library except sports and Plex Photo libraries. |
 | `plex.db_write_confirmed_at` | ISO-8601 or `null` | `null` | Set when you accept "Send intro & credits markers to Plex?". |
 | `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** |
@@ -1215,7 +1215,7 @@ Intro & Credits:
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/api/plex/auth/pin` | Create a sign-in PIN. Returns `id`, `code` and `auth_url`. |
-| POST | `/api/plex/auth/pin/{id}` | Returns `{"authenticated": bool, "auth_token": "..." \| null}`. Nothing is saved. |
+| POST | `/api/plex/auth/pin/{id}` | Returns `{"authenticated": bool, "auth_token"}`. The token is `null` until you sign in. Nothing is saved. |
 | GET | `/api/plex/servers` | The account's Plex servers, using the saved token or the `X-Plex-Token` header. `400` without a token. |
 | POST | `/api/plex/libraries` | List a Plex server's libraries. Body `{"url", "token", "verify_ssl"}`, all optional. |
 | POST | `/api/plex/test` | Test a connection. Body `{"url", "token", "verify_ssl"}`. Returns `{"success", "server_name", "error"}`. `server_name` is `null` when nobody has named the server. |
@@ -1394,7 +1394,7 @@ The Pause schedule can still hold processing after `resume`.
 | POST | `/api/jobs/{id}/cancel` | Cancel the job. A finished job is returned unchanged. |
 | POST | `/api/jobs/{id}/pause` | Pause one pending or running job. Doesn't change Pause all. |
 | POST | `/api/jobs/{id}/resume` | Remove this job's pause. Returns the job plus `processing_paused`. |
-| POST | `/api/jobs/{id}/priority` | Body `{"priority": "high"\|"normal"\|"low"}` or `1`\|`2`\|`3`. |
+| POST | `/api/jobs/{id}/priority` | Body `{"priority"}`: `high`, `normal` or `low`, or `1`, `2` or `3`. |
 | POST | `/api/jobs/{id}/retry-now` | Skip the retry countdown. Returns `{"fired", "job_id", "retry_job_id"}`. |
 | DELETE | `/api/jobs/{id}` | Delete a job. `404` if unknown or running. |
 
@@ -1677,7 +1677,7 @@ server answer `409` when it is disabled.
 | POST | `/api/servers/{id}/plex-voice-library-activity` | Plex only. Turn voice activity off in this app's libraries. |
 | POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Turn Plex's loudness analysis off in this app's libraries. |
 | POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show a recommended check. Body `{"check_id"}`. |
-| GET | `/api/bif/trickplay/frame?server_id=...&sheets_dir=...&index=N&tile_width=10&tile_height=10` | One thumbnail JPEG from a trickplay tile sheet. |
+| GET | `/api/bif/trickplay/frame` | One thumbnail JPEG from a trickplay tile sheet. Needs `?server_id=` and `sheets_dir=`. `index=` counts from 0 (default). `tile_width=` and `tile_height=` default to 10. |
 
 #### Add, update and test a server
 
@@ -2246,7 +2246,7 @@ For `intro_credits`, `redo` only takes the files the installed version can chang
 
 | Method | Endpoint | Description |
 |---|---|---|
-| PUT | `/api/settings/log-level` | `{"log_level": "DEBUG"\|"INFO"\|"WARNING"\|"ERROR"\|"CRITICAL"}`. |
+| PUT | `/api/settings/log-level` | `{"log_level"}`: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | POST | `/api/settings/validate-local-path` | `{"path"}`. Returns `exists`, `readable`, `error`. |
 | POST | `/api/settings/validate-plex-config-folder` | `{"path"}`. Looks for `Media/localhost`. |
 | POST | `/api/settings/validate-jellyfin-config-folder` | `{"path"}`. Returns `exists`, `valid_jellyfin_structure`, `writable`, `detail`, `error`. |

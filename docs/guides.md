@@ -729,7 +729,7 @@ In `~/mpg-node`, where the app's command put the installer, run this. `X.Y.Z` is
 ./install-worker.sh --version X.Y.Z --app http://NEW_ADDRESS:8080
 ```
 
-Add `--port` or `--no-icon` if you installed with them.
+Add `--no-icon` if you installed with it.
 
 ### When a node's address changes
 
@@ -774,7 +774,7 @@ Watchtower can update the node if it and the app use a tag that moves, such as `
 Every version has its own installer. For a node that calls the app:
 
 1. Open the node's **Settings** tab and click **New command**.
-2. Run the command it shows on the Mac. Add `--port` or `--no-icon` to the end if you installed with them.
+2. Run the command it shows on the Mac. Add `--no-icon` to the end if you installed with it.
 
 For a Mac you added by address, follow
 [Update in the Mac worker node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md#update).

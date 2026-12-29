@@ -172,10 +172,11 @@ jobs:
           echo "ok   --allow-firewall added the node's python"
 
           # Again, as an update with the same tools: the key stays and the environment and FFmpeg are kept as they are.
+          # Without --port, as New command in the app writes it: the node keeps answering on $PORT, checked below.
           python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
           ffmpeg_before="$(stat -f '%i %m' "$ffmpeg_dir/ffmpeg")"
           lock_sha_before="$(cat "$install_dir/env/.mpg-lock-sha256")"
-          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > reinstall.out \
+          nodes/macos/install-worker.sh --version "$VERSION" > reinstall.out \
             || { grep -v "Key:" reinstall.out; exit 1; }
           grep -v "Key:" reinstall.out
           grep -F "Key:     $key" reinstall.out >/dev/null || { echo "::error::reinstalling changed the key"; exit 1; }
