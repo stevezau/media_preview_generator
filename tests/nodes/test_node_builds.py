@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -10,19 +9,15 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 from media_preview_generator.nodes import protocol
+from tests.helpers.pins import pins
 
 NODES = Path(__file__).resolve().parents[2] / "nodes"
-PIN = re.compile(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", re.M)
 INSTALLER = (NODES / "windows" / "install.ps1").read_text(encoding="utf-8")
 
 
-def _pins(path: Path) -> dict[str, str]:
-    return {name.lower(): version for name, version in PIN.findall(path.read_text(encoding="utf-8"))}
-
-
 def test_the_windows_and_macos_builds_pin_every_library_the_docker_node_locks():
-    lock = _pins(NODES / "plex-db" / "requirements.lock.txt")
-    windows = _pins(NODES / "windows" / "requirements-windows.txt")
+    lock = pins(NODES / "plex-db" / "requirements.lock.txt")
+    windows = pins(NODES / "windows" / "requirements-windows.txt")
 
     assert lock
     assert {name: windows.get(name) for name in lock} == lock
@@ -46,7 +41,7 @@ def _wanted(path: Path, sys_platform: str) -> dict[str, str]:
 @pytest.mark.parametrize(("platform", "sys_platform"), [("windows", "win32"), ("macos", "darwin")])
 def test_a_node_build_lock_has_every_pin_of_its_requirements(platform, sys_platform):
     wanted = _wanted(NODES / platform / f"requirements-{platform}.txt", sys_platform)
-    lock = _pins(NODES / platform / f"requirements-{platform}.lock.txt")
+    lock = pins(NODES / platform / f"requirements-{platform}.lock.txt")
 
     assert "pyinstaller" in wanted
     assert {name: lock.get(name) for name in wanted} == wanted
@@ -55,8 +50,8 @@ def test_a_node_build_lock_has_every_pin_of_its_requirements(platform, sys_platf
 @pytest.mark.parametrize("platform", ["windows", "macos"])
 def test_a_node_build_lock_agrees_with_the_build_tools_lock(platform):
     # The build installs both into one environment: a second version of a package would replace the first.
-    tools = _pins(NODES.parent / "docker" / "build-requirements.txt")
-    lock = _pins(NODES / platform / f"requirements-{platform}.lock.txt")
+    tools = pins(NODES.parent / "docker" / "build-requirements.txt")
+    lock = pins(NODES / platform / f"requirements-{platform}.lock.txt")
     shared = tools.keys() & lock.keys()
 
     assert "setuptools" in shared

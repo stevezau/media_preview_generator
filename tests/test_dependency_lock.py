@@ -15,6 +15,8 @@ import yaml
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
+from tests.helpers.pins import pins
+
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.tooling
 
@@ -23,11 +25,6 @@ ACTION = ROOT / ".github" / "actions" / "install-app" / "action.yml"
 BUILD_LOCK = ROOT / "docker" / "build-requirements.txt"
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 DOCKERFILES = [ROOT / "Dockerfile", ROOT / "nodes" / "plex-db" / "Dockerfile"]
-
-
-def _build_pins() -> dict[str, str]:
-    pins = re.findall(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", BUILD_LOCK.read_text(encoding="utf-8"), re.M)
-    return {canonicalize_name(name): version for name, version in pins}
 
 
 def _publishing_steps() -> list[tuple[str, list[dict]]]:
@@ -82,19 +79,21 @@ def test_dependabot_updates_the_lock():
     assert (app["package-ecosystem"], app["directory"]) == ("uv", "/")
     # Without it only the packages pyproject.toml names are proposed, and the ones they bring in never move.
     assert app["allow"] == [{"dependency-type": "all"}]
+    # A new uv minor version needs the build lock raised by hand, which must not hold back the week's other updates.
+    assert app["groups"]["python-minor-patch"]["exclude-patterns"] == ["uv"]
 
 
 def test_the_image_builds_with_a_uv_that_reads_the_lock_the_dev_extras_uv_writes():
     """The same minor version: Dependabot raises the pin about weekly, and not this lock."""
     [pin] = [r for r in PYPROJECT["project"]["optional-dependencies"]["dev"] if r.startswith("uv==")]
 
-    assert _build_pins()["uv"].split(".")[:2] == pin.removeprefix("uv==").split(".")[:2]
+    assert pins(BUILD_LOCK)["uv"].split(".")[:2] == pin.removeprefix("uv==").split(".")[:2]
 
 
 @pytest.mark.parametrize("entry", PYPROJECT["build-system"]["requires"])
 def test_the_build_lock_has_what_building_the_app_requires(entry):
     wanted = Requirement(entry)
-    version = _build_pins().get(canonicalize_name(wanted.name))
+    version = pins(BUILD_LOCK).get(canonicalize_name(wanted.name))
 
     assert version, f"{wanted.name} is in [build-system] requires but not in {BUILD_LOCK.name}"
     assert wanted.specifier.contains(version), f"{BUILD_LOCK.name} has {wanted.name}=={version}, not {entry}"
@@ -108,7 +107,7 @@ def test_an_image_builds_our_wheel_only_with_the_locked_build_tools(path):
     app = [line for line in wheels if re.search(r"\s\.(;|$)", line)]
 
     assert "COPY docker/build-requirements.txt ./" in text
-    assert re.search(r"pip3? install [^\n]*--require-hashes -r build-requirements\.txt", text)
+    assert re.search(r"pip3? install [^\n]*--only-binary=:all: --require-hashes -r build-requirements\.txt", text)
     assert app and all("--no-build-isolation" in line for line in app), app
     # A dependency published only as an sdist would fetch its build backend without a hash.
     assert all("--only-binary=:all:" in line for line in wheels if line not in app), wheels
@@ -122,7 +121,7 @@ def test_no_job_that_builds_a_release_installs_a_package_without_a_hash():
         for name, steps in jobs
         for step in steps
         for line in step.get("run", "").splitlines()
-        if re.search(r"\b(pip3?|npm) (install|i)\b", line) and "--require-hashes" not in line
+        if re.search(r"""\b(pip3?|npm)["']? (install|i)\b""", line) and "--require-hashes" not in line
     ]
 
     assert unhashed == []
