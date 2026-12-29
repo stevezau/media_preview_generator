@@ -179,6 +179,19 @@ def reset_dismissed_notifications():
     return jsonify({"ok": True})
 
 
+@api.route("/system/star-card/answered", methods=["POST"])
+@api_token_required
+def answer_star_card():
+    """Hide the Dashboard's GitHub star card for good, in every browser.
+
+    Kept apart from ``dismissed_notifications``, so resetting dismissed notifications doesn't bring it back.
+    """
+    from ..settings_manager import get_settings_manager
+
+    get_settings_manager().set("star_card_answered", True)
+    return jsonify({"ok": True})
+
+
 @api.route("/system/rescan-gpus", methods=["POST"])
 @setup_or_auth_required
 def rescan_gpus():

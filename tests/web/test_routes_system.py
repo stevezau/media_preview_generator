@@ -880,3 +880,27 @@ class TestFolderBrowse:
         body = resp.get_json()
         assert body["error"] == "Folder not found"
         assert body["entries"] == []
+
+
+class TestStarCardAnswered:
+    """POST /api/system/star-card/answered"""
+
+    def test_stores_the_answer(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        response = client.post("/api/system/star-card/answered", headers=_api_headers())
+
+        assert response.status_code == 200
+        assert response.get_json() == {"ok": True}
+        assert get_settings_manager().get("star_card_answered") is True
+
+    @pytest.mark.parametrize("setup_complete", [True, False])
+    def test_needs_sign_in(self, client, setup_complete):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("setup_complete", setup_complete)
+
+        response = client.post("/api/system/star-card/answered")
+
+        assert response.status_code == 401
+        assert get_settings_manager().get("star_card_answered") is None

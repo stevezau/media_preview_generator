@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.job_kinds import JOB_KIND_PREVIEWS, JOB_KINDS
 from media_preview_generator.jobs.checkpoints import write_checkpoint
 from media_preview_generator.web.job_logs import LOG_RETENTION_CLEARED_MESSAGE
 from media_preview_generator.web.job_models import Job, JobProgress, JobStatus
@@ -2248,3 +2249,35 @@ class TestParkedCheckpointsGoWithTheirJob:
         assert kept.is_file() and fresh.is_file()
         assert not orphan.exists()
         jm.close()
+
+
+class TestGeneratedPreviewCount:
+    """The Dashboard's star card counts files whose previews were made, from the saved jobs."""
+
+    def _finished_job(self, manager, outcome, **job_args):
+        job = manager.create_job(**job_args)
+        manager.set_job_outcome(job.id, outcome)
+        manager.complete_job(job.id)
+        return job
+
+    def test_adds_up_generated_files_across_preview_jobs(self, config_dir):
+        manager = JobManager(config_dir=config_dir)
+        self._finished_job(manager, {"generated": 700, "skipped_bif_exists": 50, "failed": 3, "partly_failed": 2})
+        self._finished_job(manager, {"generated": 45})
+        manager.create_job()  # no outcome yet
+
+        assert manager.generated_preview_count() == 745
+
+    @pytest.mark.parametrize("kind", [k for k in JOB_KINDS if k != JOB_KIND_PREVIEWS])
+    def test_other_job_kinds_are_not_counted(self, config_dir, kind):
+        manager = JobManager(config_dir=config_dir)
+        self._finished_job(manager, {"generated": 500}, kind=kind)
+
+        assert manager.generated_preview_count() == 0
+
+    def test_count_comes_from_the_saved_jobs_after_a_restart(self, config_dir):
+        first = JobManager(config_dir=config_dir)
+        self._finished_job(first, {"generated": 1200})
+        first.close()
+
+        assert JobManager(config_dir=config_dir).generated_preview_count() == 1200
