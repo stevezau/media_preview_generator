@@ -141,7 +141,7 @@ class TestMacCommand:
         _, window = _show(authed_page, app_url, _old(connects="address", url="http://mac.lan:9500"))
 
         assert _command(window) == _mac_command()
-        expect(window).to_contain_text("Add --no-icon if you installed it with that.")
+        expect(window).to_contain_text("Add --no-icon to the end of the command if you installed the node with it.")
 
     def test_a_dev_build_is_named_by_its_commit(self, authed_page: Page, app_url: str) -> None:
         _, window = _show(authed_page, app_url, _old(), app_released=False)
@@ -197,6 +197,41 @@ class TestDocker:
             f"If its Repository {pinned}, edit the container, set Repository to {image} and click Apply."
         )
         expect(window.locator(".np-cmd")).to_be_hidden()
+
+
+@pytest.mark.e2e
+class TestUnknownSystem:
+    """A node on another protocol says nothing about its machine."""
+
+    @pytest.mark.parametrize(
+        "roles,choices", [(["worker"], ["Docker", "Mac"]), (["plex_db"], ["Docker", "Mac", "Windows"])]
+    )
+    def test_no_steps_until_the_person_says_how_it_runs(
+        self, authed_page: Page, app_url: str, roles: list[str], choices: list[str]
+    ) -> None:
+        _, window = _show(authed_page, app_url, _old("n-box", "box", roles=roles, platform={}))
+
+        picker = window.get_by_role("radiogroup", name="Runs on")
+        expect(picker.locator("label")).to_have_text(choices)
+        expect(picker.locator("input:checked")).to_have_count(0)
+        expect(picker.get_by_role("radio", name="Docker")).to_be_focused()
+        expect(window.locator(".np-cmd")).to_be_hidden()
+        expect(window.get_by_role("radiogroup", name="Installed with")).to_be_hidden()
+
+        picker.get_by_text("Docker", exact=True).click()
+        assert _command(window) == "docker compose pull && docker compose up -d"
+        _choose(window, "docker run")
+        name = "media-preview-node" if roles == ["worker"] else "plex-marker-agent"
+        assert f"docker stop {name} " in _command(window)
+
+        _choose(window, "Mac")
+        expect(window.get_by_role("radiogroup", name="Installed with")).to_be_hidden()
+        if roles == ["worker"]:
+            assert _command(window) == _mac_command()
+        else:
+            assert f"{RELEASES}/marker-agent-v{AGENT_VERSION}/PlexDbNode-macos.tar.gz" in _command(window)
+            _choose(window, "Windows")
+            assert f"{RELEASES}/marker-agent-v{AGENT_VERSION}/PlexDbNode-windows.zip" in _command(window)
 
 
 @pytest.mark.e2e
@@ -357,6 +392,7 @@ class TestUpdateNow:
         expect(window.locator(".np-cmd-text")).to_be_visible()
         assert _command(window) == _mac_command()
         expect(window.get_by_role("button", name="Update now")).to_be_hidden()
+        expect(_status(window)).to_contain_text("If it stays away, run the command below on that Mac.")
 
     def test_a_refusal_from_the_app_is_shown(self, authed_page: Page, app_url: str) -> None:
         api, window = _show(authed_page, app_url, _self_updating())

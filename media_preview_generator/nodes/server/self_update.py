@@ -21,12 +21,11 @@ from typing import Any
 import requests
 from loguru import logger
 
+from ...app_release import API_URL, REPOSITORY
 from ...utils import atomic_json_save
 from .. import protocol
 
-_REPOSITORY = "stevezau/media_preview_generator"
-API_URL = f"https://api.github.com/repos/{_REPOSITORY}"
-RAW_URL = f"https://raw.githubusercontent.com/{_REPOSITORY}"
+RAW_URL = f"https://raw.githubusercontent.com/{REPOSITORY}"
 BRANCHES = ("main", "dev")
 # What install-worker.sh needs beside it, itself first.
 FILES = ("install-worker.sh", "_common.sh", "micromamba.pins", "worker-env.lock", "uninstall-worker.sh")
@@ -96,12 +95,17 @@ class SelfUpdate:
         self._lock = threading.RLock()
         # The installer this process started; one started before a restart is known only by its pid.
         self._installer: Any = None
+        # The stored record asked for the version running now.
+        self._arrived = False
         self._record = self._load()
         self._settle_stored()
 
     def block(self) -> dict[str, str]:
         """``/v1/info``'s ``update``: ``{"state", "version", "message"}``."""
         with self._lock:
+            if self._arrived:
+                self._forget_once_installed()
+                return dict.fromkeys(("state", "version", "message"), "")
             if self._record.get("state") == "installing" and not self._installer_alive():
                 self._failed(self._installer_said())
             return {key: str(self._record.get(key) or "") for key in ("state", "version", "message")}
@@ -121,6 +125,7 @@ class SelfUpdate:
             if self.block()["state"] in protocol.UPDATE_RUNNING:
                 raise UpdateRunning("This node is already updating.")
             self._installer = None
+            self._arrived = False
             self._record = {
                 "version": version,
                 "commit": commit,
@@ -158,18 +163,26 @@ class SelfUpdate:
         """What became of the update a previous process was running."""
         if not self._record:
             return
-        if (self._record["version"], self._record["commit"]) == (self._version, self._build):
+        self._arrived = (self._record["version"], self._record["commit"]) == (self._version, self._build)
+        if self._arrived:
             logger.info("Updated this node to {}", self._version)
-            self._record = {}
-            # Only the record: the installer may still be running from this folder, and bash reads a script as it goes.
-            try:
-                os.remove(self._path("update.json"))
-            except OSError as exc:
-                logger.warning("Couldn't remove {}: {}", self._path("update.json"), exc)
         elif self._record["state"] in ("waiting", "downloading"):
             self._failed("The node restarted before the update finished. Try again.")
-        else:
-            self.block()
+        self.block()
+
+    def _forget_once_installed(self) -> None:
+        """Remove the record once the installer can't put the old version back, which would need it.
+
+        Only the record: bash reads a script as it goes, so the installer's folder stays.
+        """
+        # Alive first: an installer writes its failure before it ends.
+        if not self._record or self._installer_alive() or os.path.exists(self._path("failure")):
+            return
+        self._record = {}
+        try:
+            os.remove(self._path("update.json"))
+        except OSError as exc:
+            logger.warning("Couldn't remove {}: {}", self._path("update.json"), exc)
 
     def _installer_alive(self) -> bool:
         if self._installer is not None:
@@ -220,9 +233,9 @@ class SelfUpdate:
             self._install(version, commit)
         except _UpdateFailed as exc:
             self._failed(str(exc))
-        except Exception as exc:
+        except Exception:
             logger.opt(exception=True).error("The update stopped on an unexpected error")
-            self._failed(f"Couldn't update: {type(exc).__name__}. The node's log has the details.")
+            self._failed("Couldn't update: an unexpected error stopped it. The node's log has the details.")
 
     def _wait_for_tasks(self) -> None:
         deadline = self._clock() + WAIT_LIMIT_S
@@ -242,7 +255,7 @@ class SelfUpdate:
                 for piece in response.iter_content(64 * 1024):
                     body += piece
                     if len(body) > MAX_DOWNLOAD_BYTES:
-                        raise _UpdateFailed("Couldn't download the installer: a file is larger than it can be.")
+                        raise _UpdateFailed("Couldn't download the installer: a file is too large.")
                 return response.status_code, bytes(body)
         except requests.RequestException as exc:
             raise _UpdateFailed(

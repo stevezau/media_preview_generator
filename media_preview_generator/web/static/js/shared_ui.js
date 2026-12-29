@@ -4,8 +4,6 @@
 (function () {
     'use strict';
 
-    // apiRequest() (app.js) with the rule these pages follow: an expired session sends a failed read to Sign in, and a
-    // failed write stays on the page, so typed changes aren't lost, and the caller says why.
     // What a failed answer of requestJson says went wrong; fallback when it says nothing.
     function errorText(r, fallback) {
         const error = r.data && r.data.error;
@@ -14,6 +12,8 @@
         return `${fallback} (HTTP ${r.status})`;
     }
 
+    // apiRequest() (app.js) with the rule these pages follow: an expired session sends a failed read to Sign in, and a
+    // failed write stays on the page, so typed changes aren't lost, and the caller says why.
     function requestJson(method, url, body, options = {}) {
         return apiRequest(method, url, body, { signInOn401: method === 'GET', ...options });
     }

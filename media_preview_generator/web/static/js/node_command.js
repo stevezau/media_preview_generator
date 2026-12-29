@@ -9,6 +9,8 @@
     const IMAGE = 'stevezzau/media_preview_generator';
     const MAC_FILES = '{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}';
     const MAC_RAW = 'https://raw.githubusercontent.com/stevezau/media_preview_generator';
+    // What the install commands call a node's container, by its role.
+    const CONTAINERS = { worker: 'media-preview-node', plexDb: 'plex-marker-agent' };
     const NO_MAC = 'The Mac installer needs a released version or a published dev build. This app runs neither.';
 
     // In these the node didn't just answer as itself, so its version, cores, GPUs, load and files running are an old
@@ -67,7 +69,8 @@
         return { wrap, input, note };
     }
 
-    // One choice of several. labels: {value: text}; chosen() is the value picked, focus() puts the cursor on it.
+    // One choice of several. labels: {value: text}; first: the one picked at the start, "" for none. chosen() is the
+    // value picked or "", focus() puts the cursor on it.
     function kindPicker(id, title, labels, first, onChange) {
         const wrap = element('div', 'sm-fld');
         const lab = element('span', 'sm-lab', title);
@@ -85,7 +88,11 @@
         });
         wrap.append(lab, group);
         const picked = () => group.querySelector('input:checked');
-        return { wrap, chosen: () => picked().value, focus: () => picked().focus() };
+        return {
+            wrap,
+            chosen: () => (picked() ? picked().value : ''),
+            focus: () => (picked() || group.querySelector('input')).focus(),
+        };
     }
 
     // The command with its Copy button. show("") hides it.
@@ -151,6 +158,6 @@
     }
 
     window.NodeCommand = {
-        NO_MAC, answers, systemName, workerImage, shellWord, isLocal, element, field, kindPicker, commandBox, macCommand, statusLine,
+        CONTAINERS, NO_MAC, answers, systemName, workerImage, shellWord, isLocal, element, field, kindPicker, commandBox, macCommand, statusLine,
     };
 })();

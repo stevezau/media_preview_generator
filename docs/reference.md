@@ -1299,7 +1299,7 @@ Each entry in `warnings` has a `code`:
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version`, `app_commit`, `app_released` and `this_app` (this app's `gpus`, `cpu`, `workers` and `running`). |
+| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version`, `app_commit`, `app_released` and `this_app` (this app's `gpus`, `cpu`, `workers` and `running`). `app_released` is `false` when the app runs a dev build. |
 | POST | `/api/nodes/probe` | `{"url", "key"}`. Reports what answers there and saves nothing. |
 | POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. |
 | PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. |
@@ -1360,7 +1360,7 @@ A `NODE_ROW` never holds the key.
 | `last_called` | When it last called, in seconds since the epoch, or `null`. |
 | `enabled` | `false` for a paused node. |
 | `state`, `reason`, `busy`, `last_seen`, `checking` | Its current status. |
-| `cause` | More about some states, such as `app_behind` or `updating`. Empty otherwise. |
+| `cause` | Why an offline node is offline, or why a node needs an update (`app_behind`, `updating`). Empty otherwise. |
 | `update` | `{"state", "version", "message"}`, or `null` for a node that can't update itself. |
 | `used_by` | `{"groups", "servers"}`. A group's `only_node` is `true` when all its devices are on this node. |
 | `to_fix` | `{"must_fix", "recommended"}`. |

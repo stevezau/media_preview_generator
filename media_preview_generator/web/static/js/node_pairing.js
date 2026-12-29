@@ -5,7 +5,7 @@
     'use strict';
 
     const {
-        NO_MAC, systemName, workerImage, shellWord, isLocal, element, field, kindPicker, commandBox, macCommand, statusLine,
+        CONTAINERS, NO_MAC, systemName, workerImage, shellWord, isLocal, element, field, kindPicker, commandBox, macCommand, statusLine,
     } = window.NodeCommand;
 
     const POLL_MS = 2000;
@@ -39,13 +39,13 @@
     }
 
     function dockerCommand(v) {
-        const lines = ['docker run -d --name media-preview-node --restart unless-stopped'];
+        const lines = [`docker run -d --name ${CONTAINERS.worker} --restart unless-stopped`];
         if (v.gpuArgs) lines.push(v.gpuArgs);
         // A container's own host name is its id, so the shell there is asked for the machine's.
         const name = v.name ? shellWord(v.name) : '"$(hostname)"';
         lines.push(`-e MODE=node -e APP_URL=${shellWord(v.app)} -e NODE_CODE=${shellWord(v.code)} -e NODE_NAME=${name}`);
         lines.push(`-e PUID=${shellWord(v.puid)} -e PGID=${shellWord(v.pgid)}`);
-        lines.push(`-v ${shellWord(`${v.folder}:/media:ro`)} -v media-preview-node:/config`);
+        lines.push(`-v ${shellWord(`${v.folder}:/media:ro`)} -v ${CONTAINERS.worker}:/config`);
         lines.push(shellWord(workerImage(v)));
         return lines.join(' \\\n  ');
     }
@@ -157,7 +157,7 @@
                 return;
             }
             if (Date.now() - panel.askedAt >= QUIET_AFTER_MS) {
-                let where = 'docker logs media-preview-node';
+                let where = `docker logs ${CONTAINERS.worker}`;
                 // This app doesn't know what a container it didn't write the command for is called.
                 if (v.kind === 'docker') where = 'docker logs, with its container name';
                 if (v.kind === 'mac') where = 'the Terminal window';

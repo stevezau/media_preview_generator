@@ -759,7 +759,7 @@ Watchtower can update the node if it and the app use a tag that moves, such as `
 Click **Update now**. The node finishes the files it is working on, installs the app's version and comes back.
 
 When the window has no **Update now**, paste the command it shows into Terminal on that Mac. A node added by address
-always needs the command. A node that calls the app needs it once, and has the button from then on.
+always needs the command. A node that calls the app needs the command once, to get the button.
 
 Add `--no-icon` to the end of the command if you installed the node with it.
 

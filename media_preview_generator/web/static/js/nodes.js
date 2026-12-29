@@ -24,7 +24,7 @@
 
     const api = window.MPGShared.requestJson;
     const { errorText, infoIcon, health } = window.MPGShared;
-    const { answers: factsAreCurrent, systemName } = window.NodeCommand;
+    const { CONTAINERS, answers: factsAreCurrent, systemName } = window.NodeCommand;
 
     // Disabling the focused button drops focus to <body>, outside the dialog, where Esc and Tab no longer reach it;
     // focus goes back to the button once it works again.
@@ -978,7 +978,7 @@
         switch (kind) {
             case 'auth':
                 if (add.view === 'plexdb') {
-                    return "Key refused: the node at this address was started with another key. Run the command above there again (in Docker, first remove the old one: docker rm -f plex-marker-agent), or click Connect by address instead and enter its key.";
+                    return `Key refused: the node at this address was started with another key. Run the command above there again (in Docker, first remove the old one: docker rm -f ${CONTAINERS.plexDb}), or click Connect by address instead and enter its key.`;
                 }
                 return "Key refused. Copy the key again from the node's log (Docker) or node.json (Windows and macOS, where the installer also prints it), or use the NODE_KEY (or AGENT_TOKEN) you set.";
             case 'unreachable':

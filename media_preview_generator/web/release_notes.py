@@ -6,9 +6,9 @@ runner that has none of the app's packages installed: standard library only.
 
 from __future__ import annotations
 
-from ..app_release import is_release
+from ..app_release import API_URL, is_release
 
-RELEASES_URL = "https://api.github.com/repos/stevezau/media_preview_generator/releases"
+RELEASES_URL = f"{API_URL}/releases"
 # GitHub's largest page, and how many of the app's own releases are kept from it: plugin and node releases share the
 # list, so asking for only as many as are kept would return fewer.
 PAGE_SIZE = 100

@@ -4,7 +4,7 @@
 (function () {
     'use strict';
 
-    const { NO_MAC, answers, systemName, workerImage, element, kindPicker, commandBox, macCommand, statusLine } = window.NodeCommand;
+    const { CONTAINERS, NO_MAC, answers, systemName, workerImage, element, kindPicker, commandBox, macCommand, statusLine } = window.NodeCommand;
     const { requestJson: api, errorText } = window.MPGShared;
 
     const POLL_MS = 3000;
@@ -12,7 +12,6 @@
     const SLOW_AFTER_MS = 600000;
     const RUNNING = ['waiting', 'downloading', 'installing'];
     const DOCKER_KINDS = { compose: 'Compose', run: 'docker run', unraid: 'Unraid' };
-    const CONTAINERS = { worker: 'media-preview-node', plexDb: 'plex-marker-agent' };
     const KEPT = 'Its name, folders and worker groups stay.';
 
     // What the window is open for; null while it is closed.
@@ -35,7 +34,9 @@
 
     function factsFor(node, app) {
         const worker = (node.roles || []).includes('worker');
-        const kind = { macOS: 'mac', Windows: 'windows' }[systemName(node)] || 'docker';
+        // "" for a node that says nothing about its machine: the person picks.
+        const other = (node.platform || {}).os ? 'docker' : '';
+        const kind = { macOS: 'mac', Windows: 'windows' }[systemName(node)] || other;
         const version = worker ? app.appVersion : window.PlexDbNode.VERSION;
         const released = app.appReleased;
         const image = worker ? workerImage({ version, released }) : window.PlexDbNode.IMAGE;
@@ -52,11 +53,12 @@
 
     // What to do on the node's machine: the instruction, the command ("" for none) and the lines under it.
     function steps(facts, node, choice) {
+        if (!facts.kind) return {};
         const port = otherPort(node);
         if (facts.kind === 'mac' && facts.worker) {
             const command = macCommand(facts);
             if (!command) return { blocked: NO_MAC };
-            return { title: 'Paste this into Terminal on that Mac.', command, hints: ['Add --no-icon if you installed it with that.', KEPT] };
+            return { title: 'Paste this into Terminal on that Mac.', command, hints: ['Add --no-icon to the end of the command if you installed the node with it.', KEPT] };
         }
         if (facts.kind === 'mac') {
             return {
@@ -107,11 +109,16 @@
         const allow = element('div', 'sm-hint d-none', 'macOS may ask on that Mac to let Python reach your network. Click Allow there.');
 
         const manual = element('div', 'np');
-        const picker = facts.kind === 'docker' ? kindPicker('nodeUpdate', 'Installed with', DOCKER_KINDS, 'compose', render) : null;
+        // Only a Plex database node runs on Windows.
+        const systems = facts.worker ? { docker: 'Docker', mac: 'Mac' } : { docker: 'Docker', mac: 'Mac', windows: 'Windows' };
+        const runsOn = facts.kind ? null : kindPicker('nodeUpdateOn', 'Runs on', systems, '', render);
+        const docker = !facts.kind || facts.kind === 'docker';
+        const picker = docker ? kindPicker('nodeUpdate', 'Installed with', DOCKER_KINDS, 'compose', render) : null;
         const title = element('div', 'sm-lab d-none');
         const command = commandBox();
         const hints = element('div', 'np');
         const blocked = element('div', 'sm-warnline neutral d-none');
+        if (runsOn) manual.append(runsOn.wrap);
         if (picker) manual.append(picker.wrap);
         manual.append(title, command.box, hints, blocked);
 
@@ -127,7 +134,7 @@
         root.append(now, allow, other || manual, status);
         document.getElementById('nodeUpdateBody').replaceChildren(root);
         document.getElementById('nodeUpdateTitle').textContent = `Update ${node.name || node.id}`;
-        open.refs = { now, allow, manual, other, picker, title, command, hints, blocked, status, say: statusLine(status) };
+        open.refs = { now, allow, manual, other, runsOn, picker, title, command, hints, blocked, status, say: statusLine(status) };
     }
 
     // A failed update to another version than this app's says nothing about this one.
@@ -146,7 +153,9 @@
 
     function renderSteps() {
         const { refs, facts, node } = open;
-        const what = steps(facts, node, refs.picker ? refs.picker.chosen() : '');
+        const kind = refs.runsOn ? refs.runsOn.chosen() : facts.kind;
+        if (refs.picker) refs.picker.wrap.classList.toggle('d-none', kind !== 'docker');
+        const what = steps({ ...facts, kind }, node, refs.picker ? refs.picker.chosen() : '');
         refs.blocked.textContent = what.blocked || '';
         refs.blocked.classList.toggle('d-none', !what.blocked);
         // An instruction with no command to head stands by itself.
@@ -174,7 +183,7 @@
         else if (error) failed(error);
         else if (starting) say('', 'spin', 'Starting the update…');
         else if (self && state === 'failed') failed(node.update.message);
-        else if (isSlow()) say('', 'spin', `${name} isn't back on ${facts.version} yet`, ['You can update it with the command below. The app keeps waiting.']);
+        else if (isSlow()) say('', 'spin', `${name} isn't back on ${facts.version} yet`, ['If it stays away, run the command below on that Mac.']);
         else if (doing === 'waiting') say('', 'spin', 'Waiting for the files on it to finish…');
         else if (doing === 'downloading') say('', 'spin', `Downloading version ${node.update.version || facts.version}…`);
         else if (doing === 'installing') say('', 'spin', 'Installing. The node stops for a short time…');
@@ -310,6 +319,7 @@
             const copy = refs.command.box.querySelector('button');
             const first = [refs.now, copy].find((el) => el.getClientRects().length);
             if (first) first.focus();
+            else if (refs.runsOn) refs.runsOn.focus();
             else if (refs.picker) refs.picker.focus();
         });
         modal.addEventListener('hidden.bs.modal', () => {

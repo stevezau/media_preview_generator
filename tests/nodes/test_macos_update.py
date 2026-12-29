@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
+from tests.nodes.macos_sh import BASH_TIMEOUT_S, MACOS, function_source, needs_bash, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 TEXT = INSTALLER.read_text(encoding="utf-8")
@@ -442,9 +442,7 @@ def test_the_port_is_settled_from_the_installed_node_before_it_is_used():
 
 
 def _lock(tmp_path: Path, lock: Path) -> object:
-    return run_bash(
-        f'set -euo pipefail\nsource ./_common.sh\none_at_a_time "{lock}"\necho went on; cat "{lock}"; echo $$'
-    )
+    return run_bash(f'set -euo pipefail\nsource ./_common.sh\none_at_a_time "{lock}"\necho went on; echo $$')
 
 
 def test_a_second_install_stops_while_one_runs(tmp_path):
@@ -471,8 +469,52 @@ def test_a_lock_nobody_holds_is_taken_over(tmp_path, left):
     result = _lock(tmp_path, lock)
 
     assert result.returncode == 0, result.stderr
-    said, held, own = result.stdout.splitlines()
-    assert (said, held) == ("went on", own)
+    said, own = result.stdout.splitlines()
+    assert said == "went on"
+    held = lock if left is None else tmp_path / "install.lock.1"
+    assert held.read_text() == f"{own}\n"
+    assert not list(tmp_path.glob("*.new*"))
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["free", "stale"])
+def test_of_installers_started_at_once_only_one_goes_on(tmp_path, stale):
+    lock = tmp_path / "install.lock"
+    if stale:
+        lock.write_text("999999999\n")
+    installer = tmp_path / "install-worker.sh"
+    # A slow ps lets every one of them see the same stale lock before any has taken it over.
+    installer.write_text(
+        'source ./_common.sh\nps() { command ps "$@"; local _status=$?; sleep 0.5; return "$_status"; }\n'
+        f'one_at_a_time "{lock}"\necho went on\nread -r _\n'
+    )
+    bash = "/bin/bash" if sys.platform == "darwin" else "bash"
+    runs = [
+        subprocess.Popen(
+            [bash, str(installer)],
+            cwd=MACOS,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(6)
+    ]
+    try:
+        # Every one has said what it does before any is let end: an ended one's lock is rightly free.
+        said = [run.stdout.readline() for run in runs]
+    finally:
+        errors = [run.communicate("\n", timeout=BASH_TIMEOUT_S)[1] for run in runs]
+
+    assert sorted(said) == [""] * 5 + ["went on\n"]
+    assert sum("Another install or removal of this node is running." in error for error in errors) == 5
+
+
+def test_a_lock_that_cant_be_written_stops_the_install(tmp_path):
+    result = _lock(tmp_path, tmp_path / "missing" / "install.lock")
+
+    assert result.returncode == 1
+    assert "Couldn't write" in result.stderr
+    assert "went on" not in result.stdout
 
 
 def test_the_lock_is_held_before_an_interrupted_update_is_put_back():

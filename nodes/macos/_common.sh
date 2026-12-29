@@ -20,17 +20,26 @@ fail() {
 }
 
 # one_at_a_time <file>: stops here while another install or removal of the worker node runs. Two at once, such as the
-# node updating itself and one started by hand, would each put back what the other just replaced. The file isn't removed:
-# one left by a run that ended names no running script.
+# node updating itself and one started by hand, would each put back what the other just replaced.
+# The holder has <file>; one that finds its holder gone takes <file>.1, then <file>.2 and so on. None is removed or
+# written again, so of those started at once only one gets each: ln fails when the name is taken, and the file it makes
+# already holds the pid.
 one_at_a_time() {
-    local _pid
-    if ! (set -o noclobber; echo "$$" >"$1") 2>/dev/null; then
-        _pid="$(cat "$1" 2>/dev/null || true)"
-        # -ww: without it ps may cut a long path short.
-        [[ "$(ps -ww -o command= -p "${_pid:-0}" 2>/dev/null || true)" != *install-worker.sh* ]] \
-            || fail "Another install or removal of this node is running. Wait for it to finish, then run this again."
-        echo "$$" >"$1"
-    fi
+    local _c_lock="$1" _c_mine="$1.new$$" _c_next=0 _c_pid
+    echo "$$" >"$_c_mine" 2>/dev/null || fail "Couldn't write $_c_mine. Check that you own that folder."
+    until ln "$_c_mine" "$_c_lock" 2>/dev/null; do
+        [[ -e "$_c_lock" ]] || fail "Couldn't write $_c_lock. Check that you own that folder."
+        _c_pid="$(cat "$_c_lock" 2>/dev/null || true)"
+        # -ww: without it ps may cut a long path short. $$: a pid is used again, and may now be this run's.
+        if [[ "$_c_pid" != "$$" ]] \
+            && [[ "$(ps -ww -o command= -p "${_c_pid:-0}" 2>/dev/null || true)" == *install-worker.sh* ]]; then
+            rm -f "$_c_mine"
+            fail "Another install or removal of this node is running. Wait for it to finish, then run this again."
+        fi
+        _c_next=$((_c_next + 1))
+        _c_lock="$1.$_c_next"
+    done
+    rm -f "$_c_mine"
 }
 
 # require_mac <not-a-Mac message> <what this installs> <run-as message>

@@ -4,7 +4,7 @@
 (function () {
     'use strict';
 
-    const { shellWord, isLocal, element, field, kindPicker, commandBox } = window.NodeCommand;
+    const { CONTAINERS, shellWord, isLocal, element, field, kindPicker, commandBox } = window.NodeCommand;
     const api = window.MPGShared.requestJson;
 
     // The release the commands install; scripts/node_release_check.py writes it with the node's own version.
@@ -28,7 +28,7 @@
 
     function linuxCommand(v) {
         return [
-            'docker run -d --name plex-marker-agent --restart unless-stopped',
+            `docker run -d --name ${CONTAINERS.plexDb} --restart unless-stopped`,
             `--user ${v.owner}`,
             // A container's own host name is its id, so the shell there is asked for the machine's.
             `-e NODE_KEY=${v.key} -e NODE_NAME="$(hostname)"`,

@@ -262,6 +262,8 @@ def test_a_download_that_goes_wrong_runs_nothing(make, github, home, answer):
     block = _state(update, "failed")
 
     assert block["message"].startswith("Couldn't download the installer: ")
+    if len(answer[1]) > self_update.MAX_DOWNLOAD_BYTES:
+        assert block["message"] == "Couldn't download the installer: a file is too large."
     assert not (home / "args.txt").exists()
 
 
@@ -361,6 +363,19 @@ def test_a_second_update_is_refused_while_waiting(make):
         update.start(VERSION, COMMIT)
 
 
+def test_an_unexpected_error_is_said_without_its_class(make, loguru_caplog):
+    def broken() -> int:
+        raise RuntimeError("boom")
+
+    update = make(running=broken)
+    update.start(VERSION, COMMIT)
+
+    assert _state(update, "failed")["message"] == (
+        "Couldn't update: an unexpected error stopped it. The node's log has the details."
+    )
+    assert "boom" in loguru_caplog.text
+
+
 def test_a_failed_update_says_why_and_can_be_tried_again(make, home, loguru_caplog):
     (home / "fail").write_text("Couldn't set up Python.\nsecond line\n")
     update = _installed(make, home)
@@ -391,16 +406,53 @@ def test_an_installer_that_says_nothing_points_at_its_log(make, home):
     assert block["message"] == f"The installer stopped. Its log is {make.folder / 'install.log'}."
 
 
-def test_after_a_restart_on_the_new_version_the_update_is_done(make, home, loguru_caplog):
+def test_after_a_restart_on_the_new_version_nothing_is_asked(make, home, loguru_caplog):
     _installed(make, home)
 
     new = make(version=VERSION, commit=COMMIT)
 
     assert new.block() == _idle()
-    assert not (make.folder / "update.json").exists()
-    # The installer is still running from there.
+    # The installer can still fail and put the old node back, which then needs the record.
+    assert _stored(make.folder)["state"] == "installing"
     assert (make.folder / "installer" / "install-worker.sh").is_file()
     assert f"Updated this node to {VERSION}" in loguru_caplog.text
+
+
+def test_an_installer_that_fails_after_the_new_version_started_is_still_said_by_the_old_one(make, home):
+    (home / "fail").write_text("The new node didn't answer.\n")
+    _installed(make, home)
+    new = make(version=VERSION, commit=COMMIT)
+    assert new.block() == _idle()
+
+    _end_installer(make, home)
+
+    assert new.block() == _idle()
+    old = make()
+    assert old.block() == {"state": "failed", "version": VERSION, "message": "The new node didn't answer."}
+
+
+def test_the_record_goes_once_the_installer_ends_cleanly_and_a_later_update_can_start(make, home):
+    _installed(make, home)
+    new = make(version=VERSION, commit=COMMIT)
+    assert new.block() == _idle()
+
+    _end_installer(make, home)
+
+    assert new.block() == _idle()
+    assert not (make.folder / "update.json").exists()
+    (home / "hold").write_text("")
+    new.start("5.8.3", "a" * 40)
+    _state(new, "installing")
+    assert _stored(make.folder)["version"] == "5.8.3"
+
+
+def test_the_new_version_takes_another_update_while_the_last_installer_still_runs(make, home):
+    _installed(make, home)
+    new = make(version=VERSION, commit=COMMIT, running=lambda: 1)
+
+    new.start("5.8.3", "a" * 40)
+
+    assert new.block() == {"state": "waiting", "version": "5.8.3", "message": ""}
 
 
 @pytest.mark.parametrize(("version", "commit"), [(VERSION, OLD_COMMIT), (OLD_VERSION, COMMIT)])
@@ -429,6 +481,12 @@ def test_a_restart_while_the_installer_runs_reads_as_installing_until_it_stops(m
 def _alive(pid: int) -> bool:
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
     return bool(out.stdout.strip()) and not out.stdout.strip().startswith("Z")
+
+
+def _end_installer(make, home: Path) -> None:
+    pid = _stored(make.folder)["pid"]
+    (home / "hold").unlink()
+    wait_for(lambda: not _alive(pid))
 
 
 def _write(folder: Path, **fields: object) -> None:

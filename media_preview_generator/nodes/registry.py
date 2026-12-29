@@ -546,7 +546,7 @@ def _count(raw: Any) -> int:
 
 
 # The objects in a node's answer whose fields are read here, by the pages and by Setup Health.
-_ANSWER_BLOCKS = ("node", "platform", "agent", "plex_db", "worker", "update")
+_ANSWER_BLOCKS = ("node", "platform", "agent", "plex_db", "worker")
 _WORKER_BLOCKS = ("cpu", "temp", "ffmpeg")
 
 
