@@ -25,6 +25,13 @@ from media_preview_generator.markers.decide_model import (
     TypeDecision,
 )
 from media_preview_generator.markers.decision_rules import Rule
+from media_preview_generator.media.ffprobe import (
+    ProbeError,
+    ProbeStalledError,
+    ProbeTimeoutError,
+    StreamStarts,
+    ffprobe_path_for,
+)
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.executor import Placement, placed_on
 from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, Audio, Plant, noise, saved_steps
@@ -48,8 +55,9 @@ class TestReadOpening:
             return [(4.0, 0, 0.0, ()), (4.5, 1, 0.0, ())]
 
         monkeypatch.setattr(frames, "decode_rows", decode_rows)
-        if not isinstance(frames.container_start_s, MagicMock):
-            monkeypatch.setattr(frames, "container_start_s", MagicMock(return_value=0.007))
+        if not isinstance(title_text.stream_starts, MagicMock):
+            starts = StreamStarts(0.007, 0.0, pix_fmt="yuv420p10le")
+            monkeypatch.setattr(title_text, "stream_starts", MagicMock(return_value=starts))
         self.pool = MagicMock()
         self.pool.read_text.side_effect = lambda planes, **_how: [["Top Gear"]] * len(planes)
         monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: self.pool)
@@ -74,6 +82,7 @@ class TestReadOpening:
             monkeypatch, ("NVIDIA",), gpu="NVIDIA", gpu_device_path="cuda:0", ffmpeg_threads=3,
             fallback_callback=told.append,
         )  # fmt: skip
+        assert [c["download_format"] for c in calls] == ["p010le"] * 2
         assert [(c["gpu"], c["gpu_device_path"], c["ffmpeg_threads"]) for c in calls] == [
             ("NVIDIA", "cuda:0", 3),
             (None, None, None),
@@ -106,16 +115,31 @@ class TestReadOpening:
 
     def test_times_count_from_the_containers_first_timestamp(self, monkeypatch):
         # A recording can start at 30000 s: counted from 0.0 its frames would be 30000 s out.
-        probe = MagicMock(return_value=30000.0)
-        monkeypatch.setattr(frames, "container_start_s", probe)
+        probe = MagicMock(return_value=StreamStarts(30000.0, None))
+        monkeypatch.setattr(title_text, "stream_starts", probe)
         _read, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None)
         assert call["start_time_s"] == 30000.0
-        assert probe.call_args.args == (PATH, "/ff")
+        assert probe.call_args == ((PATH,), {"ffprobe": ffprobe_path_for("/ff"), "timeout_s": frames.PROBE_TIMEOUT_S})
 
-    def test_a_start_time_that_cant_be_read_leaves_the_frames_counted(self, monkeypatch):
-        monkeypatch.setattr(frames, "container_start_s", MagicMock(side_effect=frames.FrameDecodeError("no probe")))
+    @pytest.mark.parametrize(
+        ("pix_fmt", "turned", "download_format"),
+        [("yuv420p10le", False, "p010le"), ("yuv420p", False, "nv12"), ("yuv420p", True, None), (None, False, None)],
+    )
+    def test_the_gpu_picks_the_frames_before_they_are_copied_off_it(
+        self, monkeypatch, pix_fmt, turned, download_format
+    ):
+        # Copying every 4K frame first made this read about 6 times slower on an Intel GPU.
+        starts = StreamStarts(0.0, None, pix_fmt=pix_fmt, turned=turned)
+        monkeypatch.setattr(title_text, "stream_starts", MagicMock(return_value=starts))
+        _read, (call,) = self._read(monkeypatch, gpu="INTEL", gpu_device_path="/dev/dri/renderD128")
+        assert call["download_format"] == download_format
+
+    @pytest.mark.parametrize("error", [ProbeError, ProbeTimeoutError, ProbeStalledError])
+    def test_a_file_that_cant_be_probed_is_read_the_plain_way_and_its_frames_counted(self, monkeypatch, error):
+        monkeypatch.setattr(title_text, "stream_starts", MagicMock(side_effect=error("no probe")))
         read, (call,) = self._read(monkeypatch, gpu=None, gpu_device_path=None)
-        assert read == ([["Top Gear"]] * 2, None) and call["start_time_s"] == 0.0
+        assert read == ([["Top Gear"]] * 2, None)
+        assert (call["start_time_s"], call["download_format"]) == (0.0, None)
 
 
 class TestNameShownAt:
