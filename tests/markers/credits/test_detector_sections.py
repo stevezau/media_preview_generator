@@ -734,6 +734,49 @@ class TestSections:
         assert len([at for at in fake.reads if 600 <= at < 680]) == 1
 
 
+class TestAFrameTheGpuGivesNoneFor:
+    """A GPU decode that exits cleanly without the frame a read asked for: the CPU is asked for that frame, so the end
+    of the picture reads as it does there and a frame the GPU missed is still read."""
+
+    @staticmethod
+    def _find(
+        monkeypatch: pytest.MonkeyPatch, none_at: Callable[[float], bool], on_cpu: list[str]
+    ) -> tuple[CreditsTextResult, list[tuple[float, str | None, str | None]]]:
+        asked: list[tuple[float, str | None, str | None]] = []
+
+        def read_text_at(
+            path: str, *, at_s: float, gpu: str | None, gpu_device_path: str | None, **_: Any
+        ) -> list[str]:
+            if not none_at(at_s):
+                return NAMES  # names alone prove nothing, so the reads go on to the last frame
+            asked.append((at_s, gpu, gpu_device_path))
+            if gpu is not None:
+                raise detector.frames.GpuReadNothingError("no frame")
+            return on_cpu
+
+        video = video_of((800, 1000, (12, 10.0)))
+        monkeypatch.setattr(detector.frames, "decode_rows", Fake(video, spoken()).decode_rows)
+        monkeypatch.setattr(detector.frames, "read_text_at", read_text_at)
+        found = CreditsTextResult(800.0, None, keyframes(video, 400.0, DURATION_S), (), ())
+        result = detector_sections.find_sections(
+            "/media/Movie.mkv", found, decode=decode_arguments(), read_text=lambda planes: [], show=lambda text: None,
+            tail_start_s=400.0, earliest_start_s=None,
+        )  # fmt: skip
+        return result, asked
+
+    def test_only_that_frame_is_read_on_the_cpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, asked = self._find(monkeypatch, lambda t: t >= 990.0, on_cpu=[])
+
+        assert asked == [(990.0, "NVIDIA", "cuda:0"), (990.0, None, None)]
+
+    def test_what_the_cpu_reads_there_counts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        missed, _ = self._find(monkeypatch, lambda t: t >= 990.0, on_cpu=DARK_ROLE)
+        blank, _ = self._find(monkeypatch, lambda t: t >= 990.0, on_cpu=[])
+
+        assert ["directed by" in s.words for s in missed.sections] == [True]
+        assert ["directed by" in s.words for s in blank.sections] == [False]
+
+
 class TestCandidates:
     def _result(self, *sections: Section) -> CreditsTextResult:
         first = sections[-1]
@@ -1113,8 +1156,10 @@ class TestServerSections:
         assert fake.reads and min(fake.reads) >= 650.0
 
     def test_a_frame_the_gpu_finds_none_at_reads_as_no_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def nothing(path: str, *, at_s: float, **kwargs: Any) -> list[str]:
+        def nothing(path: str, *, at_s: float, gpu: str | None, **kwargs: Any) -> list[str]:
             if at_s > 900.0:
+                if gpu is None:
+                    return []
                 raise detector.frames.GpuReadNothingError("no frame")
             return DARK_ROLE if 600.0 <= at_s < 660.0 else []
 
@@ -1250,8 +1295,10 @@ class TestReadOn:
 
     def test_a_read_past_the_last_frame_on_a_gpu_reads_as_no_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # The sound runs on past the picture by less than the 30 s that would shorten picture_end.
-        def read_text_at(path: str, *, at_s: float, **kwargs: Any) -> list[str]:
+        def read_text_at(path: str, *, at_s: float, gpu: str | None, **kwargs: Any) -> list[str]:
             if at_s > 985.0:
+                if gpu is None:
+                    return []
                 raise detector.frames.GpuReadNothingError("no frame")
             return DARK_ROLE if at_s >= 900.0 else []
 
