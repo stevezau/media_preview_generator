@@ -982,14 +982,14 @@ class TestGpuListSurvivesARescan:
 
     def test_vulkan_warning_names_the_detected_gpu(self, app, software_vulkan):
         with self._rescan_lands_after_the_warm_up("web.routes.api_vulkan"):
-            resp = app.test_client().get("/api/system/vulkan")
+            resp = app.test_client().get("/api/system/vulkan", headers={"X-Auth-Token": TOKEN})
 
         assert resp.status_code == 200
         assert "Your GPU: Fake GPU" in resp.get_json()["warning"]
 
     def test_vulkan_debug_bundle_lists_the_detected_gpu(self, app, software_vulkan):
         with self._rescan_lands_after_the_warm_up("web.routes.api_vulkan"):
-            resp = app.test_client().get("/api/system/vulkan/debug")
+            resp = app.test_client().get("/api/system/vulkan/debug", headers={"X-Auth-Token": TOKEN})
 
         assert resp.status_code == 200
         bundle = resp.get_data(as_text=True)

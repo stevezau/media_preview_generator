@@ -33,9 +33,9 @@ def _capture_banner(func) -> str:
     return "\n".join(str(m) for m in messages)
 
 
-def _write_saved_token(auth_file: str, token: str) -> None:
+def _write_saved_token(auth_file: str, token: str, **flags: bool) -> None:
     with open(auth_file, "w") as f:
-        json.dump({"token": token}, f)
+        json.dump({"token": token, **flags}, f)
 
 
 class TestStartupBanner:
@@ -78,7 +78,7 @@ class TestStartupBanner:
     def test_config_only_reports_config_source(self, auth_file, monkeypatch):
         """No env var, token in auth.json: banner names auth.json and how to read it from the host."""
         monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        _write_saved_token(auth_file, "saved-token-wxyz")
+        _write_saved_token(auth_file, "saved-token-wxyz", generated=False)
         from media_preview_generator.web.auth import log_token_on_startup
 
         out = _capture_banner(log_token_on_startup)

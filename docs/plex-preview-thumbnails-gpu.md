@@ -41,7 +41,7 @@ Pass the GPU through to the container:
 - [Path mappings](reference.md#path-mappings) if Plex and the container see the media at different paths.
 - **Settings → Library → Generate video preview thumbnails** in Plex set to **Never**, so Plex doesn't repeat the work.
 
-Then open `http://YOUR_IP:8080`, sign in with the access token saved in `auth.json` in your app config folder (or your own, set with `WEB_AUTH_TOKEN`), and sign in to Plex in the setup wizard.
+Then open `http://YOUR_IP:8080`, choose an access token, and sign in to Plex in the setup wizard. Its last step makes the previews of one video, so you see that it works.
 
 ### Check the GPU is used
 

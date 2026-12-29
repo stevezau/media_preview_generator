@@ -43,7 +43,7 @@ def test_setup_and_login_fit_viewport(wizard_page, app_url_wizard, width, theme)
     _resume(page, "jellyfin")
     page.goto(app_url_wizard + "/setup")
     expect(page.locator("#step3Next")).to_be_enabled()
-    expect(page.locator("#setupProgressCurrent")).to_have_text("Step 2 of 4 · Paths")
+    expect(page.locator("#setupProgressCurrent")).to_have_text("Step 2 of 4 · Files")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
     page.locator("#setupPathPreviewHeading").scroll_into_view_if_needed()
     if width == 390 and theme == "dark":

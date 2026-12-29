@@ -9,7 +9,7 @@ from ... import __version__
 from ...servers.base import ServerConfig, ServerType
 from ...servers.plex import PlexServer
 from ...utils import redact_secrets
-from ..auth import setup_or_auth_required
+from ..auth import api_token_required
 from . import api
 from ._helpers import param_to_bool, read_json_object, resolve_plex_credentials
 
@@ -25,7 +25,7 @@ PLEX_HEADERS = {
 
 
 @api.route("/plex/auth/pin", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def create_plex_pin():
     """Create a new PIN for Plex OAuth authentication."""
     import requests
@@ -72,7 +72,7 @@ def create_plex_pin():
 
 
 @api.route("/plex/auth/pin/<int:pin_id>", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def check_plex_pin(pin_id: int):
     """Check if a PIN has been authenticated.
 
@@ -125,7 +125,7 @@ def check_plex_pin(pin_id: int):
 
 
 @api.route("/plex/servers")
-@setup_or_auth_required
+@api_token_required
 def get_plex_servers():
     """Get user's Plex servers."""
     import requests
@@ -216,7 +216,7 @@ def get_plex_servers():
 
 
 @api.route("/plex/libraries", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def get_plex_libraries():
     """Get libraries from a Plex server.
 
@@ -241,7 +241,7 @@ def get_plex_libraries():
 
 
 @api.route("/plex/test", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def test_plex_connection():
     """Test connection to a Plex server."""
     from ..settings_manager import get_settings_manager

@@ -132,11 +132,9 @@ CONTRACTS = [
     _Contract(_mocks.mock_server_connection_probe, "POST", "/api/servers/emby-1/test-connection", {}),
     _Contract(_mocks.mock_server_previews_readiness, "GET", "/api/servers/emby-1/previews-readiness"),
     _Contract(_mocks.mock_servers_refresh_libraries, "POST", "/api/servers/emby-1/refresh-libraries", {}),
-    _Contract(_mocks.mock_setup_token_info, "GET", "/api/setup/token-info"),
-    _Contract(_mocks.capture_setup_set_token, "POST", "/api/setup/set-token", _NEW_TOKEN),
-    _Contract(
-        lambda page: _mocks.capture_setup_set_token(page, ok=False), "POST", "/api/setup/set-token", _SHORT_TOKEN
-    ),
+    _Contract(_mocks.mock_check_files, "POST", "/api/servers/emby-1/check-files", {}),
+    _Contract(_mocks.mock_setup_workers, "POST", "/api/setup/workers", {}),
+    _Contract(_mocks.mock_readiness, "GET", "/api/servers/emby-1/previews-readiness", partial=True),
     _Contract(_mocks.mock_setup_complete, "POST", "/api/setup/complete", {}),
     _Contract(_mocks.mock_setup_status, "GET", "/api/setup/status"),
     _Contract(_mocks.mock_setup_state, "GET", "/api/setup/state"),
@@ -266,9 +264,35 @@ def test_full_backup_restore_mock_answers_with_the_keys_of_the_real_route(
     assert (mocked[0], set(mocked[1])) == (real.status_code, set(real.get_json()))
 
 
+def test_first_preview_mock_answers_with_the_keys_of_the_real_routes(
+    real_api: FlaskClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The job is only created: these routes answer the same whether or not it runs.
+    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs.start_job_async", lambda *_, **__: None)
+    page = _Page()
+    _mocks.mock_first_preview(page)
+    video = str(tmp_path / "Film.mkv")
+    body = {"file_paths": [video], "server_id": "emby-1"}
+
+    started = real_api.post("/api/jobs/manual", json=body)
+    job_id = started.get_json()["id"]
+    requests = [
+        ("POST", "/api/jobs/manual", body, started),
+        ("GET", "/api/jobs/job-1", None, real_api.get(f"/api/jobs/{job_id}")),
+        ("GET", "/api/jobs/job-1/files", None, real_api.get(f"/api/jobs/{job_id}/files")),
+        ("GET", f"/api/inspector/file?path={video}", None, real_api.get(f"/api/inspector/file?path={video}")),
+    ]
+
+    for method, path, sent, real in requests:
+        mocked = page.request(method, path, sent)
+        assert mocked is not None, path
+        assert mocked[0] == real.status_code, real.get_data(as_text=True)
+        assert set(mocked[1]) - set(real.get_json()) == set(), path
+
+
 def test_every_shared_mock_has_a_contract() -> None:
     # A lambda in the list wraps a mock that is also listed by name.
-    covered = {contract.install.__name__ for contract in CONTRACTS} | {"mock_full_backup_restore"}
+    covered = {contract.install.__name__ for contract in CONTRACTS} | {"mock_full_backup_restore", "mock_first_preview"}
     # Its caller gives the URL and the answer, so there is no one route to compare it with.
     covered.add("capture_posts")
     # It only installs mocks that each have their own contract.

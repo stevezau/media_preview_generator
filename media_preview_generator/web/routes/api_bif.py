@@ -46,7 +46,7 @@ def _allowed_roots_for_server(server_cfg: ServerConfig) -> list[str]:
     output = server_cfg.output
     if server_cfg.type is ServerType.PLEX:
         roots.append(str(output.get("plex_config_folder") or "").strip())
-    elif server_cfg.type is ServerType.JELLYFIN and not output.get("save_with_media", True):
+    elif server_cfg.type is ServerType.JELLYFIN and not server_cfg.saves_beside_the_video:
         roots.append(str(output.get("jellyfin_config_folder") or "").strip())
     return [root for root in roots if root]
 

@@ -18,7 +18,7 @@ from typing import cast
 
 from flask import jsonify, request
 
-from ..auth import setup_or_auth_required
+from ..auth import api_token_required
 from ..plex_webhook_registration import webhook_url
 from ..webhook_history import get_server_contact
 from ..webhooks import stored_webhook_secret
@@ -103,7 +103,7 @@ def _info_handler(vendor: str):
 
 
 @api.route("/settings/emby_webhook/info", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def emby_webhook_info():
     return _info_handler("emby")
 
@@ -114,6 +114,6 @@ def emby_webhook_info():
 
 
 @api.route("/settings/jellyfin_webhook/info", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def jellyfin_webhook_info():
     return _info_handler("jellyfin")

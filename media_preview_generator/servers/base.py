@@ -943,3 +943,10 @@ class ServerConfig:
     loudness: dict[str, Any] = field(default_factory=dict)
     # Plex voice activity per-server block; validated by voice.settings.validate_server_voice.
     voice: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def saves_beside_the_video(self) -> bool:
+        """Whether this server's previews go into the media folder: always for Emby, by default for Jellyfin."""
+        if self.type is ServerType.JELLYFIN:
+            return bool((self.output or {}).get("save_with_media", True))
+        return self.type is ServerType.EMBY

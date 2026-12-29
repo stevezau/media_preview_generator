@@ -8,16 +8,17 @@ files are missing, the folder listing the node sends back is used to suggest a c
 from __future__ import annotations
 
 import os
-import threading
 import time
 import unicodedata
 from collections import Counter, deque
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from loguru import logger
 
+from ..filesystem import NAS_FOLDERS, read_within
 from ..utils import VIDEO_EXTENSIONS
 from .client import NodeClient, NodeError
 from .protocol import NOT_VISIBLE_MISSING, PathMapping, app_folder, covering_row, map_app_path
@@ -30,19 +31,6 @@ WALK_LIMIT = 500
 # Subfolders queued per folder: a library of thousands of film folders is sampled from its first ones instead of
 # spending the whole walk listing the top folder.
 SUBFOLDERS_PER_FOLDER = 16
-# NAS housekeeping folders (Synology, QNAP, Windows), compared casefolded; they hold no library files.
-NAS_FOLDERS = frozenset(
-    {
-        "#recycle",
-        "#snapshot",
-        "@eadir",
-        "@recycle",
-        "@recently-snapshot",
-        "$recycle.bin",
-        "lost+found",
-        "system volume information",
-    }
-)
 # Files per access-check request; the node checks each one on disk.
 CHECK_BATCH = 30
 # The longest Test access spends reading this app's own library folders. A stalled network mount blocks a directory
@@ -107,7 +95,6 @@ class _Sampling:
     folder: str = ""
     timed_out: bool = False
     opened: bool = False
-    done: threading.Event = field(default_factory=threading.Event)
 
 
 def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int, deadline: float | None) -> None:
@@ -169,26 +156,17 @@ def _sample_into(sampling: _Sampling, root: str, *, limit: int, walk_limit: int,
 
 
 def _sample_folders(folders: list[str], budget_s: float, *, limit: int) -> list[_Sampling]:
-    """Sample every folder at once, giving up on the ones not done within ``budget_s``; one result per folder.
-
-    Daemon threads, not a pool: a thread stuck in a read on a stalled mount must neither hold up the answer nor the
-    app's exit.
-    """
+    """Sample every folder at once, giving up on the ones not done within ``budget_s``; one result per folder."""
     deadline = time.monotonic() + budget_s
-    samplings: list[_Sampling] = []
-    for folder in folders:
-        sampling = _Sampling()
-        samplings.append(sampling)
+    samplings = [_Sampling() for _ in folders]
 
-        def run(sampling: _Sampling = sampling, folder: str = folder) -> None:
-            try:
-                _sample_into(sampling, folder, limit=limit, walk_limit=WALK_LIMIT, deadline=deadline)
-            finally:
-                sampling.done.set()
+    def read(sampling: _Sampling, folder: str) -> bool:
+        _sample_into(sampling, folder, limit=limit, walk_limit=WALK_LIMIT, deadline=deadline)
+        return True
 
-        threading.Thread(target=run, name="test-access-sample", daemon=True).start()
-    for sampling in samplings:
-        if not sampling.done.wait(max(0.0, deadline - time.monotonic())):
+    finished = read_within(budget_s, [partial(read, *pair) for pair in zip(samplings, folders, strict=True)])
+    for sampling, done in zip(samplings, finished, strict=True):
+        if not done:
             sampling.timed_out = True
     return samplings
 
@@ -533,14 +511,10 @@ def quick_access_check(client: NodeClient, mappings: list[PathMapping], servers:
 
 
 def _stat_files(paths: list[str], budget_s: float) -> list[dict] | None:
-    """Each of ``paths`` this app still has, with its size and ``mtime_ns``; None when they weren't all read in time.
+    """Each of ``paths`` this app still has, with its size and ``mtime_ns``; None when they weren't all read in time."""
 
-    On a daemon thread, as the library folders are read: a stat on a stalled mount blocks where no timeout reaches it.
-    """
-    files: list[dict] = []
-    done = threading.Event()
-
-    def run() -> None:
+    def read() -> list[dict]:
+        files: list[dict] = []
         for path in paths:
             try:
                 st = os.stat(path)
@@ -548,10 +522,9 @@ def _stat_files(paths: list[str], budget_s: float) -> list[dict] | None:
                 # Gone here too (a replaced file's old name): there is nothing left for the node to see.
                 continue
             files.append({"path": path, "size": st.st_size, "mtime_ns": st.st_mtime_ns})
-        done.set()
+        return files
 
-    threading.Thread(target=run, name="access-recheck-stat", daemon=True).start()
-    return files if done.wait(budget_s) else None
+    return read_within(budget_s, [read])[0]
 
 
 def files_visible(client: NodeClient, mappings: list[PathMapping], paths: list[str]) -> bool:
@@ -588,24 +561,16 @@ def files_visible(client: NodeClient, mappings: list[PathMapping], paths: list[s
 def _folders_this_app_cant_open(folders: list[str], budget_s: float) -> set[str]:
     """The folders whose read failed outright. One still stuck after ``budget_s`` (a stalled mount) isn't counted:
     it may be fine, and it shouldn't hold up the answer."""
-    failed: set[str] = set()
-    threads = []
-    for folder in folders:
 
-        def run(folder: str = folder) -> None:
-            try:
-                with os.scandir(folder):
-                    pass
-            except OSError:
-                failed.add(folder)
+    def opens(folder: str) -> bool:
+        try:
+            with os.scandir(folder):
+                return True
+        except OSError:
+            return False
 
-        thread = threading.Thread(target=run, name="add-node-suggest", daemon=True)
-        thread.start()
-        threads.append(thread)
-    deadline = time.monotonic() + budget_s
-    for thread in threads:
-        thread.join(max(0.0, deadline - time.monotonic()))
-    return set(failed)
+    answers = read_within(budget_s, [partial(opens, folder) for folder in folders])
+    return {folder for folder, opened in zip(folders, answers, strict=True) if opened is False}
 
 
 def default_mappings_for(servers: list[dict], *, budget_s: float = SUGGEST_BUDGET_S) -> list[dict[str, str]]:

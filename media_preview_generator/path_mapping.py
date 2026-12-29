@@ -173,6 +173,14 @@ def path_mapping_candidates(remote_path: str, mappings: list[dict[str, Any]]) ->
     return candidates
 
 
+def translated_paths(path: str, mappings: list[dict[str, Any]]) -> list[str]:
+    """The distinct local forms of a path that is in a webhook sender's view or in the server's own; no disk access.
+
+    ``path`` itself is among them when one of the two views has no mapping for it.
+    """
+    return list(dict.fromkeys([*apply_webhook_prefixes(path, mappings), *apply_path_mappings(path, mappings)]))
+
+
 def library_local_folders(remote_folder: str, mappings: list[dict[str, Any]]) -> list[str]:
     """Every folder on this app's disk that holds files of a server's library folder.
 

@@ -170,16 +170,20 @@ def wizard_page(page: Page, context: BrowserContext, app_url_wizard: str, sessio
 # ---------------------------------------------------------------------------
 
 
-def accept_app_confirm(page: Page, timeout: int = 3000) -> None:
-    """Click the in-app ``appConfirm`` Bootstrap modal's OK button.
+def accept_app_confirm(page: Page, timeout: int = 3000, *, button: str = "#appConfirmModalOkBtn") -> None:
+    """Click the in-app ``appConfirm`` Bootstrap modal's OK button, or its other ``button``.
 
     The app uses a custom modal (``#appConfirmModal``) instead of the
     native ``window.confirm()`` dialog, so ``page.on('dialog', ...)`` is
     a no-op for those flows. Tests that trigger a confirm-required
     action must call this helper after the click that opens the modal.
     """
-    btn = page.locator("#appConfirmModalOkBtn")
+    btn = page.locator(button)
     btn.wait_for(state="visible", timeout=timeout)
+    # Bootstrap ignores a close asked for while the dialog is still fading in.
+    page.wait_for_function(
+        "() => !bootstrap.Modal.getInstance(document.getElementById('appConfirmModal'))?._isTransitioning"
+    )
     btn.click()
 
 

@@ -75,10 +75,10 @@
                     </summary>
                     <div class="login-help-body">
                         <ul>
-                            <li>On first start the app generates a random token and saves it to <code>/config/auth.json</code>, in the host folder you mounted as <code>/config</code>.</li>
-                            <li>Run <code>docker logs &lt;container&gt;</code> to see that file's path.</li>
+                            <li>It is the token you chose the first time you opened the app, or <code>WEB_AUTH_TOKEN</code> if the container sets it.</li>
+                            <li>To read the one you chose, run <code>docker exec &lt;container name&gt; cat /config/auth.json</code>.</li>
                         </ul>
-                        <p>To use your own token, add this to your <code>docker-compose.yml</code>, then restart the container:</p>
+                        <p>To set another one, add this to your <code>docker-compose.yml</code>, then restart the container:</p>
                         <pre class="login-help-snippet">environment:
   - WEB_AUTH_TOKEN=your-password</pre>
                     </div>

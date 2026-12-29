@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from functools import wraps
 from typing import Any, NamedTuple
 
-from flask import current_app, has_request_context, jsonify, redirect, request, session, url_for
+from flask import current_app, jsonify, redirect, request, session, url_for
 from loguru import logger
 
 from ..utils import atomic_json_save, backup_file, get_config_dir
@@ -57,6 +57,7 @@ class _KnownToken(NamedTuple):
     auth_file: str
     token: str
     saved: bool  # False: the app made it but couldn't write it to auth_file
+    generated: bool  # the app made it for a new install, so nobody has chosen one yet; only known when not saved
 
 
 _token_lock = threading.RLock()  # guards auth.json, and the two names below
@@ -71,11 +72,11 @@ def set_token_change_listener(listener: Callable[[], None]) -> None:
     _token_change_listener = listener
 
 
-def _remember_token(token: str, *, saved: bool) -> None:
+def _remember_token(token: str, *, saved: bool, generated: bool = False) -> None:
     """Hold ``token`` as the one in use, and tell the listener when it replaces another."""
     global _known_token
     previous = _known_for_auth_file()
-    _known_token = _KnownToken(AUTH_FILE, token, saved)
+    _known_token = _KnownToken(AUTH_FILE, token, saved, generated)
     if previous is not None and previous.token != token and _token_change_listener is not None:
         _token_change_listener()
 
@@ -166,17 +167,18 @@ def get_auth_token() -> str | None:
             _logged_env_token = True
         return env_token
 
+    damage = None
     with _token_lock:
         known = _known_for_auth_file()
         try:
             config = load_auth_config()
         except (OSError, ValueError) as e:
-            if known is None and isinstance(e, ValueError):
-                return _make_token(damage=e)
-            if _logged_unreadable != AUTH_FILE:
-                _log_unreadable_auth_file(e, token_known=known is not None)
-                _logged_unreadable = AUTH_FILE
-            return known.token if known else None
+            if known is not None or not isinstance(e, ValueError):
+                if _logged_unreadable != AUTH_FILE:
+                    _log_unreadable_auth_file(e, token_known=known is not None)
+                    _logged_unreadable = AUTH_FILE
+                return known.token if known else None
+            config, damage = {}, e
         _logged_unreadable = ""
         if config:
             token = config["token"].strip()
@@ -184,35 +186,46 @@ def get_auth_token() -> str | None:
             return token
         if known and not known.saved:
             return known.token
-        return _make_token()
+        token, saved = _make_token(first=damage is None)
+    # Outside the lock: what it says depends on the settings, whose lock is taken before this one elsewhere.
+    if saved:
+        _log_new_token(token, damage)
+    return token
 
 
 def _known_for_auth_file() -> _KnownToken | None:
     return _known_token if _known_token is not None and _known_token.auth_file == AUTH_FILE else None
 
 
-def _make_token(damage: ValueError | None = None) -> str:
-    """Make and save the access token for an auth.json that is missing or holds none.
+def _make_token(*, first: bool) -> tuple[str, bool]:
+    """Make the access token for an auth.json that is missing or holds none, and save it there.
 
     When it can't be saved, it is kept in memory, so every check until the app stops compares with the same token.
 
     Args:
-        damage: What was wrong with the auth.json there is, or None when there is none.
+        first: There was no auth.json. A damaged one may have held a token somebody chose, so a new one in its place
+            isn't the first visitor's to replace.
+
+    Returns:
+        The token, and whether it was saved.
     """
     token = generate_token()
     try:
-        _save_token(token, generated=True)
+        _save_token(token, generated=first)
     except TokenNotSavedError as e:
-        _remember_token(token, saved=False)
+        _remember_token(token, saved=False, generated=first)
         logger.error(
             "{} Until then the app uses a token nobody can read, and makes another one at each start. To choose the "
             "token yourself, set the WEB_AUTH_TOKEN environment variable.",
             e,
         )
-        return token
-    if damage is None:
-        logger.info("Made a new access token ({}) and saved it to {}", mask_token(token), AUTH_FILE)
-    else:
+        return token, False
+    return token, True
+
+
+def _log_new_token(token: str, damage: ValueError | None) -> None:
+    """Log that the app made and saved a token. ``damage`` is what was wrong with the auth.json there was, if any."""
+    if damage is not None:
         logger.warning(
             "Couldn't use the access token file {} ({}), so a new token ({}) was made and saved there. The old file is "
             "kept beside it, with a date and .bak added to its name. Scripts and webhooks that use the old token need "
@@ -221,8 +234,11 @@ def _make_token(damage: ValueError | None = None) -> str:
             damage,
             mask_token(token),
         )
+    elif needs_first_token():
+        return  # nobody will sign in with this one: the first visitor chooses, as log_token_on_startup says
+    else:
+        logger.info("Made a new access token ({}) and saved it to {}", mask_token(token), AUTH_FILE)
     _log_where_to_read_token()
-    return token
 
 
 def _save_token(token: str, *, generated: bool = False) -> None:
@@ -267,6 +283,9 @@ def _log_unreadable_auth_file(error: OSError | ValueError, *, token_known: bool)
 
 
 def _log_where_to_read_token() -> None:
+    if needs_first_token():
+        logger.info("Open the app in a browser to choose your access token.")
+        return
     logger.info(
         "Read the full token with: docker exec <container name> cat {} (that path is inside the container)", AUTH_FILE
     )
@@ -350,24 +369,50 @@ def set_auth_token(new_token: Any) -> dict:
     if len(new_token) < MIN_TOKEN_LENGTH:
         return {"success": False, "error": f"Token must be at least {MIN_TOKEN_LENGTH} characters long."}
 
-    # Setup wizard step 5 has the user replace the token the app made; this holds them to it.
     if new_token == get_auth_token():
         return {
             "success": False,
             "error": "New token must be different from the current one.",
         }
 
-    # Asked before the change: a browser that sets the token (the setup wizard) stays signed in.
-    keeps_sign_in = has_request_context() and _session_is_signed_in()
     try:
         _save_token(new_token)
     except TokenNotSavedError as e:
         return {"success": False, "error": str(e)}
-    if keeps_sign_in:
-        session[_SESSION_KEY] = _token_fingerprint(new_token)
     logger.info("The access token was changed by the user")
 
     return {"success": True}
+
+
+def needs_first_token() -> bool:
+    """True on a new install until somebody chooses its access token, which the first page then asks for.
+
+    Whoever opens the app first chooses, so every doubt answers False: setup finished or its state unreadable, a token
+    file that can't be read or doesn't say who chose its token, and a token or a sign-in that comes from the
+    container's settings.
+    """
+    from .settings_manager import get_settings_manager
+
+    if get_auth_method() != AUTH_METHOD_INTERNAL or is_token_env_controlled():
+        return False
+    if get_settings_manager().is_setup_complete() or get_auth_token() is None:
+        return False
+    return _token_is_generated()
+
+
+def choose_first_token(new_token: Any) -> dict:
+    """Save the access token the first visitor chose, unless somebody else was quicker.
+
+    Returns:
+        As :func:`set_auth_token`.
+    """
+    from .settings_manager import get_settings_manager
+
+    # The settings lock first, as saving settings does: it compares a new webhook secret with the access token.
+    with get_settings_manager().locked(), _token_lock:
+        if not needs_first_token():
+            return {"success": False, "error": "An access token was already chosen. Sign in with it."}
+        return set_auth_token(new_token)
 
 
 def get_auth_method() -> str:
@@ -458,43 +503,18 @@ def proxy_user() -> str | None:
 
 
 def _token_is_generated() -> bool:
-    """True while the token in use is one the app made by itself, which setup has the user replace."""
+    """True while the token in use is one the app made by itself: nobody has chosen one yet."""
     if is_token_env_controlled():
         return False
     known = _known_for_auth_file()
     if known and not known.saved:
-        return True
+        return known.generated
     try:
-        config = load_auth_config()
+        # Only the app writes this. A file without it was written by hand or by an older version: it may hold a token
+        # somebody uses.
+        return bool(load_auth_config().get("generated"))
     except (OSError, ValueError):
-        config = {}
-    if "generated" in config:
-        return bool(config["generated"])
-    # auth.json from before the app recorded this: finishing setup meant choosing a token.
-    from .settings_manager import get_settings_manager
-
-    return not get_settings_manager().is_setup_complete()
-
-
-def get_token_info() -> dict:
-    """Describe the current access token for the setup wizard.
-
-    Returns:
-        dict with the masked token and its length (0 when auth.json can't be read), where it comes from, whether the
-        app made it and nobody has chosen one yet, and the auth method.
-    """
-    env_controlled = is_token_env_controlled()
-    auth_method = get_auth_method()
-    token = get_auth_token() or ""
-
-    return {
-        "env_controlled": env_controlled,
-        "token": mask_token(token),
-        "token_length": len(token),
-        "source": "environment" if env_controlled else "config",
-        "generated": _token_is_generated(),
-        "auth_method": auth_method,
-    }
+        return False
 
 
 # Sec-Fetch-Site values of a request one of this app's own pages made ("none": the user typed or bookmarked it).
@@ -619,34 +639,6 @@ def api_token_required(f):
     return decorated_function
 
 
-def setup_or_auth_required(f):
-    """Decorator that allows unauthenticated access during setup, requires auth after.
-
-    If the setup wizard has not been completed, the request is allowed without
-    authentication (the wizard needs open access to configure the app).
-    Once setup is complete, falls through to the same logic as
-    ``api_token_required`` -- checking session, Bearer token, and X-Auth-Token.
-    """
-
-    @wraps(f)
-    def decorated_function(*args, **kwargs):
-        from .settings_manager import get_settings_manager
-
-        settings = get_settings_manager()
-        if not settings.is_setup_complete():
-            return f(*args, **kwargs)
-
-        if is_authenticated():
-            return f(*args, **kwargs)
-
-        if check_token_headers():
-            return f(*args, **kwargs)
-
-        return jsonify({"error": "Authentication required"}), 401
-
-    return decorated_function
-
-
 def log_token_on_startup() -> None:
     """Log how to sign in, and any sign-in setting that isn't doing what it looks like.
 
@@ -683,6 +675,10 @@ def log_token_on_startup() -> None:
         return  # get_auth_token has logged why, and what to do
     known = _known_for_auth_file()
     logger.info("=" * 60)
+    if needs_first_token() and (known is None or known.saved):
+        _log_where_to_read_token()
+        logger.info("=" * 60)
+        return
     logger.info("ACCESS TOKEN")
     logger.info("=" * 60)
     logger.info("Token: {}", mask_token(token))
@@ -704,7 +700,7 @@ def log_token_on_startup() -> None:
     elif known is not None and not known.saved:
         logger.info("Source: made by the app and not saved. The error above says what to do.")
     else:
-        logger.info("Source: {} (auto-generated or set via the setup wizard).", AUTH_FILE)
+        logger.info("Source: {}", AUTH_FILE)
         _log_where_to_read_token()
         logger.info("Set the WEB_AUTH_TOKEN environment variable to pin your own token.")
     logger.info("=" * 60)

@@ -322,14 +322,9 @@ def _emby_preview(cfg: ServerConfig, path: str) -> dict:
     return row
 
 
-def _saved_with_media(cfg: ServerConfig) -> bool:
-    """Whether a Jellyfin server's previews sit next to the video, where the video's path alone finds them."""
-    return bool((cfg.output or {}).get("save_with_media", True))
-
-
 def _jellyfin_preview(cfg: ServerConfig, server: Any, path: str, matches: list[OwnershipMatch]) -> dict:
     row = _row(cfg, "trickplay")
-    if _saved_with_media(cfg):
+    if cfg.saves_beside_the_video:
         row["path"] = str(preview_file(cfg, path).parent)
         return row
     if not (cfg.output or {}).get("jellyfin_config_folder"):
@@ -413,7 +408,7 @@ def _needs_server(cfg: ServerConfig) -> bool:
     """Whether finding a file's preview takes a request; for the rest the video's path says where it is."""
     if cfg.type is ServerType.PLEX:
         return True
-    return adapter_name(cfg) == "jellyfin_trickplay" and not _saved_with_media(cfg)
+    return adapter_name(cfg) == "jellyfin_trickplay" and not cfg.saves_beside_the_video
 
 
 def file_previews(

@@ -25,7 +25,7 @@ import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from ..path_mapping import apply_path_mappings, apply_webhook_prefixes, folder_form, library_local_folders
+from ..path_mapping import folder_form, library_local_folders, translated_paths
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
 
 
@@ -62,13 +62,8 @@ def webhook_path_candidates(path: str, configs: list[ServerConfig]) -> list[str]
     Returns:
         Distinct candidates, the raw path first, then per server its webhook-prefix and path-mapping translations.
     """
-    candidates: list[str] = [path]
-    for cfg in configs:
-        for translate in (apply_webhook_prefixes, apply_path_mappings):
-            for translated in translate(path, cfg.path_mappings or []):
-                if translated not in candidates:
-                    candidates.append(translated)
-    return candidates
+    translated = [local for cfg in configs for local in translated_paths(path, cfg.path_mappings or [])]
+    return list(dict.fromkeys([path, *translated]))
 
 
 def server_owns_path(

@@ -73,25 +73,11 @@ def test_open_live_updates_are_closed_when_the_token_changes(app, change):
     assert not any(sock.is_connected(namespace) for namespace, sock in sockets.items())
 
 
-def test_the_setup_wizard_stays_signed_in_after_setting_its_token(app):
-    wizard, other = _browser(app), _browser(app)
-    with wizard.session_transaction() as sess:
-        sess["csrf_token"] = "the-wizard-page-holds-this"
-
-    answer = wizard.post("/api/setup/set-token", json={"token": NEW_TOKEN, "confirm_token": NEW_TOKEN})
-
-    assert answer.status_code == 200
-    assert _signed_in(wizard)
-    assert not _signed_in(other)
-    with wizard.session_transaction() as sess:
-        assert sess["csrf_token"] == "the-wizard-page-holds-this"
-
-
 def test_setting_a_token_does_not_sign_in_a_caller_that_only_sent_the_header(app):
     script = app.test_client()
 
     answer = script.post(
-        "/api/setup/set-token",
+        "/api/token/set",
         json={"token": NEW_TOKEN, "confirm_token": NEW_TOKEN},
         headers={"X-Auth-Token": OLD_TOKEN},
     )

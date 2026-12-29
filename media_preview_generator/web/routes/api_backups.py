@@ -10,7 +10,7 @@ from flask import jsonify, request, send_file
 from loguru import logger
 
 from .. import auth
-from ..auth import api_token_required, login_required, setup_or_auth_required
+from ..auth import api_token_required, login_required
 from ..config_backup import BackupRejected, extract_full_backup, write_full_backup
 from ..settings_backups import (
     BACKUP_FILES,
@@ -29,7 +29,7 @@ from ._request import json_str
 
 
 @api.route("/settings/backups")
-@setup_or_auth_required
+@api_token_required
 def list_backups():
     """List per-file backup status for the Settings > Backups panel."""
     from ..settings_manager import get_settings_manager

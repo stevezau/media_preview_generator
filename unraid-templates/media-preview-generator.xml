@@ -67,7 +67,7 @@ What changed in each version: https://github.com/stevezau/media_preview_generato
     <Config Name="CPU Threads" Target="CPU_THREADS" Default="1" Mode="" Description="Number of CPU workers (default 1). Copied into Settings on first start. Change CPU and GPU workers later under Settings > Workers." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
 
     <!-- Web Authentication -->
-    <Config Name="Access Token Override" Target="WEB_AUTH_TOKEN" Default="" Mode="" Description="Optional. Sets the access token. If empty, the token from the setup wizard is used, or one is generated if you skip it." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+    <Config Name="Access Token Override" Target="WEB_AUTH_TOKEN" Default="" Mode="" Description="Optional. Sets the access token. If empty, you choose one the first time you open the app." Type="Variable" Display="advanced" Required="false" Mask="false"/>
     <Config Name="Web Port" Target="WEB_PORT" Default="8080" Mode="" Description="Port the web server listens on inside the container. Leave it at 8080. Change it only when the container uses host networking or its own IP." Type="Variable" Display="advanced" Required="false" Mask="false">8080</Config>
 
     <!-- User/Group -->

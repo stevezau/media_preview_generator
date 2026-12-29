@@ -5,6 +5,7 @@ import json
 import pytest
 
 from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
+from media_preview_generator.web import auth
 from media_preview_generator.web.settings_manager import get_settings_manager, reset_settings_manager
 
 BAD_FILES = {
@@ -34,8 +35,11 @@ def _isolated_auth(tmp_path, monkeypatch):
 
 def _assert_sign_in_required(client):
     body = {"token": "attacker-token-1234", "confirm_token": "attacker-token-1234"}
-    resp = client.post("/api/setup/set-token", data=json.dumps(body), content_type="application/json")
-    assert resp.status_code == 401
+    token = auth.get_auth_token()
+    assert client.post("/api/token/set", json=body).status_code == 401
+    chosen = client.post("/choose-token", data=body)
+    assert (chosen.status_code, chosen.headers["Location"]) == (302, "/login")
+    assert auth.get_auth_token() == token
     assert client.get("/api/settings").status_code == 401
     assert client.get("/api/jobs").status_code == 401
 

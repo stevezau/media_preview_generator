@@ -95,7 +95,7 @@ def api_set_token():
 
     Requires the existing valid token in ``X-Auth-Token`` (enforced by
     ``@api_token_required``) so a passive observer can't take over the app
-    by hitting this endpoint. Body shape mirrors the setup endpoint:
+    by hitting this endpoint. Body:
     ``{token, confirm_token}``. Validates length >=8 and rejects when
     ``WEB_AUTH_TOKEN`` env var is set (env always wins; tell the user to
     remove it first).

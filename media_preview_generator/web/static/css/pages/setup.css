@@ -261,7 +261,46 @@ body:has(.setup-container) > .navbar { display: none; }
 }
 .library-card input[type="checkbox"] { margin-right: 0.5rem; }
 
-/* Check a file */
+/* One line for each thing checked or left to do: an icon, what it is, and what to do about it. */
+.setup-checks {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
+}
+.setup-checks:empty { display: none; }
+.setup-checks > li {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 0.75rem 0.875rem;
+}
+.setup-checks > li + li { border-top: 1px solid var(--line); }
+.setup-checks > li > .bi { margin-top: 1px; color: var(--faint); }
+.setup-checks > li[data-tone="ok"] > .bi { color: var(--ok); }
+.setup-checks > li[data-tone="bad"] > .bi { color: var(--warn); }
+.setup-check-main { flex: 1; min-width: 0; }
+.setup-check-main > small {
+    display: block;
+    margin-top: 2px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+.setup-checks > li > .btn { flex: none; align-self: center; }
+
+.setup-try { display: grid; gap: 0.75rem; justify-items: start; }
+.setup-try > #tryProgress { width: 100%; }
+.setup-thumbnails {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 8px;
+    width: 100%;
+}
+.setup-thumbnails[hidden] { display: none; }
+.setup-thumbnails img { width: 100%; border-radius: var(--radius-xs); }
+
+/* Check one path */
 .setup-path-preview { display: block; }
 .setup-path-preview .setup-helper { margin-bottom: 0.75rem; max-width: 70ch; }
 #setupPathPreviewResult { overflow-wrap: anywhere; }
@@ -305,6 +344,11 @@ body:has(.setup-container) > .navbar { display: none; }
 @media (max-width: 575.98px) {
     .setup-container { padding: 1.25rem 0.75rem 2rem; }
     .setup-topbar { padding: 8px 12px; }
+    .setup-checks > li { flex-wrap: wrap; }
+    .setup-check-main { flex: 1 0 calc(100% - 28px); }
+    .setup-checks > li > .btn { min-height: 44px; margin-left: 28px; }
+    .setup-step[data-step="5"] .setup-card-footer { flex-wrap: wrap; }
+    .setup-step[data-step="5"] .setup-card-footer > .setup-helper { flex: 1 1 100%; }
     #setupLogoutBtn { min-width: 44px; min-height: 44px; }
     .setup-card .card-body { padding: 1.125rem 1rem; }
     .setup-vendors { grid-template-columns: 1fr; gap: 8px; }

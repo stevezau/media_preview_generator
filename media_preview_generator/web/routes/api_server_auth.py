@@ -27,7 +27,7 @@ from ...servers.jellyfin_auth import (
     initiate_quick_connect,
     poll_quick_connect,
 )
-from ..auth import setup_or_auth_required
+from ..auth import api_token_required
 from . import api
 from ._helpers import api_error, read_json_object
 
@@ -87,7 +87,7 @@ def _password_auth(authenticate: Callable[..., JellyfinAuthResult]) -> Any:
 
 
 @api.route("/servers/auth/emby/password", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def emby_password_auth():
     """Exchange Emby username + password for an access token.
 
@@ -109,7 +109,7 @@ def emby_password_auth():
 
 
 @api.route("/servers/auth/jellyfin/password", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def jellyfin_password_auth():
     """Exchange Jellyfin username + password for an access token.
 
@@ -121,7 +121,7 @@ def jellyfin_password_auth():
 
 
 @api.route("/servers/auth/jellyfin/quick-connect/initiate", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def jellyfin_quick_connect_initiate():
     """Start a Jellyfin Quick Connect handshake.
 
@@ -147,7 +147,7 @@ def jellyfin_quick_connect_initiate():
 
 
 @api.route("/servers/auth/jellyfin/quick-connect/poll", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def jellyfin_quick_connect_poll():
     """Poll a Quick Connect session once for approval.
 
@@ -167,7 +167,7 @@ def jellyfin_quick_connect_poll():
 
 
 @api.route("/servers/auth/jellyfin/quick-connect/exchange", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def jellyfin_quick_connect_exchange():
     """After approval, exchange the Quick Connect secret for an access token.
 

@@ -1,10 +1,11 @@
 """One wording for each way a connection to a server can fail, shared by every connection test."""
 
 import ssl
+from collections.abc import Iterator
 
 import requests
 
-from ..utils import redact_secrets
+from ..utils import is_docker_environment, is_loopback_url, redact_secrets
 
 NOT_PLEX_DATA = "Server responded but did not return valid Plex data. The URL may not be pointing at a Plex server."
 
@@ -29,20 +30,28 @@ def plex_media_container(response: requests.Response) -> dict:
     return container
 
 
-def _handshake_error(error: object) -> ssl.SSLError | None:
-    """The TLS handshake's own error from under requests' and urllib3's wrappers, if there is one."""
+def _errors_inside(error: object) -> Iterator[BaseException]:
+    """``error`` and every error it wraps: requests and urllib3 put the one that says what happened deep inside."""
     pending = [error]
     seen: set[int] = set()
     while pending:
         current = pending.pop(0)
-        if current is None or id(current) in seen:
+        if not isinstance(current, BaseException) or id(current) in seen:
             continue
         seen.add(id(current))
-        if isinstance(current, ssl.SSLError):
-            return current
-        if isinstance(current, BaseException):
-            pending.extend((*current.args, getattr(current, "reason", None), current.__cause__, current.__context__))
-    return None
+        yield current
+        pending.extend((*current.args, getattr(current, "reason", None), current.__cause__, current.__context__))
+
+
+def _handshake_error(error: object) -> ssl.SSLError | None:
+    """The TLS handshake's own error, if there is one."""
+    return next((inner for inner in _errors_inside(error) if isinstance(inner, ssl.SSLError)), None)
+
+
+def _plain_reason(error: object) -> str:
+    """The system's words for a failed connection ("Connection refused"), else the error's own text."""
+    system = (inner.strerror for inner in _errors_inside(error) if isinstance(inner, OSError) and inner.strerror)
+    return next(system, str(error))
 
 
 def ssl_failed_message(reason: object) -> str:
@@ -70,7 +79,9 @@ def timed_out_message(name: str, url: str, seconds: float | None = None) -> str:
 
 
 def unreachable_message(name: str, url: str, reason: object) -> str:
-    return redact_secrets(
-        f"Couldn't connect to {name} at {url}: {reason}. "
-        "Check the URL, that the server is running, and that no firewall or VPN blocks it from this container."
+    advice = (
+        "Inside Docker, localhost is this app's own container. Use your server's IP address."
+        if is_docker_environment() and is_loopback_url(url)
+        else "Check the URL, that the server is running, and that no firewall or VPN blocks it from this container."
     )
+    return redact_secrets(f"Couldn't connect to {name} at {url}: {_plain_reason(reason)}. {advice}")

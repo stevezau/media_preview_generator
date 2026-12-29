@@ -1,16 +1,17 @@
-"""Tests for @setup_or_auth_required decorator in web.auth."""
+"""The API needs the access token before and after setup, and a set-up app never asks for a new one."""
 
 import json
 
 import pytest
 
+from media_preview_generator.web import auth
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.journeys.conftest import JOURNEY_TOKEN, build_journey_app
 
 
 @pytest.fixture(autouse=True)
 def _no_token_from_the_environment(monkeypatch):
-    """The set-token tests read the saved token back, and ``WEB_AUTH_TOKEN`` would win over it."""
+    """``WEB_AUTH_TOKEN`` would win over the token these tests read back from auth.json."""
     monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
 
 
@@ -21,103 +22,32 @@ def flask_app(flask_app):
 
 
 class TestSetupNotComplete:
-    """Tests for unauthenticated access when setup is not complete."""
+    """The wizard's routes while setup is unfinished."""
 
-    def test_unauthenticated_get_settings(self, client):
-        """Test unauthenticated GET /api/settings when setup incomplete."""
-        settings = get_settings_manager()
-        assert not settings.is_setup_complete()
+    @pytest.mark.parametrize(
+        ("method", "path", "body"),
+        [
+            ("GET", "/api/settings", None),
+            ("GET", "/api/system/status", None),
+            ("GET", "/api/setup/state", None),
+            ("POST", "/api/setup/state", {"step": 2, "data": {"foo": "bar"}}),
+        ],
+    )
+    def test_they_answer_only_with_the_token(self, client, auth_headers, method, path, body):
+        assert not get_settings_manager().is_setup_complete()
 
-        response = client.get("/api/settings")
-        assert response.status_code == 200
+        assert client.open(path, method=method, json=body).status_code == 401
+        assert client.open(path, method=method, json=body, headers=auth_headers).status_code == 200
 
-    def test_unauthenticated_post_setup_set_token(self, client):
-        """Test unauthenticated POST /api/setup/set-token when setup incomplete."""
-        settings = get_settings_manager()
-        assert not settings.is_setup_complete()
+    def test_plex_servers_says_there_is_no_plex_token(self, client, auth_headers):
+        """400, not 401: the pages take a 401 as an ended session and go to the sign-in page."""
+        assert not get_settings_manager().is_setup_complete()
 
-        data = {"token": "test-tok-12345678", "confirm_token": "test-tok-12345678"}
-        response = client.post(
-            "/api/setup/set-token",
-            data=json.dumps(data),
-            content_type="application/json",
-        )
-        # A 200 with success=False (token silently not set) must fail too.
-        assert response.status_code == 200
-        body = response.get_json() or {}
-        assert body.get("success") is True, f"set-token must report success=True on success, got {body!r}"
-        # Verify the token actually changed.
-        from media_preview_generator.web.auth import get_auth_token
-
-        assert get_auth_token() == "test-tok-12345678", (
-            "set-token returned 200 with success=True but the token wasn't actually changed"
-        )
-
-    def test_a_token_typed_with_spaces_works_for_scripts(self, client):
-        """The token is saved without them: a header is trimmed on arrival, so a padded one could never match."""
-        body = {"token": " padded-token-1 ", "confirm_token": " padded-token-1 "}
-
-        assert client.post("/api/setup/set-token", json=body).status_code == 200
-
-        get_settings_manager().set("setup_complete", True)
-        assert client.get("/api/settings", headers={"X-Auth-Token": "padded-token-1"}).status_code == 200
-
-    @pytest.mark.parametrize("token", [12345678, "        ", None])
-    def test_set_token_refuses_what_is_not_a_token(self, client, token):
-        response = client.post("/api/setup/set-token", json={"token": token, "confirm_token": token})
-
-        assert response.status_code == 400
-        assert response.get_json()["success"] is False
-
-    def test_unauthenticated_get_plex_servers(self, client):
-        """During setup the auth decorator lets the request through, and the answer says there is no Plex token.
-
-        400, not 401: the pages take a 401 as an ended session and go to the sign-in page.
-        """
-        settings = get_settings_manager()
-        assert not settings.is_setup_complete()
-
-        response = client.get("/api/plex/servers")
+        assert client.get("/api/plex/servers").status_code == 401
+        response = client.get("/api/plex/servers", headers=auth_headers)
 
         assert response.status_code == 400
         assert response.get_json()["error"] == "No Plex token. Sign in to Plex first."
-
-    def test_unauthenticated_get_system_status(self, client):
-        """Test unauthenticated GET /api/system/status when setup incomplete."""
-        settings = get_settings_manager()
-        assert not settings.is_setup_complete()
-
-        response = client.get("/api/system/status")
-        assert response.status_code == 200
-
-    def test_unauthenticated_get_setup_state(self, client):
-        """Test unauthenticated GET /api/setup/state when setup incomplete."""
-        settings = get_settings_manager()
-        assert not settings.is_setup_complete()
-
-        response = client.get("/api/setup/state")
-        assert response.status_code == 200
-
-    def test_unauthenticated_post_setup_state(self, client):
-        """Test unauthenticated POST /api/setup/state when setup incomplete."""
-        settings = get_settings_manager()
-        assert not settings.is_setup_complete()
-
-        data = {"step": 2, "data": {"foo": "bar"}}
-        response = client.post(
-            "/api/setup/state",
-            data=json.dumps(data),
-            content_type="application/json",
-        )
-        assert response.status_code == 200
-
-    def test_unauthenticated_get_token_info(self, client):
-        """Test unauthenticated GET /api/setup/token-info when setup incomplete."""
-        settings = get_settings_manager()
-        assert not settings.is_setup_complete()
-
-        response = client.get("/api/setup/token-info")
-        assert response.status_code == 200
 
 
 class TestSetupComplete:
@@ -144,26 +74,6 @@ class TestSetupComplete:
         )
         assert response.status_code == 401
         assert response.get_json()["error"] == "Authentication required"
-
-    def test_unauthenticated_post_set_token_requires_auth(self, client):
-        """Test unauthenticated POST /api/setup/set-token returns 401 after setup."""
-        settings = get_settings_manager()
-        settings.set("setup_complete", True)
-
-        response = client.post(
-            "/api/setup/set-token",
-            data=json.dumps({"token": "test12345", "confirm_token": "test12345"}),
-            content_type="application/json",
-        )
-        assert response.status_code == 401
-
-    def test_unauthenticated_get_token_info_requires_auth(self, client):
-        """Test unauthenticated GET /api/setup/token-info returns 401 after setup."""
-        settings = get_settings_manager()
-        settings.set("setup_complete", True)
-
-        response = client.get("/api/setup/token-info")
-        assert response.status_code == 401
 
     def test_valid_bearer_token_get_settings(self, client, auth_headers):
         """Test valid Bearer token allows GET /api/settings after setup."""
@@ -221,22 +131,19 @@ class TestEdgeCases:
     """Tests for edge cases and state transitions."""
 
     def test_setup_completes_mid_session(self, client, auth_headers):
-        """Test that completing setup mid-session enforces auth on next request."""
+        """Completing setup mid-session changes nothing about who gets an answer."""
         settings = get_settings_manager()
         assert not settings.is_setup_complete()
 
-        # First request: setup incomplete — no auth required
-        response = client.get("/api/settings")
-        assert response.status_code == 200
+        assert client.get("/api/settings").status_code == 401
+        assert client.get("/api/settings", headers=auth_headers).status_code == 200
 
         # Mark setup as complete
         settings.set("setup_complete", True)
 
-        # Second request: setup complete — auth required
         response = client.get("/api/settings")
         assert response.status_code == 401
 
-        # Third request: with valid auth — succeeds
         response = client.get("/api/settings", headers=auth_headers)
         assert response.status_code == 200
 
@@ -286,12 +193,18 @@ def _flat_plex():
 
 
 class TestASetUpAppNeverOpensAgain:
-    """An install set up by environment variables or hand has no ``setup_complete`` flag: it must stay closed."""
+    """An install set up by environment variables or hand has no ``setup_complete`` flag: it must stay closed.
+
+    Closed means the API wants the token and nobody is offered the choice of a new one.
+    """
 
     @pytest.fixture
     def make_app(self, tmp_path, monkeypatch):
         def make(settings, **kwargs):
             app = build_journey_app(tmp_path, monkeypatch, settings, **kwargs)
+            # With the token from the environment nobody could choose one, whatever the app thought of its setup.
+            monkeypatch.delenv("WEB_AUTH_TOKEN")
+            monkeypatch.setattr(auth, "AUTH_FILE", str(tmp_path / "config" / "auth.json"))
             app.config["WTF_CSRF_ENABLED"] = False
             return app
 
@@ -302,7 +215,9 @@ class TestASetUpAppNeverOpensAgain:
         assert anonymous.get("/api/settings").status_code == 401
         assert anonymous.get("/api/servers").status_code == 401
         new_token = {"token": "stolen-token-1", "confirm_token": "stolen-token-1"}
-        assert anonymous.post("/api/setup/set-token", json=new_token).status_code == 401
+        chosen = anonymous.post("/choose-token", data=new_token)
+        assert (chosen.status_code, chosen.headers["Location"]) == (302, "/login")
+        assert auth.get_auth_token() == JOURNEY_TOKEN
 
     @pytest.mark.parametrize(
         "settings",
@@ -344,24 +259,23 @@ class TestASetUpAppNeverOpensAgain:
 
         self._assert_closed(app)
 
-    def test_a_first_setup_left_after_signing_in_to_plex_is_still_open(self, make_app):
+    def test_a_first_setup_left_after_signing_in_to_plex_is_still_unfinished(self, make_app):
         app = make_app(
             {"plex_token": "plex-token", "media_servers": [{**_emby_server(), "type": "plex", "auth": {}}]},
             setup_state={"step": 2, "data": {}},
         )
 
-        assert app.test_client().get("/api/settings").status_code == 200
+        assert app.test_client().get("/api/settings").status_code == 401
+        assert app.test_client().get("/api/settings", headers={"X-Auth-Token": JOURNEY_TOKEN}).status_code == 200
+        assert get_settings_manager().is_setup_complete() is False
 
-    def test_a_fresh_install_still_reaches_the_setup_wizard_without_signing_in(self, make_app):
+    def test_saving_wizard_progress_on_a_fresh_install_needs_the_token_and_finishes_nothing(self, make_app):
         app = make_app({})
         anonymous = app.test_client()
+        progress = {"step": 2, "data": {}}
 
-        assert anonymous.get("/api/settings").status_code == 200
-        assert anonymous.post("/api/setup/state", json={"step": 2, "data": {}}).status_code == 200
+        assert anonymous.get("/api/settings").status_code == 401
+        assert anonymous.post("/api/setup/state", json=progress).status_code == 401
+        saved = anonymous.post("/api/setup/state", json=progress, headers={"X-Auth-Token": JOURNEY_TOKEN})
+        assert saved.status_code == 200
         assert get_settings_manager().get("setup_complete") is None
-
-
-def test_the_wizard_compares_the_tokens_without_the_spaces_around_them(client):
-    response = client.post("/api/setup/set-token", json={"token": "abcdefgh1234 ", "confirm_token": "abcdefgh1234"})
-
-    assert response.status_code == 200, response.get_json()

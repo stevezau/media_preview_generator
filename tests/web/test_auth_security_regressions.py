@@ -100,7 +100,7 @@ class TestTokenComparison:
 
 
 class TestSpacesAroundAPastedToken:
-    """A token is pasted with a space often enough: every way in and both set routes must read it the same."""
+    """A token is pasted with a space often enough: every way in and the set route must read it the same."""
 
     PASTED = "  pasted-token-1 "
 
@@ -112,9 +112,8 @@ class TestSpacesAroundAPastedToken:
         monkeypatch.setattr(auth, "AUTH_FILE", str(tmp_path / "config" / "auth.json"))
         return client
 
-    @pytest.mark.parametrize("route", ["/api/token/set", "/api/setup/set-token"])
-    def test_a_set_route_saves_it_without_them_and_both_forms_sign_in(self, client, route):
-        resp = client.post(route, json={"token": self.PASTED, "confirm_token": self.PASTED}, headers=AUTH)
+    def test_the_set_route_saves_it_without_them_and_both_forms_sign_in(self, client):
+        resp = client.post("/api/token/set", json={"token": self.PASTED, "confirm_token": self.PASTED}, headers=AUTH)
 
         assert resp.status_code == 200, resp.get_json()
         assert client.post("/api/auth/login", json={"token": self.PASTED}).status_code == 200
@@ -191,7 +190,9 @@ class TestPlexTokenOnlyGoesToStoredUrl:
     def test_unauthenticated_pre_setup_caller_cannot_exfiltrate_stored_token(self, make_client):
         client = make_client({"plex_token": "SECRET-STORED"})
         with patch("requests.get") as get:
-            resp = client.post("/api/plex/test", json={"url": "http://attacker.example"})
+            anonymous = client.post("/api/plex/test", json={"url": "http://attacker.example"})
+            resp = client.post("/api/plex/test", headers=AUTH, json={"url": "http://attacker.example"})
+        assert anonymous.status_code == 401
         assert resp.status_code == 400
         get.assert_not_called()
 
@@ -207,16 +208,10 @@ SYSTEM_DIAGNOSTICS = ["/api/system/notifications", "/api/system/timezone", "/api
 
 
 @pytest.mark.parametrize("path", SYSTEM_DIAGNOSTICS)
-def test_system_diagnostics_need_the_access_token_once_setup_is_done(make_client, path):
+@pytest.mark.parametrize("setup_complete", [True, False])
+def test_system_diagnostics_need_the_access_token(make_client, path, setup_complete):
     """GPU, driver and notice details stay private to signed-in users on the network."""
-    client = make_client({"setup_complete": True})
+    client = make_client({"setup_complete": setup_complete})
     with patch("media_preview_generator.gpu.vulkan_diagnosis.get_vulkan_info", return_value={}):
         assert client.get(path).status_code == 401
         assert client.get(path, headers=AUTH).status_code == 200
-
-
-@pytest.mark.parametrize("path", SYSTEM_DIAGNOSTICS)
-def test_system_diagnostics_answer_the_setup_wizard_before_setup_is_done(make_client, path):
-    client = make_client({"setup_complete": False})
-    with patch("media_preview_generator.gpu.vulkan_diagnosis.get_vulkan_info", return_value={}):
-        assert client.get(path).status_code == 200

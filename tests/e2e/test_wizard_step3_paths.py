@@ -16,10 +16,22 @@ import json
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from ._helpers import drive_wizard_to, settle
+from ._helpers import (
+    add_emby_server,
+    drive_wizard_to,
+    expect_modal_shown,
+    expect_wizard_step,
+    settle,
+    wait_until,
+    watch_modal_shown,
+)
 from ._mocks import (
+    _fulfill_json,
+    capture_servers_save,
     capture_settings_save,
+    checked_file,
     mock_browse_directories,
+    mock_check_files,
     mock_settings_get,
     mock_validate_local_path,
     mock_validate_plex_config_folder,
@@ -78,12 +90,7 @@ class TestPlexConfigFolderValidation:
         wizard_page.locator("#step3Next").click()
 
         expect(dialog).to_contain_text("Folder not found. Jobs won't start until this folder is right.")
-        # Bootstrap ignores a close asked for while the dialog is still fading in.
-        wizard_page.wait_for_function(
-            "() => !bootstrap.Modal.getInstance(document.getElementById('appConfirmModal'))._isTransitioning"
-        )
-        wizard_page.locator("#appConfirmModalCancelBtn").click()
-        expect(dialog).to_be_hidden()
+        accept_app_confirm(wizard_page, button="#appConfirmModalCancelBtn")
         expect(wizard_page.locator('[data-step="3"].setup-step')).to_be_visible()
         expect(wizard_page.locator("#step3Next")).to_be_enabled()
         assert saved == []
@@ -241,3 +248,330 @@ class TestPathMappingPrefixKeys:
                 "webhook_prefixes": [],
             }
         ]
+
+
+@pytest.mark.e2e
+class TestFileCheck:
+    @pytest.mark.parametrize(
+        ("file", "tone", "says"),
+        [
+            (checked_file(), "ok", "This app can open /media/Movies/Film (2024).mkv."),
+            (checked_file(status="read_only", reason="The folder is read-only."), "bad", "can't save previews"),
+            (checked_file(status="unreadable", reason="Permission denied."), "bad", "can't open its files"),
+            (
+                checked_file(status="not_found", server_path="/data/a.mkv", local_path="/media/a.mkv"),
+                "bad",
+                "Plex says /data/a.mkv. This app looked for /media/a.mkv.",
+            ),
+            (checked_file(status="not_found"), "bad", "Nothing is at /media/Movies/Film (2024).mkv"),
+            (checked_file(status="empty"), "none", "No videos in this library yet."),
+            (checked_file(status="unlisted", reason="Plex timed out."), "bad", "couldn't list its files"),
+        ],
+        ids=["ok", "read_only", "unreadable", "not_found-mapped", "not_found", "empty", "unlisted"],
+    )
+    def test_each_status_draws_its_row(
+        self, wizard_page: Page, app_url_wizard: str, file: dict, tone: str, says: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        mock_check_files(wizard_page, [file])
+
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+
+        row = wizard_page.locator("#fileCheckRows li")
+        expect(row).to_have_attribute("data-tone", tone)
+        expect(row).to_contain_text(says)
+        if file["reason"]:
+            expect(row).to_contain_text(file["reason"])
+
+    def test_missing_files_without_a_suggestion_ask_for_a_mount(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_check_files(wizard_page, [checked_file(status="not_found")])
+
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+
+        expect(wizard_page.locator("#fileCheckFix")).to_contain_text("This app can't see your media")
+
+    def test_use_this_mapping_corrects_the_row_and_checks_again(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        mock_settings_get(
+            wizard_page,
+            settings={"path_mappings": [{"remote_prefix": "/data", "local_prefix": "/wrong"}], "gpu_config": []},
+        )
+        files = [checked_file(status="not_found")]
+        suggested = [{"remote_prefix": "/data", "local_prefix": "/media"}]
+        asked = mock_check_files(wizard_page, files, suggested)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        use = wizard_page.get_by_role("button", name="Use this mapping")
+        expect(use).to_be_visible()
+        files[0] = checked_file()
+        suggested.clear()
+
+        use.click()
+
+        expect(wizard_page.locator("#fileCheckRows li")).to_have_attribute("data-tone", "ok")
+        expect(wizard_page.locator("#fileCheckFix")).to_be_hidden()
+        expect(wizard_page.locator(".pm-local")).to_have_value("/media")
+        assert [[(m["remote_prefix"], m["local_prefix"]) for m in body["path_mappings"]] for body in asked] == [
+            [("/data", "/wrong")],
+            [("/data", "/media")],
+        ]
+
+    def test_unticking_a_library_checks_the_others_again(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(wizard_page)
+        capture_servers_save(wizard_page, vendor="emby")
+        add_emby_server(wizard_page, app_url_wizard)
+        cards = wizard_page.locator("#step3LibraryGrid .library-card")
+        expect(cards).to_have_count(2)
+        expect(wizard_page.locator("#fileCheckRows li")).to_have_count(1)
+
+        with wizard_page.expect_response("**/check-files"):
+            cards.first.click()
+
+        assert [body["library_ids"] for body in mocks.files_checked] == [["1", "2"], ["2"]]
+        cards.last.click()
+        expect(wizard_page.locator("#step3Next")).to_be_disabled()
+
+    def test_the_folder_further_in_is_taken(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(wizard_page)
+        inner = "/plex/Library/Plex Media Server"
+
+        def validate(route: Route) -> None:
+            right = route.request.post_data_json["path"] == inner
+            _fulfill_json(
+                route,
+                {
+                    "exists": True,
+                    "valid_plex_structure": right,
+                    "writable": right,
+                    "error": None if right else "Not the Plex config folder",
+                    **({} if right else {"suggested_folder": inner}),
+                },
+            )
+
+        wizard_page.route("**/api/settings/validate-plex-config-folder", validate)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        folder = wizard_page.locator("#wizardPlexConfigFolder")
+        expect(folder).to_have_value(inner)
+        expect(folder).to_have_class("form-control is-valid")
+
+        wizard_page.locator("#step3Next").click()
+
+        expect_wizard_step(wizard_page, 4)
+        assert [b["plex_config_folder"] for b in mocks.settings_saved if "plex_config_folder" in b] == [inner]
+
+    def test_next_asks_once_about_files_it_cannot_use(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(wizard_page)
+        mock_check_files(wizard_page, [checked_file(status="unreadable", reason="Permission denied.")])
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+
+        wizard_page.locator("#step3Next").click()
+
+        dialog = wizard_page.locator("#appConfirmModal")
+        expect(dialog).to_contain_text("Check the paths")
+        expect(dialog).to_contain_text("This app can't use the files in Movies yet, so they get no previews.")
+        accept_app_confirm(wizard_page, button="#appConfirmModalCancelBtn")
+        expect_wizard_step(wizard_page, 3)
+        assert not [b for b in mocks.settings_saved if "plex_config_folder" in b]
+
+        wizard_page.locator("#step3Next").click()
+        accept_app_confirm(wizard_page)
+
+        expect_wizard_step(wizard_page, 4)
+
+    def test_a_check_that_fails_is_said_and_asked_about(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        wizard_page.route(
+            "**/api/servers/*/check-files",
+            lambda route: _fulfill_json(route, {"error": "Plex timed out"}, status=502),
+        )
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        expect(wizard_page.locator("#fileCheckStatus")).to_have_text("Couldn't check your files: Plex timed out")
+
+        wizard_page.locator("#step3Next").click()
+
+        expect(wizard_page.locator("#appConfirmModal")).to_contain_text("Couldn't check your files: Plex timed out.")
+
+
+@pytest.mark.e2e
+class TestMappingEditsCheckAgain:
+    def test_typing_a_mapping_checks_again_by_itself(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        expect(wizard_page.locator("#fileCheckRows li")).to_have_count(1)
+        wizard_page.locator("#setupAdvancedDetails > summary").click()
+
+        with wizard_page.expect_response("**/check-files"):
+            wizard_page.locator(".pm-remote").fill("/data")
+
+        assert [m["remote_prefix"] for m in mocks.files_checked[-1]["path_mappings"]] == ["/data"]
+
+    def test_next_right_after_typing_checks_what_was_typed(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        expect(wizard_page.locator("#fileCheckRows li")).to_have_count(1)
+
+        # One task in the page, so the wait for typing to stop can't have run out.
+        wizard_page.evaluate(
+            """() => {
+                const input = document.querySelector('#setupPathMappingsContainer .pm-remote');
+                input.value = '/data';
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                document.getElementById('step3Next').click();
+            }"""
+        )
+
+        expect_wizard_step(wizard_page, 4)
+        assert [m["remote_prefix"] for m in mocks.files_checked[-1]["path_mappings"]] == ["/data"]
+
+    def test_a_folder_picked_with_browse_checks_again(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        mock_browse_directories(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        expect(wizard_page.locator("#fileCheckRows li")).to_have_count(1)
+        wizard_page.locator("#setupAdvancedDetails > summary").click()
+        watch_modal_shown(wizard_page, "folderPickerModal")
+        wizard_page.locator("#setupPathMappingsContainer .pm-browse").click()
+        expect_modal_shown(wizard_page, "folderPickerModal")
+        wizard_page.locator("#folderPickerPathInput").fill("/media")
+        wizard_page.locator("#folderPickerGoBtn").click()
+        expect(wizard_page.locator("#folderPickerSelectedPath")).to_have_text("/media")
+
+        with wizard_page.expect_response("**/check-files"):
+            wizard_page.locator("#folderPickerConfirmBtn").click()
+
+        assert [m["local_prefix"] for m in mocks.files_checked[-1]["path_mappings"]] == ["/media"]
+
+
+@pytest.mark.e2e
+class TestSuggestedMappings:
+    def test_copies_of_a_library_are_offered_one_at_a_time(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        suggested = [{"remote_prefix": "/data", "local_prefix": local} for local in ("/media", "/backup")]
+        asked = mock_check_files(wizard_page, [checked_file(status="not_found")], suggested)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        boxes = wizard_page.locator("#fileCheckFix li")
+        expect(boxes).to_have_count(2)
+        expect(boxes.locator("b")).to_have_text(["Is this the folder Plex uses?"] * 2)
+
+        with wizard_page.expect_response("**/check-files"):
+            boxes.last.get_by_role("button", name="Use this mapping").click()
+
+        assert [(m["remote_prefix"], m["local_prefix"]) for m in asked[-1]["path_mappings"]] == [("/data", "/backup")]
+        expect(wizard_page.locator(".pm-local")).to_have_value("/backup")
+
+    def test_a_mapping_that_works_stays_beside_a_new_one_for_the_same_folder(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        """One server folder over two disks: correcting the first row would lose the library it finds."""
+        mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        mock_settings_get(
+            wizard_page,
+            settings={"path_mappings": [{"remote_prefix": "/data", "local_prefix": "/disk1/"}], "gpu_config": []},
+        )
+        files = [checked_file(local_path="/disk1/movies/a.mkv"), checked_file("TV", status="not_found")]
+        asked = mock_check_files(wizard_page, files, [{"remote_prefix": "/data", "local_prefix": "/disk2"}])
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+
+        with wizard_page.expect_response("**/check-files"):
+            wizard_page.get_by_role("button", name="Use this mapping").click()
+
+        assert [(m["remote_prefix"], m["local_prefix"]) for m in asked[-1]["path_mappings"]] == [
+            ("/data", "/disk2"),
+            ("/data", "/disk1/"),
+        ]
+
+    def test_different_server_folders_are_used_together(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_validate_local_path(wizard_page, exists=True)
+        suggested = [
+            {"remote_prefix": "/films", "local_prefix": "/media/films"},
+            {"remote_prefix": "/shows", "local_prefix": "/media/shows"},
+        ]
+        asked = mock_check_files(wizard_page, [checked_file(status="not_found")], suggested)
+        drive_wizard_to(wizard_page, app_url_wizard, 3)
+        boxes = wizard_page.locator("#fileCheckFix li")
+        expect(boxes).to_have_count(1)
+
+        with wizard_page.expect_response("**/check-files"):
+            boxes.get_by_role("button", name="Use these mappings").click()
+
+        assert sorted((m["remote_prefix"], m["local_prefix"]) for m in asked[-1]["path_mappings"]) == [
+            ("/films", "/media/films"),
+            ("/shows", "/media/shows"),
+        ]
+
+
+def _libraries(route: Route, *names: str) -> None:
+    libraries = [{"id": name, "name": name, "remote_paths": [f"/{name}"], "enabled": True} for name in names]
+    _fulfill_json(route, {"libraries": libraries})
+
+
+@pytest.mark.e2e
+class TestReadingANewServersLibraries:
+    def test_a_failed_read_is_asked_about_and_check_again_reads_them(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        capture_servers_save(wizard_page, vendor="emby")
+        mock_check_files(wizard_page, [])
+        refresh = "**/api/servers/*/refresh-libraries"
+        wizard_page.route(refresh, lambda route: _fulfill_json(route, {"error": "Emby timed out"}, status=502))
+        add_emby_server(wizard_page, app_url_wizard)
+        expect(wizard_page.locator("#setupResumeNotice")).to_contain_text(
+            "Couldn't read the libraries of Emby Test: Emby timed out"
+        )
+
+        wizard_page.locator("#step3Next").click()
+        expect(wizard_page.locator("#appConfirmModal")).to_contain_text(
+            "This server has no libraries to make previews for yet."
+        )
+        accept_app_confirm(wizard_page, button="#appConfirmModalCancelBtn")
+        wizard_page.route(refresh, lambda route: _libraries(route, "Films"))
+        wizard_page.locator("#fileCheckAgain").click()
+
+        expect(wizard_page.locator("#step3LibraryGrid .library-card strong")).to_have_text(["Films"])
+
+    def test_an_answer_that_arrives_after_back_is_dropped(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(wizard_page)
+        capture_servers_save(wizard_page, vendor="emby")
+        held: list[Route] = []
+        wizard_page.route("**/api/servers/srv-test-1/refresh-libraries", lambda route: held.append(route))
+        add_emby_server(wizard_page, app_url_wizard)
+        wait_until(wizard_page, lambda: held)
+        wizard_page.locator("#step3Back").click()
+
+        other = {"id": "B films", "name": "B films", "remote_paths": ["/b"], "enabled": True}
+        capture_servers_save(wizard_page, vendor="jellyfin", server_id="srv-b", extra_response={"libraries": [other]})
+        patched: list[dict] = []
+
+        def record(route: Route) -> None:
+            if route.request.method == "PATCH":
+                patched.append(route.request.post_data_json)
+            route.fallback()
+
+        wizard_page.route("**/api/servers/srv-b", record)
+        wizard_page.locator('.wizard-vendor-btn[data-vendor="jellyfin"]').click()
+        wizard_page.locator("#serverUrl").fill("http://jellyfin.local:8096")
+        wizard_page.locator('label[for="auth-key"]').click()
+        wizard_page.locator("#authApiKey").fill("key")
+        wizard_page.locator("#step-connect-test").click()
+        wizard_page.locator("#step-result-save").click()
+        expect_wizard_step(wizard_page, 3)
+        cards = wizard_page.locator("#step3LibraryGrid .library-card strong")
+        expect(cards).to_have_text(["B films"])
+
+        with wizard_page.expect_response("**/srv-test-1/refresh-libraries"):
+            _libraries(held[0], "A films")
+        settle(wizard_page)
+
+        expect(cards).to_have_text(["B films"])
+        wizard_page.locator("#step3Next").click()
+        expect_wizard_step(wizard_page, 4)
+        assert [[lib["id"] for lib in body["libraries"]] for body in patched] == [["B films"]]
+        assert {body["server_id"] for body in mocks.files_checked} == {"srv-b"}

@@ -14,19 +14,22 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._helpers import drive_wizard_to
+from ._helpers import drive_wizard_to, expect_wizard_step
 from ._mocks import (
     WizardMocks,
     mock_settings_get,
     mock_system_rescan_gpus,
+    mock_system_status,
     mock_wizard,
 )
 
 
 def _open_step4(page: Page, app_url: str, *, gpus: list[dict] | None = None) -> WizardMocks:
+    """Step 4 with its Advanced part open, which holds the worker groups, GPU tuning and thumbnail settings."""
     mocks = mock_wizard(page, gpus=gpus)
     drive_wizard_to(page, app_url, 4)
-    expect(page.locator("#gpuDetecting")).to_be_hidden()
+    expect(page.locator("#step4Next")).to_be_enabled()
+    page.locator("#setupHardwareAdvanced > summary").click()
     return mocks
 
 
@@ -40,6 +43,63 @@ def test_step_4_shows_the_saved_thumbnail_options(wizard_page: Page, app_url_wiz
     expect(wizard_page.locator("#thumbnailInterval")).to_have_value("2")
     expect(wizard_page.locator("#thumbnailQuality")).to_have_value("6")
     expect(wizard_page.locator("#qualityValue")).to_have_text("6")
+
+
+@pytest.mark.e2e
+class TestHardwareSummary:
+    def test_a_found_gpu_is_named_with_its_workers(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mocks = mock_wizard(
+            wizard_page, gpus=[{"type": "NVIDIA", "device": "/dev/nvidia0", "name": "RTX", "status": "ok"}]
+        )
+
+        drive_wizard_to(wizard_page, app_url_wizard, 4)
+
+        expect(wizard_page.locator("#hardwareTitle")).to_have_text("Found an NVIDIA GPU")
+        rows = wizard_page.locator("#hardwareList li")
+        expect(rows).to_have_text(["RTX1 worker", "CPU1 worker"])
+        expect(wizard_page.locator("#setupHardwareAdvanced")).not_to_have_attribute("open", "")
+        assert mocks.workers_added == [True]
+
+    def test_no_gpu_says_the_cpu_does_the_work(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page, gpus=[])
+
+        drive_wizard_to(wizard_page, app_url_wizard, 4)
+
+        expect(wizard_page.locator("#hardwareTitle")).to_have_text("No GPU found")
+        expect(wizard_page.locator("#hardwareLead")).to_contain_text("The CPU makes the previews")
+        expect(wizard_page.locator("#hardwareList li")).to_have_text(["CPU1 worker"])
+
+    def test_the_summary_follows_an_edit_and_next_posts_the_groups_shown(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mocks = _open_step4(wizard_page, app_url_wizard)
+        rows = wizard_page.locator("#hardwareList li")
+        expect(rows).to_have_text(["Test GPU 01 worker", "Test GPU 1No workers", "CPU1 worker"])
+        wizard_page.locator('[data-edit="cpu"]').click()
+        wizard_page.locator("#workerGroupMembers [data-member] [data-count]").fill("3")
+        wizard_page.locator("#workerGroupEditorApply").click()
+        expect(rows.last).to_have_text("CPU3 workers")
+
+        wizard_page.locator("#step4Next").click()
+
+        expect_wizard_step(wizard_page, 5)
+        (write,) = mocks.worker_groups["writes"]
+        assert write["method"] == "PUT"
+        assert [(g["id"], [m["count"] for m in g["members"]]) for g in write["body"]["groups"]] == [
+            ("cpu", [3]),
+            ("gpu", [1]),
+        ]
+
+    def test_next_without_edits_leaves_the_groups_and_finishes_setup(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mocks = mock_wizard(wizard_page)
+        drive_wizard_to(wizard_page, app_url_wizard, 5)
+
+        assert mocks.worker_groups["writes"] == []
+        (processing,) = [body for body in mocks.settings_saved if "gpu_config" in body]
+        assert [g["device"] for g in processing["gpu_config"]] == ["/dev/nvidia0", "/dev/nvidia1"]
+        assert mocks.completed == [True]
 
 
 @pytest.mark.e2e
@@ -89,10 +149,13 @@ class TestPerGpuPanel:
         assert [(g["id"], g["enabled"]) for g in write["body"]["groups"]] == [("cpu", True), ("gpu", False)]
 
     def test_rescan_gpus_redraws_the_panel(self, wizard_page: Page, app_url_wizard: str) -> None:
-        called = mock_system_rescan_gpus(wizard_page)
+        rescanned = [{"type": "nvidia", "device": "/dev/nvidia0", "name": "Test GPU 0", "status": "ok"}]
+        called = mock_system_rescan_gpus(wizard_page, rescanned)
         _open_step4(wizard_page, app_url_wizard)
         cards = wizard_page.locator("#gpuConfigList .gpu-tuning-threads")
         expect(cards).to_have_count(2)
+        # The status the step reads after a rescan holds the rescan's result.
+        mock_system_status(wizard_page, rescanned)
 
         button = wizard_page.locator("#gpuRescanBtn")
         with wizard_page.expect_response("**/api/system/rescan-gpus"):
@@ -106,12 +169,9 @@ class TestPerGpuPanel:
         # An empty panel stands for a first check that found nothing.
         _open_step4(wizard_page, app_url_wizard)
         wizard_page.evaluate("document.getElementById('gpuConfigList').innerHTML = ''")
-        wizard_page.route(
-            "**/api/system/rescan-gpus",
-            lambda route: route.fulfill(
-                json={"gpus": [], "gpu_check_unfinished": "", "gpu_check_error": "The GPU check failed: boom."}
-            ),
-        )
+        failed = {"gpus": [], "gpu_check_unfinished": "", "gpu_check_error": "The GPU check failed: boom."}
+        for endpoint in ("**/api/system/rescan-gpus", "**/api/system/status"):
+            wizard_page.route(endpoint, lambda route: route.fulfill(json=failed))
 
         wizard_page.locator("#gpuRescanBtn").click()
 

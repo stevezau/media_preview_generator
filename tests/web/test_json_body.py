@@ -29,7 +29,6 @@ BODY_REQUIRED = [
     ("POST", "/api/settings/validate-jellyfin-config-folder"),
     ("POST", "/api/settings/backups/restore"),
     ("POST", "/api/setup/state"),
-    ("POST", "/api/setup/set-token"),
 ]
 BODY_OPTIONAL = [
     ("POST", "/api/settings/plex_webhook/register"),

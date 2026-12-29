@@ -121,3 +121,12 @@ def user_path_within(user_path: str, allowed_root: str) -> str | None:
         return None
     # POSIX keeps two leading slashes, and "//media/TV" is in no library either.
     return absolute[1:] if absolute.startswith("//") else absolute
+
+
+def first_file_within(user_paths: Iterable[str], allowed_root: str) -> str | None:
+    """The first of ``user_paths`` that is a file inside *allowed_root*, as :func:`user_path_within` gives it."""
+    for user_path in user_paths:
+        path = user_path_within(user_path, allowed_root)
+        if path and os.path.isfile(path):
+            return path
+    return None

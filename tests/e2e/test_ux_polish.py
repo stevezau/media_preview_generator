@@ -118,7 +118,7 @@ def test_setup_progress_name_updates_after_forward_and_back(wizard_page: Page, a
     mock_wizard(page)
     drive_wizard_to(page, app_url_wizard, 3)
     progress = page.get_by_role("progressbar")
-    expect(progress).to_have_accessible_name("Setup progress: step 3 of 5, Paths")
+    expect(progress).to_have_accessible_name("Setup progress: step 3 of 5, Files")
     expect(progress).to_have_attribute("aria-valuenow", "3")
     page.locator("#step3Back").click()
     expect(progress).to_have_accessible_name("Setup progress: step 2 of 5, Connect")

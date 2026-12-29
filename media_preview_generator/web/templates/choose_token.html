@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Choose an access token - Media Preview Generator</title>
+
+    {% include "_head_common.html" %}
+
+    {# The sign-in page's look: this is the sign-in page of a new install. #}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/pages/login.css') }}">
+</head>
+<body>
+    <main class="form-signin w-100 m-auto">
+        <div class="card login-card">
+            <div class="card-body p-4">
+                <div class="logo-container">
+                    <img class="login-logo" src="{{ url_for('static', filename='images/icon.svg') }}" alt="" width="44" height="44">
+                    <h1>Choose an access token</h1>
+                    <p class="text-muted mb-0">You sign in to this app with it.</p>
+                </div>
+
+                {% if error %}
+                <div class="alert alert-danger" role="alert">
+                    <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                    <div>{{ error }}</div>
+                </div>
+                {% endif %}
+
+                <form method="POST" action="{{ url_for('main.choose_token') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                    <label class="login-label" for="token">Access token</label>
+                    <div class="login-token-group">
+                        <i class="bi bi-key" aria-hidden="true"></i>
+                        <input type="password" id="token" name="token" required autofocus minlength="8"
+                               placeholder="At least 8 characters" autocomplete="new-password">
+                    </div>
+                    <label class="login-label mt-3" for="confirmToken">Type it again</label>
+                    <div class="login-token-group">
+                        <i class="bi bi-key" aria-hidden="true"></i>
+                        <input type="password" id="confirmToken" name="confirm_token" required
+                               autocomplete="new-password">
+                    </div>
+
+                    <button class="btn btn-lg btn-primary w-100 login-submit" type="submit">Continue</button>
+                </form>
+            </div>
+        </div>
+    </main>
+</body>
+</html>

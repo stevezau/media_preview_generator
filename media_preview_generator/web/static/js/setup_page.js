@@ -1,4 +1,4 @@
-/* Setup wizard: its steps, from sign-in to the last save. */
+/* Setup wizard: moving between its steps, and the fields they save. What steps 3 and 5 check is in setup_steps.js. */
 document.addEventListener('DOMContentLoaded', function() {
     // Initialize managers
     const plexAuth = new PlexAuth({
@@ -25,8 +25,8 @@ document.addEventListener('DOMContentLoaded', function() {
     let offeredLibraries = [];
     let librarySequence = 0;
     let savedPlexPromise = readSavedPlex();
-    // The vendor picked on Step 1 ("plex" | "emby" | "jellyfin"). Plex goes through steps 2 and 3; Emby and
-    // Jellyfin skip step 2 and see only the path mappings and exclude paths on step 3.
+    // The vendor picked on Step 1 ("plex" | "emby" | "jellyfin"). Emby and Jellyfin skip step 2: their libraries are
+    // on step 3, in place of the Plex config folder.
     let chosenVendor = null;
 
     // Set by the mediaServerAdded handler when an Emby / Jellyfin server is
@@ -65,7 +65,7 @@ document.addEventListener('DOMContentLoaded', function() {
         // A message about the step being left doesn't apply to the next one.
         document.getElementById('setupResumeNotice')?.remove();
         const progress = document.querySelector('.setup-progress');
-        const stepLabels = ['Server type', 'Connect', 'Paths', 'Options', 'Security'];
+        const stepLabels = ['Server type', 'Connect', 'Files', 'Hardware', 'Try it'];
         const flowSteps = chosenEjServerId ? [1, 3, 4, 5] : [1, 2, 3, 4, 5];
         const stepPosition = flowSteps.indexOf(step) + 1;
         if (progress) {
@@ -104,8 +104,8 @@ document.addEventListener('DOMContentLoaded', function() {
             c.classList.toggle('completed', i < step - 1);
         });
 
-        // Save state
-        saveState();
+        // By step 5 setup is finished, and there is nothing to come back to.
+        if (step !== 5) saveState();
 
         // Step-specific actions
         if (step === 2 && isAuthenticated) {
@@ -134,36 +134,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 loadServers();
             }
         } else if (step === 3) {
-            document.getElementById('step3Next').disabled = true;
-            if (chosenEjServerId) {
-                apiGet(`/api/servers/${encodeURIComponent(chosenEjServerId)}`).then(server => {
-                    if (sequence !== navigationSequence) return;
-                    setupRenderPathMappingRows(server.path_mappings || []);
-                    setupRenderExcludePathRows(server.exclude_paths || []);
-                    document.getElementById('step3Next').disabled = false;
-                }).catch(() => {
-                    if (sequence !== navigationSequence) return;
-                    showSetupResumeMessage('Couldn\'t load this server\'s saved paths. Go back and reconnect the server.', true);
-                });
-            } else {
-                apiGet('/api/settings').then(settings => {
-                    if (sequence !== navigationSequence) return;
-                    const folderInput = document.getElementById('wizardPlexConfigFolder');
-                    folderInput.value = settings.plex_config_folder || '/plex';
-                    // Checked only now, so the answer is about the saved folder and not the placeholder.
-                    window.MPGShared.validateLocalPathInput(folderInput);
-                    setupRenderPathMappingRows(settings.path_mappings || []);
-                    setupRenderExcludePathRows(settings.exclude_paths || []);
-                    document.getElementById('step3Next').disabled = false;
-                }).catch(() => {
-                    if (sequence !== navigationSequence) return;
-                    showSetupResumeMessage("Couldn't load the saved Plex paths. Go back and try again before continuing.", true);
-                });
-            }
+            loadFilesStep(sequence);
         } else if (step === 4) {
-            loadOptions();
+            loadHardware();
         } else if (step === 5) {
-            loadTokenInfo();
+            startTryIt();
         } else if (chosenEjServerId) {
             // Back on step 1 with a server already added: offer Next, so it isn't added a second time.
             _showVendorPicker();
@@ -537,6 +512,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 ...(token ? { plex_token: token } : {}),
             };
 
+            drawLibraryCards(grid, libraries, new Set(selectedLibraries.map(String)), updateSelectedLibraries);
             if (!libraries.length) {
                 grid.innerHTML = `
                     <div class="alert alert-warning" role="alert">
@@ -544,39 +520,6 @@ document.addEventListener('DOMContentLoaded', function() {
                         and try again.
                     </div>`;
             }
-            libraries.forEach(lib => {
-                // The card itself is a <label for="lib-X"> so the browser
-                // toggles the checkbox natively when the user clicks anywhere
-                // inside it (including the strong/small text). A separate
-                // click handler on the card would toggle it a second time.
-                const card = document.createElement('label');
-                card.className = 'library-card mb-0';
-                card.dataset.id = lib.id;
-                card.htmlFor = `lib-${lib.id}`;
-                // escapeHtml every interpolation: library name + id come
-                // from Plex but the user picks them, so a name like
-                // 'Movies <scr'+'ipt>alert(1)</scr'+'ipt>' would otherwise
-                // execute in their own browser (the literal tokens are
-                // split across string concatenation here so the surrounding
-                // template's HTML parser doesn't terminate this script
-                // tag at the embedded </scr+ipt>).
-                // lib.id is also stringified and used both as DOM id and
-                // inside the for= attribute.
-                const safeId = escapeHtml(String(lib.id));
-                card.innerHTML = `
-                    <input type="checkbox" id="lib-${safeId}">
-                    <strong>${escapeHtml(lib.name)}</strong>
-                    <br><small class="text-muted">${escapeHtml(libraryTypeLabel(lib))}</small>
-                `;
-                const checkbox = card.querySelector('input[type="checkbox"]');
-                checkbox.checked = selectedLibraries.map(String).includes(String(lib.id));
-                card.classList.toggle('selected', checkbox.checked);
-                checkbox.addEventListener('change', () => {
-                    card.classList.toggle('selected', checkbox.checked);
-                    updateSelectedLibraries();
-                });
-                grid.appendChild(card);
-            });
             updateSelectedLibraries();
 
         } catch (error) {
@@ -594,16 +537,32 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
+    // The tick list of steps 2 and 3. The card is a <label>, so a click anywhere in it toggles the checkbox.
+    function drawLibraryCards(grid, libraries, ticked, onChange) {
+        grid.replaceChildren(...libraries.map(lib => {
+            const card = document.createElement('label');
+            card.className = 'library-card mb-0';
+            card.dataset.id = lib.id;
+            card.innerHTML = `
+                <input type="checkbox">
+                <strong>${escapeHtml(lib.name)}</strong>
+                <br><small class="text-muted">${escapeHtml(libraryTypeLabel(lib))}</small>
+            `;
+            const checkbox = card.querySelector('input');
+            checkbox.checked = ticked.has(String(lib.id));
+            card.classList.toggle('selected', checkbox.checked);
+            checkbox.addEventListener('change', () => {
+                card.classList.toggle('selected', checkbox.checked);
+                onChange();
+            });
+            return card;
+        }));
+    }
+
+    const tickedIn = (grid) => [...grid.querySelectorAll('.library-card.selected')].map(card => card.dataset.id);
+
     function updateSelectedLibraries() {
-        const cards = document.querySelectorAll('.library-card');
-        selectedLibraries = [];
-
-        cards.forEach(card => {
-            if (card.classList.contains('selected')) {
-                selectedLibraries.push(card.dataset.id);
-            }
-        });
-
+        selectedLibraries = tickedIn(document.getElementById('libraryGrid'));
         document.getElementById('step2Next').disabled = !loadedConnection || selectedLibraries.length === 0;
     }
 
@@ -632,8 +591,120 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     // =========================================================================
-    // Step 3: Path Configuration
+    // Step 3: Files
     // =========================================================================
+
+    const step3Next = document.getElementById('step3Next');
+    const step3Grid = document.getElementById('step3LibraryGrid');
+    // The server step 3 is about, as the app has it saved.
+    let filesServer = null;
+
+    async function loadFilesStep(sequence) {
+        const left = () => sequence !== navigationSequence;
+        step3Next.disabled = true;
+        filesServer = null;
+        document.getElementById('step3Libraries').classList.toggle('d-none', !chosenEjServerId);
+        try {
+            let server;
+            let settings;
+            if (chosenEjServerId) {
+                server = await apiGet(`/api/servers/${encodeURIComponent(chosenEjServerId)}`);
+                settings = server;
+            } else {
+                [server, settings] = await Promise.all([readSavedPlex(), apiGet('/api/settings')]);
+                if (!server) throw new Error('no Plex server is saved');
+            }
+            if (left()) return;
+            filesServer = server;
+            setupRenderPathMappingRows(settings.path_mappings || []);
+            setupRenderExcludePathRows(settings.exclude_paths || []);
+            if (!chosenEjServerId) {
+                const folderInput = document.getElementById('wizardPlexConfigFolder');
+                folderInput.value = settings.plex_config_folder || '/plex';
+                // Checked only now, so the answer is about the saved folder and not the placeholder.
+                checkPlexFolder(folderInput);
+            }
+        } catch (error) {
+            if (!left()) showSetupResumeMessage("Couldn't load the saved paths. Go back and try again before continuing.", true);
+            return;
+        }
+        if (chosenEjServerId) await loadStep3Libraries();
+        if (left()) return;
+        updateStep3Next();
+        runFileCheck();
+    }
+
+    // A server that was just added has no libraries yet. They arrive switched on.
+    async function loadStep3Libraries() {
+        const sequence = navigationSequence;
+        const server = filesServer;
+        if (!server.libraries.length) {
+            let failure = null;
+            try {
+                server.libraries = (await apiPost(`/api/servers/${encodeURIComponent(server.id)}/refresh-libraries`)).libraries;
+            } catch (error) {
+                failure = error;
+            }
+            // Back was pressed meanwhile: the step may be about another server by now.
+            if (sequence !== navigationSequence) return;
+            if (failure) showSetupResumeMessage(`Couldn't read the libraries of ${chosenEjServerName}: ${failure.message}`, true);
+        }
+        const on = server.libraries.filter(lib => lib.enabled).map(lib => String(lib.id));
+        drawLibraryCards(step3Grid, server.libraries, new Set(on), () => {
+            updateStep3Next();
+            runFileCheckSoon();
+        });
+    }
+
+    function updateStep3Next() {
+        step3Next.disabled = !!step3Grid.children.length && !!chosenEjServerId && !tickedIn(step3Grid).length;
+    }
+
+    function runFileCheck() {
+        clearTimeout(fileCheckTimer);
+        fileCheckTimer = 0;
+        if (!filesServer) return Promise.resolve();
+        return window.SetupSteps.checkFiles({
+            serverId: filesServer.id,
+            serverType: filesServer.type,
+            body: {
+                path_mappings: setupCollectPathMappingRows(),
+                ...(chosenEjServerId ? { library_ids: tickedIn(step3Grid) } : {}),
+            },
+            onUseMapping: useMappings,
+        });
+    }
+
+    let fileCheckTimer = 0;
+    function runFileCheckSoon() {
+        clearTimeout(fileCheckTimer);
+        fileCheckTimer = setTimeout(runFileCheck, 600);
+    }
+
+    // A row that found none of the files is corrected. One that did stays, and the new one goes beside it: a server
+    // folder can be spread over several disks here.
+    function useMappings(mappings, files) {
+        const rows = setupCollectPathMappingRows();
+        const works = ({ local_prefix }) => local_prefix && files.some(file => file.status !== 'not_found'
+            && `${file.local_path}/`.startsWith(`${local_prefix.replace(/\/+$/, '')}/`));
+        for (const mapping of mappings) {
+            const wrong = rows.find(row => row.remote_prefix === mapping.remote_prefix && !works(row));
+            if (wrong) wrong.local_prefix = mapping.local_prefix;
+            else rows.unshift(mapping);
+        }
+        window.MPGShared.pathRows.renderMappings(setupMappingsBody(), rows, setupMappingOptions);
+        runFileCheck();
+    }
+
+    document.getElementById('fileCheckAgain').addEventListener('click', async () => {
+        if (chosenEjServerId && filesServer && !filesServer.libraries.length) {
+            await loadStep3Libraries();
+            updateStep3Next();
+        }
+        runFileCheck();
+    });
+    // 'input', not 'change': a folder chosen with Browse only sends the first.
+    document.getElementById('setupPathMappingsContainer').addEventListener('input', runFileCheckSoon);
 
     // The row editors are path_rows.js's, as on Edit server.
     const setupMappingsBody = () => document.querySelector('#setupPathMappingsContainer .path-mapping-rows');
@@ -642,6 +713,7 @@ document.addEventListener('DOMContentLoaded', function() {
         // Keep one empty row to type into.
         onRemove: () => {
             if (!setupMappingsBody().querySelector('tr')) setupRenderPathMappingRows([]);
+            runFileCheckSoon();
         },
     };
 
@@ -665,9 +737,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const setupCollectExcludePathRows = () => window.MPGShared.pathRows.readExcludes(setupExcludesBody());
 
     document.getElementById('step3Back').addEventListener('click', () => {
-        // E/J flows never visited Step 2 (Plex-only library picker), so
-        // jump them back to Step 1 instead of dropping them on an unused
-        // tab. Plex flows go back to Step 2 as before.
+        // Only Plex has a step 2.
         goToStep(chosenEjServerId ? 1 : 2);
     });
 
@@ -714,20 +784,20 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('setupAddExcludePathBtn').addEventListener('click', () =>
         window.MPGShared.pathRows.addExclude(setupExcludesBody(), {}));
 
-    // Plex config folder: same debounced validation + Browse button as the
-    // /servers Edit modal. The validator (servers.js) recognises the wizard
-    // ID and runs the deeper structural Plex check via
-    // /api/settings/validate-plex-config-folder.
+    // Plex config folder: checked while typing, like the one in the Edit dialog.
     const plexCfgInput = document.getElementById('wizardPlexConfigFolder');
-    if (plexCfgInput && window.MPGShared) {
-        plexCfgInput.addEventListener('input', window.MPGShared.debouncedValidatePath(plexCfgInput));
-    }
-    const plexCfgBrowseBtn = document.getElementById('wizardPlexConfigFolderBrowseBtn');
-    if (plexCfgBrowseBtn) {
-        plexCfgBrowseBtn.addEventListener('click', () => window.MPGShared.browseInto(plexCfgInput));
-    }
+    plexCfgInput.addEventListener('input', window.MPGShared.debouncedValidatePath(plexCfgInput));
+    document.getElementById('wizardPlexConfigFolderBrowseBtn')
+        .addEventListener('click', () => window.MPGShared.browseInto(plexCfgInput, checkPlexFolder));
 
-    // Every field on this step is checked as it is typed, so there is no separate check button.
+    // Checks the folder in the field. When Plex's own folder is further in (the folder above it was mounted), the
+    // field changes to that one.
+    async function checkPlexFolder(input) {
+        const answer = await window.MPGShared.validateLocalPathInput(input);
+        if (!answer || !answer.suggested_folder) return;
+        input.value = answer.suggested_folder;
+        await window.MPGShared.validateLocalPathInput(input);
+    }
 
     async function savePaths() {
         if (!chosenEjServerId) {
@@ -739,53 +809,68 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
         // Emby / Jellyfin: update the just-added server's record. /api/settings routes these keys to the Plex entry.
+        const ticked = tickedIn(step3Grid);
         await apiPatch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`, {
             path_mappings: setupCollectPathMappingRows(),
             exclude_paths: setupCollectExcludePathRows(),
+            ...(filesServer.libraries.length
+                ? { libraries: filesServer.libraries.map(lib => ({ ...lib, enabled: ticked.includes(String(lib.id)) })) }
+                : {}),
         });
     }
 
-    // Jobs check the Plex config folder again when they start and stop on a wrong one, so Next asks first. It is
-    // not a hard stop: the folder may be mounted later. False means the wizard stays where it is.
-    async function acceptPlexConfigFolder() {
-        const input = document.getElementById('wizardPlexConfigFolder');
-        const sequence = navigationSequence;
-        await window.MPGShared.validateLocalPathInput(input);
-        let accepted = true;
-        if (input.classList.contains('is-invalid')) {
-            const reason = input.parentElement.querySelector('.invalid-feedback').textContent.replace(/\.$/, '');
-            accepted = await window.appConfirm(
-                `${reason}. Jobs won't start until this folder is right. Continue anyway?`,
-                { title: 'Check the Plex config folder', confirmText: 'Continue', variant: 'warning' },
-            );
-        }
-        // Back may have been pressed while the folder was checked.
-        return accepted && sequence === navigationSequence;
+    // Jobs check the Plex config folder again when they start and stop on a wrong one.
+    async function plexFolderProblem() {
+        await checkPlexFolder(plexCfgInput);
+        if (!plexCfgInput.classList.contains('is-invalid')) return '';
+        const reason = plexCfgInput.parentElement.querySelector('.invalid-feedback').textContent.replace(/\.$/, '');
+        return `${reason}. Jobs won't start until this folder is right.`;
     }
 
-    document.getElementById('step3Next').addEventListener('click', async function() {
-        const button = this;
-        if (!chosenEjServerId) {
-            button.disabled = true;
-            const accepted = await acceptPlexConfigFolder();
-            if (!accepted) {
-                button.disabled = false;
-                return;
-            }
-        }
+    // Next asks first when something is wrong here. It is not a hard stop: a folder may be mounted later. False means
+    // the wizard stays where it is.
+    async function acceptFiles() {
+        const sequence = navigationSequence;
+        // The answer on screen is about the rows as they were before the last keystrokes.
+        if (fileCheckTimer) runFileCheck();
+        const problems = (await Promise.all([
+            chosenEjServerId ? '' : plexFolderProblem(),
+            window.SetupSteps.filesProblem(),
+        ])).filter(Boolean);
+        // Back may have been pressed while the files were checked.
+        if (sequence !== navigationSequence) return false;
+        if (!problems.length) return true;
+        return await window.appConfirm(`${problems.join(' ')} Continue anyway?`,
+            { title: 'Check the paths', confirmText: 'Continue', variant: 'warning' })
+            && sequence === navigationSequence;
+    }
+
+    step3Next.addEventListener('click', async function() {
+        const label = this.innerHTML;
+        this.disabled = true;
+        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Checking…';
+        const accepted = await acceptFiles();
+        this.innerHTML = label;
+        this.disabled = false;
+        if (!accepted) return;
         const action = chosenEjServerId ? `save the path settings for ${chosenEjServerName}` : 'save the path settings';
-        saveThenGo(button, action, savePaths, 4);
+        saveThenGo(this, action, savePaths, 4);
     });
 
     // =========================================================================
-    // Step 4: Processing options
+    // Step 4: Hardware
     // =========================================================================
 
-    // Step 4 reuses /settings' FFmpeg threads panel (renderGpuConfigPanel and collectGpuConfig in
-    // static/js/gpu_config_panel.js). Which GPUs work, and their worker counts, are set in worker groups.
-    const NO_GPU_TEXT = 'No GPU found. Set up a CPU worker group below.';
+    // Its Advanced part is /settings' FFmpeg threads panel (gpu_config_panel.js), worker groups and thumbnails.
+    const NO_GPU_TEXT = 'No GPU found.';
+    const GPU_DOCS = '<a href="https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration" target="_blank" rel="noopener">How to give the container a GPU</a>';
+    const GPU_MAKERS = { NVIDIA: 'an NVIDIA', INTEL: 'an Intel', AMD: 'an AMD' };
+    // The latest GPU check: /api/system/status, or why there is no answer.
+    let hardware = null;
+    // Once for this visit: a GPU whose group the user has just deleted isn't given another.
+    let gpusHaveWorkers = false;
 
-    async function loadOptions() {
+    async function loadHardware() {
         // Next saves every control here, so it stays off until the saved values are on screen.
         const next = document.getElementById('step4Next');
         next.disabled = true;
@@ -796,16 +881,66 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (value !== undefined && value !== null) document.getElementById(id).value = value;
             }
             document.getElementById('qualityValue').textContent = document.getElementById('thumbnailQuality').value;
-            next.disabled = false;
         } catch (error) {
             showSetupResumeMessage(`Couldn't load the saved options: ${error.message} Go back and try again.`, true);
-            window._gpuConfig = [];
+            return;
         }
-        await loadGpuPanel(apiGet('/api/system/status'), window._gpuConfig, NO_GPU_TEXT);
+        await findGpus();
+        next.disabled = false;
     }
 
-    document.getElementById('gpuRescanBtn').addEventListener('click', function() {
-        rescanGpuPanel(this, NO_GPU_TEXT);
+    async function findGpus() {
+        if (!gpusHaveWorkers) {
+            try {
+                await apiPost('/api/setup/workers');
+                gpusHaveWorkers = true;
+            } catch (error) {
+                showFailure('give the GPUs workers', error);
+            }
+        }
+        const status = apiGet('/api/system/status');
+        await loadGpuPanel(status, window._gpuConfig, NO_GPU_TEXT);
+        hardware = await status.catch((error) => ({ gpus: [], gpu_check_error: `Couldn't check for GPUs: ${error.message}` }));
+        await window.WorkerGroups.load();
+        drawHardware();
+    }
+
+    function drawHardware() {
+        if (!hardware) return;
+        const gpus = hardware.gpus || [];
+        const working = gpus.filter(gpu => gpu.status !== 'failed');
+        const trouble = hardware.gpu_check_error || hardware.gpu_check_unfinished || '';
+        const title = document.getElementById('hardwareTitle');
+        const lead = document.getElementById('hardwareLead');
+        if (working.length) {
+            title.textContent = working.length > 1
+                ? `Found ${working.length} GPUs`
+                : `Found ${GPU_MAKERS[working[0].type] || 'a'} GPU`;
+            lead.textContent = 'Each worker makes the previews of one video at a time.';
+        } else {
+            title.textContent = gpus.length ? 'No working GPU' : 'No GPU found';
+            lead.innerHTML = `${escapeHtml(trouble)} The CPU makes the previews, one video at a time for each worker. A GPU is faster. ${GPU_DOCS}`;
+        }
+        const workers = window.WorkerGroups.localWorkers();
+        const count = (device) => {
+            const n = workers.get(device) || 0;
+            return n ? `${n} ${n === 1 ? 'worker' : 'workers'}` : 'No workers';
+        };
+        document.getElementById('hardwareList').replaceChildren(
+            ...gpus.map(gpu => window.SetupSteps.row(gpu.status === 'failed'
+                ? { tone: 'bad', title: gpu.name || 'GPU', detail: escapeHtml(`${gpu.error || 'This GPU failed its decode test.'} ${gpu.error_detail || ''}`.trim()) }
+                : { tone: workers.get(gpu.device) ? 'ok' : 'none', title: gpu.name || 'GPU', detail: count(gpu.device) })),
+            window.SetupSteps.row({ tone: workers.get('cpu') ? 'ok' : 'none', title: 'CPU', detail: count('cpu') }),
+        );
+    }
+    window.addEventListener('worker-groups-drawn', drawHardware);
+
+    document.getElementById('gpuRescanBtn').addEventListener('click', async function() {
+        await rescanGpuPanel(this, NO_GPU_TEXT);
+        // Keep the thread counts typed under Advanced.
+        window._gpuConfig = collectGpuConfig();
+        gpusHaveWorkers = false;
+        await findGpus();
     });
 
     // Quality slider value display
@@ -825,41 +960,26 @@ document.addEventListener('DOMContentLoaded', function() {
                 thumbnail_interval: parseInt(document.getElementById('thumbnailInterval').value),
                 thumbnail_quality: parseInt(document.getElementById('thumbnailQuality').value)
             });
+            await apiPost('/api/setup/complete');
+            sessionStorage.removeItem(TOKEN_KEY);
         }, 5);
     });
 
     // =========================================================================
-    // Step 5: Security / Access Token
-    //
-    // Like Settings, Web Authentication: the current token is never shown, you set a new one. /api/setup/token-info
-    // says whether an environment variable controls it, and whether it is still the one the app generated: only
-    // then must a new one be set.
+    // Step 5: Try it
     // =========================================================================
 
-    let tokenIsGenerated = true;
-
-    async function loadTokenInfo() {
+    async function startTryIt() {
         try {
-            const data = await apiGet('/api/setup/token-info');
-            if (data.env_controlled) {
-                document.getElementById('tokenEnvNotice').classList.remove('d-none');
-                document.getElementById('customTokenSection').classList.add('d-none');
-            } else {
-                document.getElementById('tokenEnvNotice').classList.add('d-none');
-                document.getElementById('customTokenSection').classList.remove('d-none');
-            }
-            tokenIsGenerated = data.generated !== false;
-            if (!tokenIsGenerated) {
-                document.getElementById('tokenLead').textContent = 'Your access token signs in to this app. Leave both fields blank to keep it, or set a new one.';
-                document.getElementById('newToken').required = false;
-                document.getElementById('confirmToken').required = false;
-            }
+            const server = chosenEjServerId ? await apiGet(`/api/servers/${encodeURIComponent(chosenEjServerId)}`) : await readSavedPlex();
+            if (!server) throw new Error('no server is saved.');
+            // Step 3's answer is gone after a reload on step 4.
+            if (filesServer?.id !== server.id) await window.SetupSteps.checkFiles({ serverId: server.id, serverType: server.type });
+            await window.SetupSteps.tryIt(server, window.SetupSteps.smallestFile());
         } catch (error) {
-            console.error('Failed to load token info:', error);
+            document.getElementById('tryLead').textContent = `Setup is finished, but this page couldn't read your server: ${error.message}`;
         }
     }
-
-    document.getElementById('step5Back').addEventListener('click', () => goToStep(4));
 
     // Skip for now: finish setup without a server; the Servers page handles all three vendors.
     document.getElementById('skipSetupBtn').addEventListener('click', async function() {
@@ -875,80 +995,6 @@ document.addEventListener('DOMContentLoaded', function() {
         } catch (error) {
             showFailure('skip setup', error);
             this.disabled = false;
-        }
-    });
-
-    // Setting the token and finishing are two requests: a retry after the second failed must not set it again,
-    // because the app refuses a token that is already current.
-    let tokenAlreadySet = '';
-
-    document.getElementById('finishSetup').addEventListener('click', async function() {
-        this.disabled = true;
-        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving…';
-
-        const tokenError = document.getElementById('tokenError');
-        const tokenSuccess = document.getElementById('tokenSuccess');
-        const restoreBtn = () => {
-            this.disabled = false;
-            this.innerHTML = '<i class="bi bi-check-lg me-1"></i> Finish setup';
-        };
-        tokenError.classList.add('d-none');
-        tokenSuccess.classList.add('d-none');
-
-        try {
-            // env-controlled tokens can't be changed from the UI — let the
-            // user proceed without entering anything (the section is hidden).
-            const envControlled = !document.getElementById('tokenEnvNotice').classList.contains('d-none');
-            const newToken = document.getElementById('newToken').value;
-            const confirmToken = document.getElementById('confirmToken').value;
-
-            const keepsToken = (!tokenIsGenerated && !newToken && !confirmToken)
-                || (tokenAlreadySet && newToken === tokenAlreadySet && confirmToken === tokenAlreadySet);
-            if (!envControlled && !keepsToken) {
-                if (!newToken || !confirmToken) {
-                    tokenError.textContent = 'Set a new access token to finish.';
-                    tokenError.classList.remove('d-none');
-                    restoreBtn();
-                    return;
-                }
-                if (newToken.length < 8) {
-                    tokenError.textContent = 'The access token must be at least 8 characters.';
-                    tokenError.classList.remove('d-none');
-                    restoreBtn();
-                    return;
-                }
-                if (newToken !== confirmToken) {
-                    tokenError.textContent = 'The access tokens do not match.';
-                    tokenError.classList.remove('d-none');
-                    restoreBtn();
-                    return;
-                }
-
-                try {
-                    await apiPost('/api/setup/set-token', { token: newToken, confirm_token: confirmToken });
-                } catch (error) {
-                    // The app's own reason, such as a token that is already in use.
-                    tokenError.textContent = error.message;
-                    tokenError.classList.remove('d-none');
-                    restoreBtn();
-                    return;
-                }
-
-                tokenAlreadySet = newToken;
-                tokenSuccess.classList.remove('d-none');
-            }
-
-            // Complete setup
-            const result = await apiPost('/api/setup/complete');
-            sessionStorage.removeItem(TOKEN_KEY);
-
-            // Redirect to dashboard
-            window.location.href = result.redirect || '/';
-
-        } catch (error) {
-            tokenError.textContent = 'Couldn\'t finish setup: ' + (error.message || 'the app didn\'t answer. Check the Logs page.');
-            tokenError.classList.remove('d-none');
-            restoreBtn();
         }
     });
 
@@ -968,7 +1014,7 @@ document.addEventListener('DOMContentLoaded', function() {
             const saved = state.data || {};
             selectedLibraries = Array.isArray(saved.selectedLibraries) ? saved.selectedLibraries : [];
             tickedServer = saved.librariesServer || null;
-            const requestedStep = Math.min(5, Math.max(1, Number(Object.keys(saved).length ? state.step : status.current_step) || 1));
+            const requestedStep = Math.min(4, Math.max(1, Number(Object.keys(saved).length ? state.step : status.current_step) || 1));
 
             if (saved.chosenEjServerId && ['emby', 'jellyfin'].includes(saved.chosenVendor)) {
                 let server = null;
