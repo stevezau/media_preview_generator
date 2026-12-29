@@ -5,7 +5,9 @@ description: Emby's thumbnail extraction has no GPU option. Media Preview Genera
   them next to each video.
 ---
 
-Run Media Preview Generator in Docker with your GPU passed through. It decodes each video with FFmpeg on an NVIDIA, Intel or AMD GPU, saves `<video name>-320-10.bif` next to the video (the file name Emby uses when it saves previews into media folders) and tells Emby to pick it up. The container needs write access to the media folder.
+Emby's own thumbnail extraction runs on the CPU. To make the BIF files on an NVIDIA, Intel or AMD GPU, run Media Preview Generator in Docker with your GPU passed through.
+
+It saves `<video name>-320-10.bif` next to each video, the name Emby uses for previews saved in media folders. Then it tells Emby to pick the file up, so the container needs write access to your media.
 
 ![Emby's web player mid-scrub, showing a preview thumbnail this app made](images/player-emby.webp)
 
@@ -13,40 +15,56 @@ Run Media Preview Generator in Docker with your GPU passed through. It decodes e
 
 ## Setup
 
-1. Run the container with your GPU passed through ([Getting started](getting-started.md#gpu-acceleration)). Then add a GPU worker group in **Settings → Workers**. To use a GPU in another machine, add it as a [worker node](remote-nodes.md).
-2. Mount the media folder read-write. A `:ro` mount makes every write fail with "Read-only file system". Set `PUID` and `PGID` to a user that can write there, or writes fail with "permission denied". Emby doesn't need the `/plex` mount.
-3. Add the Emby server in the setup wizard or under **Servers**, with the server URL plus a username and password, or an API key.
-4. Add path mappings if Emby and the container see the media at different paths ([Path mappings](reference.md#path-mappings)).
-5. Open the server's **Setup Health** tab. It recommends turning off Emby's own chapter-image extraction and turning on real-time monitoring. Each is one click ([details](guides/previews-readiness.md#chapter-extraction)).
+1. Run the container with your GPU passed through ([Getting started](getting-started.md#gpu-acceleration)).
+2. Mount the media folder read-write, and set `PUID` and `PGID` to a user that can write there. A `:ro` mount fails with "Read-only file system" and the wrong user fails with "permission denied". Emby doesn't need the `/plex` mount.
+3. Add a GPU worker group in **Settings → Workers**. A GPU in another machine can join as a [worker node](remote-nodes.md).
+4. Add the Emby server in the setup wizard or under **Servers**. Enter the server URL, plus a username and password or an API key.
+5. If Emby and the container see the media at different paths, add [path mappings](reference.md#path-mappings).
+6. Open the server's **Setup Health** tab. It recommends turning Emby's chapter-image extraction off and real-time monitoring on, each with one click ([details](guides/previews-readiness.md#chapter-extraction)).
 
-Before a full library, use **Process a file or folder** on the Dashboard to process one movie or episode, check the server's result in **Job details**, and scrub the video in Emby. For a separate GPU machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.
+Test one video before a full library:
+
+1. On the Dashboard, use **Process a file or folder** on one movie or episode.
+2. Open the job and click **Open logs and files** to see the result.
+3. Scrub the video in Emby.
+
+If the GPU is in a separate machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.
 
 ## What happens to each file
 
-1. A trigger arrives: a webhook, a schedule, a Recently added poll or a manual pick.
-2. FFmpeg decodes the file on a GPU worker, then scales it and tone-maps HDR there. If the GPU can't decode the file, your other GPUs try it, then the CPU.
-3. The frames are packed into `<video name>-320-<interval>.bif` next to the video. The images are 320 pixels wide and the interval defaults to 10 seconds.
+1. Something starts a job: a webhook, a schedule, the Recently added scan or you.
+2. FFmpeg decodes the file on a GPU worker, scales it and tone-maps HDR. If that GPU can't decode it, your other GPUs try, then the CPU.
+3. The thumbnails are packed into `<video name>-320-<interval>.bif` next to the video. They are 320 pixels wide and the interval defaults to 10 seconds.
 4. The app tells Emby the file changed.
 
-Later triggers skip files whose BIF is current and redo files that were replaced ([smart dedup](multi-server.md#smart-dedup-skipping-work-thats-already-done)). When Sonarr or Radarr upgrades a file, the old file's BIF is removed. If the same file is also in Plex or Jellyfin, it is decoded once and each server gets its own output ([multi-server guide](multi-server.md)).
+Later jobs skip files whose BIF is current and redo files that were replaced ([smart dedup](multi-server.md#smart-dedup-skipping-work-thats-already-done)). When Sonarr or Radarr upgrades a file, the old file's BIF is removed.
+
+A file that is also in Plex or Jellyfin is decoded once, and each server gets its own format ([multi-server guide](multi-server.md)).
 
 ## Triggers for Emby
 
-- Emby webhooks (needs Emby Premiere). Follow [Add the webhook in Emby](multi-server.md#emby-webhook).
-- Sonarr and Radarr. No Premiere needed. See [Previews as soon as Sonarr or Radarr imports a file](sonarr-radarr-preview-thumbnails.md).
-- A Recently added schedule (**Automation → Schedules**). No Premiere needed ([details](guides.md#option-b--recently-added-scanner-universal)).
-- **Start new job** or **Process a file or folder** on the Dashboard, for a full library or one-off regeneration.
+| Trigger | Emby Premiere | How to set it up |
+|---|---|---|
+| Emby webhook | Needed | [Add the webhook in Emby](multi-server.md#emby-webhook) |
+| Sonarr and Radarr | Not needed | [Previews on import](sonarr-radarr-preview-thumbnails.md) |
+| Recently added schedule (**Automation → Schedules**) | Not needed | [Recently added scan](guides.md#option-b--recently-added-scanner-universal) |
+
+For a full library or a single file, use **Start new job** or **Process a file or folder** on the Dashboard.
 
 ## What Emby does on its own
 
-Emby's thumbnail extraction is a per-library setting, is not on its [Premiere feature list](https://emby.media/support/articles/Premiere-Feature-Matrix.html) and runs on the CPU. An Emby staff reply says: "We use ffmpeg to create the images, and our own code to write the bif files" ([forum](https://emby.media/community/topic/96831-i-just-want-to-generate-the-thumbnail-previews-bif/)). It runs as a scheduled task or during library scans. Users report it only reliably picks up newly detected files, not older items missing a BIF ([forum](https://emby.media/community/topic/136433-question-about-video-preview-thumbnail-extraction-scheduled-task/), user report). See the [comparison](comparison.md) for when Emby's built-in is the better pick.
+Emby's thumbnail extraction is set per library and runs on the CPU. It is not on the [Premiere feature list](https://emby.media/support/articles/Premiere-Feature-Matrix.html). An Emby staff reply says: "We use ffmpeg to create the images, and our own code to write the bif files" ([forum](https://emby.media/community/topic/96831-i-just-want-to-generate-the-thumbnail-previews-bif/)).
+
+It runs as a scheduled task or during library scans. One user reports that it only reliably picks up newly found files, so older items can stay without a BIF ([forum](https://emby.media/community/topic/136433-question-about-video-preview-thumbnail-extraction-scheduled-task/)).
+
+The [comparison](comparison.md) says when Emby's built-in is the better pick.
 
 > [!NOTE]
-> A GPU doesn't always help. One Emby plugin developer argues most of the time goes on reading and seeking the file, so hardware decode gains little ([forum](https://emby.media/community/topic/49481-fr-use-hw-acceleration-for-chapter-image-extraction/)). On slow or busy disks that is true here too. A GPU helps when storage can keep up. On multi-disk shares, see the FAQ on [disk-bound setups](faq.md#why-is-generation-slow-on-my-unraid-or-mergerfs-array).
+> A GPU helps only when your storage can keep up. One Emby plugin developer argues that most of the time goes on reading and seeking the file ([forum](https://emby.media/community/topic/49481-fr-use-hw-acceleration-for-chapter-image-extraction/)). That is true here too on slow or busy disks. See [disk-bound setups](faq.md#why-is-generation-slow-on-my-unraid-or-mergerfs-array).
 
 ## Limits
 
-- It runs only in Docker and is used through its web UI. There is no command line ([Getting started](getting-started.md#prerequisites)).
+- It runs only in Docker and you use it through its web page. There is no command line ([Getting started](getting-started.md#prerequisites)).
 - Write access to the media folders is required for Emby output.
 - Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or a hardware Vulkan driver in the container ([HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md)).
 - It doesn't make chapter thumbnails.
