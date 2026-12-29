@@ -151,6 +151,13 @@ def authed_page(page: Page, context: BrowserContext, app_url: str, session_cooki
 
 
 @pytest.fixture
+def own_session_page(page: Page, context: BrowserContext, app_url: str) -> Page:
+    """``authed_page`` with a session of its own, for a test that signs out: that ends the session, whoever holds it."""
+    context.add_cookies([_capture_session_cookie(app_url)])
+    return page
+
+
+@pytest.fixture
 def wizard_page(page: Page, context: BrowserContext, app_url_wizard: str, session_cookie_wizard: dict) -> Page:
     """Page on the wizard app with session cookie injected.
 

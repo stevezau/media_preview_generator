@@ -59,13 +59,14 @@ def register_socketio_handlers(socketio):
     def let_in(namespace: str) -> bool:
         """Whether the client that is connecting may stay.
 
-        It is on the list before it is checked: a sign-out or a token change that comes in between then finds it there,
-        and one that came earlier fails the check.
+        It is on the list before it is checked. A sign-out or a token change that came earlier fails the check, and one
+        that comes meanwhile takes it off the list: Socket.IO closes no client that is still connecting.
         """
         client = (namespace, _client_sid())
-        if not signed_in_by_proxy():
+        by_proxy = signed_in_by_proxy()
+        if not by_proxy:
             token_clients[client] = session.get(SESSION_ID_KEY, "")
-        if _may_connect():
+        if _may_connect() and (by_proxy or client in token_clients):
             return True
         token_clients.pop(client, None)
         disconnect()
@@ -108,10 +109,7 @@ def register_socketio_handlers(socketio):
         default_level = str(get_settings_manager().get("log_level") or "INFO").upper()
         if default_level not in _VALID_LEVELS:
             default_level = "INFO"
-        try:
-            _join_rooms_for_level(default_level)
-        except ValueError:  # signed out since the check, so its connection is closed already
-            return False
+        _join_rooms_for_level(default_level)
 
     @socketio.on("disconnect", namespace="/logs")
     def handle_logs_disconnect():
