@@ -35,7 +35,11 @@ def socket_events(app_url: str, *names: str) -> Iterator[list[tuple[str, dict]]]
     """Record the app's SocketIO events called ``names`` as ``(name, data)`` while the ``with`` block runs."""
     cookie = login_cookie(app_url, TOKEN)
     events: list[tuple[str, dict]] = []
-    client = socketio.Client(reconnection=False)
+    # The /jobs namespace admits a signed-in session, not the token header. The client has to send the cookie with
+    # every poll, as a browser does: what it is given as ``headers`` goes with the first one only.
+    session = requests.Session()
+    session.cookies.set(cookie["name"], cookie["value"])
+    client = socketio.Client(reconnection=False, http_session=session)
     for name in names:
         client.on(name, lambda data, name=name: events.append((name, data)), namespace="/jobs")
     client.connect(
@@ -43,8 +47,6 @@ def socket_events(app_url: str, *names: str) -> Iterator[list[tuple[str, dict]]]
         namespaces=["/jobs"],
         transports=["polling"],
         wait_timeout=10,
-        # The /jobs namespace admits a signed-in session, not the token header.
-        headers={"Cookie": f"{cookie['name']}={cookie['value']}"},
     )
     try:
         yield events
