@@ -831,6 +831,20 @@
         document.getElementById('workerGroupAddCpu').onclick = () => add(true);
         document.getElementById('workerGroupApply').onclick = () => save().catch(() => {});
         document.getElementById('workerGroupCancel').onclick = async () => { dropDraft(); renderEditor(); await load(); message('Changes discarded. Latest groups loaded.'); };
+        window.dispatchEvent(new Event('worker-groups-drawn'));
+    }
+
+    // Workers in the enabled groups on screen, unsaved changes included, for each of this machine's devices ("cpu" or
+    // the GPU's device). The setup wizard sums its Hardware step up with it, on every worker-groups-drawn.
+    function localWorkers() {
+        const workers = new Map();
+        for (const group of draft || snapshot?.groups || []) {
+            if (!group.enabled) continue;
+            for (const member of group.members) {
+                if (!member.node) workers.set(localKeyOf(member), (workers.get(localKeyOf(member)) || 0) + member.count);
+            }
+        }
+        return workers;
     }
 
     // The draft and what was noted about its members go together.
@@ -1257,7 +1271,7 @@
         })();
         return loading;
     }
-    window.WorkerGroups = { load, save, hasDraft: () => dirty, refreshHardware: load, getSnapshot: () => snapshot, getDashboardWorkerHost, setWorkerActivity };
+    window.WorkerGroups = { load, save, hasDraft: () => dirty, refreshHardware: load, getSnapshot: () => snapshot, localWorkers, getDashboardWorkerHost, setWorkerActivity };
     // Pause windows are edited outside this file; their hatching on the group lanes follows them.
     window.addEventListener('settings-pause-changed', () => { if (snapshot && settings()) renderSettings(); });
     window.addEventListener('beforeunload', event => { if (dirty && !saving) { event.preventDefault(); event.returnValue = ''; } });

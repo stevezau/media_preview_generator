@@ -30,7 +30,6 @@ from ._mocks import (
     mock_settings_backups,
     mock_settings_get,
     mock_setup_status,
-    mock_setup_token_info,
     mock_system_status,
     mock_worker_groups,
 )
@@ -635,7 +634,6 @@ def _resume(page: Page, vendor: str, *, missing: bool = False) -> tuple[list, li
     mock_settings_get(page)
     mock_setup_status(page, complete=False)
     mock_system_status(page)
-    mock_setup_token_info(page)
     state = {"step": 3, "data": {"chosenVendor": vendor, "chosenEjServerId": "saved-server"}}
     saves, updates = [], []
 
@@ -798,7 +796,6 @@ def drive_wizard_to(page: Page, app_url: str, step: int) -> None:
         page.locator("#step3Next").click()
         expect_wizard_step(page, 4)
     if step >= 5:
-        expect(page.locator("#gpuDetecting")).to_be_hidden()
         page.locator("#step4Next").click()
         expect_wizard_step(page, 5)
 

@@ -2400,9 +2400,25 @@ class TestCheckFiles:
 
         assert self._check(client, auth_headers, {}).get_json()["files"][0]["status"] == "ok"
 
+    def test_the_ticks_on_screen_are_used_and_not_saved(self, client, auth_headers, film):
+        def libraries(body):
+            return [row["library_id"] for row in self._check(client, auth_headers, body).get_json()["files"]]
+
+        assert libraries({"library_ids": []}) == []
+        servers = _read_media_servers()
+        servers[0]["libraries"][0]["enabled"] = False
+        _seed_media_servers(servers)
+        assert libraries({}) == []
+
+        assert libraries({"library_ids": ["1"]}) == ["1"]
+        assert _read_media_servers()[0]["libraries"][0]["enabled"] is False
+
     @pytest.mark.parametrize("rows", ["x", [1], [{"remote_prefix": "/data"}]])
     def test_rows_of_the_wrong_shape_are_refused(self, client, auth_headers, film, rows):
         assert self._check(client, auth_headers, {"path_mappings": rows}).status_code == 400
+
+    def test_library_ids_that_are_no_list_are_refused(self, client, auth_headers, film):
+        assert self._check(client, auth_headers, {"library_ids": "1"}).status_code == 400
 
     def test_a_server_that_cant_be_listed_says_why_without_its_key(self, client, auth_headers, film, monkeypatch):
         def refuse(self, library_id, **_):

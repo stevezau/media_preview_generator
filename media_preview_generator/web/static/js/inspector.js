@@ -817,16 +817,7 @@
 
     function frameUrl(index) {
         const p = preview();
-        if (!p) return '';
-        const i = Math.max(0, Math.min(index, p.frame_count - 1));
-        if (p.kind === 'trickplay') {
-            const params = new URLSearchParams({
-                server_id: p.server_id || '', sheets_dir: p.sheets_dir || p.path || '', index: String(i),
-                tile_width: String(p.tile_width || 10), tile_height: String(p.tile_height || 10),
-            });
-            return '/api/bif/trickplay/frame?' + params.toString();
-        }
-        return `/api/bif/frame?path=${encodeURIComponent(p.path)}&index=${i}`;
+        return p ? window.MPGShared.thumbnailUrl(p, index) : '';
     }
 
     function fileWord() {

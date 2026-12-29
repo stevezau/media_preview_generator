@@ -330,14 +330,11 @@
 .sm-res-banner > i { font-size: 20px; margin-top: 1px; }
 .sm-res-banner.ok { background: var(--ok-soft); }
 .sm-res-banner.ok > i { color: var(--ok); }
-.sm-res-banner.bad { background: var(--bad-soft); }
-.sm-res-banner.bad > i { color: var(--bad); }
 .sm-res-msg { min-width: 0; overflow-wrap: anywhere; }
 .sm-res-dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 13px; }
 .sm-res-dl dt { color: var(--muted); font-weight: 400; }
 .sm-res-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .sm-res-dl code { color: var(--sm-text); }
-.sm-res-tips { display: grid; gap: 6px; }
 
 /* ---------- Setup wizard (inline form) --------------------------------------------------------------------- */
 #ejConnectPanel .sm-step { display: grid; gap: 18px; }

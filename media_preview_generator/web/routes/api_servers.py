@@ -14,7 +14,7 @@ import os
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 from urllib.parse import urlparse
 
@@ -761,7 +761,8 @@ def refresh_server_libraries(server_id: str):
 def check_server_files(server_id: str):
     """Look for one real file from each of a server's enabled libraries on this app's disk, for the setup wizard.
 
-    Body: ``{"path_mappings": [...]}``, the rows on screen; without it, the saved ones. Nothing is saved.
+    Body: ``path_mappings`` and ``library_ids``, the rows and ticks on screen; without one of them, what is saved.
+    Nothing is saved.
     Answers with :func:`..servers.file_check.check_files`' result.
     """
     from ...servers.file_check import check_files
@@ -769,10 +770,16 @@ def check_server_files(server_id: str):
     _, cfg, refused = _enabled_target(server_id)
     if refused is not None:
         return refused
-    mappings = read_json_object(may_be_empty=True).get("path_mappings", cfg.path_mappings)
+    body = read_json_object(may_be_empty=True)
+    mappings = body.get("path_mappings", cfg.path_mappings)
     error = _validate_path_mappings(mappings, cfg.path_mappings)
     if error:
         return jsonify({"error": error}), 400
+    if "library_ids" in body:
+        ticked = body["library_ids"]
+        if not isinstance(ticked, list):
+            return jsonify({"error": "library_ids must be a list"}), 400
+        cfg = replace(cfg, libraries=[replace(library, enabled=library.id in ticked) for library in cfg.libraries])
 
     live: Any = ServerRegistry.build_server(cfg)
     result, failed = _server_action(cfg, "File check", lambda: check_files(live, cfg, mappings), failure_status=502)
