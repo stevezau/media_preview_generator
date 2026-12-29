@@ -317,10 +317,10 @@ A Mac with Apple silicon can use its GPU as a [worker node](remote-nodes.md) ins
    ls -la /dev/dri
    ```
 
-2. Add this line to the Step 1 command:
+2. Keep this line in the Step 1 command:
 
    ```bash
-     --device /dev/dri:/dev/dri
+     --device /dev/dri:/dev/dri \
    ```
 
 Pass the whole `/dev/dri` folder. A single device such as `/dev/dri/renderD128` can stop other devices being found. The container adds its user to the GPU's device groups at startup.
@@ -365,10 +365,10 @@ services:
 ### AMD GPU
 
 1. Install the VAAPI drivers (Mesa) on the host.
-2. Add this line to the Step 1 command:
+2. Keep this line in the Step 1 command:
 
    ```bash
-     --device /dev/dri:/dev/dri
+     --device /dev/dri:/dev/dri \
    ```
 
 ### Windows

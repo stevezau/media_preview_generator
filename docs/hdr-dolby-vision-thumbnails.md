@@ -72,23 +72,24 @@ If it finds them, the host's NVIDIA container setup isn't passing them in. Mount
 2. Replace `595.99.02` with your driver version, the number at the end of `libGLX_nvidia.so.<version>`.
 3. Check that every file exists on the host:
 
-```bash
-ls /usr/lib/libGLX_nvidia.so.0 /usr/lib/libEGL_nvidia.so.0 /usr/lib/libnvidia-{glcore,glvkspirv,tls,eglcore,glsi}.so.595.99.02
-```
+   ```bash
+   ls /usr/lib/libGLX_nvidia.so.0 /usr/lib/libEGL_nvidia.so.0 /usr/lib/libnvidia-{glcore,glvkspirv,tls,eglcore,glsi}.so.595.99.02
+   ```
 
-4. Add the files to the container's `volumes:` in compose (or as `-v` options).
+4. Add the files to the container's `volumes:` in compose (or as `-v` options):
+
+   ```yaml
+       volumes:
+         - /usr/lib/libGLX_nvidia.so.0:/usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.0:ro
+         - /usr/lib/libEGL_nvidia.so.0:/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so.0:ro
+         - /usr/lib/libnvidia-glcore.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-glcore.so.595.99.02:ro
+         - /usr/lib/libnvidia-glvkspirv.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-glvkspirv.so.595.99.02:ro
+         - /usr/lib/libnvidia-tls.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-tls.so.595.99.02:ro
+         - /usr/lib/libnvidia-eglcore.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-eglcore.so.595.99.02:ro
+         - /usr/lib/libnvidia-glsi.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-glsi.so.595.99.02:ro
+   ```
+
 5. Recreate the container.
-
-```yaml
-    volumes:
-      - /usr/lib/libGLX_nvidia.so.0:/usr/lib/x86_64-linux-gnu/libGLX_nvidia.so.0:ro
-      - /usr/lib/libEGL_nvidia.so.0:/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so.0:ro
-      - /usr/lib/libnvidia-glcore.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-glcore.so.595.99.02:ro
-      - /usr/lib/libnvidia-glvkspirv.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-glvkspirv.so.595.99.02:ro
-      - /usr/lib/libnvidia-tls.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-tls.so.595.99.02:ro
-      - /usr/lib/libnvidia-eglcore.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-eglcore.so.595.99.02:ro
-      - /usr/lib/libnvidia-glsi.so.595.99.02:/usr/lib/x86_64-linux-gnu/libnvidia-glsi.so.595.99.02:ro
-```
 
 The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping`.
 
@@ -104,38 +105,38 @@ This is optional. Intro & Credits reads on-screen credit text with Vulkan, or on
 
 1. Save this as `Dockerfile` next to your compose file:
 
-```dockerfile
-FROM stevezzau/media_preview_generator:latest
+   ```dockerfile
+   FROM stevezzau/media_preview_generator:latest
 
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common \
-    && add-apt-repository -y ppa:kisak/kisak-mesa \
-    && apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y mesa-vulkan-drivers \
-    && rm -rf /var/lib/apt/lists/*
+   RUN apt-get update \
+       && DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common \
+       && add-apt-repository -y ppa:kisak/kisak-mesa \
+       && apt-get update \
+       && DEBIAN_FRONTEND=noninteractive apt-get install -y mesa-vulkan-drivers \
+       && rm -rf /var/lib/apt/lists/*
 
-ENV VK_DRIVER_FILES=/usr/share/vulkan/icd.d/dzn_icd.json
-ENV LD_LIBRARY_PATH=/usr/lib/wsl/lib:${LD_LIBRARY_PATH}
-```
+   ENV VK_DRIVER_FILES=/usr/share/vulkan/icd.d/dzn_icd.json
+   ENV LD_LIBRARY_PATH=/usr/lib/wsl/lib:${LD_LIBRARY_PATH}
+   ```
 
 2. In compose, build from it and add the Windows GPU device and the `/usr/lib/wsl` folder. Keep your other settings, including the NVIDIA GPU reservation for CUDA.
 
-```yaml
-services:
-  media-preview-generator:
-    build: .
-    image: media-preview-generator-dozen
-    devices:
-      - /dev/dxg:/dev/dxg
-    volumes:
-      - /usr/lib/wsl:/usr/lib/wsl:ro
-```
+   ```yaml
+   services:
+     media-preview-generator:
+       build: .
+       image: media-preview-generator-dozen
+       devices:
+         - /dev/dxg:/dev/dxg
+       volumes:
+         - /usr/lib/wsl:/usr/lib/wsl:ro
+   ```
 
 3. Start it:
 
-```bash
-docker compose up -d --build
-```
+   ```bash
+   docker compose up -d --build
+   ```
 
 The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping: Microsoft Direct3D12 (NVIDIA ...)`, which means Vulkan works.
 

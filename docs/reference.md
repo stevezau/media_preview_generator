@@ -397,31 +397,31 @@ reaches port 8080 directly still needs the token.
 
 1. Set these on the container:
 
-```yaml
-environment:
-  - AUTH_METHOD=proxy
-  - AUTH_PROXY_SECRET=<output of: openssl rand -hex 32>
-```
+   ```yaml
+   environment:
+     - AUTH_METHOD=proxy
+     - AUTH_PROXY_SECRET=<output of: openssl rand -hex 32>
+   ```
 
 2. Make your proxy add the secret to every request it forwards. With Caddy and Tinyauth:
 
-```caddyfile
-mpg.example.com {
-    forward_auth tinyauth:3000 {
-        uri /api/auth/caddy
-        copy_headers Remote-User
-    }
-    reverse_proxy mpg:8080 {
-        header_up X-MPG-Proxy-Secret {env.MPG_PROXY_SECRET}
-    }
-}
-```
+   ```caddyfile
+   mpg.example.com {
+       forward_auth tinyauth:3000 {
+           uri /api/auth/caddy
+           copy_headers Remote-User
+       }
+       reverse_proxy mpg:8080 {
+           header_up X-MPG-Proxy-Secret {env.MPG_PROXY_SECRET}
+       }
+   }
+   ```
 
-With nginx, add this line to the `location` that proxies to the app:
+   With nginx, add this line to the `location` that proxies to the app:
 
-```nginx
-proxy_set_header X-MPG-Proxy-Secret "<your secret>";
-```
+   ```nginx
+   proxy_set_header X-MPG-Proxy-Secret "<your secret>";
+   ```
 
 3. If your sign-in sends the user name in another header, set `AUTH_PROXY_USER_HEADER`. For Authentik it is
    `X-authentik-username`.
@@ -1194,7 +1194,8 @@ Worker counts:
 - `cpu_threads`, `gpu_threads` and the `enabled` and `workers` fields of `gpu_config` change the one matching group
   member.
 - They get `400` when several group members use that resource or device.
-- In a group with several members, you can't set a count of zero or turn the device off this way (`400`).
+- In a group with several members, you can't set a count of zero or turn one device on or off this way (`400`). While
+  the group is off, you can't change a count either.
 - With zero workers, jobs wait. Saving worker counts never clears Pause all or the Pause schedule.
 
 Libraries:
@@ -1222,8 +1223,8 @@ Intro & Credits:
 `libraries` and `test` use the saved values for anything you leave out. The saved token is only sent to the saved URL.
 You get `400` when no URL or token is available.
 
-`libraries` returns `{"libraries": [...]}`. Each has `id`, `name`, `type`, `agent`, `display_type`, `server_id`,
-`server_name` and `server_type`.
+`libraries` returns `{"libraries": [...]}`. Each has `id`, `name`, `type`, `agent`, `display_type` and `server_type`.
+`server_id` and `server_name` are always `null` here.
 
 Each entry from `servers` has `name`, `machine_id`, `host`, `port`, `ssl`, `uri`, `owned`, `local` and `connections`.
 A connection has `uri`, `address`, `port`, `protocol`, `ssl`, `local` and `relay`.
@@ -1403,8 +1404,8 @@ An unknown job id is `404`. Priority `1` is high, `2` normal, `3` low. Jobs wait
 
 | Call | Status codes |
 |---|---|
-| `pause` | `409` for a finished job. |
-| `resume` | `409` for a finished job, or one paused only by a schedule's stop time that will still resume it. |
+| `pause` | `409` for a finished job, one you already paused, or one waiting on its retries. |
+| `resume` | `409` for a finished job, one that isn't paused, or one paused only by a schedule's stop time that will still resume it. |
 | `priority` | `400` for a missing or unknown value. |
 | `retry-now` | `400` if the job isn't retrying. `409` if no retry is waiting. |
 
@@ -1712,7 +1713,8 @@ measurements.
 | `{"set": [{"flag", "value": bool, "library_ids"}]}` | Sets those values. |
 
 A change that deletes previews also needs `confirm: {flag: phrase}`. It returns `ok`, `results` (keyed
-`<library_id>:<flag>`) and `error`. `400` for a bad body, `502` if it fails.
+`<library_id>:<flag>`) and `error`. `400` for a bad body, `502` if the server fails. When only some settings couldn't be
+changed, it answers `200` with `ok: false`, so check `ok`.
 
 #### Setup Health and plugin responses
 
@@ -1790,12 +1792,12 @@ Body `{"path"}`. Returns `results`, one per server, with `server_id`, `server_na
 | `left` | Kept, because it isn't provably this app's. |
 | `failed` | Couldn't delete it. |
 
-`400` for a path outside a library. `409` while a job has the file.
+`400` when the path isn't a file in a server library, or the file is gone. `409` while a job has the file.
 
 #### POST /api/inspector/status
 
-Body `{"paths": [...]}` with at most 30 local file paths. Returns `{"items": {"<path>": {...}}}`. A path outside every
-library is `{"in_library": false}`. Others look like this:
+Body `{"paths": [...]}` with at most 30 local file paths. Returns `{"items": {"<path>": {...}}}`. A path that isn't
+a file in a server library, or whose file is gone, is `{"in_library": false}`. Others look like this:
 
 ```json
 {
@@ -1900,12 +1902,16 @@ most two reads run at once, each up to 30 seconds. HDR10 and HLG use your tone-m
 
 ### Webhook endpoints
 
-Each call needs the `webhook_secret` or the access token. No CSRF token. Send it in one of these:
+Each call that delivers a webhook needs the `webhook_secret` or the access token, and no CSRF token. Send it in one of
+these:
 
 - the `X-Auth-Token` header
 - `Authorization: Bearer`
 - the HTTP Basic password
 - `?token=` in the URL
+
+The webhook history and the `/api/settings/...` routes below need the access token in a header, or a signed-in browser.
+The webhook secret doesn't work there.
 
 `POST /api/webhooks/incoming` works for every sender. Use `POST /api/webhooks/server/{server_id}` when two servers
 share a path, or to publish to one server only. See
@@ -1924,7 +1930,7 @@ share a path, or to publish to one server only. See
 | Routes | How the wait works |
 |---|---|
 | `/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex` | Files are batched into one job. |
-| `/incoming`, `/server/{server_id}` | Each file gets its own job and wait. |
+| `/incoming`, `/server/{server_id}` | Each file gets its own job and wait. A Plex show or season is one job. |
 
 In a batch, each new file restarts the wait with its delay. The batch never waits longer than 600 seconds from the first
 file, or the longest delay if that is more. Later files start a new batch.
@@ -1953,7 +1959,8 @@ Like `/incoming`, for one server only. `404` for an unknown server. A disabled o
 #### POST /api/webhooks/radarr
 
 ```json
-{"eventType": "Download", "movie": {"title": "Inception", "folderPath": "/movies/Inception (2010)"}}
+{"eventType": "Download", "movie": {"title": "Inception", "folderPath": "/movies/Inception (2010)"},
+ "movieFile": {"relativePath": "Inception (2010).mkv"}}
 ```
 
 `202` `{"success": true, "message": "Job created for 'Inception'"}`. `200` when nothing is queued. `400` for a body
@@ -1964,7 +1971,8 @@ that isn't JSON. `{"eventType": "Test"}` returns `200`.
 Same responses as Radarr.
 
 ```json
-{"eventType": "Download", "series": {"title": "Breaking Bad"}, "episodeFile": {"relativePath": "Season 01/S01E01.mkv"}}
+{"eventType": "Download", "series": {"title": "Breaking Bad", "path": "/tv/Breaking Bad"},
+ "episodeFile": {"relativePath": "Season 01/S01E01.mkv"}}
 ```
 
 #### POST /api/webhooks/custom
@@ -1998,8 +2006,6 @@ Plex's own webhook (needs Plex Pass). It takes `multipart/form-data` with a JSON
 
 #### POST /api/settings/plex_webhook/register
 
-The three `plex_webhook` routes need the token or a session.
-
 ```json
 {"server_id": "plex-household", "public_url": "http://your-host:8080"}
 ```
@@ -2008,7 +2014,7 @@ Both fields are optional. The defaults are the first Plex server, and the saved 
 Only the scheme and host of `public_url` are used.
 
 It registers `/api/webhooks/server/{server_id}` with that server's plex.tv account and replaces this server's earlier
-entries. It puts the webhook secret in the URL, and creates a secret if there is none. An `/api/webhooks/incoming` entry
+entries. If the server's saved address is `/api/webhooks/incoming`, it keeps that path. It puts the webhook secret in the URL, and creates a secret if there is none. An `/api/webhooks/incoming` entry
 on the same host keeps its address and gets the secret.
 
 `200` with `success`, `server_id`, `registered_in_plex` and `public_url`.
@@ -2154,8 +2160,8 @@ Only `file_paths` is required.
 
 #### Search and run again
 
-`GET /api/media/search` takes `?q=` (2 characters or more) and optional `?server_id=`. It returns `results`, at most
-25. Each has `kind` (`show`, `movie`, `episode`, `clip`), `title`, `year`, `paths`, `child_count` and `servers`.
+`GET /api/media/search` takes `?q=` (2 characters or more) and optional `?server_id=`. It returns up to 25 `results`.
+Each has `kind` (`show`, `movie`, `episode`, `clip`), `title`, `year`, `paths`, `child_count` and `servers`.
 
 `reprocess` turns Pause all off. The Pause schedule still applies. `409` while the job is pending or running. A Check
 servers job answers `202` `{"job_id", "already_queued"}`.

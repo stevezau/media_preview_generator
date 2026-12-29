@@ -764,7 +764,8 @@ docker stop media-preview-node
 docker rm media-preview-node
 ```
 
-Then run your original `docker run` command again with the new tag. The used code in it is ignored.
+Then run your original `docker run` command again with the new tag. Its one-time code is no longer needed, so you can
+leave it in.
 
 Watchtower can update the node if it and the app use a tag that moves, such as `latest`.
 
