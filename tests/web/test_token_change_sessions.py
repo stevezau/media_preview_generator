@@ -73,6 +73,21 @@ def test_open_live_updates_are_closed_when_the_token_changes(app, change):
     assert not any(sock.is_connected(namespace) for namespace, sock in sockets.items())
 
 
+@pytest.mark.parametrize("change", [CHANGES["set"], CHANGES["regenerate"]], ids=["set", "regenerate"])
+def test_the_session_that_changed_the_token_stays_ended_when_the_old_token_returns(app, change):
+    """A token put back in auth.json, from a backup say, would otherwise let a copy of that browser's cookie back in."""
+    owner = _browser(app)
+    copied = app.test_client()
+    copied.set_cookie("session", owner.get_cookie("session").value)
+    assert _signed_in(copied)
+
+    assert change(owner).status_code == 200
+    with open(auth.AUTH_FILE, "w", encoding="utf-8") as f:
+        json.dump({"token": OLD_TOKEN}, f)
+
+    assert not _signed_in(copied)
+
+
 def test_setting_a_token_does_not_sign_in_a_caller_that_only_sent_the_header(app):
     script = app.test_client()
 

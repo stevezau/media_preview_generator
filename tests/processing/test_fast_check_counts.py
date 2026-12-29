@@ -14,7 +14,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from PIL import Image, ImageFile
-from pymediainfo import MediaInfo
 
 from media_preview_generator.markers.publishers import plex_chapters as plex_chapters_module
 from media_preview_generator.markers.publishers.plex_chapters import LocalChapters
@@ -22,6 +21,7 @@ from media_preview_generator.output.plex_bundle import PlexBundleAdapter
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.plex_db import database, errors, locks
 from media_preview_generator.processing import chapters
+from media_preview_generator.processing.media_details import MediaInfo
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.processing.publish_results import MultiServerStatus
 from media_preview_generator.servers import ServerRegistry

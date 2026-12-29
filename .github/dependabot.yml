@@ -24,11 +24,15 @@ updates:
 
   # pyproject.toml and uv.lock, which the image, CI and the macOS worker install from. "all": the packages that come in
   # through a direct dependency are locked too, so they need proposing as well. The uv==x pin in the dev extras is the
-  # uv all three run.
+  # uv CI and the macOS worker run. The image's is in docker/build-requirements.txt, which Dependabot doesn't raise: a
+  # test fails once its minor version is behind, so uv gets a pull request of its own.
   - package-ecosystem: uv
     directory: /
     allow:
       - dependency-type: "all"
+    # Raised by hand, together with the Windows and macOS node locks that share its packages.
+    exclude-paths:
+      - docker/**
     target-branch: dev
     schedule:
       interval: weekly
@@ -41,6 +45,7 @@ updates:
     groups:
       python-minor-patch:
         patterns: ["*"]
+        exclude-patterns: ["uv"]
         update-types: ["minor", "patch"]
 
   - package-ecosystem: docker

@@ -526,7 +526,7 @@ To use a Mac's Apple silicon GPU, install a [worker node](https://mediapreviewge
 
 Previews work as they are. Intro & Credits, chapter thumbnails, loudness analysis, voice activity and full Library Health counts also need a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node) beside Plex.
 
-The node needs a Mac with Apple silicon. Its address is `http://host.docker.internal:9494`.
+The node needs a Mac with Apple silicon. Its address is `http://host.docker.internal:9494`, or with the port the installer printed.
 
 ### Worker configuration
 
@@ -713,7 +713,7 @@ See the [releases page](https://github.com/stevezau/media_preview_generator/rele
 
 ---
 
-[Back to Docs](https://mediapreviewgenerator.dev/) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](https://mediapreviewgenerator.dev/) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
 
 ---
 
@@ -769,7 +769,7 @@ This app uses NVIDIA, Intel and AMD GPUs on Linux and NVIDIA on Windows. A Mac w
 
 ### HDR and Dolby Vision
 
-This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver.
+This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs [a GPU that can read it](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
 
 - Plex users report washed-out HDR and green Dolby Vision. [P3][p3]
 - Jellyfin follows its transcoding tone mapping setting. With it off, Dolby Vision can look green. [J4][j4]
@@ -784,7 +784,7 @@ So this app needs write access to Plex's config folder for Plex, and to the medi
 
 ### Skip Intro and Skip Credits
 
-This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. Emby and Jellyfin need this app's plugin, and Skip Intro in Emby needs Emby Premiere. See [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
+This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. Emby and Jellyfin need this app's plugin. See [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
 
 - Plex finds TV intros, and credits on episodes and movies. The server's admin and each viewer (or their Plex Home) need Plex Pass, with this app too. [P7][p7] [P8][p8]
 - Jellyfin 10.10 and later shows skip buttons but needs a plugin to find the times. Jellyfin's own plugin takes them from chapter names. [J6][j6]
@@ -931,7 +931,7 @@ If that is not enough, run Media Preview Generator in Docker and [let your GPU m
 
 Plex makes preview thumbnails inside Plex Media Server. It documents no GPU option and calls the job CPU-intensive ([Plex Support](https://support.plex.tv/articles/201697383-why-is-plex-using-my-cpu/)).
 
-By default it takes a frame every 2 seconds, during scheduled maintenance. Plex warns that a large library can take "hours or even days" ([Plex Support](https://support.plex.tv/articles/202197528-video-preview-thumbnails/)).
+Once you turn them on, it takes a frame every 2 seconds, during scheduled maintenance and optionally as media is added. Plex warns that a large library can take "hours or even days" ([Plex Support](https://support.plex.tv/articles/202197528-video-preview-thumbnails/)).
 
 1. Turn previews off for libraries that don't need them, such as home videos. The setting is in the advanced settings when you create or edit a library.
 2. Check that key-frame-only extraction (`GenerateBIFKeyframesOnly`) is still on. It is on by default and "greatly speeds up processing and reduces CPU usage".
@@ -1171,7 +1171,7 @@ If the previews exist but the player doesn't show them, check the plugin, librar
    https://<this-app>/api/webhooks/incoming?token=<webhook secret>
    ```
 
-3. Subscribe it to **Item Added**.
+3. Tick **Item Added**, **Movies**, **Episodes** and **Send All Properties (ignores template)**.
 
 The app reads Jellyfin's message and looks up the file path. A **Recently added** schedule also works with Jellyfin and needs no plugin. See [Webhook setup per server](https://mediapreviewgenerator.dev/multi-server/#webhook-configuration-per-vendor).
 
@@ -1250,7 +1250,7 @@ The [comparison](https://mediapreviewgenerator.dev/comparison/) says when Emby's
 
 - It runs only in Docker and you use it through its web page. There is no command line ([Getting started](https://mediapreviewgenerator.dev/getting-started/#prerequisites)).
 - Write access to the media folders is required for Emby output.
-- Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or a hardware Vulkan driver in the container ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
+- Dolby Vision Profile 5 needs [a GPU that can read it](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
 - It doesn't make chapter thumbnails.
 - [GPU limits per platform](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration).
 
@@ -1316,7 +1316,8 @@ straight away, and the server shows them once it has scanned the file.
 The app [retries](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue) only the files that are still waiting:
 
 - The file isn't on disk yet.
-- The server has to list the file first (Plex chapter thumbnails, or Jellyfin with the Media Preview Bridge plugin).
+- The server has to list the file first (Plex chapter thumbnails, Jellyfin previews kept off the media drive,
+  and telling Jellyfin about a new preview through the plugin).
 
 To shorten the wait, have the server notice new files quickly. [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/) checks these
 settings:
@@ -1690,7 +1691,7 @@ Trailers and other extras are skipped, because Plex doesn't take loudness for th
 
 ## Running it
 
-New files in enabled libraries get a loudness job from webhooks. Scheduled scans and the Recently added scan make one when **Plex loudness** is ticked on the schedule.
+New files in enabled libraries get a loudness job from webhooks. A schedule makes one when **Plex loudness** is ticked on it.
 
 The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
 
@@ -1838,7 +1839,7 @@ You need Plex 1.43.4 or newer, and Plex must be running.
 
 ## Running it
 
-New files in enabled libraries get a voice activity job from webhooks. Scheduled scans and the Recently added scan make one when **Plex voice activity** is ticked on the schedule.
+New files in enabled libraries get a voice activity job from webhooks. A schedule makes one when **Plex voice activity** is ticked on it.
 
 The job doesn't wait for the file's previews. A webhook's job first waits for the webhook delay.
 
@@ -1910,7 +1911,8 @@ schedules, your server tokens and every write to your servers.
 | Plex is on another machine, or installed on Windows or macOS without Docker. | A **Plex database node** |
 | The app, the GPU and Plex in Docker are all on one machine. | No node |
 
-You only need the Plex database node for Intro & Credits markers, chapter thumbnails, loudness or voice activity in Plex.
+You only need the Plex database node for Intro & Credits markers, chapter thumbnails, loudness or voice activity in Plex,
+and for Library Health's counts of them.
 For previews alone, mounting Plex's config folder is enough.
 
 ## Two kinds of node
@@ -1961,7 +1963,7 @@ no work. See [Updating a node](https://mediapreviewgenerator.dev/guides/#updatin
 6. Under **Use it for**, pick your Plex server, then click **Add node**.
 
 The app calls this node, so the app must be able to reach port 9494 on it. With the app in Docker Desktop on the same
-Windows PC or Mac, the address is `http://host.docker.internal:9494`.
+Windows PC or Mac, the address is `http://host.docker.internal:9494`. On a Mac, use the port the installer printed.
 
 You can change the node later in **Servers → your Plex → Edit → Connection → Plex database**.
 
@@ -2396,8 +2398,8 @@ reports previews and chapters separately, with a reason:
 **Review chapter warnings** on the Dashboard opens past jobs that ended with chapter problems. **Re-run job** starts one
 again.
 
-If FFmpeg can't get an image from a damaged or stalling video, the app tries a frame from its own preview. That image has
-a lower resolution.
+If FFmpeg can't get an image from a damaged or stalling video, the app uses a frame from its own preview, scaled up. That
+image looks softer.
 
 Plex can keep showing an old chapter image after it is replaced, even after you reload Plex Web. Plex can also drop the
 images when it re-checks a file, and the next Previews job restores them.
@@ -2532,8 +2534,8 @@ are best set to **Never**.
 
 ### Reverse proxy
 
-The app serves HTTP on port `8080`. Your reverse proxy must forward WebSocket upgrade requests, which carry the
-[live updates](https://mediapreviewgenerator.dev/reference/#websocket-events).
+The app serves HTTP on port `8080`. Its [live updates](https://mediapreviewgenerator.dev/reference/#websocket-events) are ordinary HTTP requests, so your
+reverse proxy needs no WebSocket settings.
 
 A proxy with its own sign-in can [sign users in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy) to this app too.
 
@@ -2546,8 +2548,6 @@ and [worker nodes](https://mediapreviewgenerator.dev/remote-nodes/) the app's di
 location / {
     proxy_pass http://localhost:8080;
     proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -2559,7 +2559,7 @@ location / {
 Enable the required modules first:
 
 ```bash
-sudo a2enmod ssl proxy proxy_http proxy_wstunnel rewrite headers
+sudo a2enmod ssl proxy proxy_http headers
 sudo systemctl restart apache2
 ```
 
@@ -2577,10 +2577,6 @@ Example HTTPS virtual host:
     RequestHeader set X-Forwarded-Proto https
     RequestHeader set X-Forwarded-Ssl on
 
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule /(.*) ws://127.0.0.1:8080/$1 [P,L]
-
     ProxyPass / http://127.0.0.1:8080/
     ProxyPassReverse / http://127.0.0.1:8080/
 
@@ -2593,7 +2589,7 @@ Example HTTPS virtual host:
 
 #### Traefik
 
-Traefik v2 and later forwards WebSocket upgrades by itself. A standard HTTP router and service is enough.
+A standard HTTP router and service is enough.
 
 ### Authentication
 
@@ -2761,7 +2757,7 @@ In `~/mpg-node`, where the app's command put the installer, run this. `X.Y.Z` is
 ./install-worker.sh --version X.Y.Z --app http://NEW_ADDRESS:8080
 ```
 
-Add `--port` or `--no-icon` if you installed with them.
+Add `--no-icon` if you installed with it.
 
 ### When a node's address changes
 
@@ -2796,8 +2792,7 @@ docker stop media-preview-node
 docker rm media-preview-node
 ```
 
-Then run your original `docker run` command again with the new tag. Its one-time code is no longer needed, so you can
-leave it in.
+Then run your original `docker run` command again with the new tag. You can leave its one-time code in.
 
 Watchtower can update the node if it and the app use a tag that moves, such as `latest`.
 
@@ -2806,7 +2801,7 @@ Watchtower can update the node if it and the app use a tag that moves, such as `
 Every version has its own installer. For a node that calls the app:
 
 1. Open the node's **Settings** tab and click **New command**.
-2. Run the command it shows on the Mac. Add `--port` or `--no-icon` to the end if you installed with them.
+2. Run the command it shows on the Mac. Add `--no-icon` to the end if you installed with it.
 
 For a Mac you added by address, follow
 [Update in the Mac worker node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md#update).
@@ -2884,8 +2879,11 @@ worker group.
 
 This is for a node added by address. Send only this app's traffic to the node through the proxy.
 
+Over plain `http` the app sends the node's key unencrypted. Use `https` to keep it private.
+
 The node counts every request as coming from the proxy. After too many wrong keys it holds back everyone behind the proxy
-for a while. It also limits the connections open from one address.
+for a while. The app still gets in when the node's key has 32 characters or more. The node also limits the connections open
+from one address.
 
 #### A node proxy with your own https certificate
 
@@ -3441,8 +3439,8 @@ the file notices. The server's **When Plex has its own markers** setting then de
 | **Use this app's markers** (default) | This app writes its markers again. |
 | **Keep Plex's** | Plex's markers of that type stay, and this app writes only the types Plex has none of. |
 
-**Keep Plex's** lasts, also through **Re-detect**, until you switch to **Use this app's markers** or Plex no longer has the
-markers. Even with it on, Plex's markers are replaced when:
+**Keep Plex's** lasts, also through **Re-detect**, until you switch to **Use this app's markers** or Plex has none of
+that type. Even with it on, Plex's markers are replaced when:
 
 - they can't fit the file (they run past its end, or have no length)
 - they were detected for an earlier file at that path, and this app has an answer for the new one
@@ -3981,7 +3979,7 @@ Open a [GitHub issue](https://github.com/stevezau/media_preview_generator/issues
 
 ---
 
-[Back to Docs](https://mediapreviewgenerator.dev/) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](https://mediapreviewgenerator.dev/) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
 
 ---
 
@@ -4758,7 +4756,7 @@ the `media_servers` array of `settings.json`:
 | `timeout` | Request timeout in seconds, 1 or more. Default `30`. |
 | `libraries[].enabled` | The **Previews** switch for that library on the Libraries tab. |
 | `path_mappings` | See [Path mappings](https://mediapreviewgenerator.dev/reference/#path-mappings). |
-| `exclude_paths` | A list of `{"value": "...", "type": "path"\|"regex"}`. See [Exclude paths](https://mediapreviewgenerator.dev/reference/#exclude-paths). |
+| `exclude_paths` | A list of `{"value", "type"}`. `type` is `path` or `regex`. See [Exclude paths](https://mediapreviewgenerator.dev/reference/#exclude-paths). |
 | `server_identity` | The server's own id, used to route webhooks. |
 | `markers` | See [Per-server settings](https://mediapreviewgenerator.dev/reference/#per-server-settings-media_serversmarkers). |
 | `loudness` | Plex only. See [Plex loudness](https://mediapreviewgenerator.dev/reference/#plex-loudness). |
@@ -4973,7 +4971,7 @@ Set `sort_by` on a job or schedule (**Processing order**). A preview job or sche
 
 | `sort_by` | Order |
 |---|---|
-| `default` | Server order. |
+| `default` | Previews: the server's order. Loudness and voice activity: folder by folder. |
 | `newest` | Newest added to the library first. |
 | `oldest` | Oldest added to the library first. |
 | `random` | Shuffles the selected libraries and servers together. |
@@ -5034,7 +5032,7 @@ A file a GPU can't process tries your other GPUs, then the CPU
 | `PGID` | `1000` | Group ID (Unraid: `100`). |
 | `TZ` | host's | Timezone, for example `America/New_York`. |
 | `UMASK` | `022` | Permission mask for files the app and nodes write. `002` makes them group-writable. |
-| `CORS_ORIGINS` | `*` | Allowed CORS origins, comma-separated. |
+| `CORS_ORIGINS` | `*`, or none with `AUTH_METHOD=external` | Other sites whose pages may read this app's API in a browser, comma-separated. |
 | `HTTPS` | `false` | Set `true` when served over HTTPS, to mark session cookies secure. |
 | `WEB_AUTH_TOKEN` | none | A fixed access token. Overrides the one chosen when the app was first opened. |
 | `AUTH_METHOD` | `internal` | `internal`, `proxy` or `external`. |
@@ -5138,7 +5136,8 @@ environment:
 
 > [!CAUTION]
 > Use `AUTH_METHOD=external` only when a proxy or VPN already controls access. Anyone who can reach port 8080 has full
-> access, including people who bypass your proxy. If that port has to stay open, use `AUTH_METHOD=proxy`.
+> access: people who bypass your proxy, and a website open in the browser of someone who can reach the port. If that port
+> has to stay open, use `AUTH_METHOD=proxy`.
 
 ### Variables copied on the first start
 
@@ -5263,7 +5262,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | On Plex, needs `plex.db_write_confirmed_at`. |
+| `enabled` | bool | `false` | On Plex, needs the confirmation in the third row. |
 | `library_ids` | array of strings or `null` | `null` | `null` = every library except sports and Plex Photo libraries. |
 | `plex.db_write_confirmed_at` | ISO-8601 or `null` | `null` | Set when you accept "Send intro & credits markers to Plex?". |
 | `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** |
@@ -5789,7 +5788,7 @@ A session request that the browser marks as coming from another origin (`Sec-Fet
 #### Browser sessions
 
 - A session lasts up to 7 days after its last visit.
-- **Sign out** (`POST /logout`) ends this browser's session only.
+- **Sign out** (`POST /logout`) ends this browser's session. Any copy of its cookie stops working as well.
 - Changing the access token signs out every browser. A browser that restores a full backup stays signed in.
 
 ### Setup & settings endpoints
@@ -5897,7 +5896,7 @@ Intro & Credits:
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/api/plex/auth/pin` | Create a sign-in PIN. Returns `id`, `code` and `auth_url`. |
-| POST | `/api/plex/auth/pin/{id}` | Returns `{"authenticated": bool, "auth_token": "..." \| null}`. Nothing is saved. |
+| POST | `/api/plex/auth/pin/{id}` | Returns `{"authenticated": bool, "auth_token"}`. The token is `null` until you sign in. Nothing is saved. |
 | GET | `/api/plex/servers` | The account's Plex servers, using the saved token or the `X-Plex-Token` header. `400` without a token. |
 | POST | `/api/plex/libraries` | List a Plex server's libraries. Body `{"url", "token", "verify_ssl"}`, all optional. |
 | POST | `/api/plex/test` | Test a connection. Body `{"url", "token", "verify_ssl"}`. Returns `{"success", "server_name", "error"}`. `server_name` is `null` when nobody has named the server. |
@@ -6076,7 +6075,7 @@ The Pause schedule can still hold processing after `resume`.
 | POST | `/api/jobs/{id}/cancel` | Cancel the job. A finished job is returned unchanged. |
 | POST | `/api/jobs/{id}/pause` | Pause one pending or running job. Doesn't change Pause all. |
 | POST | `/api/jobs/{id}/resume` | Remove this job's pause. Returns the job plus `processing_paused`. |
-| POST | `/api/jobs/{id}/priority` | Body `{"priority": "high"\|"normal"\|"low"}` or `1`\|`2`\|`3`. |
+| POST | `/api/jobs/{id}/priority` | Body `{"priority"}`: `high`, `normal` or `low`, or `1`, `2` or `3`. |
 | POST | `/api/jobs/{id}/retry-now` | Skip the retry countdown. Returns `{"fired", "job_id", "retry_job_id"}`. |
 | DELETE | `/api/jobs/{id}` | Delete a job. `404` if unknown or running. |
 
@@ -6359,7 +6358,7 @@ server answer `409` when it is disabled.
 | POST | `/api/servers/{id}/plex-voice-library-activity` | Plex only. Turn voice activity off in this app's libraries. |
 | POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Turn Plex's loudness analysis off in this app's libraries. |
 | POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show a recommended check. Body `{"check_id"}`. |
-| GET | `/api/bif/trickplay/frame?server_id=...&sheets_dir=...&index=N&tile_width=10&tile_height=10` | One thumbnail JPEG from a trickplay tile sheet. |
+| GET | `/api/bif/trickplay/frame` | One thumbnail JPEG from a trickplay tile sheet. Needs `?server_id=` and `sheets_dir=`. `index=` counts from 0 (default). `tile_width=` and `tile_height=` default to 10. |
 
 #### Add, update and test a server
 
@@ -6625,7 +6624,7 @@ Reads Plex, Emby, Jellyfin, Sonarr, Radarr or `{"path": "..."}` bodies. It sends
 An Emby or Jellyfin event goes to the sender only.
 
 `202` with `status: "queued"`, `kind`, `canonical_path`, `job_id` and `message`. Several files return `jobs` plus
-`version_count` or `file_count`.
+`version_count` or `file_count`. `canonical_path` is left out when the body gives an item's id and no path.
 
 | Result | Meaning |
 |---|---|
@@ -6696,8 +6695,8 @@ Both fields are optional. The defaults are the first Plex server, and the saved 
 Only the scheme and host of `public_url` are used.
 
 It registers `/api/webhooks/server/{server_id}` with that server's plex.tv account and replaces this server's earlier
-entries. If the server's saved address is `/api/webhooks/incoming`, it keeps that path. It puts the webhook secret in the URL, and creates a secret if there is none. An `/api/webhooks/incoming` entry
-on the same host keeps its address and gets the secret.
+entries. An `/api/webhooks/incoming` entry you added on the same host stays and gets the secret. A saved
+`/api/webhooks/incoming` address keeps its path. The URL gets the webhook secret, which is created if there is none.
 
 `200` with `success`, `server_id`, `registered_in_plex` and `public_url`.
 
@@ -6928,7 +6927,7 @@ For `intro_credits`, `redo` only takes the files the installed version can chang
 
 | Method | Endpoint | Description |
 |---|---|---|
-| PUT | `/api/settings/log-level` | `{"log_level": "DEBUG"\|"INFO"\|"WARNING"\|"ERROR"\|"CRITICAL"}`. |
+| PUT | `/api/settings/log-level` | `{"log_level"}`: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | POST | `/api/settings/validate-local-path` | `{"path"}`. Returns `exists`, `readable`, `error`. |
 | POST | `/api/settings/validate-plex-config-folder` | `{"path"}`. Looks for `Media/localhost`. |
 | POST | `/api/settings/validate-jellyfin-config-folder` | `{"path"}`. Returns `exists`, `valid_jellyfin_structure`, `writable`, `detail`, `error`. |
@@ -7004,7 +7003,8 @@ It returns `files`, `saves_beside_the_video` and `suggested_mappings` (`remote_p
 | GET | `/api/bif/info?path=` | Facts about one `.bif` file. |
 | GET | `/api/bif/frame?path=&index=` | One JPEG (`index` from 0). |
 
-`path` must be a `.bif` in the Plex config folder or in a server's own folders, otherwise `400`.
+`path` must be a `.bif` in the Plex config folder, a server's library folders or the local side of its path mappings.
+Otherwise the answer is `400`.
 
 `info` returns `path`, `version`, `frame_count`, `frame_interval_ms`, `file_size`, `created_at`, `avg_frame_size`,
 `min_frame_size`, `max_frame_size`, `suspect_frame_count` and `suspect_frame_indices`.
@@ -7096,7 +7096,7 @@ These endpoints are limited on every call, per client address:
 
 ---
 
-[Back to Docs](https://mediapreviewgenerator.dev/) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](https://mediapreviewgenerator.dev/) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
 
 ---
 
@@ -7410,7 +7410,7 @@ If you don't use webhooks, or every container uses the same media paths, leave t
 
 ---
 
-[Back to Docs](https://mediapreviewgenerator.dev/) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](https://mediapreviewgenerator.dev/) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
 
 ---
 

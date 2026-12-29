@@ -332,6 +332,9 @@ class TestPlexWebhook:
 
         assert response.status_code == 202, response.get_data(as_text=True)
         assert response.get_json()["kind"] == "plex"
+        assert response.get_json()["status"] == "queued"
+        # The sender gave an id. Whoever holds the webhook secret could count through them, so no path goes back.
+        assert "/data/" not in response.get_data(as_text=True)
         proc.assert_called_once()
         item_id_by_server = proc.call_args.kwargs["item_id_by_server"]
         assert item_id_by_server == {"plex-1": "557676"}, (
@@ -374,6 +377,8 @@ class TestPlexWebhook:
         assert body["status"] == "queued"
         assert body["version_count"] == 2
         assert len(body["jobs"]) == 2
+        # The sender gave an id. Whoever holds the webhook secret could count through them, so no path goes back.
+        assert "/data/" not in response.get_data(as_text=True)
         # One create call per version, each with that version's distinct path.
         assert proc.call_count == 2
         dispatched_paths = {c.kwargs["canonical_path"] for c in proc.call_args_list}

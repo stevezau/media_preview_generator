@@ -364,8 +364,8 @@ reports previews and chapters separately, with a reason:
 **Review chapter warnings** on the Dashboard opens past jobs that ended with chapter problems. **Re-run job** starts one
 again.
 
-If FFmpeg can't get an image from a damaged or stalling video, the app tries a frame from its own preview. That image has
-a lower resolution.
+If FFmpeg can't get an image from a damaged or stalling video, the app uses a frame from its own preview, scaled up. That
+image looks softer.
 
 Plex can keep showing an old chapter image after it is replaced, even after you reload Plex Web. Plex can also drop the
 images when it re-checks a file, and the next Previews job restores them.
@@ -500,8 +500,8 @@ are best set to **Never**.
 
 ### Reverse proxy
 
-The app serves HTTP on port `8080`. Your reverse proxy must forward WebSocket upgrade requests, which carry the
-[live updates](reference.md#websocket-events).
+The app serves HTTP on port `8080`. Its [live updates](reference.md#websocket-events) are ordinary HTTP requests, so your
+reverse proxy needs no WebSocket settings.
 
 A proxy with its own sign-in can [sign users in](reference.md#reverse-proxy-sign-in-auth_methodproxy) to this app too.
 
@@ -514,8 +514,6 @@ and [worker nodes](remote-nodes.md) the app's direct address. Both paths check t
 location / {
     proxy_pass http://localhost:8080;
     proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -527,7 +525,7 @@ location / {
 Enable the required modules first:
 
 ```bash
-sudo a2enmod ssl proxy proxy_http proxy_wstunnel rewrite headers
+sudo a2enmod ssl proxy proxy_http headers
 sudo systemctl restart apache2
 ```
 
@@ -545,10 +543,6 @@ Example HTTPS virtual host:
     RequestHeader set X-Forwarded-Proto https
     RequestHeader set X-Forwarded-Ssl on
 
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule /(.*) ws://127.0.0.1:8080/$1 [P,L]
-
     ProxyPass / http://127.0.0.1:8080/
     ProxyPassReverse / http://127.0.0.1:8080/
 
@@ -561,7 +555,7 @@ Example HTTPS virtual host:
 
 #### Traefik
 
-Traefik v2 and later forwards WebSocket upgrades by itself. A standard HTTP router and service is enough.
+A standard HTTP router and service is enough.
 
 ### Authentication
 
@@ -729,7 +723,7 @@ In `~/mpg-node`, where the app's command put the installer, run this. `X.Y.Z` is
 ./install-worker.sh --version X.Y.Z --app http://NEW_ADDRESS:8080
 ```
 
-Add `--port` or `--no-icon` if you installed with them.
+Add `--no-icon` if you installed with it.
 
 ### When a node's address changes
 
@@ -764,8 +758,7 @@ docker stop media-preview-node
 docker rm media-preview-node
 ```
 
-Then run your original `docker run` command again with the new tag. Its one-time code is no longer needed, so you can
-leave it in.
+Then run your original `docker run` command again with the new tag. You can leave its one-time code in.
 
 Watchtower can update the node if it and the app use a tag that moves, such as `latest`.
 
@@ -774,7 +767,7 @@ Watchtower can update the node if it and the app use a tag that moves, such as `
 Every version has its own installer. For a node that calls the app:
 
 1. Open the node's **Settings** tab and click **New command**.
-2. Run the command it shows on the Mac. Add `--port` or `--no-icon` to the end if you installed with them.
+2. Run the command it shows on the Mac. Add `--no-icon` to the end if you installed with it.
 
 For a Mac you added by address, follow
 [Update in the Mac worker node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md#update).
@@ -852,8 +845,11 @@ worker group.
 
 This is for a node added by address. Send only this app's traffic to the node through the proxy.
 
+Over plain `http` the app sends the node's key unencrypted. Use `https` to keep it private.
+
 The node counts every request as coming from the proxy. After too many wrong keys it holds back everyone behind the proxy
-for a while. It also limits the connections open from one address.
+for a while. The app still gets in when the node's key has 32 characters or more. The node also limits the connections open
+from one address.
 
 #### A node proxy with your own https certificate
 
@@ -1409,8 +1405,8 @@ the file notices. The server's **When Plex has its own markers** setting then de
 | **Use this app's markers** (default) | This app writes its markers again. |
 | **Keep Plex's** | Plex's markers of that type stay, and this app writes only the types Plex has none of. |
 
-**Keep Plex's** lasts, also through **Re-detect**, until you switch to **Use this app's markers** or Plex no longer has the
-markers. Even with it on, Plex's markers are replaced when:
+**Keep Plex's** lasts, also through **Re-detect**, until you switch to **Use this app's markers** or Plex has none of
+that type. Even with it on, Plex's markers are replaced when:
 
 - they can't fit the file (they run past its end, or have no length)
 - they were detected for an earlier file at that path, and this app has an answer for the new one
@@ -1949,4 +1945,4 @@ Open a [GitHub issue](https://github.com/stevezau/media_preview_generator/issues
 
 ---
 
-[Back to Docs](README.md) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](README.md) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)

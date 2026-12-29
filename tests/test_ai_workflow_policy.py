@@ -581,12 +581,13 @@ def test_the_action_keeps_its_own_untrusted_input_handling(key):
     assert key not in action["with"]
 
 
-def test_the_action_allows_fork_prs_and_turns_the_stop_gate_off_for_them():
+def test_the_action_allows_fork_prs_and_never_runs_the_stop_gate():
+    # The gate runs pytest outside the sandbox, on files the run may have edited.
     steps = _load("claude.yml")["jobs"]["claude"]["steps"]
     (action,) = [s for s in steps if s.get("uses", "").startswith("anthropics/claude-code-action@")]
 
     assert action["with"]["allow_fork_prs"] == "true"
-    assert action["env"]["MPG_STOP_GATE"] == "${{ steps.fork.outputs.fork == 'true' && '0' || '1' }}"
+    assert action["env"]["MPG_STOP_GATE"] == "0"
 
 
 def test_triage_serializes_label_moves_per_job_not_per_workflow():

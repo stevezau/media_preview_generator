@@ -142,7 +142,7 @@ If the previews exist but the player doesn't show them, check the plugin, librar
    https://<this-app>/api/webhooks/incoming?token=<webhook secret>
    ```
 
-3. Subscribe it to **Item Added**.
+3. Tick **Item Added**, **Movies**, **Episodes** and **Send All Properties (ignores template)**.
 
 The app reads Jellyfin's message and looks up the file path. A **Recently added** schedule also works with Jellyfin and needs no plugin. See [Webhook setup per server](multi-server.md#webhook-configuration-per-vendor).
 
