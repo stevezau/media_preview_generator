@@ -34,8 +34,8 @@
   icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 13l2 2 4-4"/></svg>
 - title: Skip Intro and Skip Credits
   body: >-
-    Finds intros and end credits from the file's chapters, TheIntroDB, IntroDB.app and SkipDB, the season's
-    theme song or the credit roll itself, then sends the markers to every server. When it isn't sure, it
+    Finds intros and end credits from the file's chapters, online skip databases, the season's theme song
+    or the credit roll itself, then sends the markers to every server. When it isn't sure, it
     sends nothing, and you can set one by hand.
   url: /skip-intro-credits/
   link: What each server needs

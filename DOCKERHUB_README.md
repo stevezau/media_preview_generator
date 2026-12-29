@@ -29,11 +29,11 @@ _Tears of Steel, (CC) Blender Foundation | mango.blender.org,
 
 | Job | Runs on | Plex | Emby | Jellyfin |
 | --- | --- | :---: | :---: | :---: |
-| [Preview thumbnails](https://mediapreviewgenerator.dev/how-to/) (BIF files, trickplay) | GPU or CPU | ✓ | ✓ | ✓ |
-| [Skip Intro and Skip Credits](https://mediapreviewgenerator.dev/skip-intro-credits/) | GPU or CPU | ✓ | ✓ | ✓ |
-| [Loudness analysis](https://mediapreviewgenerator.dev/plex-loudness-normalization/), for even volume | CPU | ✓ | | |
-| [Voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/), for subtitle sync | CPU | ✓ | | |
-| [Chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) | CPU | ✓ | | |
+| [Preview thumbnails](https://mediapreviewgenerator.dev/how-to/) (BIF files, trickplay) | GPU or CPU | Yes | Yes | Yes |
+| [Skip Intro and Skip Credits](https://mediapreviewgenerator.dev/skip-intro-credits/) | GPU or CPU | Yes | Yes | Yes |
+| [Loudness analysis](https://mediapreviewgenerator.dev/plex-loudness-normalization/), for even volume | CPU | Yes | No | No |
+| [Voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/), for subtitle sync | CPU | Yes | No | No |
+| [Chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) | CPU | Yes | No | No |
 
 Your media server keeps streaming and gets the finished results. The work can run on:
 
@@ -123,7 +123,7 @@ other GPUs try, then the CPU. On Plex, videos in a
 
 ### Intros and credits from several sources
 
-The app looks at the file's chapters, online databases (TheIntroDB, IntroDB.app and SkipDB), the season's theme song and the
+The app looks at the file's chapters, online skip databases, the season's theme song and the
 credits text on screen. When it isn't sure, it sends nothing. Plex needs Plex Pass, Emby needs Premiere for Skip Intro,
 and Jellyfin and Emby need this app's plugin. See [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
 

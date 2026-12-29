@@ -75,7 +75,7 @@ def test_top_bar_star_keeps_you_on_the_page_when_your_session_has_expired(
     page.goto(f"{star_app}/settings")
     page.route("**/api/system/star-card/answered", lambda route: route.fulfill(status=401, json={"error": "no"}))
 
-    with page.expect_console_message(lambda m: "Could not save the star card answer" in m.text):
+    with page.expect_console_message(lambda m: "Couldn't save the star card answer" in m.text):
         with context.expect_page():
             page.locator("#navStarBtn").click()
 

@@ -18,7 +18,7 @@ Media Preview Generator tone-maps HDR to SDR automatically, with no per-library 
 | AMD | A hardware Vulkan driver in the container. |
 | Apple silicon (macOS worker node) | VideoToolbox, in the FFmpeg the installer brings. If it's missing, the log says to run `install-worker.sh` again. |
 
-With Plex's, Emby's or Jellyfin's own generator, HDR thumbnails can come out washed out or green. The [comparison](comparison.md) lists what each server does. Jellyfin only tone-maps trickplay when tone mapping is on in its transcoding settings.
+HDR thumbnails can come out washed out or green with Plex's own generator, and with Jellyfin's when tone mapping is off in its transcoding settings. The [comparison](comparison.md) lists what each server does.
 
 ## NVIDIA and Dolby Vision Profile 5
 
