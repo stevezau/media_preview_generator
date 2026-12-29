@@ -41,8 +41,9 @@ UNGUESSABLE_KEY_LENGTH = 32
 MAKE_A_KEY = "openssl rand -hex 24"
 # Wrong keys one caller address may send at once, then one more every WRONG_KEY_REFILL_S: guessing even a short
 # AGENT_TOKEN runs at 20 keys a minute instead of hundreds a second. The app sends the right key and spends none, but
-# shares an address's limit with anything else there (NAT, a proxy, an old copy with an old key): while the address is
-# held back its key isn't compared at all, so the answer is 429 with Retry-After -- a wait, never "wrong key".
+# shares an address's limit with anything else there (NAT, a proxy, an old copy with an old key). While the address is
+# held back, only a right key of UNGUESSABLE_KEY_LENGTH or more gets in. Any other, right or wrong, is answered 429 with
+# Retry-After -- a wait, never "wrong key", so the answer says nothing about a short one.
 WRONG_KEY_BURST = 20
 WRONG_KEY_REFILL_S = 3.0
 # An IPv6 machine is usually handed a whole /64 and can use a new address in it for every request, and the other

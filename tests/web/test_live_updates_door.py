@@ -6,6 +6,7 @@ These go through the whole WSGI app: ``socketio.test_client`` starts behind the 
 import pytest
 
 from media_preview_generator.web.app import create_app
+from media_preview_generator.web.auth import DEFAULT_PROXY_SECRET_HEADER, DEFAULT_PROXY_USER_HEADER
 from tests.helpers.sign_in import sign_in
 
 SHARED_FLASK_APP = "api_token"
@@ -51,6 +52,15 @@ def test_a_connection_ends_with_the_sign_in(client):
     client.delete_cookie("session")
 
     assert client.get(f"{POLL}&sid={sid}").status_code == 401
+
+
+def test_a_proxys_sign_in_opens_one_only_with_the_proxys_secret(build):
+    secret = "a-proxy-secret-long-enough-for-the-app"
+    client = build(AUTH_METHOD="proxy", AUTH_PROXY_SECRET=secret)
+    user = {DEFAULT_PROXY_USER_HEADER: "sam"}
+
+    assert client.get(POLL, headers=user).status_code == 401
+    assert client.get(POLL, headers={**user, DEFAULT_PROXY_SECRET_HEADER: secret}).status_code == 200
 
 
 def test_a_websocket_is_refused(client):

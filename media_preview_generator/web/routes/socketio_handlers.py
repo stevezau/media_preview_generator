@@ -29,9 +29,9 @@ def _leave_all_level_rooms() -> None:
 def _may_connect() -> bool:
     """A socket may open only for a signed-in client on one of this app's own pages.
 
-    Socket.IO answers before Flask's CSRF check runs, and with the default ``CORS_ORIGINS=*`` it lets any origin
-    connect with credentials. A proxy's login (AUTH_METHOD=proxy/external) can ride along on a cross-site request, so
-    without this another site could read the live job and log streams.
+    Socket.IO answers before Flask's CSRF check runs, and unless ``CORS_ORIGINS`` names sites it checks no origin
+    itself. A proxy's login (AUTH_METHOD=proxy/external) can ride along on a cross-site request, so this has to refuse
+    another site's.
     """
     return not is_cross_site_request() and is_authenticated()
 
