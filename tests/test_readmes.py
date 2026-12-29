@@ -81,6 +81,17 @@ class TestReadme:
             r"<sub>Tears of Steel, \(CC\) Blender Foundation \| mango\.blender\.org,[^<]*CC BY 3\.0[^<]*</sub>", README
         )
 
+    def test_the_landing_page_lists_the_same_jobs(self) -> None:
+        table = README.split("## What it takes over\n\n", 1)[1].split("\n\n", 1)[0].splitlines()[2:]
+        rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table]
+        readme_jobs = []
+        for name, runs_on, plex, emby, jellyfin in rows:
+            title, page, anchor = re.match(r"\[([^\]]+)\]\(docs/([\w-]+)\.md(#[\w-]+)?\)", name).groups()
+            assert plex == "✓" and emby == jellyfin, title
+            readme_jobs.append((title, f"/{page}/{anchor or ''}", runs_on, not emby))
+        jobs = yaml.safe_load((REPO_ROOT / "docs" / "_data" / "jobs.yml").read_text(encoding="utf-8"))
+        assert [(j["name"], j["url"], j["runs_on"], j.get("plex_only", False)) for j in jobs] == readme_jobs
+
 
 class TestDockerHubReadme:
     def test_every_link_and_image_is_absolute(self) -> None:

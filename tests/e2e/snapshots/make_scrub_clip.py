@@ -35,6 +35,7 @@ from playwright.sync_api import Page, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from tests.e2e.app_harness import get_free_port, running_app
+from tests.e2e.snapshots.readme_fixture import tears_of_steel
 
 IMAGE = "lscr.io/linuxserver/jellyfin:10.11.11"
 FILM = "Tears of Steel (2012)"
@@ -225,9 +226,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    library = os.environ.get("OPENFILMS_DIR")
-    films = sorted(Path(library).glob(f"Movies/{FILM}/*.m[ok][vp4]")) if library else []
-    if not films:
+    source = tears_of_steel()
+    if not source:
         parser.error(f"no {FILM} under OPENFILMS_DIR")
 
     shm = "/dev/shm" if os.path.isdir("/dev/shm") else None
@@ -239,7 +239,7 @@ def main() -> int:
         (work / "jellyfin").mkdir()
         print("making a VP9 copy of the film", file=sys.stderr)
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-threads", "4", "-i", str(films[0]), "-vf", "scale=1280:-2",
+            ["ffmpeg", "-v", "error", "-threads", "4", "-i", str(source), "-vf", "scale=1280:-2",
              "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "7", "-row-mt", "1", "-threads", "4",
              "-b:v", "1500k", "-g", "120", "-c:a", "libopus", str(film)],
             check=True,

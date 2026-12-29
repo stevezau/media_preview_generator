@@ -19,6 +19,7 @@ the README claim that the tool supports all three.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -153,6 +154,13 @@ FAKE_WORKER_GROUPS: list[dict[str, Any]] = [
         ],
     },
 ]
+
+
+def tears_of_steel() -> Path | None:
+    """Tears of Steel in the open films library (``OPENFILMS_DIR``), or ``None`` when it isn't there."""
+    library = os.environ.get("OPENFILMS_DIR")
+    films = sorted(Path(library).glob("Movies/Tears of Steel (2012)/*.m[ok][vp4]")) if library else []
+    return films[0] if films else None
 
 
 def _base_settings() -> dict[str, Any]:

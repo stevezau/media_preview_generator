@@ -5,7 +5,7 @@ description: Plex is measuring how loud each audio track is, for Normalize Loudn
   off your Plex server.
 ---
 
-Plex is measuring how loud each audio track in your movies and episodes is. **Normalize Loudness** uses the result to quieten very loud scenes during playback. The task came with Plex Media Server 1.43.4 and is on by default, so a server starts working through its whole library after that update, including files added years ago ([Plex Support][plex-audio], [Plex forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)).
+Plex is measuring how loud each audio track in your movies and episodes is. **Normalize Loudness** uses the result to quieten very loud scenes during playback. Plex Media Server 1.43.4 and newer do this by default for the whole library, including files added years ago ([Plex Support][plex-audio], [Plex forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)).
 
 You can [turn it off](#how-to-stop-plex-generating-loudness-data), or keep it and [run it on this app's workers](#run-it-on-this-apps-workers) so your Plex server doesn't do the work.
 
@@ -22,7 +22,7 @@ Files already analysed keep their data, so Normalize Loudness still works on the
 
 ## Why it takes so long
 
-Plex reads every audio track from start to finish, so the time grows with the size of your library. Plex Media Server 1.43.6 made it faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)). Users report that it now reads several files at once and uses more CPU ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)). If it gets in the way of playback, pick the scheduled task option without "and when media is added" in the same setting, so it runs only during your maintenance hours.
+Plex reads every audio track from start to finish, so the time grows with the size of your library. It is faster in 1.43.6 and newer ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)), where users report several files at once and more CPU use ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)). If it gets in the way of playback, set **Analyze audio tracks for loudness** to **As a scheduled task**, so it runs only during your maintenance hours.
 
 ## Run it on this app's workers
 

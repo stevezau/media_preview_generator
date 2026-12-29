@@ -82,6 +82,7 @@ from tests.e2e.snapshots.readme_fixture import (
     PLEX_HOST,
     inspector_episode,
     seed_jobs,
+    tears_of_steel,
     write_settings,
 )
 
@@ -840,14 +841,13 @@ def _capture_publish(page: Page, app_url: str, job_id: str, out_path: Path) -> N
 
 def _film_frames(work_dir: Path) -> list[Path] | None:
     """One thumbnail per preview interval from Tears of Steel, or ``None`` when ``OPENFILMS_DIR`` doesn't have it."""
-    library = os.environ.get("OPENFILMS_DIR")
-    films = sorted(Path(library).glob("Movies/Tears of Steel (2012)/*.m[ok][vp4]")) if library else []
-    if not films:
+    film = tears_of_steel()
+    if not film:
         return None
     folder = work_dir / "frames"
     folder.mkdir()
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-threads", "4", "-i", str(films[0]), "-vf",
+        ["ffmpeg", "-v", "error", "-threads", "4", "-i", str(film), "-vf",
          f"fps=1000/{EPISODE_INTERVAL_MS},scale=320:-2", "-q:v", "4", str(folder / "%05d.jpg")],
         check=True,
     )  # fmt: skip

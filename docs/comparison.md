@@ -17,7 +17,7 @@ If your server's built-in preview generator keeps up with your library, keep usi
 - HDR previews look grey, or Dolby Vision looks green. See the HDR / Dolby Vision row below.
 - You run more than one of Plex, Emby and Jellyfin. Each built-in decodes the file again for its own server.
 - Plex is busy "Generating loudness data". You can [turn that off or move it to another CPU](plex-loudness-normalization.md).
-- Shows and movies have no skip buttons. See the Skip Intro row below, and [the other tools that make markers](#other-tools-you-may-see-suggested).
+- Skip Intro or Skip Credits never shows up, or only on some titles. See the Skip Intro row below, and [the other tools that make markers](#other-tools-you-may-see-suggested).
 
 If none of these apply, keep the built-in.
 
