@@ -11,7 +11,7 @@ from media_preview_generator.web.app import create_app, socketio
 from media_preview_generator.web.browser_sessions import ENDED_SESSIONS_FILE, EndedSessions
 from media_preview_generator.web.routes import socketio_handlers
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.helpers.sign_in import sign_in
+from tests.helpers.sign_in import is_signed_in, session_cookie, signed_in_browser
 
 DAY = 24 * 60 * 60
 
@@ -23,69 +23,51 @@ def app(flask_app):
     return flask_app
 
 
-def _browser(app, cookie: str | None = None):
-    """A signed-in browser, or one that holds ``cookie``."""
-    client = app.test_client()
-    if cookie is None:
-        sign_in(client)
-    else:
-        client.set_cookie("session", cookie)
-    return client
-
-
-def _cookie(client) -> str:
-    return client.get_cookie("session").value
-
-
-def _signed_in(client) -> bool:
-    return client.get("/api/auth/status").get_json()["authenticated"]
-
-
 @pytest.mark.parametrize("sign_out", ["/logout", "/api/auth/logout"])
 class TestTheCookieFromBefore:
     def test_it_no_longer_signs_in(self, app, sign_out):
-        browser = _browser(app)
-        before = _cookie(browser)
-        assert _signed_in(_browser(app, before))
+        browser = signed_in_browser(app)
+        before = session_cookie(browser)
+        assert is_signed_in(signed_in_browser(app, before))
 
         browser.post(sign_out)
 
-        copy = _browser(app, before)
-        assert not _signed_in(copy)
+        copy = signed_in_browser(app, before)
+        assert not is_signed_in(copy)
         assert copy.get("/api/settings").status_code == 401
         page = copy.get("/")
         assert (page.status_code, page.headers["Location"]) == (302, "/login")
 
     def test_it_stays_ended_after_a_restart(self, app, sign_out, tmp_path):
-        browser = _browser(app)
-        before = _cookie(browser)
+        browser = signed_in_browser(app)
+        before = session_cookie(browser)
         browser.post(sign_out)
 
         restarted = create_app(config_dir=str(tmp_path))
 
         assert restarted.secret_key == app.secret_key
-        assert not _signed_in(_browser(restarted, before))
+        assert not is_signed_in(signed_in_browser(restarted, before))
 
     def test_another_browser_stays_signed_in(self, app, sign_out):
-        browser, other = _browser(app), _browser(app)
+        browser, other = signed_in_browser(app), signed_in_browser(app)
 
         browser.post(sign_out)
 
-        assert _signed_in(other)
+        assert is_signed_in(other)
 
     def test_the_browser_can_sign_in_again(self, app, sign_out):
-        browser = _browser(app)
+        browser = signed_in_browser(app)
         browser.post(sign_out)
 
         browser.post("/login", data={"token": auth.get_auth_token()})
 
-        assert _signed_in(browser)
+        assert is_signed_in(browser)
 
 
 def test_an_answer_still_on_its_way_at_sign_out_leaves_the_cookie_alone(app, monkeypatch):
     """It would put the signed-in cookie back, or remove the one the sign-in page has just set."""
-    browser = _browser(app)
-    late = _browser(app, _cookie(browser))
+    browser = signed_in_browser(app)
+    late = signed_in_browser(app, session_cookie(browser))
 
     def sign_out_meanwhile() -> str:
         browser.post("/logout")
@@ -100,7 +82,7 @@ def test_an_answer_still_on_its_way_at_sign_out_leaves_the_cookie_alone(app, mon
 
 
 def test_sign_out_closes_the_live_updates_of_that_browser_only(app):
-    browser, other = _browser(app), _browser(app)
+    browser, other = signed_in_browser(app), signed_in_browser(app)
 
     def sockets(client):
         return {ns: socketio.test_client(app, namespace=ns, flask_test_client=client) for ns in ("/jobs", "/logs")}
@@ -116,7 +98,7 @@ def test_sign_out_closes_the_live_updates_of_that_browser_only(app):
 
 def test_a_connection_left_open_cannot_rejoin_the_live_updates(app):
     """Flask-SocketIO keeps the session it read when the connection opened, and asks nobody about it again."""
-    browser = _browser(app)
+    browser = signed_in_browser(app)
     sock = socketio.test_client(app, namespace="/jobs", flask_test_client=browser)
 
     def rejoins() -> bool:
@@ -134,7 +116,7 @@ def test_a_connection_left_open_cannot_rejoin_the_live_updates(app):
 
 @pytest.mark.parametrize("namespace", ["/jobs", "/logs"])
 def test_a_connection_that_opens_during_the_sign_out_is_closed(app, monkeypatch, namespace):
-    browser = _browser(app)
+    browser = signed_in_browser(app)
     really_signed_in = socketio_handlers.is_authenticated
     answers = []
 
@@ -152,22 +134,22 @@ def test_a_connection_that_opens_during_the_sign_out_is_closed(app, monkeypatch,
 
 
 def test_signing_in_twice_leaves_no_session_behind(app):
-    browser = _browser(app)
-    first = _cookie(browser)
+    browser = signed_in_browser(app)
+    first = session_cookie(browser)
 
     assert browser.post("/login", data={"token": auth.get_auth_token()}).status_code == 302
 
-    assert _signed_in(browser)
-    assert not _signed_in(_browser(app, first))
+    assert is_signed_in(browser)
+    assert not is_signed_in(signed_in_browser(app, first))
 
 
 def test_a_session_without_an_id_signs_in_again(app):
     """Sessions from before the update have none, so signing out could never end them."""
-    browser = _browser(app)
+    browser = signed_in_browser(app)
     with browser.session_transaction() as sess:
         del sess["id"]
 
-    assert not _signed_in(browser)
+    assert not is_signed_in(browser)
 
 
 class TestEndedSessions:

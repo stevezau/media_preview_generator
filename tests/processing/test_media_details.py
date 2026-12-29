@@ -76,6 +76,22 @@ def test_a_playlist_named_like_a_video_reaches_no_address(tmp_path):
     assert asked == []
 
 
+def test_mediainfo_is_given_an_open_file_and_never_a_name(monkeypatch):
+    """The check above needs a MediaInfo that can fetch an address; this one holds for any."""
+    given = []
+    parse = MediaInfo.parse.__func__
+
+    def noting(cls, filename, **options):
+        given.append(filename)
+        return parse(cls, filename, **options)
+
+    monkeypatch.setattr(MediaInfo, "parse", classmethod(noting))
+
+    read_media_info(str(CLIPS / "hdr10_tiny.mkv"))
+
+    assert [hasattr(what, "read") for what in given] == [True]
+
+
 def test_a_spot_that_cannot_be_read_costs_only_the_details_after_it(monkeypatch):
     """A bad sector: FFmpeg gets most of such a file, so its details mustn't fail it first."""
 

@@ -2532,7 +2532,7 @@ are best set to **Never**.
 
 ### Reverse proxy
 
-The app serves HTTP on port `8080`. Its [live updates](https://mediapreviewgenerator.dev/reference/#websocket-events) are ordinary HTTP requests, so your
+The app serves HTTP on port `8080`. Its [live updates](https://mediapreviewgenerator.dev/reference/#live-update-events) are ordinary HTTP requests, so your
 reverse proxy needs no WebSocket settings.
 
 A proxy with its own sign-in can [sign users in](https://mediapreviewgenerator.dev/reference/#reverse-proxy-sign-in-auth_methodproxy) to this app too.
@@ -4704,7 +4704,7 @@ Install and setup: [Getting Started](https://mediapreviewgenerator.dev/getting-s
 - [Plex voice activity](https://mediapreviewgenerator.dev/reference/#plex-voice-activity)
 - [Path mappings](https://mediapreviewgenerator.dev/reference/#path-mappings)
 - [REST API](https://mediapreviewgenerator.dev/reference/#rest-api)
-- [WebSocket events](https://mediapreviewgenerator.dev/reference/#websocket-events)
+- [Live update events](https://mediapreviewgenerator.dev/reference/#live-update-events)
 - [Rate limiting](https://mediapreviewgenerator.dev/reference/#rate-limiting)
 
 ---
@@ -6754,7 +6754,7 @@ connection test or server sign-in answers `200` with `ok: false`.
 
 ---
 
-## WebSocket events
+## Live update events
 
 The Dashboard gets live updates over Socket.IO on the `/jobs` namespace. It uses HTTP long-polling only, and needs a
 signed-in browser session (or proxy sign-in).

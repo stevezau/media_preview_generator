@@ -500,7 +500,7 @@ are best set to **Never**.
 
 ### Reverse proxy
 
-The app serves HTTP on port `8080`. Its [live updates](reference.md#websocket-events) are ordinary HTTP requests, so your
+The app serves HTTP on port `8080`. Its [live updates](reference.md#live-update-events) are ordinary HTTP requests, so your
 reverse proxy needs no WebSocket settings.
 
 A proxy with its own sign-in can [sign users in](reference.md#reverse-proxy-sign-in-auth_methodproxy) to this app too.

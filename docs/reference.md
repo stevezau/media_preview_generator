@@ -23,7 +23,7 @@ Install and setup: [Getting Started](getting-started.md). Using the app and trou
 - [Plex voice activity](#plex-voice-activity)
 - [Path mappings](#path-mappings)
 - [REST API](#rest-api)
-- [WebSocket events](#websocket-events)
+- [Live update events](#live-update-events)
 - [Rate limiting](#rate-limiting)
 
 ---
@@ -2075,7 +2075,7 @@ connection test or server sign-in answers `200` with `ok: false`.
 
 ---
 
-## WebSocket events
+## Live update events
 
 The Dashboard gets live updates over Socket.IO on the `/jobs` namespace. It uses HTTP long-polling only, and needs a
 signed-in browser session (or proxy sign-in).
