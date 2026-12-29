@@ -1,0 +1,16 @@
+# The landing page's "You decide how it's done" cards. Three, one row of grid--trio.
+- title: Previews
+  body: >-
+    A picture every 1 to 60 seconds, how sharp they are, and how HDR and Dolby Vision are converted.
+  url: /reference/
+  link: Every setting
+- title: Intros and credits
+  body: >-
+    Which sources to trust. In the Inspector you can see every marker on the video, and move, add or lock one by hand.
+  url: /guides/#intro--credits
+  link: How markers work
+- title: Your hardware
+  body: >-
+    Which GPU or CPU does which job, how many files at once, and at what hours.
+  url: /guides/#worker-groups-and-availability
+  link: Worker groups

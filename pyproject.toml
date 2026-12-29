@@ -8,7 +8,7 @@ dynamic = ["version"]
 authors = [
     {name = "Steve Adams", email = "stevezau@gmail.com"},
 ]
-description = "Previews and Skip Intro and Credits for Plex, Emby and Jellyfin; volume and subtitle sync for Plex."
+description = "Runs the slow Plex, Emby and Jellyfin jobs on spare GPUs and CPUs: previews, Skip Intro, loudness."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

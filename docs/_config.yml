@@ -1,9 +1,9 @@
 title: Media Preview Generator
-tagline: Previews made on your GPU, plus Skip Intro and Skip Credits, for Plex, Emby and Jellyfin. Plex also gets volume levelling and subtitle sync
+tagline: Takes previews, intro and credits detection and audio analysis off Plex, Emby and Jellyfin, and runs them on your spare GPUs and CPUs
 description: >-
-  Self-hosted, GPU-accelerated preview thumbnails for Plex, Emby and Jellyfin, made as soon as
-  Sonarr or Radarr import a file, plus Skip Intro and Skip Credits markers. Plex also gets chapter
-  thumbnails, volume levelling and subtitle sync. HDR tone-mapped, runs in Docker.
+  Self-hosted app that takes the slowest jobs off Plex, Emby and Jellyfin and runs them on spare GPUs and
+  CPUs: preview thumbnails, Skip Intro and Skip Credits markers and, for Plex, loudness analysis, voice
+  activity and chapter thumbnails. Runs in Docker, with worker nodes on other machines.
 
 # Where the site lives. Every template link derives from these two through relative_url /
 # absolute_url; CNAME and the llms files name the host as text (tests/test_site_urls.py). The Pages
@@ -39,7 +39,7 @@ defaults:
         path: /images/social-preview.jpg
         width: 1280
         height: 640
-        alt: "Media Preview Generator: GPU preview thumbnails and Skip Intro and Skip Credits for Plex, Emby and Jellyfin"
+        alt: "Media Preview Generator: take the slowest jobs off your Plex, Emby or Jellyfin server"
       layout: doc
 
 # Reading order: drives the sidebar, prev/next, breadcrumbs, the footer and llms-full.txt.
@@ -51,7 +51,7 @@ nav:
     header: true
   - title: How it compares
     url: /comparison/
-    blurb: Plex, Jellyfin and Emby built-in generation, side by side
+    blurb: The generators built into Plex, Jellyfin and Emby, and other tools
     header: true
   - title: How-to
     url: /how-to/
@@ -60,7 +60,7 @@ nav:
     children:
       - title: Slow Plex previews and GPUs
         url: /plex-preview-thumbnails-gpu/
-      - title: Faster Jellyfin trickplay
+      - title: Slow Jellyfin trickplay
         url: /jellyfin-trickplay-gpu/
       - title: Emby BIF previews with a GPU
         url: /emby-bif-thumbnails-gpu/
@@ -70,7 +70,7 @@ nav:
         url: /hdr-dolby-vision-thumbnails/
       - title: Skip Intro and Skip Credits
         url: /skip-intro-credits/
-      - title: Plex loudness
+      - title: Plex "Generating loudness data"
         url: /plex-loudness-normalization/
       - title: Plex voice activity
         url: /plex-subtitle-auto-sync/

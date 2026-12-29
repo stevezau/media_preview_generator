@@ -1,11 +1,32 @@
 ---
-title: Plex loudness analysis on your own workers
-heading: Plex loudness
-description: Instead of waiting on Plex's Generating loudness data task, measure audio loudness on this app's workers
-  and store it in Plex for Normalize Loudness.
+title: 'Plex "Generating loudness data": what it is and how to stop it'
+heading: What "Generating loudness data" means in Plex
+description: Plex is measuring how loud each audio track is, for Normalize Loudness. How to turn it off, or move the work
+  off your Plex server.
 ---
 
-Plex's **Normalize Loudness** needs each audio track analysed first. Plex does that itself in the background, shown as **Generating loudness data**. This app runs FFmpeg's analysis on its CPU worker groups instead and stores the measurements where Plex keeps them.
+Plex is measuring how loud each audio track in your movies and episodes is. **Normalize Loudness** uses the result to quieten very loud scenes during playback. The task came with Plex Media Server 1.43.4 and is on by default, so a server starts working through its whole library after that update, including files added years ago ([Plex Support][plex-audio], [Plex forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)).
+
+You can [turn it off](#how-to-stop-plex-generating-loudness-data), or keep it and [run it on this app's workers](#run-it-on-this-apps-workers) so your Plex server doesn't do the work.
+
+## Do you need it?
+
+Only if someone uses **Normalize Loudness**. It is off until a viewer turns it on in the player's **Playback Options**, and it makes Plex transcode the audio. It needs Plex Pass for the server's admin and for the viewer (or a Plex Home whose admin has it). **Boost Dialog** works without the analysis ([Plex Support][plex-audio]).
+
+## How to stop Plex generating loudness data
+
+- For the whole server, set **Settings → Library → Analyze audio tracks for loudness** to **Never**. This also stops it for music, where Plex uses it for loudness leveling.
+- For one library, open **Edit → Advanced** and clear **Enable Loudness Analysis**.
+
+Files already analysed keep their data, so Normalize Loudness still works on them.
+
+## Why it takes so long
+
+Plex reads every audio track from start to finish, so the time grows with the size of your library. Plex Media Server 1.43.6 made it faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)), and users report it now reads several files at once, with a busier CPU to match ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)). If it gets in the way of playback, pick the scheduled tasks option in the same setting, so it runs only during your maintenance hours.
+
+## Run it on this app's workers
+
+Media Preview Generator runs the same kind of analysis on the CPUs you choose, including [another machine's](remote-nodes.md), at the hours you choose. It stores the measurements where Plex keeps them, so Normalize Loudness works as if Plex had made them.
 
 ## Turning it on
 
@@ -75,3 +96,5 @@ On the macOS Plex database node, quit Plex and run `PlexDbNode --undo-loudness` 
 Use the original database at the same mounted location. Undo refuses a copied, replaced or different database, and logs without database identity. Records for other servers and changed audio sources are left alone.
 
 A track or item still holding exactly what the app wrote gets its old data back. One Plex changed since keeps Plex's change and loses only the fields the app added, and is left alone if Plex changed those fields too.
+
+[plex-audio]: https://support.plex.tv/articles/audio-track-enhancements-for-video/

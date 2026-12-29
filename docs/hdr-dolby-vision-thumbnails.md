@@ -124,4 +124,4 @@ HDR files are slower on a CPU worker. With both GPU and CPU workers, the [routin
 - Thumbnails are SDR JPEGs.
 - Dolby Vision Profile 5 is the slowest format to process ([FAQ](faq.md#why-is-cpu-usage-high-when-i-have-a-gpu-configured)).
 
-See also [Plex previews and GPUs](plex-preview-thumbnails-gpu.md), [Faster Jellyfin trickplay](jellyfin-trickplay-gpu.md) and [Emby BIF thumbnails](emby-bif-thumbnails-gpu.md).
+See also [Plex previews and GPUs](plex-preview-thumbnails-gpu.md), [Slow Jellyfin trickplay](jellyfin-trickplay-gpu.md) and [Emby BIF thumbnails](emby-bif-thumbnails-gpu.md).

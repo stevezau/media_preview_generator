@@ -586,7 +586,8 @@ class TestFaq:
         assert [old for old in OLD_FAQ_IDS if old not in ids] == []
 
 
-LANDING_SECTIONS = ["how-it-works", "three-servers", "hdr", "features", "works-with", "compare", "install", "faq"]
+LANDING_SECTIONS = ["jobs", "control", "how-it-works", "three-servers", "hdr", "features", "works-with", "compare",
+                    "install", "faq"]  # fmt: skip
 COMPOSE_BLOCK = re.compile(r"<span>docker-compose\.yml</span>.*?<pre><code>(.*?)</code></pre>", re.DOTALL)
 
 
