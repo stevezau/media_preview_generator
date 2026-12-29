@@ -118,7 +118,7 @@ are skipped, and a replaced file, such as a Radarr upgrade, is redone.
 
 If one GPU can't read a file, your other GPUs try, then the CPU. HDR and Dolby Vision keep their colors (see
 [HDR](docs/hdr-dolby-vision-thumbnails.md)). On Plex, videos in a
-[Photo library](docs/faq.md#can-i-make-previews-for-videos-in-a-plex-photo-library) get previews too.
+[Photo library](docs/faq.md#can-i-make-previews-for-videos-in-a-plex-photo-library) get previews too, once you switch that library on.
 
 ### Intros and credits from several sources
 

@@ -32,7 +32,7 @@ Plex and Emby can have markers of their own. With **Use this app's markers**, th
 Detection looks in:
 
 - **Chapters** already in the file.
-- **Online skip databases:** TheIntroDB, IntroDB.app and SkipDB. You can also [share your own markers](guides.md#theintrodb) with TheIntroDB.
+- **Online skip databases:** TheIntroDB, IntroDB.app and SkipDB. You can also [share chapter times and times you set](guides.md#sharing-with-theintrodb) with TheIntroDB.
 - **The theme song** a season's episodes share (TV only).
 - **The credit roll itself**, read from the text on screen near the end of the file.
 - **Markers already on your servers**, as a second opinion. They never decide on their own.

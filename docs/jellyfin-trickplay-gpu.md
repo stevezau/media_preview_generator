@@ -7,7 +7,7 @@ description: What Jellyfin trickplay images are, the settings that make them fas
 
 Trickplay images are the small pictures Jellyfin shows while you drag a video's timeline. Jellyfin makes them with FFmpeg on one CPU thread and decodes the whole video by default, so a large library can take days.
 
-Start with [Jellyfin's own settings](#start-with-jellyfins-own-settings): one of them speeds it up a lot. If a backlog is still too slow, or you also run Plex or Emby, Media Preview Generator can [make the same images](#how-media-preview-generator-writes-trickplay) on a GPU, on this machine or another one. That needs Jellyfin 10.10 or newer.
+Start with [Jellyfin's own settings](#start-with-jellyfins-own-settings): key-frame-only extraction speeds it up a lot. If a backlog is still too slow, or you also run Plex or Emby, Media Preview Generator can [make the same images](#how-media-preview-generator-writes-trickplay) on a GPU, on this machine or another one. That needs Jellyfin 10.10 or newer.
 
 ![Jellyfin's web player mid-scrub, showing a preview thumbnail this app made](images/player-jellyfin.webp)
 
@@ -32,7 +32,7 @@ For HDR that looks grey or washed out, turn on tone mapping in Jellyfin's transc
 
 Jellyfin keeps them in its own data folder, or next to each video when **Save trickplay images next to media** is on for the library.
 
-To stop making them, open the library's settings (**Dashboard → Libraries**, then **Manage Library**) and clear **Enable trickplay image extraction**. Jellyfin then also deletes that library's trickplay images on its next refresh.
+To stop making them, open the library's settings (**Dashboard → Libraries**, then **Manage Library**) and clear **Enable trickplay image extraction**. Jellyfin then also deletes that library's trickplay images on its next refresh. Keep it on if this app makes that library's trickplay, because those images go too.
 
 ## When to move it off Jellyfin
 

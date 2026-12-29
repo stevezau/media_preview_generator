@@ -1,7 +1,7 @@
 ---
 title: HDR and Dolby Vision preview thumbnails for Plex, Jellyfin and Emby
 heading: HDR and Dolby Vision preview thumbnails without washed-out or green frames
-description: Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Profile 5 needs an NVIDIA or Intel GPU, or another with Vulkan.
+description: Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or Vulkan.
 ---
 
 Media Preview Generator tone-maps HDR to SDR automatically, with no per-library setting. On NVIDIA, set `NVIDIA_DRIVER_CAPABILITIES=all` ([below](#nvidia-and-dolby-vision-profile-5)).

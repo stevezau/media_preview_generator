@@ -22,7 +22,7 @@ Files already analysed keep their data, so Normalize Loudness still works on the
 
 ## Why it takes so long
 
-Plex reads every audio track from start to finish, so the time grows with the size of your library. Plex Media Server 1.43.6 made it faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)), and users report it now reads several files at once, with a busier CPU to match ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)). If it gets in the way of playback, pick the scheduled tasks option in the same setting, so it runs only during your maintenance hours.
+Plex reads every audio track from start to finish, so the time grows with the size of your library. Plex Media Server 1.43.6 made it faster ([release notes](https://forums.plex.tv/t/plex-media-server/30447/722)), and users report it now reads several files at once, with a busier CPU to match ([forum](https://forums.plex.tv/t/plex-scanning-tv-library-for-loudness-data/946772)). If it gets in the way of playback, pick the scheduled task option without "and when media is added" in the same setting, so it runs only during your maintenance hours.
 
 ## Run it on this app's workers
 
@@ -38,8 +38,6 @@ Media Preview Generator runs the same kind of analysis on the CPUs you choose, i
 Loudness works with **Intro & Credits** off. **Setup Health** checks the connection, server, database and Plex version before you start a backfill. A file that no longer matches Plex's record is left unwritten and checked again later.
 
 Trailers and other extras are skipped, because Plex doesn't take loudness for them. Music libraries aren't supported: Plex's music analysis includes album gain and fades that this feature doesn't produce.
-
-Playback still needs Plex Pass for the player account, or membership of a Plex Home whose admin has it. Normalize Loudness makes Plex transcode audio, and measuring here doesn't unlock it. See Plex's [Audio Track Enhancements for Video](https://support.plex.tv/articles/audio-track-enhancements-for-video/).
 
 ## Running it
 
