@@ -94,14 +94,14 @@ class TestLoginFormWithCsrf:
 
 @pytest.mark.e2e
 class TestSignOut:
-    def test_the_navs_logout_signs_out(self, authed_page: Page, app_url: str) -> None:
-        authed_page.goto(f"{app_url}/logs")
+    def test_the_navs_logout_signs_out(self, own_session_page: Page, app_url: str) -> None:
+        own_session_page.goto(f"{app_url}/logs")
 
-        authed_page.locator("#navLogoutBtn").click()
+        own_session_page.locator("#navLogoutBtn").click()
 
-        expect(authed_page).to_have_url(f"{app_url}/login", timeout=5000)
-        authed_page.goto(f"{app_url}/logs")
-        expect(authed_page).to_have_url(f"{app_url}/login", timeout=5000)
+        expect(own_session_page).to_have_url(f"{app_url}/login", timeout=5000)
+        own_session_page.goto(f"{app_url}/logs")
+        expect(own_session_page).to_have_url(f"{app_url}/login", timeout=5000)
 
     def test_another_app_on_this_host_cant_sign_the_user_out(self, authed_page: Page, app_url: str) -> None:
         # A page on another port of this host is the same site, so the browser sends the session cookie with anything
@@ -120,10 +120,10 @@ class TestSignOut:
         expect(authed_page).to_have_url(f"{app_url}/logs")
         expect(authed_page.locator("#navLogoutBtn")).to_be_visible()
 
-    def test_opening_logout_asks_first_and_its_button_signs_out(self, authed_page: Page, app_url: str) -> None:
-        authed_page.goto(f"{app_url}/logout")
-        expect(authed_page.locator("#logoutConfirm")).to_contain_text("Sign out?")
+    def test_opening_logout_asks_first_and_its_button_signs_out(self, own_session_page: Page, app_url: str) -> None:
+        own_session_page.goto(f"{app_url}/logout")
+        expect(own_session_page.locator("#logoutConfirm")).to_contain_text("Sign out?")
 
-        authed_page.locator("#logoutConfirmBtn").click()
+        own_session_page.locator("#logoutConfirmBtn").click()
 
-        expect(authed_page).to_have_url(f"{app_url}/login", timeout=5000)
+        expect(own_session_page).to_have_url(f"{app_url}/login", timeout=5000)

@@ -500,8 +500,8 @@ are best set to **Never**.
 
 ### Reverse proxy
 
-The app serves HTTP on port `8080`. Your reverse proxy must forward WebSocket upgrade requests, which carry the
-[live updates](reference.md#websocket-events).
+The app serves HTTP on port `8080`. Its [live updates](reference.md#websocket-events) are ordinary HTTP requests, so your
+reverse proxy needs no WebSocket settings.
 
 A proxy with its own sign-in can [sign users in](reference.md#reverse-proxy-sign-in-auth_methodproxy) to this app too.
 
@@ -514,8 +514,6 @@ and [worker nodes](remote-nodes.md) the app's direct address. Both paths check t
 location / {
     proxy_pass http://localhost:8080;
     proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -527,7 +525,7 @@ location / {
 Enable the required modules first:
 
 ```bash
-sudo a2enmod ssl proxy proxy_http proxy_wstunnel rewrite headers
+sudo a2enmod ssl proxy proxy_http headers
 sudo systemctl restart apache2
 ```
 
@@ -545,10 +543,6 @@ Example HTTPS virtual host:
     RequestHeader set X-Forwarded-Proto https
     RequestHeader set X-Forwarded-Ssl on
 
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule /(.*) ws://127.0.0.1:8080/$1 [P,L]
-
     ProxyPass / http://127.0.0.1:8080/
     ProxyPassReverse / http://127.0.0.1:8080/
 
@@ -561,7 +555,7 @@ Example HTTPS virtual host:
 
 #### Traefik
 
-Traefik v2 and later forwards WebSocket upgrades by itself. A standard HTTP router and service is enough.
+A standard HTTP router and service is enough.
 
 ### Authentication
 
@@ -851,8 +845,11 @@ worker group.
 
 This is for a node added by address. Send only this app's traffic to the node through the proxy.
 
+Over plain `http` the app sends the node's key unencrypted. Use `https` to keep it private.
+
 The node counts every request as coming from the proxy. After too many wrong keys it holds back everyone behind the proxy
-for a while. It also limits the connections open from one address.
+for a while. The app still gets in when the node's key has 32 characters or more. The node also limits the connections open
+from one address.
 
 #### A node proxy with your own https certificate
 

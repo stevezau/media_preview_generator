@@ -21,7 +21,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from loguru import logger
 
@@ -34,11 +34,16 @@ PLACEHOLDER_MARK = "change-me"
 # A key set with NODE_KEY is new, so it must be long enough not to be guessed. A Plex helper's AGENT_TOKEN predates the
 # rule: it keeps working whatever its length (with a warning), so an upgrade never locks the app out.
 MIN_KEY_LENGTH = 16
+
+# A key at least this long can't be guessed at any rate, so the right one is taken from an address that is held back.
+# The keys the app and the node make are longer.
+UNGUESSABLE_KEY_LENGTH = 32
 MAKE_A_KEY = "openssl rand -hex 24"
 # Wrong keys one caller address may send at once, then one more every WRONG_KEY_REFILL_S: guessing even a short
 # AGENT_TOKEN runs at 20 keys a minute instead of hundreds a second. The app sends the right key and spends none, but
-# shares an address's limit with anything else there (NAT, a proxy, an old copy with an old key): while the address is
-# held back its key isn't compared at all, so the answer is 429 with Retry-After -- a wait, never "wrong key".
+# shares an address's limit with anything else there (NAT, a proxy, an old copy with an old key). While the address is
+# held back, only a right key of UNGUESSABLE_KEY_LENGTH or more gets in. Any other, right or wrong, is answered 429 with
+# Retry-After -- a wait, never "wrong key", so the answer says nothing about a short one.
 WRONG_KEY_BURST = 20
 WRONG_KEY_REFILL_S = 3.0
 # An IPv6 machine is usually handed a whole /64 and can use a new address in it for every request, and the other
@@ -167,8 +172,8 @@ class WrongKeyLimit:
                 self._logged &= set(self._owed)
         for counted in named:
             logger.warning(
-                "Too many wrong keys came from {}, so this node asks everything there to wait, even with the right "
-                "key. Something there has an old key: give it the right one, or stop it.",
+                "Too many wrong keys came from {}, so this node asks callers there to wait. Something there has an old "
+                "key: give it the right one, or stop it.",
                 f"addresses in {counted}" if "/" in counted else counted,
             )
 
@@ -178,8 +183,27 @@ def wrong_key_limit(app: Any) -> WrongKeyLimit:
     return app.extensions.setdefault(_WRONG_KEYS_EXTENSION, WrongKeyLimit())
 
 
-def key_accepted(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, caller: str) -> bool:
-    """Whether a request carries the node's key; one that doesn't is counted against its caller.
+def _key_matches(authorization: str, key: bytes) -> bool:
+    """Whether an ``Authorization`` header carries ``key``."""
+    offered = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    # Compared as BYTES: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str holding
+    # anything above U+007F, so a stray non-ASCII byte would 500 on the auth path instead of 401.
+    return bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), key)
+
+
+class KeyCheck(NamedTuple):
+    """Whether a request's key lets it in; ``wait_s`` is above 0 for a caller held back for wrong keys."""
+
+    accepted: bool
+    wait_s: int = 0
+
+
+def check_caller(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, caller: str) -> KeyCheck:
+    """Check the key a request carries; a wrong one is counted against its caller.
+
+    A caller over the limit still gets in with the right key, or a stranger at the same address (behind the same proxy,
+    or a Docker that hides the callers' addresses) could cut the app off. Not with a short one: there, a right guess
+    would show through the limit.
 
     Args:
         authorization: The request's ``Authorization`` header ("" without one).
@@ -187,13 +211,15 @@ def key_accepted(authorization: str, key: bytes, wrong_keys: WrongKeyLimit, call
         wrong_keys: The node app's limit (:func:`wrong_key_limit`).
         caller: The caller's address as the server saw it.
     """
-    offered = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
-    # Compared as BYTES: werkzeug decodes headers as latin-1, and compare_digest raises TypeError on a str holding
-    # anything above U+007F, so a stray non-ASCII byte would 500 on the auth path instead of 401.
-    ok = bool(offered) and secrets.compare_digest(offered.encode("utf-8", "surrogateescape"), key)
-    if not ok:
+    right = _key_matches(authorization, key)
+    if right and len(key) >= UNGUESSABLE_KEY_LENGTH:
+        return KeyCheck(True)
+    wait_s = wrong_keys.blocked_for(caller)
+    if wait_s:
+        return KeyCheck(False, wait_s)
+    if not right:
         wrong_keys.note_wrong(caller)
-    return ok
+    return KeyCheck(right)
 
 
 @dataclass(frozen=True)

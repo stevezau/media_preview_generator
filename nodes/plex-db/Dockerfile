@@ -24,8 +24,13 @@ ENV PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 #   docker run --rm -v "$PWD/nodes/plex-db:/w" -w /w python:3.12-slim-bookworm \
 #     sh -c 'pip install pip-tools && pip-compile --generate-hashes --strip-extras --no-header \
 #              --output-file=requirements.lock.txt requirements.txt'
+# --only-binary: a dependency published only as an sdist would fetch its build backend without a hash.
 COPY nodes/plex-db/requirements.lock.txt ./
-RUN pip wheel --wheel-dir=/wheels --no-cache-dir --require-hashes -r requirements.lock.txt
+RUN pip wheel --wheel-dir=/wheels --no-cache-dir --only-binary=:all: --require-hashes -r requirements.lock.txt
+
+# What builds the app wheel, locked by hash. It stays in this stage: nothing of it goes to /wheels.
+COPY docker/build-requirements.txt ./
+RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r build-requirements.txt
 
 # The app wheel, without its dependencies: the node server's Plex database role imports markers/publishers,
 # the loudness and voice activity database modules and library_health/plex_rows.py only (their imports of the server
@@ -35,7 +40,7 @@ COPY pyproject.toml ./
 COPY media_preview_generator/ ./media_preview_generator/
 ARG SETUPTOOLS_SCM_PRETEND_VERSION="0.0.0.dev0"
 RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_MEDIA_PREVIEW_GENERATOR="$SETUPTOOLS_SCM_PRETEND_VERSION" \
-      pip wheel --wheel-dir=/wheels --no-cache-dir --no-deps .
+      pip wheel --wheel-dir=/wheels --no-cache-dir --no-build-isolation --no-deps .
 
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 LABEL org.opencontainers.image.title="Plex database node" \

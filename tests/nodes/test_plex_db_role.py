@@ -38,6 +38,7 @@ from media_preview_generator.plex_db.plan import Shown
 from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from scripts import node_release_check
+from tests.helpers.pins import pins
 from tests.helpers.waiting import wait_for
 from tests.markers.plex_db_fixture import _make_db, _mountinfo, linux_mount_table, windows_only
 from tests.nodes import plex_db_harness
@@ -86,15 +87,6 @@ def _lock_entries() -> dict[str, str]:
         pinned = Requirement(line.split(" ", 1)[0])
         entries[canonicalize_name(pinned.name)] = line
     return entries
-
-
-def _locked_versions() -> dict[str, str]:
-    """The exact version the lock pins for each distribution."""
-    versions: dict[str, str] = {}
-    for name, entry in _lock_entries().items():
-        specifier = Requirement(entry.split(" ", 1)[0]).specifier
-        versions[name] = next(iter(specifier)).version
-    return versions
 
 
 @pytest.fixture
@@ -246,7 +238,7 @@ class TestTheGuards:
         assert client.get("/v1/ping", headers={**key, remote.PROTOCOL_HEADER: "1"}).status_code == 200
         assert asked_s() is not None
 
-    def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_even_with_the_right_one(self, agent):
+    def test_an_address_that_sent_too_many_wrong_keys_is_asked_to_wait_until_it_sends_the_right_one(self, agent):
         from media_preview_generator.nodes.server import identity
 
         wrong = {"Authorization": "Bearer nope", remote.PROTOCOL_HEADER: "1"}
@@ -254,9 +246,10 @@ class TestTheGuards:
         guesser = {"REMOTE_ADDR": "10.0.0.66"}
         for _ in range(identity.WRONG_KEY_BURST):
             assert agent.get("/v1/ping", headers=wrong, environ_base=guesser).status_code == 401
-        waited = agent.get("/v1/ping", headers=right, environ_base=guesser)
+        waited = agent.get("/v1/ping", headers=wrong, environ_base=guesser)
         assert waited.status_code == 429 and waited.headers["Retry-After"].isdigit()
         assert waited.get_json()["error"] == {"kind": "rate_limited"}
+        assert agent.get("/v1/ping", headers=right, environ_base=guesser).status_code == 200
         assert agent.get("/v1/ping", headers=right, environ_base={"REMOTE_ADDR": "10.0.0.5"}).status_code == 200
 
     def test_a_wrong_key_says_nothing_about_this_plex(self, agent):
@@ -859,7 +852,7 @@ class TestTheImageStaysInStepWithTheApp:
     def test_every_direct_dependency_is_pinned_in_the_lock_the_image_installs(self):
         # requirements.txt is the hand-written input; requirements.lock.txt is what the Dockerfile installs, with
         # --require-hashes. Editing one without regenerating the other means the image ships something nobody chose.
-        locked = _locked_versions()
+        locked = pins(AGENT_DIR / "requirements.lock.txt")
         assert locked, "the agent image must install a hash-pinned lock"
         for name, _ in _direct_requirements():
             assert name in locked, f"{name} is in requirements.txt but not pinned in requirements.lock.txt"
@@ -867,7 +860,7 @@ class TestTheImageStaysInStepWithTheApp:
     def test_the_lock_pins_a_version_the_input_actually_allows(self):
         # A lock regenerated against a stale requirements.txt would sail past the test above: every name is still
         # there, just at a version the range no longer permits.
-        locked = _locked_versions()
+        locked = pins(AGENT_DIR / "requirements.lock.txt")
         for name, specifier in _direct_requirements():
             assert Version(locked[name]) in SpecifierSet(specifier), (
                 f"requirements.lock.txt pins {name}=={locked[name]}, which requirements.txt's '{specifier}' excludes"
