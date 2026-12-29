@@ -128,7 +128,7 @@ def _proven_server_sections(
     sections = list(found.sections) or ([Section(found.start_s, found.end_s)] if found.start_s is not None else [])
     name = os.path.basename(path)
     reader = StepReader(path, decode=decode, read_text=read_text, show=show, phase=kind.phase,
-                         step=f"checking {kind.name}", limit_s=timeout_s, blank_where_no_frame=True)  # fmt: skip
+                         step=f"checking {kind.name}", limit_s=timeout_s)  # fmt: skip
     read = functools.cache(reader.read)
 
     added: list[Section] = []

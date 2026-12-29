@@ -12,6 +12,9 @@ from loguru import logger
 
 # Media seconds per wall second are not trusted before this much wall time has passed: the first reading is noise.
 _MIN_ELAPSED_S = 0.5
+# Nor for a step this short (a single frame is read from one second of video): most of its time is FFmpeg starting, so
+# its speed says "0.5x" however fast the file goes.
+_MIN_SPEED_WINDOW_S = 5.0
 
 WorkerProgress = Callable[[float, float, float, "str | None", "float | None"], None]
 # ``make(total_s, clock)``: a step's StepProgress once the caller knows the window and the clock that leaves paused
@@ -107,7 +110,8 @@ class StepProgress:
         """
         done_s = min(max(done_s, 0.0), self._total_s)
         elapsed = self._clock() - self._started
-        speed = done_s / elapsed if elapsed >= _MIN_ELAPSED_S and done_s > 0 else None
+        measurable = self._total_s >= _MIN_SPEED_WINDOW_S and elapsed >= _MIN_ELAPSED_S
+        speed = done_s / elapsed if measurable and done_s > 0 else None
         remaining = (self._total_s - done_s) / speed if speed else None
         try:
             self._callback(

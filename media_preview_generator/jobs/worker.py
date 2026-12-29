@@ -1851,11 +1851,12 @@ class WorkerPool:
             if current_time - worker.last_verbose_log_time >= 5.0:
                 worker.last_verbose_log_time = current_time
                 logger.info(
-                    "{} {} - {}% (speed={})",
+                    "{} {} - {}%{}",
                     worker.log_tag,
                     worker.media_title,
                     round(progress_percent, 1),
-                    worker.speed,
+                    # "0.0x" is the value a file starts with: its speed isn't known yet.
+                    "" if worker.speed == "0.0x" else f" (speed={worker.speed})",
                 )
 
     def shutdown(self) -> None:
