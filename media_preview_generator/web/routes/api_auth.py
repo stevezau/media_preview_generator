@@ -5,6 +5,7 @@ from flask import Response, jsonify, session
 from ..auth import (
     TokenNotSavedError,
     api_token_required,
+    end_session,
     get_auth_method,
     is_authenticated,
     mask_token,
@@ -46,7 +47,7 @@ def api_login():
 @api.route("/auth/logout", methods=["POST"])
 def api_logout():
     """API logout endpoint."""
-    session.clear()
+    end_session()
     return jsonify({"success": True})
 
 

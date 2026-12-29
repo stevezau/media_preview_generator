@@ -12,12 +12,13 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from flask import current_app, jsonify, redirect, request, session, url_for
 from loguru import logger
 
 from ..utils import atomic_json_save, backup_file, get_config_dir
+from .browser_sessions import SESSION_ID_KEY, BrowserSessions
 from .sign_in_limits import check_credentials
 
 # The folder is read once, unlike every other reader of it: AUTH_FILE and the token remembered for it stay on one file
@@ -64,12 +65,19 @@ _token_lock = threading.RLock()  # guards auth.json, and the two names below
 _known_token: _KnownToken | None = None
 _logged_unreadable = ""  # the auth.json already named in the log as unreadable, so one bad file is one line
 _token_change_listener: Callable[[], None] | None = None
+_sign_out_listener: Callable[[str], None] | None = None
 
 
 def set_token_change_listener(listener: Callable[[], None]) -> None:
     """Call ``listener`` whenever the app finds the access token replaced, however it was replaced."""
     global _token_change_listener
     _token_change_listener = listener
+
+
+def set_sign_out_listener(listener: Callable[[str], None]) -> None:
+    """Call ``listener`` with the session's id whenever a browser signs out."""
+    global _sign_out_listener
+    _sign_out_listener = listener
 
 
 def _remember_token(token: str, *, saved: bool, generated: bool = False) -> None:
@@ -561,9 +569,13 @@ def _token_fingerprint(token: str) -> str:
 
 
 def _session_is_signed_in() -> bool:
-    """True when this browser's session signed in with the access token that is in use now."""
+    """True when this browser's session signed in with the access token that is in use now.
+
+    A session that was signed out never gets here: :class:`BrowserSessions` opens an empty one in its place. One without
+    an id couldn't be signed out, so it doesn't count.
+    """
     stamp = session.get(_SESSION_KEY)
-    if not stamp:
+    if not stamp or not session.get(SESSION_ID_KEY):
         return False
     token = get_auth_token()
     return token is not None and tokens_match(stamp, _token_fingerprint(token))
@@ -578,7 +590,19 @@ def start_signed_in_session() -> None:
     """
     session.clear()
     session[_SESSION_KEY] = _token_fingerprint(get_auth_token() or "")
+    session[SESSION_ID_KEY] = secrets.token_hex(16)
     session.permanent = True
+
+
+def end_session() -> None:
+    """Sign this browser out: its session ends for good, whoever still holds the cookie, and its live updates stop."""
+    session_id = session.get(SESSION_ID_KEY)
+    session.clear()
+    if not session_id:
+        return
+    cast(BrowserSessions, current_app.session_interface).ended.add(session_id)
+    if _sign_out_listener:
+        _sign_out_listener(session_id)
 
 
 @contextmanager
