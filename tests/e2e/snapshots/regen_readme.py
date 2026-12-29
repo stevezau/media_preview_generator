@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Regenerate the app tour and Nodes screenshots — dark mode, no real data, WebP, 2x.
+"""Regenerate the app tour, Nodes and Inspector screenshots — dark mode, no real data, WebP, 2x.
 
 Usage:
-    python tests/e2e/snapshots/regen_readme.py --out docs/images/
+    OPENFILMS_DIR=<folder> python tests/e2e/snapshots/regen_readme.py --out docs/images/
+
+``OPENFILMS_DIR`` holds the open films as a media library (``Movies/<Title (year)>/``). The Inspector shot draws its
+timeline from Tears of Steel there, and is skipped without it.
 
 Boots the app in a temp config dir that has been pre-seeded with
 fake Plex / Jellyfin / Emby servers (see ``readme_fixture.py``) and a
@@ -17,6 +20,7 @@ scrolls:
     /           -> tour-retry.webp    (a job waiting out a retry)
     /?job=...   -> tour-publish.webp  (one file's per-server publish pills)
     /nodes      -> nodes.webp         (two Ready remote nodes: a GPU worker and a Windows Plex database)
+    /inspector  -> markers.webp       (one episode's intro and credits markers, and where each came from)
 
 Each shot is captured as a PNG at ``device_scale_factor=2`` (2x — CSS size
 is half the pixel size) and immediately converted to WebP (quality 88,
@@ -53,6 +57,7 @@ import sys
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlparse
 
 from PIL import Image
 from playwright.sync_api import BrowserContext, Page, sync_playwright
@@ -62,16 +67,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from media_preview_generator.jobs.worker_naming import cpu_worker_label, gpu_worker_label, node_worker_label
 from media_preview_generator.web.worker_rows import THIS_APP, work_by_machine
+from tests.e2e._inspector_fixtures import as_served
 from tests.e2e.app_harness import login_cookie, running_app
 from tests.e2e.snapshots.readme_fixture import (
     APP_HOST,
     APP_PORT,
     EMBY_HOST,
+    EPISODE_INTERVAL_MS,
+    EPISODE_PATH,
     FAKE_GPUS,
     FAKE_SERVERS,
     FAKE_WORKER_GROUPS,
     JELLYFIN_HOST,
     PLEX_HOST,
+    inspector_episode,
     seed_jobs,
     write_settings,
 )
@@ -570,8 +579,6 @@ def _install_api_stubs(ctx: BrowserContext, current_version: str) -> None:
         # Unstubbed, this hits the fake hosts over the network per
         # configured server and leaves the Dashboard's "Counting
         # libraries…" spinner running past the capture window.
-        from urllib.parse import parse_qs, urlparse
-
         server_id = (parse_qs(urlparse(route.request.url).query).get("server_id") or [None])[0]
         route.fulfill(
             status=200,
@@ -831,6 +838,45 @@ def _capture_publish(page: Page, app_url: str, job_id: str, out_path: Path) -> N
     _clip_padded(page, "#logsModal .modal-content", out_path, full_width=False)
 
 
+def _film_frames(work_dir: Path) -> list[Path] | None:
+    """One thumbnail per preview interval from Tears of Steel, or ``None`` when ``OPENFILMS_DIR`` doesn't have it."""
+    library = os.environ.get("OPENFILMS_DIR")
+    films = sorted(Path(library).glob("Movies/Tears of Steel (2012)/*.m[ok][vp4]")) if library else []
+    if not films:
+        return None
+    folder = work_dir / "frames"
+    folder.mkdir()
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-threads", "4", "-i", str(films[0]), "-vf",
+         f"fps=1000/{EPISODE_INTERVAL_MS},scale=320:-2", "-q:v", "4", str(folder / "%05d.jpg")],
+        check=True,
+    )  # fmt: skip
+    return sorted(folder.glob("*.jpg"))
+
+
+def _capture_markers(page: Page, app_url: str, frames: list[Path], out_path: Path) -> None:
+    """The Inspector on one episode: the timeline with its markers, how they were decided and what servers show."""
+    file, item = inspector_episode()
+
+    def handle_frame(route) -> None:
+        index = int(parse_qs(urlparse(route.request.url).query)["index"][0])
+        route.fulfill(status=200, content_type="image/jpeg", body=frames[min(index, len(frames) - 1)].read_bytes())
+
+    page.route("**/api/inspector/file?*", lambda route: route.fulfill(json=file))
+    page.route("**/api/markers/item?*", lambda route: route.fulfill(json=as_served(item)))
+    page.route("**/api/bif/frame?*", handle_frame)
+    _capture_element(
+        page,
+        app_url,
+        f"/inspector?path={quote(EPISODE_PATH)}",
+        "#inspFile",
+        out_path,
+        # The strip draws only the thumbnails on screen, so wait for those it has asked for.
+        ready="() => { const imgs = [...document.querySelectorAll('#inspTimeline img')];"
+        " return document.getElementById('inspEvidence') && imgs.length > 0 && imgs.every(i => i.complete); }",
+    )
+
+
 def _capture_dashboard(page: Page, app_url: str, out_path: Path, version: str) -> None:
     """The Dashboard as a user opens it: navbar, workers and the job queue, top of the page down to the queue."""
     page.goto(f"{app_url}/", wait_until="domcontentloaded", timeout=15_000)
@@ -898,6 +944,14 @@ def regenerate(out_dir: Path) -> int:
                 publish_png = out_dir / "tour-publish.png"
                 _capture_publish(page, app_url, seeded["tears_job_id"], publish_png)
                 written_pngs.append(publish_png)
+
+                frames = _film_frames(Path(work_dir))
+                if frames:
+                    markers_png = out_dir / "markers.png"
+                    _capture_markers(page, app_url, frames, markers_png)
+                    written_pngs.append(markers_png)
+                else:
+                    print("[regen_readme] skipped markers.webp: no Tears of Steel under OPENFILMS_DIR", file=sys.stderr)
 
                 ctx.close()
             finally:
