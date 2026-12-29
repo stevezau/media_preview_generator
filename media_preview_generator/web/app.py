@@ -659,6 +659,9 @@ def _install_csrf_protection(app: Flask) -> None:
             return jsonify({"error": "Authentication required"}), 401
         if request.endpoint == "main.login":
             return render_template("login.html", page_expired=True), 400
+        if request.endpoint == "main.choose_token":
+            expired = "This page expired. Type the token again. If this keeps happening, allow cookies for this site."
+            return render_template("choose_token.html", error=expired), 400
         if request.endpoint == "main.logout":
             # A Logout button on a page older than this session: the confirm page carries a fresh token.
             return redirect(url_for("main.logout"))
@@ -695,14 +698,13 @@ def _install_error_answers(app: Flask) -> None:
 
 
 # The pages a browser needs before a server is saved.
-_PAGES_BEFORE_SETUP = frozenset({"main.login", "main.logout", "main.setup_wizard"})
+_PAGES_BEFORE_SETUP = frozenset({"main.login", "main.logout", "main.choose_token", "main.setup_wizard"})
 
 
 def _install_setup_redirect(app: Flask) -> None:
     """Send a signed-in browser from any page to the setup wizard until a server is saved.
 
-    Pages only: a script or a page's own request to /api would get the wizard's HTML in place of JSON. Each API route's
-    auth decorator decides who may call it before setup.
+    Pages only: a script or a page's own request to /api would get the wizard's HTML in place of JSON.
 
     Args:
         app: The app.
@@ -764,9 +766,9 @@ def _init_extensions(app: Flask) -> None:
             "multiple) when the web UI is reachable from the public internet."
         )
 
-    # Without CORS_ORIGINS a page of any site may read what this app answers without a sign-in: the API before setup is
-    # finished, and all of it with AUTH_METHOD=external. An answer to a request with cookies stays unreadable, because
-    # credentials aren't allowed here, and changes need the CSRF token.
+    # Without CORS_ORIGINS a page of any site may read what this app answers without a sign-in, which is all of the API
+    # with AUTH_METHOD=external. An answer to a request with cookies stays unreadable, because credentials aren't
+    # allowed here, and changes need the CSRF token.
     CORS(app, origins=cors_origins)
 
     csrf.init_app(app)

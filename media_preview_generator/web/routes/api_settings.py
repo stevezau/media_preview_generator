@@ -28,7 +28,7 @@ from ...setting_values import whole_number_setting
 from ...utils import backup_max_age_days, backup_retention
 from ...worker_groups import legacy_group_view
 from .. import plex_webhook_registration
-from ..auth import api_token_required, setup_or_auth_required, validate_token
+from ..auth import api_token_required, validate_token
 from ..job_models import PRIORITY_FROM_LABEL, PRIORITY_LABELS, parse_priority
 from ..server_entry import INVALID_PATH, check_jellyfin_config_folder
 from . import api
@@ -249,7 +249,7 @@ def _plex_server_name(media_servers: object) -> str:
 
 
 @api.route("/settings")
-@setup_or_auth_required
+@api_token_required
 def get_settings():
     """Get all settings.
 
@@ -765,7 +765,7 @@ def _translate_legacy_worker_updates(settings, updates: dict) -> dict:
 
 
 @api.route("/settings", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def save_settings():
     """Save settings."""
     from ..settings_manager import get_settings_manager
@@ -855,7 +855,7 @@ def update_log_level():
 
 
 @api.route("/settings/validate-local-path", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def validate_local_path():
     """Check whether a single local path exists and is readable.
 
@@ -908,7 +908,7 @@ def validate_local_path():
 
 
 @api.route("/setup/preview-file-path", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def preview_file_path():
     """Resolve one sample media path using draft mappings without opening or processing it."""
     from ...path_mapping import path_to_canonical_local
@@ -990,8 +990,21 @@ def _missing_plex_folder(layout: PlexFolderLayout | None) -> str:
     return "Media/localhost" if layout.media else "Media"
 
 
+# Where Plex's own folder sits when the folder above it was mounted: Plex's and LinuxServer's images, then others.
+_PLEX_FOLDER_INSIDE = ("Library/Application Support/Plex Media Server", "Plex Media Server")
+
+
+def _plex_folder_inside(folder: str) -> str:
+    """Plex's config folder somewhere below ``folder``, where the common Plex images keep it; "" when it isn't there."""
+    for inside in _PLEX_FOLDER_INSIDE:
+        candidate = os.path.join(folder, inside)
+        if os.path.isdir(os.path.join(candidate, "Media")):
+            return candidate
+    return ""
+
+
 @api.route("/settings/validate-plex-config-folder", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def validate_plex_config_folder():
     """Inline check that a path looks like a real Plex config folder.
 
@@ -1003,10 +1016,11 @@ def validate_plex_config_folder():
 
     Returns JSON:
         ``{"exists": bool, "valid_plex_structure": bool, "shard_count": int,
-           "writable": bool, "detail": str, "error": str|null}``
+           "writable": bool, "detail": str, "error": str|null, "suggested_folder": str}``; ``suggested_folder`` is
+        Plex's real config folder when the one asked about only contains it, else empty.
     """
 
-    def _resp(*, exists=False, valid=False, shard_count=0, writable=False, detail="", error=None):
+    def _resp(*, exists=False, valid=False, shard_count=0, writable=False, detail="", error=None, suggested=""):
         return jsonify(
             {
                 "exists": exists,
@@ -1015,6 +1029,7 @@ def validate_plex_config_folder():
                 "writable": writable,
                 "detail": detail,
                 "error": error,
+                "suggested_folder": suggested,
             }
         )
 
@@ -1056,6 +1071,9 @@ def validate_plex_config_folder():
     layout = _plex_layout(resolved)
     writable = os.access(resolved, os.W_OK)
     if missing := _missing_plex_folder(layout):
+        if inside := _plex_folder_inside(path):
+            error = f"Plex's config folder is further in: {inside}"
+            return _resp(exists=True, writable=writable, error=error, suggested=inside)
         error = f"No {missing} folder inside it. Is this the Plex config folder?"
         return _resp(exists=True, writable=writable, error=error)
     shard_count = layout.hash_folders if layout else 0
@@ -1082,7 +1100,7 @@ def validate_plex_config_folder():
 
 
 @api.route("/settings/validate-jellyfin-config-folder", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def validate_jellyfin_config_folder():
     """Inline check that a path looks like a real Jellyfin config folder.
 
@@ -1094,7 +1112,7 @@ def validate_jellyfin_config_folder():
 
     Unlike Plex (restricted to ``PLEX_DATA_ROOT``), the Jellyfin config dir is
     an arbitrary admin-chosen bind mount (e.g. ``/jellyfin-config``), so there
-    is no fixed allowed root — we stat the typed path directly. Open during setup, signed-in only after it.
+    is no fixed allowed root — we stat the typed path directly.
 
     Request JSON: ``{"path": "/jellyfin-config"}``
     Returns: ``{"exists": bool, "valid_jellyfin_structure": bool,
@@ -1149,7 +1167,7 @@ def get_setup_status():
 
 
 @api.route("/setup/state")
-@setup_or_auth_required
+@api_token_required
 def get_setup_state():
     """Get current setup wizard state."""
     from ..settings_manager import get_settings_manager
@@ -1166,7 +1184,7 @@ def get_setup_state():
 
 
 @api.route("/setup/state", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def save_setup_state():
     """Save setup wizard progress."""
     from ..settings_manager import get_settings_manager
@@ -1186,7 +1204,7 @@ def save_setup_state():
 
 
 @api.route("/setup/complete", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def complete_setup():
     """Mark setup as complete."""
     from ..settings_manager import get_settings_manager
@@ -1197,51 +1215,23 @@ def complete_setup():
     return jsonify({"success": True, "redirect": "/"})
 
 
-@api.route("/setup/token-info", methods=["GET"])
-@setup_or_auth_required
-def get_setup_token_info():
-    """Get information about the current authentication token for setup wizard."""
-    from ..auth import get_token_info
+@api.route("/setup/workers", methods=["POST"])
+@api_token_required
+def use_detected_gpus_in_setup():
+    """Give each GPU that works a worker, for the wizard's Hardware step. Does nothing once setup is finished."""
+    from ...jobs.group_settings import use_detected_gpus
 
-    return jsonify(get_token_info())
-
-
-@api.route("/setup/skip", methods=["POST"])
-@setup_or_auth_required
-def skip_setup():
-    """Mark setup as complete without configuring any media server.
-
-    Used by the "Skip setup — I'll add my server later" link on Step 1 of the
-    setup wizard. Lets Emby/Jellyfin users bypass the Plex-first
-    flow and add their server from the Servers page on the dashboard.
-    """
-    from ..settings_manager import get_settings_manager
-
-    settings = get_settings_manager()
-    settings.complete_setup()
+    use_detected_gpus()
     return jsonify({"success": True})
 
 
-@api.route("/setup/set-token", methods=["POST"])
-@setup_or_auth_required
-def set_setup_token():
-    """Set a custom authentication token during setup."""
-    from ..auth import set_auth_token
+@api.route("/setup/skip", methods=["POST"])
+@api_token_required
+def skip_setup():
+    """Mark setup as complete without a media server (the wizard's "Skip for now"); the Servers page adds one later."""
+    from ...jobs.group_settings import use_detected_gpus
+    from ..settings_manager import get_settings_manager
 
-    data = read_json_object()
-    new_token = data.get("token", "")
-    confirm_token = data.get("confirm_token", "")
-
-    if not isinstance(new_token, str) or not isinstance(confirm_token, str):
-        return jsonify({"success": False, "error": "The access token must be text."}), 400
-    # Compared without the spaces around them, which the saved token loses (as ``/api/token/set`` does).
-    new_token, confirm_token = new_token.strip(), confirm_token.strip()
-    if new_token != confirm_token:
-        return jsonify({"success": False, "error": "Access tokens do not match."}), 400
-
-    result = set_auth_token(new_token)
-
-    if not result["success"]:
-        return jsonify(result), 400
-
-    return jsonify(result)
+    use_detected_gpus()
+    get_settings_manager().complete_setup()
+    return jsonify({"success": True})

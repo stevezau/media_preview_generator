@@ -3,8 +3,7 @@
 Keys never come back: a node's key is stored, sent to the node, and nothing else. Posting ``****`` keeps it, also for a
 new address, as a node that moved is still the same node: whatever answers at an address typed wrong is sent that node's
 key. It opens that one node, where a media server's token opens the account, so a new server address asks for its token
-again. Every route needs a signed-in session or the API
-token, even before setup is complete (the setup wizard doesn't use them), because they send stored keys out.
+again. Every route needs a signed-in session or the API token.
 """
 
 from __future__ import annotations

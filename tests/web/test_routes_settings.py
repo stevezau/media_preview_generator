@@ -833,32 +833,6 @@ class TestSetupWizardAPI:
         assert data["redirect"] == "/"
         assert sm.is_setup_complete() is True
 
-    def test_set_setup_token_mismatch(self, client):
-        resp = client.post(
-            "/api/setup/set-token",
-            headers=_api_headers(),
-            json={"token": "new-token-1234", "confirm_token": "different"},
-        )
-        assert resp.status_code == 400
-        assert "match" in resp.get_json()["error"].lower()
-
-    def test_set_setup_token_too_short(self, client, monkeypatch):
-        # The fixture sets WEB_AUTH_TOKEN, so the env-control gate would
-        # otherwise short-circuit with a different error. Bypass it so
-        # we exercise the real length-validation branch.
-        monkeypatch.setattr(
-            "media_preview_generator.web.auth.is_token_env_controlled",
-            lambda: False,
-        )
-        resp = client.post(
-            "/api/setup/set-token",
-            headers=_api_headers(),
-            json={"token": "short", "confirm_token": "short"},
-        )
-        assert resp.status_code == 400
-        # Pin the reason — bare 400 collides with the mismatch / env paths.
-        assert "8 characters" in resp.get_json()["error"]
-
 
 class TestParamToBool:
     """Test param_to_bool uses the same truthy set as config.py."""
@@ -886,6 +860,34 @@ class TestParamToBool:
 
         for val in ("false", "0", "no", "off", "anything", ""):
             assert param_to_bool(val, True) is False, f"Expected False for {val!r}"
+
+
+class TestThePlexFolderAboveTheRealOne:
+    """The Plex container's whole /config is the easy folder to mount; Plex's own is further in."""
+
+    def _ask(self, client, path):
+        answer = client.post(
+            "/api/settings/validate-plex-config-folder", headers=_api_headers(), json={"path": str(path)}
+        )
+        return answer.get_json()
+
+    @pytest.mark.parametrize("inside", ["Library/Application Support/Plex Media Server", "Plex Media Server"])
+    def test_it_names_the_real_one(self, client, tmp_path, inside):
+        real = tmp_path / "plex" / inside
+        (real / "Media" / "localhost").mkdir(parents=True)
+
+        answer = self._ask(client, tmp_path / "plex")
+
+        assert answer["suggested_folder"] == str(real)
+        assert answer["valid_plex_structure"] is False
+        assert str(real) in answer["error"]
+        assert self._ask(client, answer["suggested_folder"])["valid_plex_structure"] is True
+
+    def test_a_folder_without_plex_suggests_nothing(self, client, tmp_path):
+        answer = self._ask(client, tmp_path)
+
+        assert answer["suggested_folder"] == ""
+        assert "Is this the Plex config folder?" in answer["error"]
 
 
 class TestValidatePlexConfigFolder:

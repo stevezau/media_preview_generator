@@ -169,7 +169,7 @@ class TestUnreadableFile:
         assert auth.get_auth_token() is None
         assert auth.validate_token(OLD_TOKEN) is False
         assert auth.validate_token("") is False
-        assert auth.get_token_info()["token_length"] == 0
+        assert auth.needs_first_token() is False
 
         make_unreadable(False)
         assert json.loads(auth_file.read_text()) == {"token": OLD_TOKEN}
@@ -281,11 +281,10 @@ class TestTokenRoutesWhenTheSaveFails:
         sign_in(client)
         return client
 
-    @pytest.mark.parametrize("route", ["/api/token/set", "/api/setup/set-token"])
-    def test_set_answers_the_reason_and_keeps_the_session(self, signed_in_client, unwritable, route):
+    def test_set_answers_the_reason_and_keeps_the_session(self, signed_in_client, unwritable):
         old = auth.get_auth_token()
 
-        resp = signed_in_client.post(route, json={"token": NEW_TOKEN, "confirm_token": NEW_TOKEN})
+        resp = signed_in_client.post("/api/token/set", json={"token": NEW_TOKEN, "confirm_token": NEW_TOKEN})
 
         assert resp.status_code == 400
         body = resp.get_json()

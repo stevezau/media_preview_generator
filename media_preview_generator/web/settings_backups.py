@@ -131,8 +131,8 @@ def _bring_restored_settings_up_to_date(
     every Workers save after it, until one passed the old number) would wait for a restart. And an editor still open
     on the old groups or nodes must get "changed elsewhere", not save over the restored ones at a matching number.
 
-    A finished setup stays finished: until it is, the setup pages and the settings they save answer without signing
-    in, and a backup from before it (every install's first one holds nothing else) would start it again. And a
+    A finished setup stays finished: a backup from before it (every install's first one holds nothing else) would
+    start it again, and until it is finished the app's first visitor may choose the access token. And a
     restored 3.x file's Plex server keeps the id the live one has (``_live_plex_server_id``).
 
     Args:
@@ -226,7 +226,7 @@ def restore_refusal(name: str, path: str, settings: Any) -> str:
     A backup that can't be read is refused (``read_backup``). A settings.json a newer build wrote holds fields
     this one doesn't know: its next save would drop them, and the next start would refuse the file
     (``SchemaDowngradeError``). The setup wizard's progress is only kept while setup isn't finished: put back after
-    that, it starts setup again, and setup's pages answer without signing in.
+    that, it starts setup again.
 
     Args:
         name: The managed file it backs up.

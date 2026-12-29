@@ -14,10 +14,8 @@ class TestPathTraversalPrevention:
 
     URL = "/api/settings/validate-plex-config-folder"
 
-    def test_unauthenticated_rejects_null_byte(self, flask_app, client):
-        """``setup_complete`` is unset, so the request needs no sign-in; the null byte is still refused."""
-        flask_app.config["WTF_CSRF_ENABLED"] = False  # no token here; CSRF has its own tests: tests/web/test_csrf.py
-        response = client.post(self.URL, json={"path": "/plex\x00evil"})
+    def test_rejects_null_byte(self, client, auth_headers):
+        response = client.post(self.URL, headers=auth_headers, json={"path": "/plex\x00evil"})
 
         assert response.status_code == 200
         data = response.get_json()

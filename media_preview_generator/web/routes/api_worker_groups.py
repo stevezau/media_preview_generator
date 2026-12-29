@@ -41,7 +41,7 @@ from ...worker_groups import (
     next_group_opening,
     validate_worker_groups,
 )
-from ..auth import setup_or_auth_required
+from ..auth import api_token_required
 from ..settings_manager import WorkerGroupsConflict, get_settings_manager
 from . import api
 
@@ -312,7 +312,7 @@ def worker_group_payload(settings=None) -> dict:
 
 
 @api.route("/worker-groups", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def get_worker_groups():
     """Return worker configuration and the current reasons for waiting."""
     return jsonify(worker_group_payload())
@@ -354,7 +354,7 @@ def _member_on_non_worker_node(groups: object, saved: list[dict]) -> str | None:
 
 
 @api.route("/worker-groups", methods=["PUT"])
-@setup_or_auth_required
+@api_token_required
 def save_worker_groups():
     """Commit a staged policy, refusing to overwrite concurrent quick scaling."""
     data = request.get_json(silent=True)
@@ -388,7 +388,7 @@ def _scaled_response(settings) -> dict:
 
 
 @api.route("/worker-groups/<group_id>/scale", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def scale_worker_group(group_id: str):
     """Apply a quick count/enable change without a stale whole-policy payload."""
     data = request.get_json(silent=True)
@@ -413,7 +413,7 @@ def scale_worker_group(group_id: str):
 
 
 @api.route("/worker-groups/<group_id>/members/<member_id>/scale", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def scale_worker_group_member(group_id: str, member_id: str):
     """Add or remove one worker on one device of a group."""
     data = request.get_json(silent=True)

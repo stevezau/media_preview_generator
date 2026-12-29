@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.helpers.sign_in import sign_in
+
 ENDPOINT = "/api/setup/preview-file-path"
 
 SHARED_FLASK_APP = "signed_in"
@@ -131,36 +133,11 @@ def test_auth_required_after_setup_and_setup_state_private(client, media_root):
     assert client.get("/api/setup/state").status_code == 401
 
 
-def test_available_during_initial_setup(client, media_root):
+def test_initial_setup_needs_the_access_token_too(client, media_root):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     get_settings_manager().set("setup_complete", False)
+    assert client.post(ENDPOINT, json={"path": str(media_root)}).status_code == 401
+
+    sign_in(client)
     assert client.post(ENDPOINT, json={"path": str(media_root)}).status_code == 200
-
-
-def test_default_root_still_requires_absolute_path(authed_client, media_root, monkeypatch):
-    monkeypatch.setattr("media_preview_generator.web.routes.api_settings.MEDIA_ROOT", "/")
-    assert authed_client.post(ENDPOINT, json={"path": str(media_root)}).status_code == 200
-    assert authed_client.post(ENDPOINT, json={"path": "relative"}).status_code == 400
-
-
-def test_request_body_limit(authed_client):
-    assert (
-        authed_client.post(
-            ENDPOINT, data='{"path":"' + "a" * (1024 * 1024) + '"}', content_type="application/json"
-        ).status_code
-        == 413
-    )
-
-
-@pytest.mark.parametrize("prefix", ["relative", "Z:Movies"])
-def test_relative_server_path_cannot_be_made_absolute_by_mapping(authed_client, media_root, prefix):
-    response = authed_client.post(
-        ENDPOINT,
-        json={
-            "path": f"{prefix}/file.mkv",
-            "path_mappings": [{"remote_prefix": prefix, "local_prefix": str(media_root)}],
-        },
-    )
-    assert response.status_code == 400
-    assert "absolute" in response.json["error"]

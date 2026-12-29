@@ -7,8 +7,10 @@ from loguru import logger
 
 from ...jobs import routing
 from ..auth import (
+    choose_first_token,
     is_authenticated,
     login_required,
+    needs_first_token,
     proxy_logout_url,
     signed_in_by_proxy,
     start_signed_in_session,
@@ -77,7 +79,29 @@ def login():
 
     if is_authenticated():
         return redirect(url_for("main.index"))
+    if needs_first_token():
+        return redirect(url_for("main.choose_token"))
     return render_template("login.html")
+
+
+@main.route("/choose-token", methods=["GET", "POST"])
+def choose_token():
+    """The first page of a new install: its first visitor chooses the access token and is signed in with it.
+
+    Once a token is chosen this is a way to the sign-in page, so nobody else can choose another one here.
+    """
+    if not needs_first_token():
+        return redirect(url_for("main.login"))
+    if request.method == "GET":
+        return render_template("choose_token.html")
+    token = request.form.get("token", "").strip()
+    if token != request.form.get("confirm_token", "").strip():
+        return render_template("choose_token.html", error="The two access tokens don't match. Type them again."), 400
+    saved = choose_first_token(token)
+    if not saved["success"]:
+        return render_template("choose_token.html", error=saved["error"]), 400
+    start_signed_in_session()
+    return redirect(url_for("main.setup_wizard"))
 
 
 @main.route("/logout", methods=["GET", "POST"])
@@ -222,13 +246,15 @@ def nodes_page():
 def setup_wizard():
     """Setup wizard page, for a first run or an unfinished one.
 
-    A signed-in user of a finished install goes to the dashboard instead.
+    A finished install goes to the dashboard instead.
     """
     from ..settings_manager import get_settings_manager
 
-    settings = get_settings_manager()
-
-    if settings.is_setup_complete() and is_authenticated():
+    if needs_first_token():
+        return redirect(url_for("main.choose_token"))
+    if not is_authenticated():
+        return redirect(url_for("main.login"))
+    if get_settings_manager().is_setup_complete():
         return redirect(url_for("main.index"))
 
     return render_template("setup.html")

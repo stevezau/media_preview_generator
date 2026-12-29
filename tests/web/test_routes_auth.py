@@ -142,7 +142,7 @@ class TestHealthCheck:
 
 
 class TestGeneratedToken:
-    """Setup insists on a new token only while the app's own generated one is in use."""
+    """Whether the token in use is one the app made, which is what a new install's first visitor may replace."""
 
     @pytest.fixture(autouse=True)
     def _token_in_auth_json(self, app, monkeypatch):
@@ -150,9 +150,9 @@ class TestGeneratedToken:
 
     @staticmethod
     def _generated() -> bool:
-        from media_preview_generator.web.auth import get_token_info
+        from media_preview_generator.web.auth import _token_is_generated
 
-        return get_token_info()["generated"]
+        return _token_is_generated()
 
     def test_the_first_token_is_generated_until_the_user_chooses_one(self):
         from media_preview_generator.web import auth
@@ -199,26 +199,19 @@ class TestTokenChangeSignsBrowsersOut:
         return mine, other
 
     @pytest.mark.parametrize(
-        ("path", "body", "stays_signed_in"),
+        ("path", "body"),
         [
-            ("/api/token/regenerate", None, False),
-            ("/api/token/set", {"token": NEW, "confirm_token": NEW}, False),
-            ("/api/setup/set-token", {"token": NEW, "confirm_token": NEW}, True),
+            ("/api/token/regenerate", None),
+            ("/api/token/set", {"token": NEW, "confirm_token": NEW}),
         ],
     )
-    def test_a_change_from_the_app_signs_the_other_browser_out(self, browsers, path, body, stays_signed_in):
+    def test_a_change_from_the_app_signs_every_browser_out(self, browsers, path, body):
         mine, other = browsers
-        with mine.session_transaction() as sess:
-            sess["csrf_token"] = "the-page-has-this"
 
         assert mine.post(path, json=body).status_code == 200
 
         assert other.get("/api/jobs").status_code == 401
-        assert mine.get("/api/jobs").status_code == (200 if stays_signed_in else 401)
-        if stays_signed_in:
-            # The setup wizard's next request carries the CSRF token its page already has.
-            with mine.session_transaction() as sess:
-                assert sess["csrf_token"] == "the-page-has-this"
+        assert mine.get("/api/jobs").status_code == 401
 
     @pytest.mark.parametrize("how", ["auth.json", "WEB_AUTH_TOKEN"])
     def test_a_change_from_outside_the_app_signs_every_browser_out(self, browsers, monkeypatch, how):
@@ -230,20 +223,6 @@ class TestTokenChangeSignsBrowsersOut:
             monkeypatch.setenv("WEB_AUTH_TOKEN", self.NEW)
 
         assert [browser.get("/api/jobs").status_code for browser in browsers] == [401, 401]
-
-    def test_setting_the_token_in_setup_does_not_sign_a_stranger_in(self, app, monkeypatch):
-        from media_preview_generator.web.settings_manager import get_settings_manager
-
-        monkeypatch.delenv("WEB_AUTH_TOKEN", raising=False)
-        get_settings_manager().set("setup_complete", False)
-        stranger = app.test_client()
-
-        answer = stranger.post("/api/setup/set-token", json={"token": self.NEW, "confirm_token": self.NEW})
-
-        assert answer.status_code == 200
-        with stranger.session_transaction() as sess:
-            assert not sess.get("authenticated")
-            assert "token_proof" not in sess
 
     def test_the_cookie_does_not_carry_the_token_or_a_plain_hash_of_it(self, browsers):
         import hashlib
@@ -276,17 +255,6 @@ class TestTokenEndpoints:
         assert client.post("/api/token/regenerate").status_code == 200
         resp = client.get("/api/jobs")
         assert resp.status_code == 401
-
-    def test_setup_token_info(self, client):
-        resp = client.get("/api/setup/token-info", headers=_api_headers())
-        assert resp.status_code == 200
-        data = resp.get_json()
-        assert data["token"] == "****5678"
-        # The fixture sets WEB_AUTH_TOKEN, so the token comes from the environment.
-        assert data["source"] == "environment", data
-        assert data["env_controlled"] is True
-        # Token length must reflect the real token, not the masked one.
-        assert data["token_length"] == len("test-token-12345678")
 
     def test_set_custom_token_requires_auth(self, client):
         # No auth header → 401 regardless of env-var state.

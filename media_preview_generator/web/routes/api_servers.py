@@ -35,7 +35,7 @@ from ...servers import (
 from ...servers.base import scan_unsupported_note
 from ...setting_values import UNREAD_OUTPUT_KEYS
 from ...utils import normalise_server_path, parse_bool, redact_secrets
-from ..auth import setup_or_auth_required
+from ..auth import api_token_required
 from ..server_entry import (
     REDACTED_PLACEHOLDER,
     SECRET_AUTH_KEYS,
@@ -604,7 +604,7 @@ def _validate_server_payload(
 
 
 @api.route("/servers", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def list_servers() -> Any:
     """List every configured media server with redacted credentials.
 
@@ -647,7 +647,7 @@ def list_servers() -> Any:
 
 
 @api.route("/servers/<server_id>", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def get_server(server_id: str):
     """Return a single server's configuration with credentials redacted."""
     entry = saved_server(server_id)
@@ -660,7 +660,7 @@ def get_server(server_id: str):
 
 
 @api.route("/servers/<server_id>/refresh-libraries", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def refresh_server_libraries(server_id: str):
     """Re-fetch a server's library list from its API and persist the snapshot.
 
@@ -756,13 +756,36 @@ def refresh_server_libraries(server_id: str):
     )
 
 
+@api.route("/servers/<server_id>/check-files", methods=["POST"])
+@api_token_required
+def check_server_files(server_id: str):
+    """Look for one real file from each of a server's enabled libraries on this app's disk, for the setup wizard.
+
+    Body: ``{"path_mappings": [...]}``, the rows on screen; without it, the saved ones. Nothing is saved.
+    Answers with :func:`..servers.file_check.check_files`' result.
+    """
+    from ...servers.file_check import check_files
+
+    _, cfg, refused = _enabled_target(server_id)
+    if refused is not None:
+        return refused
+    mappings = read_json_object(may_be_empty=True).get("path_mappings", cfg.path_mappings)
+    error = _validate_path_mappings(mappings, cfg.path_mappings)
+    if error:
+        return jsonify({"error": error}), 400
+
+    live: Any = ServerRegistry.build_server(cfg)
+    result, failed = _server_action(cfg, "File check", lambda: check_files(live, cfg, mappings), failure_status=502)
+    return failed or jsonify(result)
+
+
 # ---------------------------------------------------------------------------
 # CRUD endpoints
 # ---------------------------------------------------------------------------
 
 
 @api.route("/servers", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def create_server():
     """Persist a new media server entry.
 
@@ -813,7 +836,7 @@ def create_server():
 
 
 @api.route("/servers/<server_id>", methods=["PUT", "PATCH"])
-@setup_or_auth_required
+@api_token_required
 def update_server(server_id: str):
     """Update fields on an existing server.
 
@@ -865,7 +888,7 @@ def update_server(server_id: str):
 
 
 @api.route("/servers/<server_id>", methods=["DELETE"])
-@setup_or_auth_required
+@api_token_required
 def delete_server(server_id: str):
     """Remove a server entry.
 
@@ -925,7 +948,7 @@ def _connection_answer(body: dict) -> Any:
 
 
 @api.route("/servers/test-connection", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def test_server_connection():
     """Probe a server using a candidate config without saving it.
 
@@ -971,7 +994,7 @@ def _config_as_typed(entry: dict, data: dict) -> Any:
 
 
 @api.route("/servers/<server_id>/test-connection", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def test_existing_server_connection(server_id: str):
     """Probe a saved server's connection on demand.
 
@@ -1036,7 +1059,7 @@ def _forget_marker_capability(server_id: str) -> None:
 
 
 @api.route("/servers/<server_id>/install-plugin", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def install_jellyfin_plugin(server_id: str):
     """One-click install of the Media Preview Bridge plugin on a saved Jellyfin or Emby server.
 
@@ -1067,7 +1090,7 @@ def install_jellyfin_plugin(server_id: str):
 
 
 @api.route("/servers/<server_id>/uninstall-plugin", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def uninstall_jellyfin_plugin(server_id: str):
     """One-click uninstall Media Preview Bridge plugin on a saved Jellyfin server.
 
@@ -1099,7 +1122,7 @@ def uninstall_jellyfin_plugin(server_id: str):
 
 
 @api.route("/servers/<server_id>/previews-readiness", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def previews_readiness(server_id: str):
     """Unified previews-readiness probe for all server vendors.
 
@@ -1175,7 +1198,7 @@ def _toggle_health_dismissal(server_id: str, check_id: str, *, dismiss: bool) ->
 
 
 @api.route("/servers/<server_id>/previews-readiness/dismiss", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def dismiss_previews_readiness_check(server_id: str):
     """Hide a recommended-severity Setup Health check from the
     Recommended bucket, surfacing it under "All good → Dismissed".
@@ -1198,7 +1221,7 @@ def dismiss_previews_readiness_check(server_id: str):
 
 
 @api.route("/servers/<server_id>/previews-readiness/undismiss", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def undismiss_previews_readiness_check(server_id: str):
     """Inverse of :func:`dismiss_previews_readiness_check` — remove a
     check from the per-server ``health_dismissals`` list.
@@ -1214,7 +1237,7 @@ def undismiss_previews_readiness_check(server_id: str):
 
 
 @api.route("/servers/<server_id>/trickplay-options", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def jellyfin_trickplay_options(server_id: str):
     """Set Jellyfin's server-wide trickplay tile settings to the ones this app writes, and nothing else.
 
@@ -1238,7 +1261,7 @@ def _jellyfin_action(server_id: str, route: str, call: Callable[[Any], Any]):
 
 
 @api.route("/servers/<server_id>/enabled", methods=["PATCH"])
-@setup_or_auth_required
+@api_token_required
 def set_server_enabled(server_id: str):
     """Toggle the saved server's enabled flag without a full PUT.
 
@@ -1258,7 +1281,7 @@ def set_server_enabled(server_id: str):
 
 
 @api.route("/servers/<server_id>/vendor-extraction", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def set_vendor_extraction(server_id: str):
     """Disable (or re-enable) the vendor's own scan-time preview generation.
 
@@ -1369,7 +1392,7 @@ def _plex_target(server_id: str, *, not_plex: str) -> tuple[ServerConfig | None,
 
 
 @api.route("/servers/<server_id>/plex-library-markers", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def turn_on_plex_library_markers(server_id: str):
     """Turn one library's own "Intro markers" and/or "Credits markers" setting back on (Setup Health's "Turn on").
 
@@ -1415,7 +1438,7 @@ def turn_on_plex_library_markers(server_id: str):
 
 
 @api.route("/servers/<server_id>/plex-marker-detection", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def set_plex_marker_detection_never(server_id: str):
     """Set Plex's server-wide intro and/or credits detection to Never (Setup Health's "Set server-wide to Never").
 
@@ -1591,7 +1614,7 @@ def _set_plex_native_job_library_off(route: _PlexNativeJobRoute, server_id: str)
 
 
 @api.route("/servers/<server_id>/plex-loudness-analysis", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def set_plex_loudness_analysis_never(server_id: str):
     """Set Plex's server-wide loudness analysis to Never (Setup Health's "Set to Never" on the Plex loudness row).
 
@@ -1602,7 +1625,7 @@ def set_plex_loudness_analysis_never(server_id: str):
 
 
 @api.route("/servers/<server_id>/plex-loudness-library-analysis", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def set_plex_loudness_library_analysis_off(server_id: str):
     """Turn Plex's per-library loudness analysis off in this app's loudness libraries (Setup Health's fix).
 
@@ -1613,7 +1636,7 @@ def set_plex_loudness_library_analysis_off(server_id: str):
 
 
 @api.route("/servers/<server_id>/plex-voice-activity", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def set_plex_voice_activity_never(server_id: str):
     """Set Plex's server-wide voice activity detection to Never (Setup Health's "Set to Never" on the voice row).
 
@@ -1623,7 +1646,7 @@ def set_plex_voice_activity_never(server_id: str):
 
 
 @api.route("/servers/<server_id>/plex-voice-library-activity", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def set_plex_voice_library_activity_off(server_id: str):
     """Turn Plex's per-library voice activity off in this app's voice libraries (Setup Health's fix).
 
@@ -1634,7 +1657,7 @@ def set_plex_voice_library_activity_off(server_id: str):
 
 
 @api.route("/servers/<server_id>/plex-scheduled-jobs", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def set_plex_scheduled_jobs(server_id: str):
     """Set Plex's scheduled jobs so new previews show without waiting for its maintenance window.
 
@@ -1662,7 +1685,7 @@ def set_plex_scheduled_jobs(server_id: str):
 
 
 @api.route("/servers/<server_id>/scheduled-trickplay", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def set_scheduled_trickplay(server_id: str):
     """Toggle Jellyfin's scheduled trickplay task.
 
@@ -1696,7 +1719,7 @@ def set_scheduled_trickplay(server_id: str):
 
 
 @api.route("/servers/<server_id>/health-check", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def get_server_health_check(server_id: str):
     """Generic per-server settings audit.
 
@@ -1764,7 +1787,7 @@ def get_server_health_check(server_id: str):
 
 
 @api.route("/servers/<server_id>/health-check/apply", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def apply_server_health_fixes(server_id: str):
     """Apply settings to one or more flags.
 

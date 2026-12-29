@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from functools import wraps
 from typing import Any, NamedTuple
 
-from flask import current_app, has_request_context, jsonify, redirect, request, session, url_for
+from flask import current_app, jsonify, redirect, request, session, url_for
 from loguru import logger
 
 from ..utils import atomic_json_save, backup_file, get_config_dir
@@ -267,6 +267,9 @@ def _log_unreadable_auth_file(error: OSError | ValueError, *, token_known: bool)
 
 
 def _log_where_to_read_token() -> None:
+    if needs_first_token():
+        logger.info("Open the app in a browser to choose your access token.")
+        return
     logger.info(
         "Read the full token with: docker exec <container name> cat {} (that path is inside the container)", AUTH_FILE
     )
@@ -350,24 +353,46 @@ def set_auth_token(new_token: Any) -> dict:
     if len(new_token) < MIN_TOKEN_LENGTH:
         return {"success": False, "error": f"Token must be at least {MIN_TOKEN_LENGTH} characters long."}
 
-    # Setup wizard step 5 has the user replace the token the app made; this holds them to it.
     if new_token == get_auth_token():
         return {
             "success": False,
             "error": "New token must be different from the current one.",
         }
 
-    # Asked before the change: a browser that sets the token (the setup wizard) stays signed in.
-    keeps_sign_in = has_request_context() and _session_is_signed_in()
     try:
         _save_token(new_token)
     except TokenNotSavedError as e:
         return {"success": False, "error": str(e)}
-    if keeps_sign_in:
-        session[_SESSION_KEY] = _token_fingerprint(new_token)
     logger.info("The access token was changed by the user")
 
     return {"success": True}
+
+
+def needs_first_token() -> bool:
+    """True on a new install until somebody chooses its access token, which the first page then asks for.
+
+    Whoever opens the app first chooses, so every doubt answers False: setup finished or its state unreadable, a token
+    file that can't be read, and a token or a sign-in that comes from the container's settings.
+    """
+    from .settings_manager import get_settings_manager
+
+    if get_auth_method() != AUTH_METHOD_INTERNAL or is_token_env_controlled():
+        return False
+    if get_settings_manager().is_setup_complete() or get_auth_token() is None:
+        return False
+    return _token_is_generated()
+
+
+def choose_first_token(new_token: Any) -> dict:
+    """Save the access token the first visitor chose, unless somebody else was quicker.
+
+    Returns:
+        As :func:`set_auth_token`.
+    """
+    with _token_lock:
+        if not needs_first_token():
+            return {"success": False, "error": "An access token was already chosen. Sign in with it."}
+        return set_auth_token(new_token)
 
 
 def get_auth_method() -> str:
@@ -474,27 +499,6 @@ def _token_is_generated() -> bool:
     from .settings_manager import get_settings_manager
 
     return not get_settings_manager().is_setup_complete()
-
-
-def get_token_info() -> dict:
-    """Describe the current access token for the setup wizard.
-
-    Returns:
-        dict with the masked token and its length (0 when auth.json can't be read), where it comes from, whether the
-        app made it and nobody has chosen one yet, and the auth method.
-    """
-    env_controlled = is_token_env_controlled()
-    auth_method = get_auth_method()
-    token = get_auth_token() or ""
-
-    return {
-        "env_controlled": env_controlled,
-        "token": mask_token(token),
-        "token_length": len(token),
-        "source": "environment" if env_controlled else "config",
-        "generated": _token_is_generated(),
-        "auth_method": auth_method,
-    }
 
 
 # Sec-Fetch-Site values of a request one of this app's own pages made ("none": the user typed or bookmarked it).
@@ -608,34 +612,6 @@ def api_token_required(f):
 
     @wraps(f)
     def decorated_function(*args, **kwargs):
-        if is_authenticated():
-            return f(*args, **kwargs)
-
-        if check_token_headers():
-            return f(*args, **kwargs)
-
-        return jsonify({"error": "Authentication required"}), 401
-
-    return decorated_function
-
-
-def setup_or_auth_required(f):
-    """Decorator that allows unauthenticated access during setup, requires auth after.
-
-    If the setup wizard has not been completed, the request is allowed without
-    authentication (the wizard needs open access to configure the app).
-    Once setup is complete, falls through to the same logic as
-    ``api_token_required`` -- checking session, Bearer token, and X-Auth-Token.
-    """
-
-    @wraps(f)
-    def decorated_function(*args, **kwargs):
-        from .settings_manager import get_settings_manager
-
-        settings = get_settings_manager()
-        if not settings.is_setup_complete():
-            return f(*args, **kwargs)
-
         if is_authenticated():
             return f(*args, **kwargs)
 

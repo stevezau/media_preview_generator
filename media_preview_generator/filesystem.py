@@ -278,6 +278,33 @@ def mount_type_and_read_only(path: str, *, mountinfo_path: str = PROC_MOUNTINFO)
     return (found.fs_type, found.read_only) if found else None
 
 
+# What the kernel and Docker mount for themselves; none of it holds a user's files.
+_SYSTEM_FS_TYPES = frozenset(
+    {"proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "mqueue", "cgroup", "cgroup2", "overlay", "nsfs", "securityfs"}
+)
+
+
+def mount_points(*, mountinfo_path: str = PROC_MOUNTINFO) -> list[str]:
+    """The folders mounted into this container, in mount order, without the system's own.
+
+    Args:
+        mountinfo_path: The mountinfo file to read (tests pass their own).
+
+    Returns:
+        The visible mount points that are folders; none when mountinfo can't be read, as on macOS.
+    """
+    try:
+        with open(mountinfo_path, encoding="utf-8", errors="surrogateescape") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return []
+    return [
+        mount.mount_point
+        for mount in _visible_mounts(_parse_mountinfo(lines))
+        if mount.mount_point != "/" and mount.fs_type not in _SYSTEM_FS_TYPES and os.path.isdir(mount.mount_point)
+    ]
+
+
 def is_network_filesystem(fs_type: str | None) -> bool:
     """Whether SQLite locking over this filesystem type is unsafe."""
     return bool(fs_type) and fs_type in NETWORK_FS_TYPES
