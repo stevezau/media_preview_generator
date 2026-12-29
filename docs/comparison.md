@@ -73,7 +73,7 @@ Both playback features need Plex Pass.
 
 ## Other tools you may see suggested
 
-- The "MediaInfo for Emby" plugin family added HDR-to-SDR tone mapping for BIF thumbnails. It was removed once Emby's core did this. [E3][e3]
+- The "MediaInfo for Emby" plugin isn't needed for HDR-to-SDR tone mapping of BIF thumbnails. Emby 4.8 and newer does this itself, and the plugin's own HDR thumbnail generator is disabled. [E3][e3]
 - [Intro Skipper](https://github.com/intro-skipper/intro-skipper) is a Jellyfin plugin that finds intros and credits inside Jellyfin, with no extra container. Its current version needs Jellyfin 12.4.0 or newer. If Jellyfin is your only server and it has CPU to spare, start there. [T1][t1]
 - [EmbyCredits](https://github.com/yocksers/EmbyCredits) is an Emby plugin that finds the end credits of TV episodes from on-screen text, audio or black frames. [T2][t2]
 - TheIntroDB has an [Emby plugin](https://github.com/TheIntroDB/emby-plugin) that fetches intro and credits times from its online database. It doesn't analyse your files. [T3][t3]

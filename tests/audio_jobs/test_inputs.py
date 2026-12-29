@@ -111,10 +111,10 @@ def test_failed_durable_deletion_retains_input_for_record_on_disk(tmp_path, monk
     clone = manager.create_job(kind="loudness", config=dict(created.config))
     delete = manager._storage.delete
 
-    def fail_delete(job_id):
+    def fail_delete(job_id, previews_made=0):
         if job_id == created.id:
             raise sqlite3.OperationalError("database is locked")
-        delete(job_id)
+        delete(job_id, previews_made)
 
     monkeypatch.setattr(manager._storage, "delete", fail_delete)
     manager.delete_job(created.id)
