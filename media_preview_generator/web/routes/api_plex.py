@@ -271,4 +271,4 @@ def test_plex_connection():
     if not result.ok:
         logger.error("Plex connection test failed for {}: {}", redact_secrets(plex_url), result.message)
         return jsonify({"success": False, "server_name": None, "error": result.message})
-    return jsonify({"success": True, "server_name": result.server_name or "Unknown Server", "error": None})
+    return jsonify({"success": True, "server_name": result.server_name, "error": None})

@@ -36,11 +36,12 @@ MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
 class TestPlexTestConnection:
     """Test /api/plex/test endpoint."""
 
+    @pytest.mark.parametrize(("reported", "name"), [("My Plex", "My Plex"), ("0f3c9a7d21be", None)])
     @patch("requests.get")
-    def test_plex_test_success(self, mock_get, client):
+    def test_plex_test_success(self, mock_get, client, reported, name):
         save_plex_server()
         mock_response = MagicMock()
-        mock_response.json.return_value = {"MediaContainer": {"friendlyName": "My Plex"}}
+        mock_response.json.return_value = {"MediaContainer": {"friendlyName": reported}}
         mock_response.raise_for_status = MagicMock()
         mock_get.return_value = mock_response
         resp = client.post(
@@ -54,7 +55,7 @@ class TestPlexTestConnection:
         )
         assert resp.status_code == 200
         assert resp.get_json()["success"] is True
-        assert resp.get_json()["server_name"] == "My Plex"
+        assert resp.get_json()["server_name"] == name
         assert mock_get.call_args.kwargs["verify"] is False
 
     def test_plex_test_no_url_returns_400(self, client):
