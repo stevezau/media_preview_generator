@@ -10,6 +10,11 @@
     <Version>1.1.0.1</Version>
     <FileVersion>$(Version)</FileVersion>
     <AssemblyVersion>$(Version)</AssemblyVersion>
+    <!-- One lock per Emby ABI, with the hash of every package. On GitHub a package that doesn't match it fails the
+         build; elsewhere a restore updates the lock. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.$(EmbyAbi).lock.json</NuGetLockFilePath>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(EmbyAbi)' == '4.9'">

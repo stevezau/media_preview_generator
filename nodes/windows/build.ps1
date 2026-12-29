@@ -3,7 +3,7 @@
     Build the Windows Plex database node (dist\PlexDbNode) with PyInstaller.
 
 .DESCRIPTION
-    Makes a private virtual environment under build\windows-node, installs requirements-windows.txt and the app's own
+    Makes a private virtual environment under build\windows-node, installs requirements-windows.lock.txt and the app's own
     package without its dependencies (the node needs only the Plex database role's few libraries), then runs
     plex-db-node.spec. Run it from anywhere; paths are relative to the repository root. Needs Python 3.12 on PATH (or
     -Python), and a git checkout with tags so the app's version can be worked out.
@@ -43,9 +43,14 @@ if (-not (Test-Path (Join-Path $Venv "Scripts\python.exe"))) {
 }
 $VenvPython = Join-Path $Venv "Scripts\python.exe"
 
-Invoke-Checked $VenvPython @("-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", (Join-Path $PSScriptRoot "requirements-windows.txt"))
+# Hashes, and wheels only, so no unpinned package runs in a release build. build-requirements.txt is what builds the
+# app's own package below.
+$Pip = @("-m", "pip", "install", "--disable-pip-version-check", "-q")
+$Locked = $Pip + @("--require-hashes", "--only-binary=:all:")
+Invoke-Checked $VenvPython ($Locked + @("-r", (Join-Path $PSScriptRoot "requirements-windows.lock.txt")))
+Invoke-Checked $VenvPython ($Locked + @("-r", (Join-Path $Root "docker\build-requirements.txt")))
 # Not editable: PyInstaller bundles an installed package, with the version file setuptools-scm writes into it.
-Invoke-Checked $VenvPython @("-m", "pip", "install", "--disable-pip-version-check", "-q", "--no-deps", $Root)
+Invoke-Checked $VenvPython ($Pip + @("--no-build-isolation", "--no-deps", $Root))
 Invoke-Checked $VenvPython @(
     "-m", "PyInstaller", "--noconfirm", "--clean",
     "--distpath", $Dist, "--workpath", $Work,

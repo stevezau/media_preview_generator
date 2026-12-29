@@ -8,6 +8,11 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <!-- One lock per Jellyfin ABI, with the hash of every package. On GitHub a package that doesn't match it fails the
+         build; elsewhere a restore updates the lock. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.$(JellyfinAbi).lock.json</NuGetLockFilePath>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
   </PropertyGroup>
 
   <!-- Jellyfin.Controller is pinned to the lowest server release of each ABI; newer servers of the same ABI load us.
