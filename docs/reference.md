@@ -1716,7 +1716,7 @@ See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/api/servers/{id}/test-connection` | Test a saved server. Optional `{url, verify_ssl, auth}` is tested, not saved. A new scheme, host or port needs `auth`. |
-| POST | `/api/servers/{id}/check-files` | Look for one video of each enabled library on this app's disk. Optional `path_mappings` and `library_ids` are used instead of the saved ones, not saved. Returns `files` (`library_id`, `library`, `server_path`, `local_path`, `status`, `reason`, `title`, `kind`, `size`) and `suggested_mappings` (`remote_prefix`, `local_prefix`). `status` is `ok`, `read_only`, `unreadable`, `not_found`, `empty` or `unlisted`. |
+| POST | `/api/servers/{id}/check-files` | Look for one video from each folder of each enabled library on this app's disk. Optional `path_mappings` and `library_ids` are used instead of the saved ones, not saved. Returns `files` (`library_id`, `library`, `server_path`, `local_path`, `status`, `reason`, `title`, `kind`, `size`) and `suggested_mappings` (`remote_prefix`, `local_prefix`). `status` is `ok`, `read_only`, `unreadable`, `not_found`, `empty` or `unlisted`. |
 | PATCH | `/api/servers/{id}/enabled` | `{"enabled": bool}`. |
 | POST | `/api/servers/{id}/vendor-extraction` | Turn the server's own preview generation during scans on or off. `{"scan_extraction": bool}`, optional `library_ids`. Returns `ok`, `results`, `ok_count`, `error_count`, `total`, `error`. |
 | POST | `/api/servers/{id}/scheduled-trickplay` | Jellyfin only. `{"enabled": bool}` for its scheduled trickplay task. |

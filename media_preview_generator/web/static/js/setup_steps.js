@@ -333,7 +333,7 @@
             start.onclick = () => tryFile(server, file);
         } else {
             $('tryTitle').textContent = 'Setup is finished';
-            $('tryLead').textContent = 'There is no video to try yet: this app can\'t use the files of your libraries. Their paths are on the Servers page.';
+            $('tryLead').textContent = 'There is no video to try yet: this app found none it can use in your libraries. Their paths are on the Servers page.';
         }
         $('setupNextSteps').replaceChildren(
             ...(file ? [everythingRow(server)] : []),

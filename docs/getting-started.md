@@ -128,12 +128,12 @@ Whoever opens the page first chooses, so do this right after you start the conta
 You can close the wizard at any step and carry on later.
 
 1. On **Server type**, click **Plex**, **Emby** or **Jellyfin** and connect.
-   - For Plex, click **Sign in with Plex**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually** and enter the URL and token.
-   - For Emby and Jellyfin, enter the server's URL with its IP address, sign in, and click **Test connection**. Jellyfin's **Quick Connect** needs an admin to turn it on first, under **Server → Quick Connect** in Jellyfin.
+   - For Plex, click **Sign in with Plex**, then **Next**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually**, enter the URL and token, and click **Test connection** first.
+   - For Emby and Jellyfin, enter the server's URL with its IP address and how you sign in. Click **Test connection**, then **Save and continue**. Jellyfin's **Quick Connect** needs an admin to turn it on first, under **Server → Quick Connect** in Jellyfin.
 2. On **Connect** (Plex only), pick the server and tick the libraries that get previews.
-3. On **Files**, the app opens one video from each library, to check that its container can read them. For Emby and Jellyfin you also tick the libraries here. If your server and this container use different folders, click **Use this mapping**. If the media isn't mounted, or is mounted read-only, it says which volume to change.
+3. On **Files**, the app opens one video from each library, to check that its container can read them. For Plex, also check the **Plex config folder** (usually `/plex`). For Emby and Jellyfin, tick the libraries that get previews. If your server and this container use different folders, click **Use this mapping**. If the media isn't mounted, or is mounted read-only, it says which volume to change.
 4. On **Hardware**, check that your GPU is listed. If it isn't, recreate the container with its [GPU flags](#gpu-acceleration). The wizard continues at this step.
-5. On **Try it**, click **Make previews** to make one video's previews and see them. **What to do next** changes the server settings that would hide your previews, and starts a job for all your libraries.
+5. On **Try it**, click **Make previews** to make one video's previews and see them. Under **What to do next**, **Change them** fixes server settings that would hide your previews, and **Start** makes previews for all your libraries.
 
 **Skip for now** on the first step ends the wizard. You can then add servers yourself.
 
@@ -327,7 +327,7 @@ chmod -R 775 "/mnt/cache/appdata/plex/Library/Application Support/Plex Media Ser
 
 ### Path mapping for Plex
 
-You need a path mapping only when this container mounts media at a different path from Plex. For example, if Plex sees `/mnt/user/data/plex` as `/data/plex` and this container mounts it at `/media`, add a mapping in the wizard (**Paths**, **Advanced**) or in **Servers → Edit → Path mappings**:
+You need a path mapping only when this container mounts media at a different path from Plex. For example, if Plex sees `/mnt/user/data/plex` as `/data/plex` and this container mounts it at `/media`, add a mapping in the wizard (**Files**, **Advanced**) or in **Servers → Edit → Path mappings**:
 
 - **Path on the server:** `/data/plex`
 - **Path in this app:** `/media`
