@@ -39,6 +39,7 @@ from ..shutdown import on_shutdown
 from ..utils import get_config_dir, parse_bool
 from . import settings_manager
 from .auth import is_auth_external, log_token_on_startup, validate_proxy_auth_config
+from .browser_sessions import ENDED_SESSIONS_FILE, BrowserSessions, EndedSessions
 from .job_models import JobStatus
 from .jobs import get_job_manager
 from .routes.socketio_handlers import require_sign_in_for_live_updates
@@ -729,6 +730,9 @@ def _configure_app(app: Flask, config_dir: str) -> None:
     app.config["SESSION_COOKIE_SECURE"] = https_secure
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.session_interface = BrowserSessions(
+        EndedSessions(os.path.join(config_dir, ENDED_SESSIONS_FILE), app.permanent_session_lifetime.total_seconds())
+    )
     app.config["CONFIG_DIR"] = config_dir
     # Identifies this running app to Add node, which refuses its own address (protocol.APP_INSTANCE_HEADER).
     app.config["APP_INSTANCE_ID"] = secrets.token_hex(8)

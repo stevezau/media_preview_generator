@@ -2,11 +2,18 @@
 
 from typing import Any, cast
 
-from flask import Flask, Response, request
+from flask import Flask, Response, request, session
 from flask_socketio import disconnect, join_room, leave_room
 from loguru import logger
 
-from ..auth import is_authenticated, is_cross_site_request, set_token_change_listener, signed_in_by_proxy
+from ..auth import (
+    is_authenticated,
+    is_cross_site_request,
+    set_sign_out_listener,
+    set_token_change_listener,
+    signed_in_by_proxy,
+)
+from ..browser_sessions import SESSION_ID_KEY
 
 # Ordered list of log levels from most to least verbose
 _LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -63,36 +70,50 @@ def require_sign_in_for_live_updates(app: Flask) -> None:
 
 def register_socketio_handlers(socketio):
     """Register SocketIO event handlers."""
-    # (namespace, sid) of each open client that signed in with the access token. A socket is checked only when it
-    # connects and subscribes, so a token change has to close these. A proxy's sign-in doesn't depend on the token.
-    token_clients: set[tuple[str, str]] = set()
+    # The session id of each open client that signed in with the access token, by (namespace, sid). A socket is checked
+    # only when it connects and subscribes, so a token change has to close them all, and a sign-out its own browser's.
+    # A proxy's sign-in depends on neither.
+    token_clients: dict[tuple[str, str], str] = {}
 
-    def remember_client(namespace: str) -> None:
-        if not signed_in_by_proxy():
-            token_clients.add((namespace, _client_sid()))
+    def let_in(namespace: str) -> bool:
+        """Whether the client that is connecting may stay.
 
-    def disconnect_token_clients() -> None:
-        for namespace, sid in list(token_clients):
-            token_clients.discard((namespace, sid))
-            socketio.server.disconnect(sid, namespace=namespace)
+        It is on the list before it is checked. A sign-out or a token change that came earlier fails the check, and one
+        that comes meanwhile takes it off the list: Socket.IO closes no client that is still connecting.
+        """
+        client = (namespace, _client_sid())
+        by_proxy = signed_in_by_proxy()
+        if not by_proxy:
+            token_clients[client] = session.get(SESSION_ID_KEY, "")
+        if _may_connect() and (by_proxy or client in token_clients):
+            return True
+        token_clients.pop(client, None)
+        disconnect()
+        return False
+
+    def disconnect_token_clients(session_id: str | None = None) -> None:
+        """Close the clients of one session, or of every session."""
+        for (namespace, sid), its_session in list(token_clients.items()):
+            if session_id in (None, its_session):
+                token_clients.pop((namespace, sid), None)
+                socketio.server.disconnect(sid, namespace=namespace)
 
     set_token_change_listener(disconnect_token_clients)
+    set_sign_out_listener(disconnect_token_clients)
 
     # ----- /jobs namespace -----
 
     @socketio.on("connect", namespace="/jobs")
     def handle_connect():
         """Handle client connection."""
-        if not _may_connect():
-            disconnect()
+        if not let_in("/jobs"):
             return False
-        remember_client("/jobs")
         logger.debug("Client connected to jobs namespace")
 
     @socketio.on("disconnect", namespace="/jobs")
     def handle_disconnect():
         """Handle client disconnection."""
-        token_clients.discard(("/jobs", _client_sid()))
+        token_clients.pop(("/jobs", _client_sid()), None)
         logger.debug("Client disconnected from jobs namespace")
 
     # ----- /logs namespace -----
@@ -100,10 +121,8 @@ def register_socketio_handlers(socketio):
     @socketio.on("connect", namespace="/logs")
     def handle_logs_connect():
         """Authenticate and subscribe to the server's configured log level by default."""
-        if not _may_connect():
-            disconnect()
+        if not let_in("/logs"):
             return False
-        remember_client("/logs")
         from ..settings_manager import get_settings_manager
 
         default_level = str(get_settings_manager().get("log_level") or "INFO").upper()
@@ -114,7 +133,7 @@ def register_socketio_handlers(socketio):
     @socketio.on("disconnect", namespace="/logs")
     def handle_logs_disconnect():
         """Forget a client that left."""
-        token_clients.discard(("/logs", _client_sid()))
+        token_clients.pop(("/logs", _client_sid()), None)
 
     @socketio.on("set_level", namespace="/logs")
     def handle_set_level(data):

@@ -4038,7 +4038,7 @@ token gets `400`:
 - A session request marked as coming from another origin (`Sec-Fetch-Site` other than `same-origin` or `none`) is
   refused even with a valid CSRF token.
 - A browser session lasts up to 7 days after its last visit.
-- **Sign out** (`POST /logout`) ends this browser's session only.
+- **Sign out** (`POST /logout`) ends this browser's session. Any copy of its cookie stops working as well.
 - Changing the access token signs out every browser. One that restores a full backup stays signed in.
 
 ### Setup & settings endpoints
