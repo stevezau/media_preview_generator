@@ -40,7 +40,26 @@ def index():
 
     if not get_settings_manager().is_setup_complete():
         return redirect(url_for("main.setup_wizard"))
-    return render_template("index.html")
+    return render_template("index.html", star_card_files=_star_card_files())
+
+
+def _star_card_files() -> int | None:
+    """The number on the Dashboard's star card (whole thousands), or None when the card isn't shown."""
+    from ..jobs import get_job_manager
+    from ..settings_manager import get_settings_manager
+
+    try:
+        if get_settings_manager().get("star_card_answered") is True:
+            return None
+        thousands = get_job_manager().generated_preview_count() // 1000
+    except Exception as exc:
+        logger.warning(
+            "Couldn't count the files with new previews: {}: {}. The Dashboard's GitHub star card is hidden.",
+            type(exc).__name__,
+            exc,
+        )
+        return None
+    return thousands * 1000 or None
 
 
 @main.route("/login", methods=["GET", "POST"])

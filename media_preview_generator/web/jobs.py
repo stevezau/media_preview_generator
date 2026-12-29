@@ -27,6 +27,7 @@ from ..job_kinds import (
     PRIORITY_NORMAL,
     parse_job_kind,
 )
+from ..processing.failures import ProcessingResult
 from ..results_versions.registry import REDO_MARKER
 from ..shutdown import is_shutting_down
 from ..utils import get_config_dir, redact_secrets
@@ -744,6 +745,18 @@ class JobManager(JobRecoveryMixin, JobControlMixin, JobLogsMixin, JobRetentionMi
             if job:
                 job.progress.outcome = outcome
             return job
+
+    def generated_preview_count(self) -> int:
+        """How many files the stored preview jobs made previews for.
+
+        A file counts once per job however many servers it went to. A file made again by a later job counts again.
+        """
+        with self._lock:
+            return sum(
+                (job.progress.outcome or {}).get(ProcessingResult.GENERATED.value, 0)
+                for job in self._jobs.values()
+                if job.kind == JOB_KIND_PREVIEWS
+            )
 
     def set_job_cpu_fallback_files(self, job_id: str, count: int) -> Optional["Job"]:
         """Store how many of a job's files ran on the CPU because the GPU failed.

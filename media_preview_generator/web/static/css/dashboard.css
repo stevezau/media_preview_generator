@@ -30,6 +30,18 @@
     .dashboard-layout .dash-side { gap: 1rem; }
 }
 
+/* GitHub star card, above row 1 */
+.dashboard-layout .dash-star-card { margin: 0 0 1.25rem; }
+.dashboard-layout .dash-star-card > .card-body { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.dashboard-layout .dash-star-ico { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 19px; }
+.dashboard-layout .dash-star-text { flex: 1 1 0; min-width: 0; }
+.dashboard-layout .dash-star-text h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.dashboard-layout .dash-star-text p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.dashboard-layout .dash-star-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+@media (max-width: 767.98px) {
+    .dashboard-layout .dash-star-actions { flex-basis: 100%; }
+}
+
 /* System */
 .dashboard-layout .dashboard-system-header { justify-content: space-between; flex-wrap: nowrap !important; }
 .dashboard-system-heading { min-width: 0; }

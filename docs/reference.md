@@ -1338,6 +1338,7 @@ Timed starts during Pause all or the Pause schedule are skipped, with no catch-u
 | GET | `/api/health` | No | Health check. |
 | GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished`, `gpu_check_error`, `running_job`, `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
+| POST | `/api/system/star-card/answered` | Yes | Hides the Dashboard's GitHub star card for good. Sets `star_card_answered` to `true` in `settings.json`. |
 | GET | `/api/libraries` | Yes | Enabled libraries of every enabled server, or of `?server_id=`. Each has `id`, `name`, `type` (`movie`, `show`, `photo` or empty), `agent`, `display_type`, `scan_note` (why a scan finds nothing), `server_id`, `server_name`, `server_type`. A server that can't be listed is in `errors`; with `?server_id=` it is a `502`. `url` or `token` in the query is a `400`. |
 
 ### Multi-media-server endpoints

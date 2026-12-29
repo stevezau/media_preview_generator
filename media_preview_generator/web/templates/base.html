@@ -262,7 +262,8 @@
                         {# "Star" opens the repo, where GitHub's own Star button is: no URL stars a repo. #}
                         <a class="nav-link btn btn-link d-flex align-items-center" id="navStarBtn"
                            href="https://github.com/stevezau/media_preview_generator"
-                           target="_blank" rel="noopener noreferrer"
+                           target="_blank" rel="noopener noreferrer" onclick="answerStarCard()"
+                           onauxclick="if (event.button === 1) answerStarCard()"
                            aria-label="Star Media Preview Generator on GitHub" title="Star Media Preview Generator on GitHub">
                             <i class="bi bi-star-fill navbar-star" aria-hidden="true"></i>
                             <span class="navbar-star-word">Star</span>
