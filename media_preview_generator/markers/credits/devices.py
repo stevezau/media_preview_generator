@@ -40,6 +40,14 @@ DEVICE_SELECT_ENV = "MESA_VK_DEVICE_SELECT"
 DISABLE_DEVICE_SELECT_ENV = "NODEVICE_SELECT"
 
 
+def _kernel_driver(pci_bus_id: str | None, sysfs_pci: str | None = None) -> str | None:
+    """The kernel driver a PCI device is on (``i915``, ``xe``); None without one or without an address."""
+    if pci_bus_id is None:
+        return None
+    link = os.path.join(sysfs_pci or SYSFS_PCI_DEVICES, pci_bus_id, "driver")
+    return os.path.basename(os.path.realpath(link)) if os.path.exists(link) else None
+
+
 def i915_guc_submission(
     pci_bus_id: str | None, *, sysfs_pci: str | None = None, kernel: str | None = None
 ) -> bool | None:
@@ -61,10 +69,9 @@ def i915_guc_submission(
     """
     if pci_bus_id is None or _kernel_version(kernel or platform.release()) < SLPC_SYSFS_KERNEL:
         return None
-    device = os.path.join(sysfs_pci or SYSFS_PCI_DEVICES, pci_bus_id)
-    if os.path.basename(os.path.realpath(os.path.join(device, "driver"))) != "i915":
+    if _kernel_driver(pci_bus_id, sysfs_pci) != "i915":
         return None
-    gts = glob.glob(os.path.join(device, "drm", "card*", "gt", "gt0"))
+    gts = glob.glob(os.path.join(sysfs_pci or SYSFS_PCI_DEVICES, pci_bus_id, "drm", "card*", "gt", "gt0"))
     if not gts:
         return None
     return any(os.path.exists(os.path.join(gt, "slpc_ignore_eff_freq")) for gt in gts)
@@ -127,11 +134,8 @@ def _read_nvidia_pci_bus_ids() -> dict[str, str]:
         return {}
 
     try:
-        proc = subprocess.run(
-            ["nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=5,
+        proc = run_bounded(
+            ["nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader"], timeout=5, text=True
         )
     except FileNotFoundError:
         return failed("it isn't installed")
@@ -157,10 +161,10 @@ def no_room_reason(gpu: str | None, pci_bus_id: str | None, helpers: int) -> str
     be told, so it gets no more than ``MAX_HELPERS_MEMORY_UNKNOWN``, and those only while there is RAM too: it may be an
     integrated one.
     """
-    if gpu == "INTEL" and i915_guc_submission(pci_bus_id) is False:
-        # These read boxes wrong without an error when submissions overlap (issue #403). Waiting for each batch
-        # (:func:`sync_intel_submissions`) keeps one process's apart, not two processes'.
-        return "its driver can't run several safely"
+    if gpu == "INTEL" and not (i915_guc_submission(pci_bus_id) or _kernel_driver(pci_bus_id) == "xe"):
+        # Without GuC they read boxes wrong without an error when submissions overlap (issue #403). Waiting for each
+        # batch (:func:`sync_intel_submissions`) keeps one process's apart, not two processes'.
+        return "several at once aren't safe with this GPU's driver"
     if gpu == "NVIDIA":
         try:
             free_mib, known = _nvidia_free_memory_mib(pci_bus_id), True

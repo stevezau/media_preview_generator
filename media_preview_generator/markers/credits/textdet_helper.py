@@ -1205,11 +1205,11 @@ class TextDetectorPool:
             except HelperError as exc:
                 self._raise_if_closed()  # close_all killed it: the pool ending, not the GPU failing
                 failed = True
-                if not isinstance(exc, HelperStartError):
-                    self._outdate_others(device, key)
-                elif self._shares_instead(device, exc):
+                stop = self._keep_one_fewer(device, key, outdate=not isinstance(exc, HelperStartError))
+                if isinstance(exc, HelperStartError) and self._shares_instead(device, exc):
                     continue
                 refused = self._gpu_failed(device, exc), False
+                self._stop_helpers(stop)  # last: a hung driver can hold each up for seconds
             finally:
                 self._return_gpu_helper(device, key, failed=failed)
         reason, kept = refused
@@ -1253,8 +1253,7 @@ class TextDetectorPool:
         return helper is not None and helper.exit_code() is None
 
     def _return_gpu_helper(self, device: str, key: str, *, failed: bool) -> None:
-        """Give a helper back. One that failed leaves, and the GPU keeps one fewer for ``EXTRA_HELPER_RETRY_S`` when it
-        has others. An outdated one leaves with its process."""
+        """Give a helper back. One that failed or is outdated leaves the pool, with its process."""
         stop: list[_Helper] = []
         with self._gpu_free:
             state = self._state(device)
@@ -1262,9 +1261,6 @@ class TextDetectorPool:
                 state.starting = None
             if failed or key in state.outdated:
                 stop = self._retire_gpu_helper(state, key)
-                if failed and state.slots.keys:
-                    state.most_helpers = len(state.slots.keys)
-                    state.share_until = _monotonic() + EXTRA_HELPER_RETRY_S
             else:
                 state.slots.give_back(key)
             self._gpu_free.notify_all()
@@ -1280,6 +1276,31 @@ class TextDetectorPool:
         state.outdated.discard(key)
         helper = self._helpers.pop(key, None)
         return [helper] if helper is not None else []
+
+    def _keep_one_fewer(self, device: str, key: str, *, outdate: bool) -> list[_Helper]:
+        """Leave the GPU with one helper fewer for ``EXTRA_HELPER_RETRY_S`` after ``key``'s failed beside others.
+
+        Args:
+            device: The device key.
+            key: The helper that failed.
+            outdate: It failed a request: the busy ones are outdated and the idle ones leave the pool.
+
+        Returns:
+            The idle ones' processes, for the caller to stop.
+        """
+        stop: list[_Helper] = []
+        with self._guard:
+            state = self._state(device)
+            others = [other for other in state.slots.keys if other != key]
+            if others:
+                state.most_helpers = len(others)
+                state.share_until = _monotonic() + EXTRA_HELPER_RETRY_S
+            for other in others if outdate else ():
+                if other in state.slots.idle:
+                    stop += self._retire_gpu_helper(state, other)
+                else:
+                    state.outdated.add(other)
+        return stop
 
     def _gpu_others(self, device: str) -> int:
         """How many helpers this GPU has besides the one the caller holds."""
@@ -1466,18 +1487,6 @@ class TextDetectorPool:
         else:
             logger.debug("Credit text GPU error on {}: {}", device, error)
         return reason
-
-    def _outdate_others(self, device: str, key: str) -> None:
-        """Stop the GPU's idle helpers after ``key``'s failed a request, and mark the busy ones outdated."""
-        stop: list[_Helper] = []
-        with self._guard:
-            state = self._state(device)
-            for other in [other for other in state.slots.keys if other != key]:
-                if other in state.slots.idle:
-                    stop += self._retire_gpu_helper(state, other)
-                else:
-                    state.outdated.add(other)
-        self._stop_helpers(stop)
 
     def _log_bug_report_details(self, device: str, **details: Any) -> None:
         """One INFO line with what a bug report about this device's credit text needs: the event's own details plus

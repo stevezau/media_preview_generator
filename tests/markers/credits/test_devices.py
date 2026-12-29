@@ -56,9 +56,7 @@ class TestWorkerPci:
         devices.forget_nvidia_pci_bus_ids()
 
     def _smi(self, stdout, returncode=0):
-        return patch.object(
-            devices.subprocess, "run", return_value=SimpleNamespace(returncode=returncode, stdout=stdout)
-        )
+        return patch.object(devices, "run_bounded", return_value=SimpleNamespace(returncode=returncode, stdout=stdout))
 
     def test_nvidia_index_maps_through_nvidia_smi(self):
         with self._smi("0, 00000000:02:00.0\n1, 00000000:65:00.0\n") as run:
@@ -67,8 +65,7 @@ class TestWorkerPci:
         assert run.call_args.args[0] == ["nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader"]
         # This runs before a GPU's first helper starts, so a wedged nvidia-smi would park that worker thread and every
         # other worker on the same GPU behind it.
-        assert run.call_args.kwargs["timeout"] == 5
-        assert run.call_args.kwargs["capture_output"] is True and run.call_args.kwargs["text"] is True
+        assert run.call_args.kwargs == {"timeout": 5, "text": True}
         assert run.call_count == 1  # cached for the process
 
     @pytest.mark.parametrize(
@@ -80,7 +77,7 @@ class TestWorkerPci:
             assert devices.worker_pci_bus_id("NVIDIA", "cuda") == expected
 
     def test_nvidia_smi_failing_gives_none(self):
-        with patch.object(devices.subprocess, "run", side_effect=OSError("nope")):
+        with patch.object(devices, "run_bounded", side_effect=OSError("nope")):
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:0") is None
 
     def test_nvidia_smi_exiting_non_zero_gives_none(self):
@@ -98,7 +95,7 @@ class TestWorkerPci:
         ids=["missing", "not-runnable", "timed-out", "exited-non-zero"],
     )
     def test_a_failed_read_says_why(self, failure, why, loguru_caplog):
-        with patch.object(devices.subprocess, "run", **failure):
+        with patch.object(devices, "run_bounded", **failure):
             assert devices.nvidia_pci_bus_ids() == {}
         assert f"Couldn't read the NVIDIA GPUs' addresses from nvidia-smi: {why}" in loguru_caplog.text
 
@@ -113,7 +110,7 @@ class TestWorkerPci:
     def test_a_failed_read_is_not_kept(self, failure):
         # A busy host can time nvidia-smi out once. Kept for the process, that one miss would leave every GPU helper
         # started later without an address (the CPU, on a host whose EP lists several devices) until a restart.
-        with patch.object(devices.subprocess, "run", **failure):
+        with patch.object(devices, "run_bounded", **failure):
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:1") is None
         with self._smi("0, 00000000:02:00.0\n1, 00000000:65:00.0\n") as run:
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:1") == "0000:65:00.0"
@@ -131,7 +128,7 @@ class TestWorkerPci:
             return SimpleNamespace(returncode=0, stdout="0, 00000000:02:00.0\n")
 
         results = []
-        with patch.object(devices.subprocess, "run", side_effect=slow_smi):
+        with patch.object(devices, "run_bounded", side_effect=slow_smi):
             threads = [
                 threading.Thread(target=lambda: results.append(devices.worker_pci_bus_id("NVIDIA", "cuda:0")))
                 for _ in range(3)
@@ -154,7 +151,7 @@ class TestWorkerPci:
             raise subprocess.TimeoutExpired("nvidia-smi", 5)
 
         results = []
-        with patch.object(devices.subprocess, "run", side_effect=slow_failure):
+        with patch.object(devices, "run_bounded", side_effect=slow_failure):
             threads = [
                 threading.Thread(target=lambda: results.append(devices.worker_pci_bus_id("NVIDIA", "cuda:0")))
                 for _ in range(3)
@@ -204,7 +201,7 @@ class TestNoRoomReason:
     @pytest.fixture(autouse=True)
     def _host(self, monkeypatch):
         self.ram(monkeypatch, 64 * 1024)
-        monkeypatch.setattr(devices, "i915_guc_submission", lambda pci: None)
+        monkeypatch.setattr(devices, "_kernel_driver", lambda pci, sysfs=None: "xe")
 
     @staticmethod
     def ram(monkeypatch, free_mib):
@@ -267,14 +264,16 @@ class TestNoRoomReason:
         self.ram(monkeypatch, self.ENOUGH - 1)
         assert "MB of memory is free" in devices.no_room_reason(gpu, pci, 1)
 
-    @pytest.mark.parametrize(("guc", "several"), [(False, False), (True, True), (None, True)])
-    def test_an_i915_gpu_without_guc_gets_one(self, monkeypatch, guc, several):
-        asked: list = []
-        monkeypatch.setattr(devices, "i915_guc_submission", lambda pci: asked.append(pci) or guc)
+    @pytest.mark.parametrize(
+        ("driver", "guc", "several"),
+        [("i915", True, True), ("i915", False, False), ("i915", None, False), ("xe", None, True), (None, None, False)],
+        ids=["guc", "no-guc", "kernel-too-old-to-say", "xe", "unknown"],
+    )
+    def test_an_intel_gpu_not_known_to_run_guc_gets_one(self, monkeypatch, driver, guc, several):
+        monkeypatch.setattr(devices, "_kernel_driver", lambda pci: driver if pci == self.INTEGRATED else None)
+        monkeypatch.setattr(devices, "i915_guc_submission", lambda pci: guc if pci == self.INTEGRATED else None)
         assert (devices.no_room_reason("INTEL", self.INTEGRATED, 1) is None) == several
-        assert asked == [self.INTEGRATED]
         assert devices.no_room_reason("AMD", self.CARD, 1) is None  # not Intel's driver
-        assert asked == [self.INTEGRATED]
 
 
 @pytest.mark.parametrize(

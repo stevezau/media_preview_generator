@@ -717,20 +717,34 @@ class TestOneHelperPerGpuWorker:
         assert len(told) == 2 and len(env.gpu_starts()) == 3
         assert env.pool.backend_of("NVIDIA", "cuda:0") == "webgpu"
 
-    def test_a_failed_request_stops_the_idle_ones(self, envs, monkeypatch, tmp_path):
-        env = envs(modes={"webgpu": ["slow", "slow"]})
+    def test_a_failed_request_stops_the_idle_ones_and_leaves_one_fewer(self, envs, monkeypatch, clock):
+        env = envs(modes={"webgpu": ["slow", "slow", "slow"]})
         run_concurrently(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=2, each=4)
         assert len(env.procs) == 2
-        next_up = env.pool._helpers[env.pool._gpus["cuda:0"].slots.idle[-1]]
+        state = env.pool._gpus["cuda:0"]
+        next_up = env.pool._helpers[state.slots.idle[-1]]
 
         def fail(planes, *, read):
             raise th.HelperError("no answer in 60 s", plain="didn't answer")
 
         monkeypatch.setattr(next_up, "request", fail)
         monkeypatch.setattr(th, "EXIT_CODE_WAIT_S", 0.1)
+        # Stopping one on a hung driver can take seconds: the GPU has to be known as failing by then.
+        failing_when_stopped: list[bool] = []
+        stop = env.pool._stop_helpers
+        monkeypatch.setattr(
+            env.pool,
+            "_stop_helpers",
+            lambda helpers: (failing_when_stopped.append(state.on_cpu_now()) if helpers else None, stop(helpers)),
+        )
         assert env.pool.detect_boxes(PLANES, **NVIDIA) == ANSWER
-        assert env.pool._gpus["cuda:0"].slots.keys == []
+        assert state.slots.keys == [] and failing_when_stopped == [True]
         assert all(proc.wait(timeout=10) is not None for proc in env.procs[:2])
+
+        # A GPU too small for two would otherwise fail again as soon as the second is back.
+        clock.advance(th.GPU_RETRY_BASE_S)
+        run_concurrently(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=2, each=3)
+        assert len(env.gpu_starts()) == 3
 
     def test_workers_try_a_failing_gpu_one_at_a_time(self, envs, clock):
         env = envs(modes={"webgpu": ["ok", "crash-on-request"]})
