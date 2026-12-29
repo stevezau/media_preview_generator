@@ -692,7 +692,7 @@ function answerStarCard() {
     const card = document.getElementById('starCard');
     if (card) card.hidden = true;
     apiPost('/api/system/star-card/answered', {}, { signInOn401: false })
-        .catch((err) => console.warn('Could not save the star card answer', err));
+        .catch((err) => console.warn("Couldn't save the star card answer", err));
 }
 
 // Offered wherever Emby's plugin catalog doesn't list the plugin, so it can't be installed from this app.

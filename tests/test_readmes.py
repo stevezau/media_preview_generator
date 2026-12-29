@@ -87,8 +87,8 @@ class TestReadme:
         readme_jobs = []
         for name, runs_on, plex, emby, jellyfin in rows:
             title, page, anchor = re.match(r"\[([^\]]+)\]\(docs/([\w-]+)\.md(#[\w-]+)?\)", name).groups()
-            assert plex == "✓" and emby == jellyfin, title
-            readme_jobs.append((title, f"/{page}/{anchor or ''}", runs_on, not emby))
+            assert plex == "Yes" and emby == jellyfin and emby in ("Yes", "No"), title
+            readme_jobs.append((title, f"/{page}/{anchor or ''}", runs_on, emby == "No"))
         jobs = yaml.safe_load((REPO_ROOT / "docs" / "_data" / "jobs.yml").read_text(encoding="utf-8"))
         assert [(j["name"], j["url"], j["runs_on"], j.get("plex_only", False)) for j in jobs] == readme_jobs
 
