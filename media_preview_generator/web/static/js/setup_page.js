@@ -602,16 +602,20 @@ document.addEventListener('DOMContentLoaded', function() {
     async function loadFilesStep(sequence) {
         const left = () => sequence !== navigationSequence;
         step3Next.disabled = true;
+        filesServer = null;
         document.getElementById('step3Libraries').classList.toggle('d-none', !chosenEjServerId);
         try {
+            let server;
             let settings;
             if (chosenEjServerId) {
-                filesServer = await apiGet(`/api/servers/${encodeURIComponent(chosenEjServerId)}`);
-                settings = filesServer;
+                server = await apiGet(`/api/servers/${encodeURIComponent(chosenEjServerId)}`);
+                settings = server;
             } else {
-                [filesServer, settings] = await Promise.all([savedPlexPromise, apiGet('/api/settings')]);
+                [server, settings] = await Promise.all([readSavedPlex(), apiGet('/api/settings')]);
+                if (!server) throw new Error('no Plex server is saved');
             }
             if (left()) return;
+            filesServer = server;
             setupRenderPathMappingRows(settings.path_mappings || []);
             setupRenderExcludePathRows(settings.exclude_paths || []);
             if (!chosenEjServerId) {
@@ -632,16 +636,21 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // A server that was just added has no libraries yet. They arrive switched on.
     async function loadStep3Libraries() {
-        try {
-            if (!filesServer.libraries.length) {
-                const answer = await apiPost(`/api/servers/${encodeURIComponent(filesServer.id)}/refresh-libraries`);
-                filesServer.libraries = answer.libraries;
+        const sequence = navigationSequence;
+        const server = filesServer;
+        if (!server.libraries.length) {
+            let failure = null;
+            try {
+                server.libraries = (await apiPost(`/api/servers/${encodeURIComponent(server.id)}/refresh-libraries`)).libraries;
+            } catch (error) {
+                failure = error;
             }
-        } catch (error) {
-            showSetupResumeMessage(`Couldn't read the libraries of ${chosenEjServerName}: ${error.message}`, true);
+            // Back was pressed meanwhile: the step may be about another server by now.
+            if (sequence !== navigationSequence) return;
+            if (failure) showSetupResumeMessage(`Couldn't read the libraries of ${chosenEjServerName}: ${failure.message}`, true);
         }
-        const on = filesServer.libraries.filter(lib => lib.enabled).map(lib => String(lib.id));
-        drawLibraryCards(step3Grid, filesServer.libraries, new Set(on), () => {
+        const on = server.libraries.filter(lib => lib.enabled).map(lib => String(lib.id));
+        drawLibraryCards(step3Grid, server.libraries, new Set(on), () => {
             updateStep3Next();
             runFileCheckSoon();
         });
@@ -653,6 +662,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function runFileCheck() {
         clearTimeout(fileCheckTimer);
+        fileCheckTimer = 0;
         if (!filesServer) return Promise.resolve();
         return window.SetupSteps.checkFiles({
             serverId: filesServer.id,
@@ -690,7 +700,8 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         runFileCheck();
     });
-    document.getElementById('setupPathMappingsContainer').addEventListener('change', runFileCheckSoon);
+    // 'input', not 'change': a folder chosen with Browse only sends the first.
+    document.getElementById('setupPathMappingsContainer').addEventListener('input', runFileCheckSoon);
 
     // The row editors are path_rows.js's, as on Edit server.
     const setupMappingsBody = () => document.querySelector('#setupPathMappingsContainer .path-mapping-rows');
@@ -817,6 +828,8 @@ document.addEventListener('DOMContentLoaded', function() {
     // the wizard stays where it is.
     async function acceptFiles() {
         const sequence = navigationSequence;
+        // The answer on screen is about the rows as they were before the last keystrokes.
+        if (fileCheckTimer) runFileCheck();
         const problems = (await Promise.all([
             chosenEjServerId ? '' : plexFolderProblem(),
             window.SetupSteps.filesProblem(),

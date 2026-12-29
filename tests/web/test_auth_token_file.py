@@ -115,7 +115,8 @@ class TestDamagedFile:
         token = auth.get_auth_token()
 
         assert token
-        assert json.loads(auth_file.read_text()) == {"token": token, "generated": True}
+        # Not "generated": the damaged file may have held a token somebody chose, so the first visitor can't replace it.
+        assert json.loads(auth_file.read_text()) == {"token": token, "generated": False}
         assert auth.get_auth_token() == token
         assert [copy.read_bytes() for copy in _copies(auth_file)] == [content]
         assert sum(line.startswith("WARNING|") and ".bak" in line for line in log_lines) == 1

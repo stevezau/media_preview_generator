@@ -1,6 +1,7 @@
 """A new install asks for its access token first, and nothing of it answers without a sign-in."""
 
 import re
+import threading
 
 import pytest
 
@@ -141,6 +142,33 @@ class TestOnlyTheFirstVisitorChooses:
         monkeypatch.setattr(auth, "load_auth_config", unreadable)
 
         assert _location(_choose(client)) == "/login"
+
+    @pytest.mark.parametrize("restarted", [False, True], ids=["running", "restarted"])
+    def test_a_token_file_damaged_during_setup_doesnt_ask_again(self, client, monkeypatch, restarted):
+        _choose(client)
+        with open(auth.AUTH_FILE, "w") as f:
+            f.write("{ not json")
+        if restarted:
+            monkeypatch.setattr(auth, "_known_token", None)
+        in_use = auth.get_auth_token()
+
+        assert auth.choose_first_token("someone-elses-token")["success"] is False
+        assert auth.get_auth_token() == in_use
+        assert (in_use == TOKEN) is not restarted
+
+    def test_choosing_never_waits_for_a_settings_save_that_waits_for_the_token(self, client):
+        """Saving a webhook secret holds the settings and asks for the token; the other way round, both would hang."""
+        settings, chosen = get_settings_manager(), []
+        with settings.locked():
+            choosing = threading.Thread(target=lambda: chosen.append(auth.choose_first_token(TOKEN)), daemon=True)
+            choosing.start()
+            choosing.join(0.2)
+            asking = threading.Thread(target=auth.get_auth_token, daemon=True)
+            asking.start()
+            asking.join(5)
+            assert not asking.is_alive()
+        choosing.join(5)
+        assert chosen == [{"success": True}]
 
     @pytest.mark.parametrize(
         ("name", "value"),

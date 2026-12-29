@@ -167,15 +167,12 @@ class TestGeneratedToken:
         auth.regenerate_token()
         assert self._generated() is False
 
-    @pytest.mark.parametrize("setup_complete", [True, False])
-    def test_an_auth_file_without_the_flag_goes_by_whether_setup_was_finished(self, setup_complete):
+    def test_an_auth_file_without_the_flag_may_hold_a_token_somebody_uses(self):
         from media_preview_generator.web import auth
-        from media_preview_generator.web.settings_manager import get_settings_manager
 
-        auth.save_auth_config({"token": "written-by-an-older-version"})
-        get_settings_manager().set("setup_complete", setup_complete)
+        auth.save_auth_config({"token": "written-by-hand"})
 
-        assert self._generated() is (not setup_complete)
+        assert self._generated() is False
 
     def test_an_environment_token_is_never_generated(self, monkeypatch):
         monkeypatch.setenv("WEB_AUTH_TOKEN", "from-the-environment-1234")

@@ -1,6 +1,7 @@
 """Setup's file check: is a server's file here, can previews be saved beside it, and which mapping is missing."""
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -93,7 +94,6 @@ def test_a_file_at_the_same_path_is_fine(container):
             "status": "ok",
             "reason": "",
             "title": "Big Buck Bunny (2008)",
-            "kind": "movie",
             "size": 10,
         }
     ]
@@ -149,6 +149,34 @@ class TestSuggestedMapping:
 
         assert result["suggested_mappings"] == []
 
+    def test_a_copy_of_the_library_is_offered_beside_it(self, container):
+        """Previews saved beside a backup never show, and only the user knows which of the two the server plays."""
+        backup = container.mount("/backup", "movies/" + FILM)
+        media = container.mount("/media", "movies/" + FILM)
+
+        result = _check({"1": ["/data/movies/" + FILM]})
+
+        assert result["suggested_mappings"] == [
+            {"remote_prefix": "/data", "local_prefix": backup},
+            {"remote_prefix": "/data", "local_prefix": media},
+        ]
+
+    def test_one_folder_mounted_twice_is_no_copy(self, container):
+        media = container.mount("/media", "movies/" + FILM)
+        twin = container.mount("/twin")
+        os.rmdir(twin)
+        os.symlink(media, twin)
+
+        result = _check({"1": ["/data/movies/" + FILM]})
+
+        assert [m["local_prefix"] for m in result["suggested_mappings"]] == [media]
+
+    def test_a_folder_outside_the_media_root_is_not_offered(self, container, monkeypatch):
+        monkeypatch.setattr(file_check, "MEDIA_ROOT", str(container.root / "media"))
+        container.mount("/other", "movies/" + FILM)
+
+        assert _check({"1": ["/data/movies/" + FILM]})["suggested_mappings"] == []
+
     def test_nothing_mounted_suggests_nothing(self, container):
         result = _check({"1": ["/data/movies/" + FILM]})
 
@@ -165,6 +193,65 @@ class TestSuggestedMapping:
         mount = container.mount("/media", *[f"movies/Film {i}/Film {i}.mkv" for i in range(5)])
 
         assert file_check._folders_to_search() == [mount, f"{mount}/movies"]
+
+    def test_a_nas_recycle_bin_is_not_searched(self, container):
+        mount = container.mount("/media", "#recycle/movies/" + FILM)
+
+        assert file_check._folders_to_search() == [mount]
+
+    def test_a_mounted_file_is_no_folder(self, container):
+        container.mount("/media", "movies/a.mkv")
+        file = container.mount("/media/movies/a.mkv.d")
+        os.rmdir(file)
+        Path(file).write_text("nameserver 1.1.1.1")
+
+        assert file not in file_check._folders_to_search()
+
+
+class TestStalledShare:
+    """A network share that has stopped answering blocks whoever reads it, for as long as it is away."""
+
+    @pytest.fixture
+    def stalled(self, monkeypatch):
+        """Makes every read of one folder hang until the test is over."""
+        monkeypatch.setattr(file_check, "_DISK_BUDGET_S", 0.3)
+        over = threading.Event()
+
+        def stall(name, folder):
+            real = getattr(file_check, name)
+
+            def read(path, *args):
+                if path.startswith(folder):
+                    over.wait(20)
+                return real(path, *args)
+
+            monkeypatch.setattr(file_check, name, read)
+
+        yield stall
+        over.set()
+
+    def test_its_library_says_so_and_the_others_are_checked(self, container, stalled):
+        here, away = container.add("/media/a.mkv"), container.add("/nas/b.mkv")
+        stalled("user_path_within", str(container.root / "nas"))
+        tv = Library(id="2", name="TV", remote_paths=(str(container.root / "nas"),), kind="tvshows")
+
+        rows = _check({"1": [here], "2": [away]}, _movies(str(container.root / "media")), tv)["files"]
+
+        assert [(row["library"], row["status"], row["local_path"]) for row in rows] == [
+            ("Movies", "ok", here),
+            ("TV", "unreadable", away),
+        ]
+        assert rows[1]["reason"] == (
+            f"{away} didn't answer within 0.3 seconds. Check the disk or network share it is on."
+        )
+
+    def test_a_mapping_is_still_found_in_the_other_folders(self, container, stalled):
+        stalled("_folders_by_depth", container.mount("/nas"))
+        media = container.mount("/media", "movies/" + FILM)
+
+        result = _check({"1": ["/data/movies/" + FILM]})
+
+        assert result["suggested_mappings"] == [{"remote_prefix": "/data", "local_prefix": media}]
 
 
 class TestSaving:
@@ -260,3 +347,11 @@ class TestWhichFiles:
 
         assert [(row["library"], row["status"]) for row in result["files"]] == [("Movies", "empty"), ("TV", "unlisted")]
         assert "HTTP 500" in result["files"][1]["reason"]
+
+    def test_the_rows_keep_the_order_of_the_libraries(self, container):
+        here = container.add("/media/a.mkv")
+        tv = Library(id="2", name="TV", remote_paths=(str(container.root / "media"),), kind="tvshows")
+
+        result = _check({"1": [], "2": [here]}, _movies(), tv)
+
+        assert [(row["library"], row["status"]) for row in result["files"]] == [("Movies", "empty"), ("TV", "ok")]

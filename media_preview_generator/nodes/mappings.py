@@ -18,6 +18,7 @@ from typing import Any
 
 from loguru import logger
 
+from ..filesystem import NAS_FOLDERS
 from ..utils import VIDEO_EXTENSIONS
 from .client import NodeClient, NodeError
 from .protocol import NOT_VISIBLE_MISSING, PathMapping, app_folder, covering_row, map_app_path
@@ -30,19 +31,6 @@ WALK_LIMIT = 500
 # Subfolders queued per folder: a library of thousands of film folders is sampled from its first ones instead of
 # spending the whole walk listing the top folder.
 SUBFOLDERS_PER_FOLDER = 16
-# NAS housekeeping folders (Synology, QNAP, Windows), compared casefolded; they hold no library files.
-NAS_FOLDERS = frozenset(
-    {
-        "#recycle",
-        "#snapshot",
-        "@eadir",
-        "@recycle",
-        "@recently-snapshot",
-        "$recycle.bin",
-        "lost+found",
-        "system volume information",
-    }
-)
 # Files per access-check request; the node checks each one on disk.
 CHECK_BATCH = 30
 # The longest Test access spends reading this app's own library folders. A stalled network mount blocks a directory

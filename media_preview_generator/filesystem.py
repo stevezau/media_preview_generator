@@ -7,8 +7,10 @@ import ctypes
 import os
 import stat
 import sys
-from collections.abc import Iterable, Mapping
-from typing import NamedTuple
+import threading
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import Future, wait
+from typing import NamedTuple, TypeVar
 
 # macOS has no /proc/self/mountinfo: there statfs(2) names the mount and its type (``_statfs_mount``), unless a test
 # passes a mount table of its own.
@@ -278,6 +280,52 @@ def mount_type_and_read_only(path: str, *, mountinfo_path: str = PROC_MOUNTINFO)
     return (found.fs_type, found.read_only) if found else None
 
 
+# NAS housekeeping folders (Synology, QNAP, Windows), compared casefolded; they hold no library files.
+NAS_FOLDERS = frozenset(
+    {
+        "#recycle",
+        "#snapshot",
+        "@eadir",
+        "@recycle",
+        "@recently-snapshot",
+        "$recycle.bin",
+        "lost+found",
+        "system volume information",
+    }
+)
+
+T = TypeVar("T")
+
+
+def read_within(budget_s: float, reads: list[Callable[[], T]]) -> list[T | None]:
+    """Do several disk reads at once and answer in time, whatever one stalled network mount does.
+
+    A stalled mount blocks a read in the kernel, where no timeout reaches it. Each read gets a daemon thread, not a
+    pool's: a stuck one must hold up neither the answer nor the app's exit.
+
+    Args:
+        budget_s: The longest to wait, for all of them together.
+        reads: What to run.
+
+    Returns:
+        Each read's result, None for one that wasn't done in time. A read that raised raises here.
+    """
+    futures: list[Future[T]] = []
+    for read in reads:
+        future: Future[T] = Future()
+        futures.append(future)
+
+        def run(read: Callable[[], T] = read, future: Future[T] = future) -> None:
+            try:
+                future.set_result(read())
+            except Exception as exc:
+                future.set_exception(exc)
+
+        threading.Thread(target=run, name="disk-read", daemon=True).start()
+    wait(futures, timeout=budget_s)
+    return [future.result() if future.done() else None for future in futures]
+
+
 # What the kernel and Docker mount for themselves; none of it holds a user's files.
 _SYSTEM_FS_TYPES = frozenset(
     {"proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "mqueue", "cgroup", "cgroup2", "overlay", "nsfs", "securityfs"}
@@ -285,13 +333,15 @@ _SYSTEM_FS_TYPES = frozenset(
 
 
 def mount_points(*, mountinfo_path: str = PROC_MOUNTINFO) -> list[str]:
-    """The folders mounted into this container, in mount order, without the system's own.
+    """What is mounted into this container, in mount order, without the system's own.
+
+    The mounts themselves aren't touched, so a stalled one can't hold this up. Some are files, not folders.
 
     Args:
         mountinfo_path: The mountinfo file to read (tests pass their own).
 
     Returns:
-        The visible mount points that are folders; none when mountinfo can't be read, as on macOS.
+        The visible mount points; none when mountinfo can't be read, as on macOS.
     """
     try:
         with open(mountinfo_path, encoding="utf-8", errors="surrogateescape") as fh:
@@ -301,7 +351,7 @@ def mount_points(*, mountinfo_path: str = PROC_MOUNTINFO) -> list[str]:
     return [
         mount.mount_point
         for mount in _visible_mounts(_parse_mountinfo(lines))
-        if mount.mount_point != "/" and mount.fs_type not in _SYSTEM_FS_TYPES and os.path.isdir(mount.mount_point)
+        if mount.mount_point != "/" and mount.fs_type not in _SYSTEM_FS_TYPES
     ]
 
 

@@ -8,15 +8,17 @@ written to is asked of the system, never tried.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
+from functools import partial
 from itertools import islice
 from typing import Any
 
 from ..allowed_paths import MEDIA_ROOT, user_path_within
 from ..config.paths import normalize_prefix, path_matches_prefix
-from ..filesystem import PROC_MOUNTINFO, mount_points, mount_type_and_read_only
+from ..filesystem import NAS_FOLDERS, PROC_MOUNTINFO, mount_points, mount_type_and_read_only, read_within
 from ..path_mapping import path_after_prefix, path_to_canonical_local
 from ..utils import get_config_dir
-from .base import Library, MediaItem, MediaServer, ServerConfig, ServerType
+from .base import Library, MediaItem, MediaServer, ServerConfig
 
 # A file or two may have been deleted since the server's last scan, so one missing file says nothing yet.
 _FILES_PER_FOLDER = 3
@@ -26,6 +28,8 @@ _ITEMS_READ = 200
 _SEARCH_DEPTH = 2
 # A folder with more subfolders than this holds titles, not libraries.
 _MAX_SUBFOLDERS = 100
+# The longest to wait for this app's disks, once for the files and once for the search: somebody is watching.
+_DISK_BUDGET_S = 10.0
 
 
 def check_files(server: MediaServer, config: ServerConfig, mappings: list[dict[str, Any]]) -> dict[str, Any]:
@@ -38,35 +42,54 @@ def check_files(server: MediaServer, config: ServerConfig, mappings: list[dict[s
 
     Returns:
         ``files``, a row for each library folder (``library_id``, ``library``, ``server_path``, ``local_path``,
-        ``status``, ``reason``, ``title``, ``kind``, ``size``), and ``suggested_mappings``, the mappings that would
-        make its missing files found. ``status`` is ``ok``, ``read_only`` (previews go beside the video and can't be
-        saved there), ``unreadable``, ``not_found``, ``empty`` (the library has no videos) or ``unlisted`` (the server
-        didn't list it; ``reason`` says why).
+        ``status``, ``reason``, ``title``, ``size``), and ``suggested_mappings``, the mappings that would make its
+        missing files found; two with one ``remote_prefix`` are copies to choose between. ``status`` is ``ok``,
+        ``read_only`` (previews go beside the video and can't be saved there), ``unreadable`` (or its disk didn't
+        answer in time), ``not_found``, ``empty`` (the library has no videos) or ``unlisted`` (the server didn't list
+        it; ``reason`` says why).
     """
-    files: list[dict[str, Any]] = []
-    suggested: list[dict[str, str]] = []
-    folders: list[str] | None = None
+    listed: list[tuple[Library, str, list[MediaItem]]] = []
+    unlisted: list[dict[str, Any]] = []
     for library in config.libraries:
         if not library.enabled:
             continue
         try:
             by_folder = _files_by_folder(server, library)
         except Exception as exc:  # one library the server can't list must not hide the others
-            files.append(_row(library, "unlisted", reason=str(exc)))
+            unlisted.append(_row(library, "unlisted", reason=str(exc)))
             continue
         if not by_folder:
-            files.append(_row(library, "empty"))
-        for folder, items in by_folder.items():
-            row = _check_folder(library, items, config, mappings)
-            files.append(row)
-            if row["status"] != "not_found":
-                continue
-            if folders is None:
-                folders = _folders_to_search()
-            mapping = _mapping_for(items[0].remote_path, folder, folders)
-            if mapping and mapping not in suggested:
-                suggested.append(mapping)
-    return {"files": files, "suggested_mappings": suggested}
+            unlisted.append(_row(library, "empty"))
+        listed.extend((library, folder, items) for folder, items in by_folder.items())
+
+    checks: list[Callable[[], dict[str, Any]]] = [
+        partial(_check_folder, library, items, config, mappings) for library, _, items in listed
+    ]
+    rows = [
+        row or _timed_out(library, items[0], mappings)
+        for row, (library, _, items) in zip(read_within(_DISK_BUDGET_S, checks), listed, strict=True)
+    ]
+    missing = [
+        (items[0].remote_path, folder)
+        for row, (_, folder, items) in zip(rows, listed, strict=True)
+        if row["status"] == "not_found"
+    ]
+    order = [library.id for library in config.libraries]
+    files = sorted(rows + unlisted, key=lambda row: order.index(row["library_id"]))
+    return {"files": files, "suggested_mappings": _suggest(missing)}
+
+
+def _suggest(missing: list[tuple[str, str]]) -> list[dict[str, str]]:
+    """The mappings that would make ``missing`` files found, each given with the library folder it is in."""
+    if not missing:
+        return []
+    folders = _folders_to_search()
+    found = read_within(_DISK_BUDGET_S, [partial(_mappings_for, path, folder, folders) for path, folder in missing])
+    suggested: list[dict[str, str]] = []
+    for mapping in (mapping for mappings in found for mapping in mappings or []):
+        if mapping not in suggested:
+            suggested.append(mapping)
+    return suggested
 
 
 def _files_by_folder(server: MediaServer, library: Library) -> dict[str, list[MediaItem]]:
@@ -94,7 +117,6 @@ def _row(
         "status": status,
         "reason": reason,
         "title": item.title if item else "",
-        "kind": (item.media_type if item else "") or "",
         "size": size,
     }
 
@@ -115,15 +137,15 @@ def _check_folder(
     if not os.access(path, os.R_OK):
         reason = "This app can't read that file. Check PUID and PGID on this app's container."
         return _row(library, "unreadable", item, path, reason=reason, size=size)
-    if _saves_beside_the_video(config) and not os.access(os.path.dirname(path), os.W_OK):
+    if config.saves_beside_the_video and not os.access(os.path.dirname(path), os.W_OK):
         return _row(library, "read_only", item, path, reason=_why_not_writable(os.path.dirname(path)), size=size)
     return _row(library, "ok", item, path, size=size)
 
 
-def _saves_beside_the_video(config: ServerConfig) -> bool:
-    if config.type is ServerType.JELLYFIN:
-        return bool((config.output or {}).get("save_with_media", True))
-    return config.type is ServerType.EMBY
+def _timed_out(library: Library, item: MediaItem, mappings: list[dict[str, Any]]) -> dict[str, Any]:
+    local = path_to_canonical_local(item.remote_path, mappings)
+    reason = f"{local} didn't answer within {_DISK_BUDGET_S:g} seconds. Check the disk or network share it is on."
+    return _row(library, "unreadable", item, local, reason=reason)
 
 
 def _why_not_writable(folder: str) -> str:
@@ -136,28 +158,43 @@ def _why_not_writable(folder: str) -> str:
 def _folders_to_search() -> list[str]:
     """The folders mounted into this container and those just below them, the top ones first."""
     config_dir = os.path.realpath(get_config_dir())
-    level = [folder for folder in mount_points(mountinfo_path=PROC_MOUNTINFO) if os.path.realpath(folder) != config_dir]
-    found = dict.fromkeys(level)
+    mounts = [folder for folder in mount_points(mountinfo_path=PROC_MOUNTINFO) if folder != config_dir]
+    searched = read_within(_DISK_BUDGET_S, [partial(_folders_by_depth, mount) for mount in mounts])
+    # A mount inside another one is met twice.
+    return list(
+        dict.fromkeys(
+            folder for depth in range(_SEARCH_DEPTH + 1) for levels in searched if levels for folder in levels[depth]
+        )
+    )
+
+
+def _folders_by_depth(mount: str) -> list[list[str]]:
+    """``mount``, then the folders in it, then those in them. A mounted file has none."""
+    levels = [[mount] if os.path.isdir(mount) else []]
     for _ in range(_SEARCH_DEPTH):
-        level = [subfolder for folder in level for subfolder in _subfolders(folder)]
-        found.update(dict.fromkeys(level))
-    return list(found)
+        levels.append([subfolder for folder in levels[-1] for subfolder in _subfolders(folder)])
+    return levels
 
 
 def _subfolders(folder: str) -> list[str]:
     try:
         with os.scandir(folder) as entries:
-            names = [entry.path for entry in entries if entry.is_dir() and not entry.name.startswith(".")]
+            names = [
+                entry.path
+                for entry in entries
+                if not entry.name.startswith(".") and entry.name.casefold() not in NAS_FOLDERS and entry.is_dir()
+            ]
     except OSError:
         return []
     return sorted(names) if len(names) <= _MAX_SUBFOLDERS else []
 
 
-def _mapping_for(server_path: str, library_folder: str, folders: list[str]) -> dict[str, str] | None:
-    """The path mapping that turns ``server_path`` into the same file in one of ``folders``, or None.
+def _mappings_for(server_path: str, library_folder: str, folders: list[str]) -> list[dict[str, str]]:
+    """The path mappings that turn ``server_path`` into the same file in one of ``folders``.
 
-    Everything below the library folder has to be the same on both sides; of the folders that fit, the one that shares
-    the most of the path wins, so libraries beside each other get one mapping.
+    Everything below the library folder has to be the same on both sides; of the folders that fit, the ones that share
+    the most of the path win, so libraries beside each other get one mapping. More than one is left when this app
+    holds copies of the file, such as a backup of the library: only the user knows which one the server plays.
 
     Args:
         server_path: The file as the server names it.
@@ -167,7 +204,7 @@ def _mapping_for(server_path: str, library_folder: str, folders: list[str]) -> d
     path = server_path.strip().replace("\\", "/")
     parts = path.split("/")
     if ".." in parts:
-        return None
+        return []
     below = path_after_prefix(path, normalize_prefix(library_folder)) if library_folder else ""
     # Without its library folder, a file's own folder and name have to match.
     shared = below.count("/") or 2
@@ -175,9 +212,16 @@ def _mapping_for(server_path: str, library_folder: str, folders: list[str]) -> d
         remote = "/".join(parts[:start])
         if not remote.strip("/"):
             continue
+        fits: list[tuple[str, dict[str, str]]] = []
         for folder in folders:
             local = os.path.join(folder, *parts[start:])
             mapping = {"remote_prefix": remote, "local_prefix": folder}
-            if os.path.isfile(local) and path_to_canonical_local(server_path, [mapping]) == local:
-                return mapping
-    return None
+            if path_to_canonical_local(server_path, [mapping]) != local:
+                continue
+            found = user_path_within(local, MEDIA_ROOT)
+            # The same folder mounted twice is one place.
+            if found and os.path.isfile(found) and not any(os.path.samefile(found, other) for other, _ in fits):
+                fits.append((found, mapping))
+        if fits:
+            return [mapping for _, mapping in fits]
+    return []

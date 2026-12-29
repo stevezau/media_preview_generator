@@ -84,10 +84,18 @@
         const fix = $('fileCheckFix');
         fix.replaceChildren();
         if (mappings.length) {
-            const pairs = mappings.map((m) => `${escapeHtml(server)}: ${code(m.remote_prefix)}<br>This app: ${code(m.local_prefix)}`);
-            const use = button(mappings.length === 1 ? 'Use this mapping' : 'Use these mappings', () => onUseMapping(mappings));
-            use.className = 'btn btn-primary btn-sm';
-            fix.append(row({ tone: 'bad', title: `${server} and this app use different folders`, detail: pairs.join('<br>'), action: use }));
+            const copies = new Set(mappings.map((m) => m.remote_prefix)).size < mappings.length;
+            // Copies of a library are offered one by one: only the user knows which one the server plays.
+            for (const offer of copies ? mappings.map((mapping) => [mapping]) : [mappings]) {
+                const pairs = offer.map((m) => `${escapeHtml(server)}: ${code(m.remote_prefix)}<br>This app: ${code(m.local_prefix)}`);
+                const use = button(offer.length === 1 ? 'Use this mapping' : 'Use these mappings', () => onUseMapping(offer));
+                use.className = 'btn btn-primary btn-sm';
+                fix.append(row({
+                    tone: 'bad',
+                    title: copies ? `Is this the folder ${server} uses?` : `${server} and this app use different folders`,
+                    detail: pairs.join('<br>'), action: use,
+                }));
+            }
         } else if (answer.files.some((file) => file.status === 'not_found')) {
             fix.append(row({
                 tone: 'bad', title: 'This app can\'t see your media',
@@ -131,7 +139,8 @@
             await waitedFor.finished;
         } while (waitedFor !== check);
         if (check.error) return `${check.error.replace(/\.$/, '')}.`;
-        const libraries = [...new Set((check.files || []).filter((file) => !isUsable(file)).map((file) => file.library))];
+        if (!check.files || !check.files.length) return 'This server has no libraries to make previews for yet.';
+        const libraries = [...new Set(check.files.filter((file) => !isUsable(file)).map((file) => file.library))];
         return libraries.length ? `This app can't use the files of ${libraries.join(', ')} yet, so they get no previews.` : '';
     }
 
@@ -278,9 +287,11 @@
         }
         const { mustFix, recommended } = health.splitChecks(data.sections);
         const withFix = (items) => items.map(({ check: setting }) => ({ setting, action: plainFix(setting) }));
+        // `bulk: false` is a change that reaches beyond its row, so it is never made together with others.
+        const together = ({ setting, action }) => action && setting.bulk !== false;
         const settings = withFix(mustFix);
-        const fixes = settings.filter(({ action }) => action);
-        const byHand = settings.filter(({ action }) => !action);
+        const fixes = settings.filter(together);
+        const byHand = settings.filter((item) => !together(item));
         const atNight = withFix(recommended.filter((item) => item.check.id === SHOWN_AT_NIGHT));
         return [
             ...(fixes.length ? [fixesRow(server, `Settings to change in ${server.name}`, fixes)] : []),
@@ -333,7 +344,8 @@
             start.onclick = () => tryFile(server, file);
         } else {
             $('tryTitle').textContent = 'Setup is finished';
-            $('tryLead').textContent = 'There is no video to try yet: this app found none it can use in your libraries. Their paths are on the Servers page.';
+            $('tryLead').textContent = check.error
+                || 'There is no video to try yet: this app found none it can use in your libraries. Their paths are on the Servers page.';
         }
         $('setupNextSteps').replaceChildren(
             ...(file ? [everythingRow(server)] : []),

@@ -91,7 +91,7 @@ class JellyfinConnection(EmbyishHealthClient):
         Jellyfin's data folder and the recommended library options, plugin
         requirement and readiness checks all flip accordingly.
         """
-        return not bool((self._config.output or {}).get("save_with_media", True))
+        return not self._config.saves_beside_the_video
 
     def _request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
         key = (self._config.url or "").rstrip("/")

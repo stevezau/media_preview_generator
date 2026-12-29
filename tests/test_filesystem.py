@@ -3,6 +3,7 @@
 import errno
 import os
 import shutil
+import threading
 
 import pytest
 
@@ -16,6 +17,7 @@ from media_preview_generator.filesystem import (
     is_network_filesystem,
     mount_root,
     mount_type_and_read_only,
+    read_within,
 )
 
 MOUNTINFO = """\
@@ -481,3 +483,22 @@ def test_disk_identity_is_the_size_and_mtime_and_none_for_a_file_that_cannot_be_
     assert disk_identity(str(video)) == (5, 1_234_000_000_000)
     assert disk_identity(str(tmp_path / "gone.mkv")) is None
     assert disk_identity(str(video / "below a file")) is None
+
+
+class TestReadWithin:
+    def test_a_read_that_hangs_costs_only_its_own_answer(self):
+        over = threading.Event()
+        try:
+            assert read_within(0.2, [lambda: "a", lambda: over.wait(20), lambda: "c"]) == ["a", None, "c"]
+        finally:
+            over.set()
+
+    def test_a_read_that_fails_fails_here(self):
+        def broken() -> None:
+            raise PermissionError("no")
+
+        with pytest.raises(PermissionError):
+            read_within(5, [broken])
+
+    def test_nothing_to_read(self):
+        assert read_within(5, []) == []
