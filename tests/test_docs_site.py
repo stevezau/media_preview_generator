@@ -598,6 +598,15 @@ class TestLanding:
         assert -1 not in positions, dict(zip(LANDING_SECTIONS, positions, strict=True))
         assert positions == sorted(positions)
 
+    def test_job_table_says_yes_only_for_servers_that_have_the_job(self, site: Path) -> None:
+        home = (site / "index.html").read_text(encoding="utf-8")
+        table = home.split('id="jobs"', 1)[1].split("</table>", 1)[0].split("<tbody>", 1)[1]
+        rows = [re.findall(r"<td>(.*?)</td>", row, re.DOTALL) for row in table.split("<tr>")[1:]]
+        jobs = yaml.safe_load((DOCS_DIR / "_data" / "jobs.yml").read_text(encoding="utf-8"))
+        shown = [(re.search(r">([^<]+)</a>", row[0]).group(1), *row[1:]) for row in rows]
+        other = {True: "No", False: "Yes"}
+        assert shown == [(j["name"], j["runs_on"], "Yes", *[other[j.get("plex_only", False)]] * 2) for j in jobs]
+
     def test_every_feature_card_link_is_a_built_page(self, site: Path) -> None:
         # home.html renders a card's `url` itself, so test_docs_links (Markdown links only) never sees it.
         features = yaml.safe_load((DOCS_DIR / "_data" / "features.yml").read_text(encoding="utf-8"))

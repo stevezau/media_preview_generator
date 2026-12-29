@@ -1,7 +1,7 @@
 # The landing page's "You decide how it's done" cards. Three, one row of grid--trio.
 - title: Previews
   body: >-
-    Set how often a picture is taken (every 1 to 60 seconds), how sharp it is, and how HDR is converted.
+    Set how often a thumbnail is made (every 1 to 60 seconds), how sharp it is, and how HDR is converted.
   url: /reference/
   link: Every setting
 - title: Intros and credits

@@ -43,7 +43,7 @@ Your media server keeps streaming and gets the finished results. The work can ru
 
 ## You decide how it's done
 
-- Set how often a preview picture is taken (every 1 to 60 seconds), how sharp it is, and how HDR is converted.
+- Set how often a thumbnail is made (every 1 to 60 seconds), how sharp it is, and how HDR is converted.
 - Pick which sources to trust for intros and credits. The Inspector shows every marker on the video, and you can move,
   add or lock one by hand.
 - Pick which GPU or CPU does which job, how many files at once, and at what hours.
@@ -114,7 +114,7 @@ nightly maintenance. Schedules and the Recently added scan catch the rest. See
 When several servers hold a file, it is decoded once and each server gets its own format. Files with current previews
 are skipped, and a replaced file, such as a Radarr upgrade, is redone.
 
-### HDR, Dolby Vision and awkward files
+### HDR, Dolby Vision and files a GPU can't read
 
 HDR and Dolby Vision are tone-mapped, so previews don't come out grey or green (see
 [HDR](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)). If one GPU can't read a file, your
