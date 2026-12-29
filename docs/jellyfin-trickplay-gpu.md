@@ -1,11 +1,13 @@
 ---
-title: Faster Jellyfin trickplay generation with a GPU
-heading: Faster Jellyfin trickplay generation
-description: Speed up Jellyfin trickplay with its own settings first (threads, key frames, hardware decode, tone mapping),
-  then offload it to a GPU container.
+title: "Jellyfin trickplay images: why they take so long and how to speed them up"
+heading: "Jellyfin trickplay: why it is slow and how to speed it up"
+description: What Jellyfin trickplay images are, the settings that make them faster, how to turn them off, and how to make
+  them on a GPU outside Jellyfin.
 ---
 
-If a backlog is still too slow after tuning Jellyfin, or you also run Plex or Emby, Media Preview Generator can write Jellyfin's native trickplay images from a GPU in its own Docker container. That needs Jellyfin 10.10 or newer. The images go next to each video, or into Jellyfin's config folder if you want the media kept read-only.
+Trickplay images are the small pictures Jellyfin shows while you drag a video's timeline. Jellyfin makes them with FFmpeg on one CPU thread and decodes the whole video by default, so a large library can take days.
+
+Start with [Jellyfin's own settings](#start-with-jellyfins-own-settings): key-frame-only extraction speeds it up a lot. If a backlog is still too slow, or you also run Plex or Emby, Media Preview Generator can [make the same images](#how-media-preview-generator-writes-trickplay) on a GPU, on this machine or another one. That needs Jellyfin 10.10 or newer.
 
 ![Jellyfin's web player mid-scrub, showing a preview thumbnail this app made](images/player-jellyfin.webp)
 
@@ -25,6 +27,12 @@ Jellyfin makes trickplay images itself (10.9 and newer). Most of its speed optio
 Hardware decoding is not a guaranteed win. A Jellyfin core team member [has said](https://forum.jellyfin.org/t-solved-trickplay-slow-w-nvidia-gpu-nvdec) its use in 10.9 trickplay is "not the most efficient", and users report it failing on some files or not beating the CPU ([report](https://github.com/jellyfin/jellyfin/issues/13468)). Test on a few files before relying on it.
 
 For HDR that looks grey or washed out, turn on tone mapping in Jellyfin's transcoding settings. Jellyfin only tone-maps trickplay when it is on ([HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md)).
+
+## Where the images are, and how to turn trickplay off
+
+Jellyfin keeps them in its own data folder, or next to each video when **Save trickplay images next to media** is on for the library.
+
+To stop making them, open the library's settings (**Dashboard → Libraries**, then **Manage Library**) and clear **Enable trickplay image extraction**. Jellyfin then also deletes that library's trickplay images on its next refresh. Keep it on if this app makes that library's trickplay, because those images go too.
 
 ## When to move it off Jellyfin
 

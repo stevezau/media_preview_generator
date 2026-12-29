@@ -11,14 +11,14 @@
     <Support>https://github.com/stevezau/media_preview_generator/issues</Support>
     <Project>https://github.com/stevezau/media_preview_generator</Project>
     <Overview>
-Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin, plus chapter thumbnails, volume levelling and subtitle sync for Plex.
+Media Preview Generator takes the slowest jobs off Plex, Emby and Jellyfin and runs them on your spare GPUs and CPUs: preview thumbnails and Skip Intro and Skip Credits markers for all three, plus loudness analysis, voice activity for subtitle sync and chapter thumbnails for Plex.
 It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows), or the CPU.
 
 If you installed the old plex_generate_vid_previews image, switch this container's repository to stevezzau/media_preview_generator. The old image is no longer updated.
 
 Open http://[IP]:8080 after the container starts. The setup wizard connects your servers. This template seeds a Plex connection below. Add Emby and Jellyfin servers in the web UI.
 
-To use a GPU in another machine, run this image there with MODE=node and add it under Settings > Nodes.
+To use a GPU in another machine, open Settings, Nodes, Add node in the web UI and run the command it gives you on that machine.
 
 Network: if your Plex container uses a custom network (such as br1 or macvlan), set Network Type to the same network so this container can reach Plex.
 

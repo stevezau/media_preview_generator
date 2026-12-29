@@ -26,8 +26,8 @@ LLMS = (REPO_ROOT / "docs" / "llms.txt").read_text(encoding="utf-8")
 CONFIG = yaml.safe_load((REPO_ROOT / "docs" / "_config.yml").read_text(encoding="utf-8"))
 ROOT = f"{CONFIG['url']}{CONFIG.get('baseurl') or ''}/"
 LINK_TARGET = re.compile(r"\]\(([^)\s]+)\)|(?:src|href)=\"([^\"]+)\"")
-README_SECTIONS = ["What it does", "What it looks like", "Features", "Where it fits", "Quick start",
-                   "Documentation", "Support the project", "Get help", "License"]  # fmt: skip
+README_SECTIONS = ["What it takes over", "You decide how it's done", "Quick start", "What it looks like", "Features",
+                   "Where it fits", "Documentation", "Support the project", "Get help", "License"]  # fmt: skip
 
 
 def _targets(text: str) -> list[str]:
@@ -69,23 +69,28 @@ class TestReadme:
         headings = re.findall(r"^## (.+)$", README, re.MULTILINE)
         assert headings == README_SECTIONS
 
-    def test_build_badge_follows_the_branch_ci_runs_on(self) -> None:
-        # ci.yml runs on pushes to dev, tags and PRs; a branch=main badge would show one old run forever.
-        query = parse_qs(urlsplit(_shields()["build"]).query)
-        assert (query.get("branch"), query.get("event")) == (["dev"], ["push"])
-        assert "actions/workflows/ci.yml?query=branch%3Adev+event%3Apush" in README
-
     def test_release_badge_shows_githubs_latest_release(self) -> None:
         # Plugin releases are never marked "latest" (#297), so GitHub's latest is the app's. A `filter=`
         # makes shields.io pick the newest matching tag by date instead, and that was an emby-plugin tag.
         assert "filter" not in parse_qs(urlsplit(_shields()["release"]).query)
 
-    def test_hero_is_the_players_image_credited_under_its_licence(self) -> None:
+    def test_hero_is_the_scrubbing_clip_credited_under_its_licence(self) -> None:
         # CC BY 3.0 requires the credit wherever Tears of Steel frames are shown.
-        assert "docs/images/players-3up.webp" in README
+        assert "docs/images/scrub.webp" in README
         assert re.search(
             r"<sub>Tears of Steel, \(CC\) Blender Foundation \| mango\.blender\.org,[^<]*CC BY 3\.0[^<]*</sub>", README
         )
+
+    def test_the_landing_page_lists_the_same_jobs(self) -> None:
+        table = README.split("## What it takes over\n\n", 1)[1].split("\n\n", 1)[0].splitlines()[2:]
+        rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table]
+        readme_jobs = []
+        for name, runs_on, plex, emby, jellyfin in rows:
+            title, page, anchor = re.match(r"\[([^\]]+)\]\(docs/([\w-]+)\.md(#[\w-]+)?\)", name).groups()
+            assert plex == "✓" and emby == jellyfin, title
+            readme_jobs.append((title, f"/{page}/{anchor or ''}", runs_on, not emby))
+        jobs = yaml.safe_load((REPO_ROOT / "docs" / "_data" / "jobs.yml").read_text(encoding="utf-8"))
+        assert [(j["name"], j["url"], j["runs_on"], j.get("plex_only", False)) for j in jobs] == readme_jobs
 
 
 class TestDockerHubReadme:

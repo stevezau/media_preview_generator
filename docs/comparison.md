@@ -16,6 +16,8 @@ If your server's built-in preview generator keeps up with your library, keep usi
 - A new episode has no previews for hours. The built-ins work on a schedule or a library scan ([P2][p2], [J2][j2], [E2][e2]), not when Sonarr or Radarr imports a file.
 - HDR previews look grey, or Dolby Vision looks green. See the HDR / Dolby Vision row below.
 - You run more than one of Plex, Emby and Jellyfin. Each built-in decodes the file again for its own server.
+- Plex is busy "Generating loudness data". You can [turn that off or move it to another CPU](plex-loudness-normalization.md).
+- Skip Intro or Skip Credits never shows up, or only on some titles. See the Skip Intro row below, and [the other tools that make markers](#other-tools-you-may-see-suggested).
 
 If none of these apply, keep the built-in.
 
@@ -27,9 +29,9 @@ If none of these apply, keep the built-in.
 | **Where it runs** | Its own container, on the media server's host or another machine. Other machines can join as [worker nodes](remote-nodes.md). | Inside Plex Media Server | Inside Jellyfin. By default FFmpeg runs at below-normal priority with 1 thread. [J1][j1] | Inside Emby Server |
 | **When it runs** | Per file on a webhook (Sonarr, Radarr, Plex, Emby, Jellyfin, Tdarr, custom). Also Recently Added polling, cron/interval schedules, or manual. | During scheduled maintenance, and optionally when media is added [P2][p2] | A scheduled task, and optionally during library scans [J1][j1] [J2][j2] | A scheduled task and library scans [E2][e2] |
 | **Servers covered** | Plex, Emby and Jellyfin, any mix and number. One decode per file. | Plex | Jellyfin | Emby |
-| **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or another GPU with a hardware Vulkan driver. | Plex staff: not tone-mapped on all systems. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] Green Dolby Vision is still user-reported in 2026. [J4][j4] | Tone mapping is done in Emby's core (user reports). [E3][e3] |
+| **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver. | Plex staff: not tone-mapped on all systems. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] Green Dolby Vision is still user-reported in 2026. [J4][j4] | Tone mapping is done in Emby's core (user reports). [E3][e3] |
 | **Output location** | Each server's own location: Plex config folder; Emby BIF next to the video; Jellyfin trickplay next to the video, or in Jellyfin's data folder with the plugin | BIF files in the Plex config folder [P4][p4] [P2][p2] | Jellyfin's data folder, or next to the video when "save with media" is on [J1][j1] | Next to the video or in Emby's metadata folder [E4][e4] |
-| **Skip Intro / Skip Credits** | Plex, Emby and Jellyfin, detected once per file. Plex needs Plex Pass on the server and for viewers. Emby and Jellyfin need this app's plugin. Emby Skip Intro needs Premiere. [Requirements](skip-intro-credits.md) | TV intros, and credits on episodes and movies. Needs Plex Pass for the server's admin and for each viewer (or their Plex Home). [P7][p7] [P8][p8] | No detection of its own. Jellyfin 10.10 and later store skip segments that a plugin makes, and its web player offers to skip them. Jellyfin's own plugin makes them from chapter names. [J6][j6] | Detects TV intros, one season at a time. Skip Intro is an Emby Premiere feature. [E7][e7] [E5][e5] |
+| **Skip Intro / Skip Credits** | Plex, Emby and Jellyfin, detected once per file. Plex needs Plex Pass on the server and for viewers. Emby and Jellyfin need this app's plugin. Emby Skip Intro needs Premiere. You can move, add or lock a marker by hand. [Requirements](skip-intro-credits.md) | TV intros, and credits on episodes and movies. Needs Plex Pass for the server's admin and for each viewer (or their Plex Home). [P7][p7] [P8][p8] | No detection of its own. Jellyfin 10.10 and later store skip segments that a plugin makes, and its web player offers to skip them. Jellyfin's own plugin makes them from chapter names. [J6][j6] | Detects TV intros, one season at a time. Skip Intro is an Emby Premiere feature. [E7][e7] [E5][e5] |
 | **Setup** | Docker container, GPU passthrough, mounts, path mappings if paths differ, server sign-in | One setting | Per-library setting plus trickplay options | Per-library setting |
 | **Price** | Free, MIT licence | Free. No Plex Pass needed. [P5][p5] | Free, open source | Free. No Emby Premiere needed. [E5][e5] |
 
@@ -37,12 +39,21 @@ The mounts depend on the server: the Plex config folder read-write for Plex, and
 
 With several servers, each still gets its own format and place ([Per-vendor output formats](multi-server.md#per-vendor-output-formats)).
 
+## Loudness and voice activity in Plex
+
+Plex does both of these itself, on the Plex machine's CPU. This app can do them on CPU workers you choose, including another machine's, and stores the results in Plex.
+
+- **Loudness analysis**, for **Normalize Loudness**. Plex runs it by default from version 1.43.4, as files are added and during scheduled maintenance. [P9][p9] [How to move it](plex-loudness-normalization.md)
+- **Voice activity**, for **Auto-Sync Subtitles**. Plex leaves it off by default and reads each video's first audio track. [P10][p10] [How to move it](plex-subtitle-auto-sync.md)
+
+Both playback features need Plex Pass.
+
 ## What the built-ins do better
 
 - They are already in the server. There is no container to run, no GPU to pass through and no path mapping to get right.
 - There is one system to maintain.
 - They already have write access to where previews are stored. This app needs write access to the Plex config folder, or to your media folders for Emby and Jellyfin.
-- Jellyfin has hardware options of its own. On a Jellyfin-only server with a spare Intel or AMD GPU, its own settings may be enough. See [Faster Jellyfin trickplay generation](jellyfin-trickplay-gpu.md).
+- Jellyfin has hardware options of its own. On a Jellyfin-only server with a spare Intel or AMD GPU, its own settings may be enough. See [Jellyfin trickplay](jellyfin-trickplay-gpu.md).
 
 ## Which should you use?
 
@@ -63,6 +74,10 @@ With several servers, each still gets its own format and place ([Per-vendor outp
 ## Other tools you may see suggested
 
 - The "MediaInfo for Emby" plugin family added HDR-to-SDR tone mapping for BIF thumbnails. It was removed once Emby's core did this. [E3][e3] An older alpha Windows CLI, "Bif Generator", predates Emby's native BIF support. [E6][e6]
+- [Intro Skipper](https://github.com/intro-skipper/intro-skipper) is a Jellyfin plugin that finds intros and credits inside Jellyfin, with no extra container. Its current version needs Jellyfin 12.4.0 or newer. If Jellyfin is your only server and it has CPU to spare, start there. [T1][t1]
+- [EmbyCredits](https://github.com/yocksers/EmbyCredits) is an Emby plugin that finds the end credits of TV episodes from on-screen text, audio or black frames. [T2][t2]
+- TheIntroDB has an [Emby plugin](https://github.com/TheIntroDB/emby-plugin) that fetches intro and credits times from its online database. It doesn't analyse your files. [T3][t3]
+- [plex-loudness](https://github.com/Jarsky/plex-loudness) fills in Plex's loudness data with FFmpeg, on one or several machines. [T4][t4]
 - Small BIF CLIs: [entrez/bifgen](https://github.com/entrez/bifgen), [amankumarsingh77/bif-generator](https://github.com/amankumarsingh77/bif-generator), shell scripts such as [this gist](https://gist.github.com/Voldrix/a66cb5c66dfae00e3f1e931e7a368adf), and [Roku's biftool](https://developer.roku.com/dev/docs/bif-file-creation). Each makes one BIF from one file. None has a GPU decode path, and none knows where a media server expects the file.
 - Jellyscrub, the Jellyfin plugin that trickplay replaced, is not maintained after Jellyfin 10.9.0. [J5][j5]
 
@@ -78,6 +93,8 @@ All checked on the date at the top of this page unless a line says otherwise. "U
 - **P6.** Plex Support, [Advanced, Hidden Server Settings](https://support.plex.tv/articles/201105343-advanced-hidden-server-settings/) (last modified 8 December 2022): `GenerateBIFFrameInterval`, default 2 seconds.
 - **P7.** Plex Support, [Skip TV Show Intros](https://support.plex.tv/articles/skip-content/) (last modified 19 August 2024): detecting intros needs Plex Pass on the server admin's account, and skipping them needs it on the viewer's account or their Plex Home's admin. Intros are found by matching episodes' audio within a season.
 - **P8.** Plex Support, [Credits Detection](https://support.plex.tv/articles/credits-detection/) (last modified 19 August 2024): credits on episodes and movies, with the same Plex Pass rule for personal media.
+- **P9.** Plex Support, [Audio Track Enhancements for Video](https://support.plex.tv/articles/audio-track-enhancements-for-video/), checked in December 2026.
+- **P10.** Plex Support, [Auto-Sync Subtitles](https://support.plex.tv/articles/auto-sync-subtitles/), checked in December 2026: "never" is the default for **Generate voice activity data**, and the server analyses "the primary (first) audio stream".
 - **J1.** Jellyfin source, [TrickplayOptions.cs](https://github.com/jellyfin/jellyfin/blob/master/MediaBrowser.Model/Configuration/TrickplayOptions.cs): hardware acceleration, hardware encoding and key-frame-only extraction default to off; `ProcessThreads` 1; `ProcessPriority` BelowNormal. Hardware MJPEG encoding is limited to QSV, VA-API, VideoToolbox and RKMPP ([jellyfin-web string](https://github.com/jellyfin/jellyfin-web/blob/master/src/strings/en-us.json), `LabelTrickplayAccelEncodingHelp`). Each library's options ([LibraryOptions.cs](https://github.com/jellyfin/jellyfin/blob/master/MediaBrowser.Model/Configuration/LibraryOptions.cs)) include `ExtractTrickplayImagesDuringLibraryScan` and `SaveTrickplayWithMedia`.
 - **J2.** [jellyfin/jellyfin#11549](https://github.com/jellyfin/jellyfin/issues/11549).
 - **J3.** [jellyfin/jellyfin#13142](https://github.com/jellyfin/jellyfin/issues/13142) (confirmed by a core developer in the thread).
@@ -91,6 +108,7 @@ All checked on the date at the top of this page unless a line says otherwise. "U
 - **E5.** [Emby Premiere Feature Matrix](https://emby.media/support/articles/Premiere-Feature-Matrix.html): preview thumbnail generation is not a Premiere feature; Intro Skipping is Premiere-only.
 - **E6.** Emby forum, [Bif Generator Windows tool](https://emby.media/community/topic/71614-bif-generator-windows-tool/).
 - **E7.** Emby docs, [Intro Skip](https://emby.media/support/articles/Intro-Skip.html): "Requires Emby Server 4.7 or later and an Emby Premiere subscription". Detection runs per TV season and needs at least two episodes.
+- **T1 to T4.** The README of each project, checked in December 2026: [Intro Skipper](https://github.com/intro-skipper/intro-skipper#readme), [EmbyCredits](https://github.com/yocksers/EmbyCredits#readme), [TheIntroDB for Emby](https://github.com/TheIntroDB/emby-plugin#readme) and [plex-loudness](https://github.com/Jarsky/plex-loudness#readme).
 
 This app's own behaviour is documented in [Getting started](getting-started.md), the [Multi-server guide](multi-server.md) and [HDR & Dolby Vision](guides.md#hdr--dolby-vision).
 
@@ -102,6 +120,8 @@ This app's own behaviour is documented in [Getting started](getting-started.md),
 [p6]: https://support.plex.tv/articles/201105343-advanced-hidden-server-settings/
 [p7]: https://support.plex.tv/articles/skip-content/
 [p8]: https://support.plex.tv/articles/credits-detection/
+[p9]: https://support.plex.tv/articles/audio-track-enhancements-for-video/
+[p10]: https://support.plex.tv/articles/auto-sync-subtitles/
 [j1]: https://github.com/jellyfin/jellyfin/blob/master/MediaBrowser.Model/Configuration/TrickplayOptions.cs
 [j2]: https://github.com/jellyfin/jellyfin/issues/11549
 [j3]: https://github.com/jellyfin/jellyfin/issues/13142
@@ -115,3 +135,7 @@ This app's own behaviour is documented in [Getting started](getting-started.md),
 [e5]: https://emby.media/support/articles/Premiere-Feature-Matrix.html
 [e6]: https://emby.media/community/topic/71614-bif-generator-windows-tool/
 [e7]: https://emby.media/support/articles/Intro-Skip.html
+[t1]: https://github.com/intro-skipper/intro-skipper#readme
+[t2]: https://github.com/yocksers/EmbyCredits#readme
+[t3]: https://github.com/TheIntroDB/emby-plugin#readme
+[t4]: https://github.com/Jarsky/plex-loudness#readme

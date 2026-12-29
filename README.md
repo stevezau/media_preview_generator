@@ -1,33 +1,26 @@
-<!-- PROJECT SHIELDS: reference-style (defined at the bottom), amber like the docs site. -->
 <div align="center">
-
-[![Build][build-shield]][build-url]
-[![Release][release-shield]][release-url]
-[![Coverage][codecov-shield]][codecov-url]
-[![Docker Pulls][docker-shield]][docker-url]
-[![Image Size][size-shield]][docker-url]
-[![Stargazers][stars-shield]][stars-url]
-[![Issues][issues-shield]][issues-url]
-[![MIT License][license-shield]][license-url]
-[![AI-Assisted][ai-shield]][ai-url]
-[![Buy me a coffee][kofi-shield]][kofi-url]
-
-</div>
-
-<div align="center">
-  <img src="docs/images/icon.svg" alt="" width="110" height="110">
+  <img src="docs/images/icon.svg" alt="" width="96" height="96">
 
   <h1 align="center">Media Preview Generator</h1>
 
+  <h3 align="center">Take the slowest jobs off your media server</h3>
+
   <p align="center">
-    Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin, plus chapter thumbnails, volume levelling and subtitle sync for Plex.
-    It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows), or the CPU.
+    Making previews, finding intros and analysing audio can keep Plex, Emby or Jellyfin busy for days on a big library.
     <br />
-    <br />
-    <a href="https://mediapreviewgenerator.dev/"><strong>Explore the docs »</strong></a>
-    <br />
-    <br />
+    This app does that work on your spare GPUs and CPUs, on the same machine or another one.
+  </p>
+
+[![Release][release-shield]][release-url]
+[![Docker Pulls][docker-shield]][docker-url]
+[![Stargazers][stars-shield]][stars-url]
+[![MIT License][license-shield]][license-url]
+[![AI-Assisted][ai-shield]][ai-url]
+
+  <p align="center">
     <a href="#quick-start">Quick start</a>
+    &middot;
+    <a href="https://mediapreviewgenerator.dev/">Docs</a>
     &middot;
     <a href="https://mediapreviewgenerator.dev/comparison/">How it compares</a>
     &middot;
@@ -37,82 +30,33 @@
   </p>
 </div>
 
-![Tears of Steel in the Plex, Jellyfin and Emby web players, each showing a preview thumbnail over the seek bar](docs/images/players-3up.webp)
+![A media server's web player playing Tears of Steel: the pointer moves along the seek bar and a preview thumbnail of each scene follows it](docs/images/scrub.webp)
 
 <sub>Tears of Steel, (CC) Blender Foundation | mango.blender.org,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
-## What it does
+## What it takes over
 
-Plex, Emby and Jellyfin make previews inside the server, mostly on the CPU and on a schedule, so tonight's episode has a
-blank timeline until the next maintenance window. This app makes them on your GPU as each file arrives. When more than
-one server holds a file, it decodes the file once and writes each server's own format. It also finds intros and end
-credits and sends the markers to each server.
+| Job | Runs on | Plex | Emby | Jellyfin |
+| --- | --- | :---: | :---: | :---: |
+| [Preview thumbnails](docs/how-to.md) (BIF files, trickplay) | GPU or CPU | ✓ | ✓ | ✓ |
+| [Skip Intro and Skip Credits](docs/skip-intro-credits.md) | GPU or CPU | ✓ | ✓ | ✓ |
+| [Loudness analysis](docs/plex-loudness-normalization.md), for even volume | CPU | ✓ | | |
+| [Voice activity](docs/plex-subtitle-auto-sync.md), for subtitle sync | CPU | ✓ | | |
+| [Chapter thumbnails](docs/guides.md#plex-chapter-thumbnails) | CPU | ✓ | | |
 
-## What it looks like
+Your media server keeps streaming and gets the finished results. The work can run on:
 
-| Dashboard |
-| --- |
-| ![The Dashboard: three connected servers, GPU and CPU workers making previews with speed and ETA, and the job queue](docs/images/dashboard.webp) |
+- the media server's own GPU: NVIDIA, Intel or AMD on Linux, NVIDIA on Windows
+- a GPU or CPU in another machine, added as a [worker node](docs/remote-nodes.md) by pasting one command there
+- a Mac with Apple silicon, as a worker node
 
-| A finished job: one file, previews on all three servers |
-| --- |
-| ![A completed job's details with the Files tab open: one file marked Generated, with Home Plex, Home Jellyfin and Home Emby listed as its servers](docs/images/tour-publish.webp) |
+## You decide how it's done
 
-| Automation: the webhook URL to paste into Sonarr or Radarr |
-| --- |
-| ![The Automation page's Sonarr and Radarr card with the Sonarr webhook URL](docs/images/tour-trigger.webp) |
-
-## Features
-
-### Fast previews on your GPU
-
-If one GPU can't read a file, your other GPUs try, then the CPU. HDR and Dolby Vision previews keep their colors (see
-[HDR](docs/hdr-dolby-vision-thumbnails.md)).
-
-### Starts when a file arrives
-
-Sonarr, Radarr, Tdarr and your media server can tell the app about new files. Schedules and the Recently added scan
-catch the rest. See [webhooks and schedules](docs/guides.md).
-
-### One file, every server
-
-Plex and Emby get BIF files, Jellyfin gets trickplay. Files with current previews are skipped, and a replaced file, such
-as a Radarr upgrade, is redone.
-
-### Skip Intro and Skip Credits
-
-Plex needs Plex Pass, Emby needs Premiere for Skip Intro, and Jellyfin and Emby need this app's plugin. It is off until
-you turn it on. When the app isn't sure, it sends nothing, and you can add or adjust a marker in the Inspector. See
-[what each server needs](docs/skip-intro-credits.md).
-
-### Plex chapter thumbnails, loudness and voice activity
-
-Chapter thumbnails fill Plex's chapter menu, loudness analysis lets Plex even out volume, and voice activity lets Plex
-Pass sync subtitles to the audio. Chapter thumbnails and loudness need Plex 1.43.4 or newer. All three are off until you
-turn them on. See [chapter thumbnails](docs/guides.md#plex-chapter-thumbnails),
-[loudness](docs/plex-loudness-normalization.md) and [voice activity](docs/plex-subtitle-auto-sync.md).
-
-### Shows what's missing and why
-
-Setup Health checks each server's settings and offers fixes. Library Health counts the files still missing previews,
-markers, chapter thumbnails, loudness or voice activity.
-
-### Runs when and where you choose
-
-Worker groups set which GPUs and CPUs do which jobs, and at what hours. Another machine's GPU can join as a
-[worker node](docs/remote-nodes.md), installed natively on a Mac with Apple silicon.
-
-## Where it fits
-
-Skip Intro and Skip Credits markers, chapter thumbnails, loudness and voice activity are written into Plex's database, so
-they need this app on the Plex machine or a [Plex database node](docs/remote-nodes.md) beside it.
-
-This app works next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. The
-[Setup Health](docs/guides/previews-readiness.md) tab says which server settings to turn off and which to leave on. Switching
-Jellyfin's trickplay off deletes the previews this app wrote.
-
-If your server's own generator keeps up, you don't need this. See [how it compares](https://mediapreviewgenerator.dev/comparison/).
+- Set how often a thumbnail is made (every 1 to 60 seconds), how sharp it is, and how HDR is converted.
+- Pick which sources to trust for intros and credits. The Inspector shows every marker on the video, and you can move,
+  add or lock one by hand.
+- Pick which GPU or CPU does which job, how many files at once, and at what hours.
 
 ## Quick start
 
@@ -142,6 +86,65 @@ docker run -d \
 - The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image gets no updates. Switch to this one.
 
 Docker Compose, Unraid and GPU details: [Getting started](docs/getting-started.md).
+
+## What it looks like
+
+| Dashboard |
+| --- |
+| ![The Dashboard: three connected servers, GPU and CPU workers making previews with speed and ETA, and the job queue](docs/images/dashboard.webp) |
+
+| Intro & Credits: every marker, and where it came from |
+| --- |
+| ![The Inspector on one episode: its thumbnails along a timeline, the intro and credits marked on it for this app, Plex and Jellyfin, and what each detection source found](docs/images/markers.webp) |
+
+| A finished job: one file, previews on all three servers |
+| --- |
+| ![A completed job's details with the Files tab open: one file marked Generated, with Home Plex, Home Jellyfin and Home Emby listed as its servers](docs/images/tour-publish.webp) |
+
+## Features
+
+### Starts when a file arrives
+
+Sonarr, Radarr, Tdarr and your media server can tell the app about new files, so a new episode doesn't wait for the server's
+nightly maintenance. Schedules and the Recently added scan catch the rest. See
+[webhooks and schedules](docs/guides.md).
+
+### One file, every server
+
+When several servers hold a file, it is decoded once and each server gets its own format. Files with current previews
+are skipped, and a replaced file, such as a Radarr upgrade, is redone.
+
+### HDR, Dolby Vision and files a GPU can't read
+
+HDR and Dolby Vision are tone-mapped, so previews don't come out grey or green (see
+[HDR](docs/hdr-dolby-vision-thumbnails.md)). If one GPU can't read a file, your
+other GPUs try, then the CPU. On Plex, videos in a
+[Photo library](docs/faq.md#can-i-make-previews-for-videos-in-a-plex-photo-library) get previews too, once you switch that library on.
+
+### Intros and credits from several sources
+
+The app looks at the file's chapters, online databases (TheIntroDB, IntroDB.app and SkipDB), the season's theme song and the
+credits text on screen. When it isn't sure, it sends nothing. Plex needs Plex Pass, Emby needs Premiere for Skip Intro,
+and Jellyfin and Emby need this app's plugin. See [what each server needs](docs/skip-intro-credits.md).
+
+### Shows what's missing and why
+
+Library Health counts the files still missing previews, markers, chapter thumbnails, loudness or voice activity, and can
+start the work. Setup Health checks each server's settings and offers fixes.
+
+## Where it fits
+
+Only previews are on from the start. You turn on each of the other jobs per server. Chapter thumbnails and loudness need
+Plex 1.43.4 or newer.
+
+On Plex, everything except previews is written into Plex's database, so it needs this app on the Plex machine or a
+[Plex database node](docs/remote-nodes.md) beside it, on Linux, Windows or a Mac with Apple silicon.
+
+This app works next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. The
+[Setup Health](docs/guides/previews-readiness.md) tab says which server settings to turn off and which to leave on. Switching
+Jellyfin's trickplay off deletes the previews this app wrote.
+
+If your server's own jobs keep up, you don't need this. See [how it compares](https://mediapreviewgenerator.dev/comparison/).
 
 ## Documentation
 
@@ -176,25 +179,14 @@ This app is free and MIT licensed.
 MIT, see [LICENSE](LICENSE). Development is AI-assisted (Claude).
 
 <!-- Amber #a06a00, not the brand #e5a00d: shields.io always draws white text, and white on #e5a00d fails
-     contrast. Value badges take `color=`; build, coverage and issues take `labelColor=` so their message
-     keeps its status colour (a red build must still look red). The build badge follows pushes to `dev`,
-     because CI doesn't run on pushes to `main`: a `branch=main` badge would show one old run forever. -->
-[build-shield]: https://img.shields.io/github/actions/workflow/status/stevezau/media_preview_generator/ci.yml?branch=dev&event=push&style=for-the-badge&label=build&labelColor=a06a00
-[build-url]: https://github.com/stevezau/media_preview_generator/actions/workflows/ci.yml?query=branch%3Adev+event%3Apush
+     contrast. -->
 [release-shield]: https://img.shields.io/github/v/release/stevezau/media_preview_generator?style=for-the-badge&label=release&color=a06a00
 [release-url]: https://github.com/stevezau/media_preview_generator/releases
-[codecov-shield]: https://img.shields.io/codecov/c/github/stevezau/media_preview_generator?style=for-the-badge&labelColor=a06a00
-[codecov-url]: https://codecov.io/gh/stevezau/media_preview_generator
 [docker-shield]: https://img.shields.io/docker/pulls/stevezzau/media_preview_generator?style=for-the-badge&color=a06a00
 [docker-url]: https://hub.docker.com/r/stevezzau/media_preview_generator
-[size-shield]: https://img.shields.io/docker/image-size/stevezzau/media_preview_generator/latest?style=for-the-badge&label=image&color=a06a00
 [stars-shield]: https://img.shields.io/github/stars/stevezau/media_preview_generator.svg?style=for-the-badge&color=a06a00
 [stars-url]: https://github.com/stevezau/media_preview_generator/stargazers
-[issues-shield]: https://img.shields.io/github/issues/stevezau/media_preview_generator.svg?style=for-the-badge&labelColor=a06a00
-[issues-url]: https://github.com/stevezau/media_preview_generator/issues
 [license-shield]: https://img.shields.io/github/license/stevezau/media_preview_generator.svg?style=for-the-badge&color=a06a00
 [license-url]: https://github.com/stevezau/media_preview_generator/blob/main/LICENSE
 [ai-shield]: https://img.shields.io/badge/AI--Assisted-Claude-8A2BE2?style=for-the-badge&logo=anthropic&logoColor=white
 [ai-url]: #license
-[kofi-shield]: https://img.shields.io/badge/Buy%20me%20a%20coffee-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white
-[kofi-url]: https://ko-fi.com/stevezau

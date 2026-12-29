@@ -1097,6 +1097,36 @@ figcaption {
   white-space: nowrap;
 }
 
+/* The landing page's job table: all five columns fit a phone, so none hides behind a sideways scroll. */
+.table-scroll--jobs .job-note {
+  display: block;
+  color: var(--muted);
+  font-size: 0.85em;
+  font-weight: 400;
+}
+
+@media (max-width: 640px) {
+  .table-scroll--jobs table {
+    min-width: 0;
+  }
+
+  .table-scroll--jobs tr > * {
+    padding: 0.7rem 0.3rem;
+    font-size: 0.8rem;
+  }
+
+  .table-scroll--jobs thead th {
+    font-size: 0.72rem;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .table-scroll--jobs tr > :first-child {
+    padding-left: 0.8rem;
+    white-space: normal;
+  }
+}
+
 /* ---------------------------------------------------------------- code -- */
 
 .codeblock {

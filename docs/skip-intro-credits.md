@@ -16,6 +16,10 @@ Emby 4.9, 4.10 or 4.11: Skip Intro, and Skip Credits through Emby's Up Next prom
 
 Plex and Emby can have markers of their own. With **Use this app's markers**, the default, this app's markers replace them. **Keep Plex's** or **Keep Emby's** leaves them alone. For what each server offers by itself, see the [comparison](comparison.md).
 
+![The Inspector on one episode: its thumbnails along a timeline, the intro and credits marked on it for this app, Plex and Jellyfin, and what each detection source found](images/markers.webp)
+
+*Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
+
 ## Set up and check the first result
 
 1. [Install Media Preview Generator](getting-started.md) and connect your server. In **Servers**, edit the server, then open **Processing → Intro & Credits** and turn on **Send Intro & Credits markers to this server**. Complete that server's database-write confirmation or plugin setup before starting work. If Plex runs on another machine, first set up a [Plex database node](remote-nodes.md) there.
@@ -28,7 +32,7 @@ Plex and Emby can have markers of their own. With **Use this app's markers**, th
 Detection looks in:
 
 - **Chapters** already in the file.
-- **Online skip databases.**
+- **Online skip databases:** TheIntroDB, IntroDB.app and SkipDB. You can also [share chapter times and times you set](guides.md#sharing-with-theintrodb) with TheIntroDB.
 - **The theme song** a season's episodes share (TV only).
 - **The credit roll itself**, read from the text on screen near the end of the file.
 - **Markers already on your servers**, as a second opinion. They never decide on their own.

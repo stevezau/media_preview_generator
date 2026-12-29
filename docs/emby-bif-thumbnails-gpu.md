@@ -48,6 +48,6 @@ Emby's thumbnail extraction is a per-library setting, is not on its [Premiere fe
 
 - It runs only in Docker and is used through its web UI. There is no command line ([Getting started](getting-started.md#prerequisites)).
 - Write access to the media folders is required for Emby output.
-- Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, or a hardware Vulkan driver in the container ([HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md)).
+- Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or a hardware Vulkan driver in the container ([HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md)).
 - It doesn't make chapter thumbnails.
 - [GPU limits per platform](getting-started.md#gpu-acceleration).
