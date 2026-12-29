@@ -187,6 +187,46 @@ BMC = {"card_idx": "1", "pci_bus_id": "0000:07:00.0"}
 IGPU = {"card_idx": "0", "pci_bus_id": "0000:00:02.0"}
 
 
+class TestFreeGpuMemory:
+    def _free(self, **run):
+        with patch.object(devices.subprocess, "run", **run) as smi:
+            return devices.free_gpu_memory_mib("NVIDIA", "0000:02:00.0"), smi
+
+    def test_an_nvidia_cards_is_its_own(self):
+        free, smi = self._free(return_value=SimpleNamespace(returncode=0, stdout="5420\n"))
+        assert free == 5420
+        assert smi.call_args.args[0] == [
+            "nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", "0000:02:00.0",
+        ]  # fmt: skip
+        assert smi.call_args.kwargs["timeout"] == 5  # a worker waits for it
+
+    @pytest.mark.parametrize(
+        "run",
+        [
+            {"return_value": SimpleNamespace(returncode=0, stdout="[N/A]\n")},
+            {"return_value": SimpleNamespace(returncode=9, stdout="5420\n")},
+            {"side_effect": FileNotFoundError("nvidia-smi")},
+            {"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)},
+        ],
+        ids=["no-number", "exit-code", "not-installed", "no-answer"],
+    )
+    def test_nvidia_smi_not_telling_is_unknown(self, run):
+        assert self._free(**run)[0] is None
+
+    def test_a_card_without_an_address_isnt_asked_about(self):
+        with patch.object(devices.subprocess, "run") as smi:
+            assert devices.free_gpu_memory_mib("NVIDIA", None) is None
+        smi.assert_not_called()
+
+    @pytest.mark.parametrize(("free", "expected"), [(3 << 30, 3072), (None, None)], ids=["known", "unknown"])
+    @pytest.mark.parametrize("gpu", ["INTEL", "AMD", "APPLE"])
+    def test_any_other_gpus_is_the_ram(self, monkeypatch, gpu, free, expected):
+        monkeypatch.setattr(devices, "ram_total_and_free", lambda: (16 << 30, free))
+        with patch.object(devices.subprocess, "run") as smi:
+            assert devices.free_gpu_memory_mib(gpu, "0000:00:02.0") == expected
+        smi.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("metadatas", "pci", "expected"),
     [

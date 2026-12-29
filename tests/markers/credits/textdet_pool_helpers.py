@@ -62,6 +62,8 @@ class Env:
         )
         # Not the test machine's own sysfs: a test about Intel GPUs without GuC sets this itself.
         monkeypatch.setattr(th, "i915_guc_submission", lambda pci: None)
+        # Nor its nvidia-smi: a test about a full GPU sets this itself.
+        monkeypatch.setattr(th, "free_gpu_memory_mib", lambda gpu, pci: None)
         for name in ("VK_DRIVER_FILES", "INTEL_DEBUG", *PIN_ENV):
             monkeypatch.delenv(name, raising=False)
 

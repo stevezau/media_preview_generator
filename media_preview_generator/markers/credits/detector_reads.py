@@ -186,7 +186,7 @@ class StepReader:
         phase: str,
         step: str,
         limit_s: float,
-        blank_where_no_frame: bool = False,
+        blank_from_s: float = 0.0,
     ) -> None:
         """Start the step's clock.
 
@@ -198,8 +198,8 @@ class StepReader:
             phase: The step text shown before each read.
             step: What the timeout message says ran out of time ("finding the credits sections").
             limit_s: The step's time limit.
-            blank_where_no_frame: A frame the GPU gives none at (past the last frame) reads as no text, so one seek
-                past the end can't send the whole file to the CPU (:func:`past_prose` reruns it there on purpose).
+            blank_from_s: A read from here on that the GPU gives no frame for (past the last one) reads as no text, as
+                on the CPU, so it can't send the whole file there. Before it, the GPU failed and the read raises.
         """
         self._path = path
         self._name = os.path.basename(path)
@@ -209,7 +209,7 @@ class StepReader:
         self._phase = phase
         self._step = step
         self._limit_s = limit_s
-        self._blank_where_no_frame = blank_where_no_frame
+        self._blank_from_s = blank_from_s
         self._freeze = Freeze.of(decode["pause_check"])
         self._deadline = self._freeze.clock() + limit_s
 
@@ -237,7 +237,7 @@ class StepReader:
             lines = frames.read_text_at(self._path, at_s=at_s, scale=cards.READ_SCALE, read_text=self._read_text,
                                         timeout_s=left_s, **self._reading)  # fmt: skip
         except frames.GpuReadNothingError:
-            if not self._blank_where_no_frame:
+            if at_s < self._blank_from_s:
                 raise
             lines = []
         logger.debug("{}: the frame at {:.1f} s reads {}", self._name, at_s, lines)

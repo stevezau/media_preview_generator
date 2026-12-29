@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from loguru import logger
 
 from ...gpu.pci import drm_pci_bus_id, normalise_pci_bus_id
+from ...ram import ram_total_and_free
 
 # The metadata key onnxruntime-ep-webgpu 0.3.0 puts a device's PCI address under (measured).
 PCI_METADATA_KEYS: tuple[str, ...] = ("pci_bus_id",)
@@ -139,6 +140,30 @@ def _read_nvidia_pci_bus_ids() -> dict[str, str]:
         if pci:
             found[parts[0]] = pci
     return found
+
+
+def free_gpu_memory_mib(gpu: str | None, pci_bus_id: str | None) -> int | None:
+    """The memory a GPU has free now, in MiB; None when it can't be told.
+
+    An NVIDIA card's is its own. Any other GPU's is the RAM this process may still use: an integrated one, which most
+    of them are, has no other.
+    """
+    if gpu != "NVIDIA":
+        free = ram_total_and_free()[1]
+        return None if free is None else free // (1 << 20)
+    if pci_bus_id is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", pci_bus_id],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return int(proc.stdout.strip()) if proc.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        logger.debug("Couldn't read the free memory of the NVIDIA GPU at {}: {}", pci_bus_id, exc)
+        return None
 
 
 def worker_pci_bus_id(gpu: str | None, gpu_device_path: str | None) -> str | None:

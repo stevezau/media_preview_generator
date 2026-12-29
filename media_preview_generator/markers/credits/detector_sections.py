@@ -88,8 +88,7 @@ def read_on_sections(
         return found
     name = os.path.basename(path)
     read = StepReader(path, decode=decode, read_text=read_text, show=show, phase=READING_SECTIONS_PHASE,
-                       step="reading on past the credits sections", limit_s=SECTIONS_TIMEOUT_S,
-                       blank_where_no_frame=True).read  # fmt: skip
+                       step="reading on past the credits sections", limit_s=SECTIONS_TIMEOUT_S).read  # fmt: skip
 
     try:
         sections = from_cards_before(_extended(list(found.sections), read, picture_end=picture_end, name=name),
@@ -261,9 +260,12 @@ def find_sections(
     name = os.path.basename(path)
     duration_s = decode["duration_s"] if picture_end is None else picture_end
     scale = found.scale
-    # Every read here is of a frame that was decoded, so a GPU giving none there is the GPU's failure and is raised.
+    # Every read here is at a frame that was decoded, so a GPU giving none there failed and the read raises. Not at the
+    # last one: with under half a second of picture left, FFmpeg gives no frame on any device.
+    last_frame_s = max((row[0] for row in (*found.key_rows, *found.fine_rows, *found.end_rows)), default=math.inf)
     reader = StepReader(path, decode=decode, read_text=read_text, show=show, phase=READING_SECTIONS_PHASE,
-                         step="finding the credits sections", limit_s=SECTIONS_TIMEOUT_S)  # fmt: skip
+                         step="finding the credits sections", limit_s=SECTIONS_TIMEOUT_S,
+                         blank_from_s=last_frame_s - 1.0)  # fmt: skip
     read, time_left = reader.read, reader.time_left
     show(READING_SECTIONS_PHASE)
 

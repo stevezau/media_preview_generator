@@ -734,6 +734,43 @@ class TestSections:
         assert len([at for at in fake.reads if 600 <= at < 680]) == 1
 
 
+class TestAFrameTheGpuGivesNoneFor:
+    """``find_sections`` on a GPU that exits cleanly without the frame a read asked for."""
+
+    LAST_KEYFRAME_S = 990.0
+
+    def _find(
+        self, monkeypatch: pytest.MonkeyPatch, none_at: Callable[[float], bool], *, blank: bool
+    ) -> tuple[CreditsTextResult, list[float]]:
+        asked: list[float] = []
+
+        def words(t: float) -> list[str]:
+            if not none_at(t):
+                return NAMES  # names alone prove nothing, so the reads go on to the last frame
+            asked.append(t)
+            if blank:
+                return []
+            raise detector.frames.GpuReadNothingError("no frame")
+
+        result, _ = run(monkeypatch, video_of((800, 1000, (12, 10.0))), words, roll_s=800.0)
+        return result, asked
+
+    def test_at_the_last_frame_it_reads_as_no_text_as_on_the_cpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def at_the_end(t: float) -> bool:
+            return t > self.LAST_KEYFRAME_S - 1.0
+
+        on_gpu, asked = self._find(monkeypatch, at_the_end, blank=False)
+        on_cpu, _ = self._find(monkeypatch, at_the_end, blank=True)
+
+        assert asked  # the last frame was read
+        assert on_gpu == on_cpu
+        assert on_gpu.start_s == 800.0
+
+    def test_with_frames_after_it_the_gpu_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        with pytest.raises(detector.frames.GpuReadNothingError):
+            self._find(monkeypatch, lambda t: t <= self.LAST_KEYFRAME_S - 1.0, blank=False)
+
+
 class TestCandidates:
     def _result(self, *sections: Section) -> CreditsTextResult:
         first = sections[-1]
