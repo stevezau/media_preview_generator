@@ -1097,6 +1097,33 @@ figcaption {
   white-space: nowrap;
 }
 
+/* In the docs a first column can hold a sentence and the text column is narrow, so cells wrap and a desktop reader sees
+   every column. A phone keeps some width, and the box scrolls sideways. */
+.prose .table-scroll table {
+  min-width: 32rem;
+}
+
+.prose .table-scroll td:first-child {
+  min-width: 7rem;
+  white-space: normal;
+}
+
+/* `anywhere` lets a column shrink until it splits `/media` into letters. */
+.prose .table-scroll code {
+  overflow-wrap: break-word;
+}
+
+/* Two columns fit a phone as they are. */
+.prose .table-scroll:not(:has(th:nth-child(3))) table {
+  min-width: 0;
+}
+
+@media (min-width: 62rem) {
+  .prose .table-scroll table {
+    min-width: 0;
+  }
+}
+
 /* The landing page's job table: all five columns fit a phone, so none hides behind a sideways scroll. */
 .table-scroll--jobs .job-note {
   display: block;
@@ -1756,6 +1783,17 @@ figcaption {
   padding: 0;
   color: var(--text-soft);
   white-space: pre;
+}
+
+/* site.js puts a page's code blocks in a .codeblock box: the box has the frame and the gap below. */
+.prose .codeblock {
+  margin: 0 0 1.3rem;
+}
+
+.prose .codeblock pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 }
 
 /* Long reference tables are the main reason this site needs a wide column. */
