@@ -154,15 +154,18 @@ def test_the_image_version_is_worked_out_before_any_credentials_exist():
 def test_a_node_build_installs_only_hash_locked_packages(script, variable):
     lines = (ROOT / "nodes" / script).read_text(encoding="utf-8").splitlines()
     platform = script.split("/")[0]
-    installs = [line for line in lines if '"-r"' in line or " -r " in line]
     [defined] = [line for line in lines if line.startswith(("$Locked =", "locked=("))]
+    uses_pip = re.compile(r"""\$Pip\b|\$Locked\b|\$\{(pip|locked)\[@\]\}|\bpip["']?,? ["']?install\b""")
+    # Every line that installs, whatever it installs; the first two only name the command.
+    installs = [
+        line for line in lines if uses_pip.search(line) and not re.match(r"(\$Pip|\$Locked) =|(pip|locked)=\(", line)
+    ]
 
     assert "--require-hashes" in defined and "--only-binary=:all:" in defined
-    assert len(installs) == 2 and all(variable in line for line in installs), installs
-    assert f"requirements-{platform}.lock.txt" in installs[0]
-    assert "build-requirements.txt" in installs[1]
-    [own] = [line for line in lines if "--no-deps" in line]
-    assert "--no-build-isolation" in own
+    [node, tools, own] = installs
+    assert variable in node and f"requirements-{platform}.lock.txt" in node
+    assert variable in tools and "build-requirements.txt" in tools
+    assert "--no-deps" in own and "--no-build-isolation" in own
 
 
 @pytest.mark.parametrize("project", PLUGINS)
