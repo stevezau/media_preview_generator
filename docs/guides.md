@@ -364,8 +364,8 @@ reports previews and chapters separately, with a reason:
 **Review chapter warnings** on the Dashboard opens past jobs that ended with chapter problems. **Re-run job** starts one
 again.
 
-If FFmpeg can't get an image from a damaged or stalling video, the app tries a frame from its own preview. That image has
-a lower resolution.
+If FFmpeg can't get an image from a damaged or stalling video, the app uses a frame from its own preview, scaled up. That
+image looks softer.
 
 Plex can keep showing an old chapter image after it is replaced, even after you reload Plex Web. Plex can also drop the
 images when it re-checks a file, and the next Previews job restores them.
@@ -764,8 +764,7 @@ docker stop media-preview-node
 docker rm media-preview-node
 ```
 
-Then run your original `docker run` command again with the new tag. Its one-time code is no longer needed, so you can
-leave it in.
+Then run your original `docker run` command again with the new tag. You can leave its one-time code in.
 
 Watchtower can update the node if it and the app use a tag that moves, such as `latest`.
 
@@ -1409,8 +1408,8 @@ the file notices. The server's **When Plex has its own markers** setting then de
 | **Use this app's markers** (default) | This app writes its markers again. |
 | **Keep Plex's** | Plex's markers of that type stay, and this app writes only the types Plex has none of. |
 
-**Keep Plex's** lasts, also through **Re-detect**, until you switch to **Use this app's markers** or Plex no longer has the
-markers. Even with it on, Plex's markers are replaced when:
+**Keep Plex's** lasts, also through **Re-detect**, until you switch to **Use this app's markers** or Plex has none of
+that type. Even with it on, Plex's markers are replaced when:
 
 - they can't fit the file (they run past its end, or have no length)
 - they were detected for an earlier file at that path, and this app has an answer for the new one
@@ -1949,4 +1948,4 @@ Open a [GitHub issue](https://github.com/stevezau/media_preview_generator/issues
 
 ---
 
-[Back to Docs](README.md) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](README.md) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)

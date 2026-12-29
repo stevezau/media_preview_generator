@@ -18,7 +18,7 @@ If that is not enough, run Media Preview Generator in Docker and [let your GPU m
 
 Plex makes preview thumbnails inside Plex Media Server. It documents no GPU option and calls the job CPU-intensive ([Plex Support](https://support.plex.tv/articles/201697383-why-is-plex-using-my-cpu/)).
 
-By default it takes a frame every 2 seconds, during scheduled maintenance. Plex warns that a large library can take "hours or even days" ([Plex Support](https://support.plex.tv/articles/202197528-video-preview-thumbnails/)).
+Once you turn them on, it takes a frame every 2 seconds, during scheduled maintenance and optionally as media is added. Plex warns that a large library can take "hours or even days" ([Plex Support](https://support.plex.tv/articles/202197528-video-preview-thumbnails/)).
 
 1. Turn previews off for libraries that don't need them, such as home videos. The setting is in the advanced settings when you create or edit a library.
 2. Check that key-frame-only extraction (`GenerateBIFKeyframesOnly`) is still on. It is on by default and "greatly speeds up processing and reduces CPU usage".

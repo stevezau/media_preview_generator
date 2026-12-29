@@ -46,8 +46,8 @@ Run these, with the app's version in place of both `X.Y.Z`:
 
 ```bash
 mkdir -p ~/mpg-node && cd ~/mpg-node
-curl -fsSLO --fail-early "https://raw.githubusercontent.com/stevezau/media_preview_generator/X.Y.Z/nodes/macos/{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}"
-chmod +x install-worker.sh uninstall-worker.sh
+curl -fsSLO --fail-early "https://raw.githubusercontent.com/stevezau/media_preview_generator/X.Y.Z/nodes/macos/{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}" &&
+chmod +x install-worker.sh uninstall-worker.sh &&
 ./install-worker.sh --version X.Y.Z
 ```
 
@@ -87,8 +87,8 @@ Run these, with the new version in place of both `X.Y.Z`:
 
 ```bash
 mkdir -p ~/mpg-node && cd ~/mpg-node
-curl -fsSLO --fail-early "https://raw.githubusercontent.com/stevezau/media_preview_generator/X.Y.Z/nodes/macos/{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}"
-chmod +x install-worker.sh uninstall-worker.sh
+curl -fsSLO --fail-early "https://raw.githubusercontent.com/stevezau/media_preview_generator/X.Y.Z/nodes/macos/{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}" &&
+chmod +x install-worker.sh uninstall-worker.sh &&
 ./install-worker.sh --version X.Y.Z
 ```
 

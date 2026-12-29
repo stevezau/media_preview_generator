@@ -35,7 +35,7 @@ port_busy() {
 }
 
 fail_port_busy() {
-    fail "Port $1 is in use (the Docker worker and the Plex database node both default to 9494). Pass --port with another number."
+    fail "Port $1 is in use. Pass --port with another number."
 }
 
 # default_port <installed node's port, or nothing>: the port when --port isn't given. An installed node keeps its own;

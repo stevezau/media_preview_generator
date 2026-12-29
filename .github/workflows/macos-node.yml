@@ -216,7 +216,7 @@ jobs:
           done
           NODE_KEY="$key" "$work/PlexDbNode-macos/install.sh" --allow-firewall | tee install.out
           kill "$taken"
-          grep -q "Change it to 9495 there" install.out || { echo "::error::install.sh didn't take port 9495, or didn't say so"; exit 1; }
+          grep -q "change it to 9495" install.out || { echo "::error::install.sh didn't take port 9495, or didn't say so"; exit 1; }
           echo "ok   install.sh takes the next port when 9494 is in use"
           grep -q "Key:     $key" install.out || { echo "::error::install.sh didn't print the NODE_KEY it kept"; exit 1; }
           [[ -f "$agent" ]] || { echo "::error::install.sh left no launchd agent"; exit 1; }

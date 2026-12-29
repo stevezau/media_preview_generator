@@ -1098,7 +1098,7 @@ figcaption {
 }
 
 /* In the docs a first column can hold a sentence and the text column is narrow, so cells wrap and a desktop reader sees
-   every column. A phone keeps some width, and the box scrolls sideways. */
+   every column. On a phone, tables of up to four columns become cards (.decision-table); a wider one scrolls sideways. */
 .prose .table-scroll table {
   min-width: 32rem;
 }
@@ -1115,11 +1115,6 @@ figcaption {
 /* `anywhere` lets a column shrink until it splits `/media` into letters. */
 .prose .table-scroll code {
   overflow-wrap: break-word;
-}
-
-/* Two columns fit a phone as they are. */
-.prose .table-scroll:not(:has(th:nth-child(3))) table {
-  min-width: 0;
 }
 
 @media (min-width: 62rem) {
@@ -1647,7 +1642,7 @@ figcaption {
   .prose table.decision-table,
   .prose table.decision-table tbody,
   .prose table.decision-table tr,
-  .prose table.decision-table td { display: block; width: 100%; }
+  .prose table.decision-table td { display: block; width: 100%; min-width: 0; }
   .prose table.decision-table tr {
     margin-bottom: 0.75rem;
     padding: 0.65rem 0.75rem;

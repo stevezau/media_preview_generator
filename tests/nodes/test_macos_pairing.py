@@ -6,14 +6,15 @@ import errno
 import json
 import os
 import plistlib
-import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
 import pytest
+from filelock import FileLock
 
 from media_preview_generator.nodes.server import identity
 from media_preview_generator.nodes.server.link import LinkRunner
@@ -37,7 +38,7 @@ try:
     data = open(path, "rb").read()
     value = json.loads(data) if data.lstrip().startswith(b"{{") else plistlib.loads(data)
     for part in key.split("."):
-        value = value[part]
+        value = value[int(part) if isinstance(value, list) else part]
 except Exception:
     print("Could not extract value")
     sys.exit(1)
@@ -61,6 +62,8 @@ def mac(tmp_path):
     _stub(stubs, "sw_vers", "#!/bin/sh\necho 15.1\n")
     _stub(stubs, "shasum", '#!/bin/sh\nshift 2\nexec sha256sum "$@"\n')
     _stub(stubs, "plutil", PLUTIL)
+    # Never the real one: on a developer's Mac the installer would stop that Mac's own node.
+    _stub(stubs, "launchctl", "#!/bin/sh\nexit 1\n")
     _stub(stubs, "curl", f'#!/bin/sh\necho "$@" >>"{tmp_path}/downloads"\nexit 1\n')
     (tmp_path / "home").mkdir()
     return tmp_path
@@ -88,8 +91,11 @@ def _refused(mac: Path, result: subprocess.CompletedProcess[str], message: str) 
 
 @pytest.fixture
 def port_9494_taken():
-    """Something listens on 9494, as a Plex database node on the same Mac does (or already did on this host)."""
-    with socket.socket() as listener:
+    """Something listens on 9494, as a Plex database node on the same Mac does (or already did on this host).
+
+    The tests that use it take turns: a parallel one that found the port taken would lose it halfway.
+    """
+    with FileLock(Path(tempfile.gettempdir()) / "mpg-tests-port-9494.lock"), socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind(("127.0.0.1", 9494))
@@ -101,21 +107,21 @@ def port_9494_taken():
 
 def _agent(mac: Path, label: str, content: dict) -> None:
     folder = mac / "home/Library/LaunchAgents"
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{label}.plist").write_bytes(plistlib.dumps(content))
 
 
-@pytest.mark.parametrize("installed_port", [None, "9500"], ids=["a first install", "an update"])
-def test_the_command_from_add_node_installs_beside_a_plex_database_node(mac, port_9494_taken, installed_port):
-    if installed_port:
-        label = re.search(r'^readonly label="(.+)"$', TEXT, re.MULTILINE)[1]
-        _agent(mac, label, {"ProgramArguments": [], "EnvironmentVariables": {"NODE_PORT": installed_port}})
+def test_the_command_from_add_node_installs_beside_a_plex_database_node(mac, port_9494_taken):
     result = _install(mac, "--app", APP, "--code", CODE)
     assert "is in use" not in result.stderr
     assert (mac / "downloads").exists(), result.stderr
 
 
-def test_the_plex_database_node_installs_beside_a_worker_node(mac, port_9494_taken):
+@pytest.mark.parametrize("installed_port", [None, "9500"], ids=["a first install", "an update"])
+def test_the_plex_database_node_installs_beside_a_worker_node(mac, port_9494_taken, installed_port):
+    label = "dev.mediapreviewgenerator.plexdbnode"
+    if installed_port:
+        _agent(mac, label, {"ProgramArguments": ["PlexDbNode", "--port", installed_port]})
     build = mac / "PlexDbNode"
     _stub(build, "PlexDbNode", "#!/bin/sh\nexit 0\n")
     (build / "_internal").mkdir()
@@ -129,9 +135,12 @@ def test_the_plex_database_node_installs_beside_a_worker_node(mac, port_9494_tak
         timeout=BASH_TIMEOUT_S,
     )
     assert "is in use" not in result.stderr
-    assert (mac / "home/Library/Application Support/MediaPreviewGenerator/PlexDbNode/PlexDbNode").exists(), (
-        result.stderr
-    )
+    # The login item is written before the first step that needs a real Mac.
+    command = plistlib.loads((mac / f"home/Library/LaunchAgents/{label}.plist").read_bytes())["ProgramArguments"]
+    program = mac / "home/Library/Application Support/MediaPreviewGenerator/PlexDbNode/PlexDbNode"
+    assert command[0] == str(program), result.stderr
+    port = command[2]
+    assert port == "9500" if installed_port else 9494 < int(port) < 9514, result.stderr
 
 
 def test_a_port_the_user_picked_is_never_swapped_for_another(mac, port_9494_taken):

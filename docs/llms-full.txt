@@ -526,7 +526,7 @@ To use a Mac's Apple silicon GPU, install a [worker node](https://mediapreviewge
 
 Previews work as they are. Intro & Credits, chapter thumbnails, loudness analysis, voice activity and full Library Health counts also need a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node) beside Plex.
 
-The node needs a Mac with Apple silicon. Its address is `http://host.docker.internal:9494`.
+The node needs a Mac with Apple silicon. Its address is `http://host.docker.internal:9494`, or with the port the installer printed.
 
 ### Worker configuration
 
@@ -713,7 +713,7 @@ See the [releases page](https://github.com/stevezau/media_preview_generator/rele
 
 ---
 
-[Back to Docs](https://mediapreviewgenerator.dev/) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](https://mediapreviewgenerator.dev/) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
 
 ---
 
@@ -769,7 +769,7 @@ This app uses NVIDIA, Intel and AMD GPUs on Linux and NVIDIA on Windows. A Mac w
 
 ### HDR and Dolby Vision
 
-This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver.
+This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs [a GPU that can read it](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
 
 - Plex users report washed-out HDR and green Dolby Vision. [P3][p3]
 - Jellyfin follows its transcoding tone mapping setting. With it off, Dolby Vision can look green. [J4][j4]
@@ -784,7 +784,7 @@ So this app needs write access to Plex's config folder for Plex, and to the medi
 
 ### Skip Intro and Skip Credits
 
-This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. Emby and Jellyfin need this app's plugin, and Skip Intro in Emby needs Emby Premiere. See [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
+This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. Emby and Jellyfin need this app's plugin. See [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
 
 - Plex finds TV intros, and credits on episodes and movies. The server's admin and each viewer (or their Plex Home) need Plex Pass, with this app too. [P7][p7] [P8][p8]
 - Jellyfin 10.10 and later shows skip buttons but needs a plugin to find the times. Jellyfin's own plugin takes them from chapter names. [J6][j6]
@@ -931,7 +931,7 @@ If that is not enough, run Media Preview Generator in Docker and [let your GPU m
 
 Plex makes preview thumbnails inside Plex Media Server. It documents no GPU option and calls the job CPU-intensive ([Plex Support](https://support.plex.tv/articles/201697383-why-is-plex-using-my-cpu/)).
 
-By default it takes a frame every 2 seconds, during scheduled maintenance. Plex warns that a large library can take "hours or even days" ([Plex Support](https://support.plex.tv/articles/202197528-video-preview-thumbnails/)).
+Once you turn them on, it takes a frame every 2 seconds, during scheduled maintenance and optionally as media is added. Plex warns that a large library can take "hours or even days" ([Plex Support](https://support.plex.tv/articles/202197528-video-preview-thumbnails/)).
 
 1. Turn previews off for libraries that don't need them, such as home videos. The setting is in the advanced settings when you create or edit a library.
 2. Check that key-frame-only extraction (`GenerateBIFKeyframesOnly`) is still on. It is on by default and "greatly speeds up processing and reduces CPU usage".
@@ -1171,7 +1171,7 @@ If the previews exist but the player doesn't show them, check the plugin, librar
    https://<this-app>/api/webhooks/incoming?token=<webhook secret>
    ```
 
-3. Subscribe it to **Item Added**.
+3. Tick **Item Added**, **Movies**, **Episodes** and **Send All Properties (ignores template)**.
 
 The app reads Jellyfin's message and looks up the file path. A **Recently added** schedule also works with Jellyfin and needs no plugin. See [Webhook setup per server](https://mediapreviewgenerator.dev/multi-server/#webhook-configuration-per-vendor).
 
@@ -1250,7 +1250,7 @@ The [comparison](https://mediapreviewgenerator.dev/comparison/) says when Emby's
 
 - It runs only in Docker and you use it through its web page. There is no command line ([Getting started](https://mediapreviewgenerator.dev/getting-started/#prerequisites)).
 - Write access to the media folders is required for Emby output.
-- Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or a hardware Vulkan driver in the container ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
+- Dolby Vision Profile 5 needs [a GPU that can read it](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
 - It doesn't make chapter thumbnails.
 - [GPU limits per platform](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration).
 
@@ -1316,7 +1316,8 @@ straight away, and the server shows them once it has scanned the file.
 The app [retries](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue) only the files that are still waiting:
 
 - The file isn't on disk yet.
-- The server has to list the file first (Plex chapter thumbnails, or Jellyfin with the Media Preview Bridge plugin).
+- The server has to list the file first (Plex chapter thumbnails, Jellyfin previews kept off the media drive,
+  and telling Jellyfin about a new preview through the plugin).
 
 To shorten the wait, have the server notice new files quickly. [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/) checks these
 settings:
@@ -1690,7 +1691,7 @@ Trailers and other extras are skipped, because Plex doesn't take loudness for th
 
 ## Running it
 
-New files in enabled libraries get a loudness job from webhooks. Scheduled scans and the Recently added scan make one when **Plex loudness** is ticked on the schedule.
+New files in enabled libraries get a loudness job from webhooks. A schedule makes one when **Plex loudness** is ticked on it.
 
 The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
 
@@ -1838,7 +1839,7 @@ You need Plex 1.43.4 or newer, and Plex must be running.
 
 ## Running it
 
-New files in enabled libraries get a voice activity job from webhooks. Scheduled scans and the Recently added scan make one when **Plex voice activity** is ticked on the schedule.
+New files in enabled libraries get a voice activity job from webhooks. A schedule makes one when **Plex voice activity** is ticked on it.
 
 The job doesn't wait for the file's previews. A webhook's job first waits for the webhook delay.
 
@@ -1910,7 +1911,8 @@ schedules, your server tokens and every write to your servers.
 | Plex is on another machine, or installed on Windows or macOS without Docker. | A **Plex database node** |
 | The app, the GPU and Plex in Docker are all on one machine. | No node |
 
-You only need the Plex database node for Intro & Credits markers, chapter thumbnails, loudness or voice activity in Plex.
+You only need the Plex database node for Intro & Credits markers, chapter thumbnails, loudness or voice activity in Plex,
+and for Library Health's counts of them.
 For previews alone, mounting Plex's config folder is enough.
 
 ## Two kinds of node
@@ -1961,7 +1963,7 @@ no work. See [Updating a node](https://mediapreviewgenerator.dev/guides/#updatin
 6. Under **Use it for**, pick your Plex server, then click **Add node**.
 
 The app calls this node, so the app must be able to reach port 9494 on it. With the app in Docker Desktop on the same
-Windows PC or Mac, the address is `http://host.docker.internal:9494`.
+Windows PC or Mac, the address is `http://host.docker.internal:9494`. On a Mac, use the port the installer printed.
 
 You can change the node later in **Servers → your Plex → Edit → Connection → Plex database**.
 
@@ -2396,8 +2398,8 @@ reports previews and chapters separately, with a reason:
 **Review chapter warnings** on the Dashboard opens past jobs that ended with chapter problems. **Re-run job** starts one
 again.
 
-If FFmpeg can't get an image from a damaged or stalling video, the app tries a frame from its own preview. That image has
-a lower resolution.
+If FFmpeg can't get an image from a damaged or stalling video, the app uses a frame from its own preview, scaled up. That
+image looks softer.
 
 Plex can keep showing an old chapter image after it is replaced, even after you reload Plex Web. Plex can also drop the
 images when it re-checks a file, and the next Previews job restores them.
@@ -2796,8 +2798,7 @@ docker stop media-preview-node
 docker rm media-preview-node
 ```
 
-Then run your original `docker run` command again with the new tag. Its one-time code is no longer needed, so you can
-leave it in.
+Then run your original `docker run` command again with the new tag. You can leave its one-time code in.
 
 Watchtower can update the node if it and the app use a tag that moves, such as `latest`.
 
@@ -3441,8 +3442,8 @@ the file notices. The server's **When Plex has its own markers** setting then de
 | **Use this app's markers** (default) | This app writes its markers again. |
 | **Keep Plex's** | Plex's markers of that type stay, and this app writes only the types Plex has none of. |
 
-**Keep Plex's** lasts, also through **Re-detect**, until you switch to **Use this app's markers** or Plex no longer has the
-markers. Even with it on, Plex's markers are replaced when:
+**Keep Plex's** lasts, also through **Re-detect**, until you switch to **Use this app's markers** or Plex has none of
+that type. Even with it on, Plex's markers are replaced when:
 
 - they can't fit the file (they run past its end, or have no length)
 - they were detected for an earlier file at that path, and this app has an answer for the new one
@@ -3981,7 +3982,7 @@ Open a [GitHub issue](https://github.com/stevezau/media_preview_generator/issues
 
 ---
 
-[Back to Docs](https://mediapreviewgenerator.dev/) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](https://mediapreviewgenerator.dev/) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
 
 ---
 
@@ -6696,8 +6697,8 @@ Both fields are optional. The defaults are the first Plex server, and the saved 
 Only the scheme and host of `public_url` are used.
 
 It registers `/api/webhooks/server/{server_id}` with that server's plex.tv account and replaces this server's earlier
-entries. If the server's saved address is `/api/webhooks/incoming`, it keeps that path. It puts the webhook secret in the URL, and creates a secret if there is none. An `/api/webhooks/incoming` entry
-on the same host keeps its address and gets the secret.
+entries. An `/api/webhooks/incoming` entry you added on the same host stays and gets the secret. A saved
+`/api/webhooks/incoming` address keeps its path. The URL gets the webhook secret, which is created if there is none.
 
 `200` with `success`, `server_id`, `registered_in_plex` and `public_url`.
 
@@ -7004,7 +7005,8 @@ It returns `files`, `saves_beside_the_video` and `suggested_mappings` (`remote_p
 | GET | `/api/bif/info?path=` | Facts about one `.bif` file. |
 | GET | `/api/bif/frame?path=&index=` | One JPEG (`index` from 0). |
 
-`path` must be a `.bif` in the Plex config folder or in a server's own folders, otherwise `400`.
+`path` must be a `.bif` in the Plex config folder, a server's library folders or the local side of its path mappings.
+Otherwise the answer is `400`.
 
 `info` returns `path`, `version`, `frame_count`, `frame_interval_ms`, `file_size`, `created_at`, `avg_frame_size`,
 `min_frame_size`, `max_frame_size`, `suspect_frame_count` and `suspect_frame_indices`.
@@ -7096,7 +7098,7 @@ These endpoints are limited on every call, per client address:
 
 ---
 
-[Back to Docs](https://mediapreviewgenerator.dev/) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](https://mediapreviewgenerator.dev/) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
 
 ---
 
@@ -7410,7 +7412,7 @@ If you don't use webhooks, or every container uses the same media paths, leave t
 
 ---
 
-[Back to Docs](https://mediapreviewgenerator.dev/) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](https://mediapreviewgenerator.dev/) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
 
 ---
 

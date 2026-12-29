@@ -249,5 +249,9 @@ def test_default_port_keeps_the_nodes_port_or_takes_the_first_free_one(installed
 
 
 def test_default_port_says_when_every_port_it_tries_is_taken():
-    result = _run('source ./_common.sh\nport_busy() { true; }\nport="$(default_port "")"\necho reached')
+    result = _run(
+        'set -euo pipefail\nsource ./_common.sh\nport_busy() { true; }\nport="$(default_port "")"\necho reached'
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
     assert "Pass --port" in result.stderr

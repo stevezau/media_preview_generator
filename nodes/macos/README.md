@@ -46,7 +46,8 @@ The installer prints an **address** and a **key**. The node starts at every logi
 
 ## Add it in the app
 
-If you used the app's command, click **Connect** on the same screen. Otherwise:
+If you used the app's command, set the port in the address to the one the installer printed, then click **Connect** on the
+same screen. Otherwise:
 
 1. Open **Settings → Nodes → Add node** and click **Connect by address instead**.
 2. Enter the address (such as `http://<this Mac>:9494`) and the key the installer printed. For the app in Docker Desktop

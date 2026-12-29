@@ -2014,8 +2014,8 @@ Both fields are optional. The defaults are the first Plex server, and the saved 
 Only the scheme and host of `public_url` are used.
 
 It registers `/api/webhooks/server/{server_id}` with that server's plex.tv account and replaces this server's earlier
-entries. If the server's saved address is `/api/webhooks/incoming`, it keeps that path. It puts the webhook secret in the URL, and creates a secret if there is none. An `/api/webhooks/incoming` entry
-on the same host keeps its address and gets the secret.
+entries. An `/api/webhooks/incoming` entry you added on the same host stays and gets the secret. A saved
+`/api/webhooks/incoming` address keeps its path. The URL gets the webhook secret, which is created if there is none.
 
 `200` with `success`, `server_id`, `registered_in_plex` and `public_url`.
 
@@ -2322,7 +2322,8 @@ It returns `files`, `saves_beside_the_video` and `suggested_mappings` (`remote_p
 | GET | `/api/bif/info?path=` | Facts about one `.bif` file. |
 | GET | `/api/bif/frame?path=&index=` | One JPEG (`index` from 0). |
 
-`path` must be a `.bif` in the Plex config folder or in a server's own folders, otherwise `400`.
+`path` must be a `.bif` in the Plex config folder, a server's library folders or the local side of its path mappings.
+Otherwise the answer is `400`.
 
 `info` returns `path`, `version`, `frame_count`, `frame_interval_ms`, `file_size`, `created_at`, `avg_frame_size`,
 `min_frame_size`, `max_frame_size`, `suspect_frame_count` and `suspect_frame_indices`.
@@ -2414,4 +2415,4 @@ These endpoints are limited on every call, per client address:
 
 ---
 
-[Back to Docs](README.md) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](README.md) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)

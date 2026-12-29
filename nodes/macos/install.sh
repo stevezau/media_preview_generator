@@ -137,7 +137,7 @@ if [[ "$with_icon" == true && -f "$here/$icon_zip_name" ]]; then
 fi
 
 print_connection "Plex database node" "$port" "$key"
-if [[ "$port" != 9494 && "$port" != "$old_port" ]]; then
-    echo "The app fills in port 9494. Change it to $port there before you click Connect."
+if [[ "$port" != 9494 ]]; then
+    echo "If the app shows port 9494 for this node, change it to $port."
 fi
 firewall_hint "$allow_firewall"
