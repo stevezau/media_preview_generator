@@ -1,5 +1,6 @@
 """Worker device → PCI address → WebGPU EP device."""
 
+import contextlib
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -64,8 +65,8 @@ class TestWorkerPci:
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:1") == "0000:65:00.0"
             assert devices.worker_pci_bus_id("NVIDIA", "cuda:0") == "0000:02:00.0"
         assert run.call_args.args[0] == ["nvidia-smi", "--query-gpu=index,pci.bus_id", "--format=csv,noheader"]
-        # This runs inside the pool's per-device lock, so a wedged nvidia-smi would park that worker thread and
-        # queue every other worker on the same GPU behind it.
+        # This runs before a GPU's first helper starts, so a wedged nvidia-smi would park that worker thread and every
+        # other worker on the same GPU behind it.
         assert run.call_args.kwargs["timeout"] == 5
         assert run.call_args.kwargs["capture_output"] is True and run.call_args.kwargs["text"] is True
         assert run.call_count == 1  # cached for the process
@@ -187,18 +188,46 @@ BMC = {"card_idx": "1", "pci_bus_id": "0000:07:00.0"}
 IGPU = {"card_idx": "0", "pci_bus_id": "0000:00:02.0"}
 
 
-class TestFreeGpuMemory:
-    def _free(self, **run):
-        with patch.object(devices.subprocess, "run", **run) as smi:
-            return devices.free_gpu_memory_mib("NVIDIA", "0000:02:00.0"), smi
+class TestNoRoomReason:
+    """Whether a GPU can have one more text detection helper beside the ones it has."""
 
-    def test_an_nvidia_cards_is_its_own(self):
-        free, smi = self._free(return_value=SimpleNamespace(returncode=0, stdout="5420\n"))
-        assert free == 5420
+    CARD = "0000:02:00.0"
+    INTEGRATED = "0000:00:02.0"
+    ENOUGH = devices.HELPER_FREE_MIB
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _smi(**run):
+        with patch.object(devices, "run_bounded", **run) as smi:
+            yield smi
+
+    @pytest.fixture(autouse=True)
+    def _host(self, monkeypatch):
+        self.ram(monkeypatch, 64 * 1024)
+        monkeypatch.setattr(devices, "i915_guc_submission", lambda pci: None)
+
+    @staticmethod
+    def ram(monkeypatch, free_mib):
+        free = None if free_mib is None else free_mib << 20
+        monkeypatch.setattr(devices, "ram_total_and_free", lambda: (128 << 30, free))
+
+    @pytest.mark.parametrize("helpers", [1, 5])
+    def test_an_nvidia_card_needs_memory_of_its_own(self, monkeypatch, helpers):
+        self.ram(monkeypatch, 0)  # not looked at
+        with self._smi(return_value=SimpleNamespace(returncode=0, stdout=f"{self.ENOUGH}\n")) as smi:
+            assert devices.no_room_reason("NVIDIA", self.CARD, helpers) is None
         assert smi.call_args.args[0] == [
-            "nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", "0000:02:00.0",
+            "nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", self.CARD,
         ]  # fmt: skip
-        assert smi.call_args.kwargs["timeout"] == 5  # a worker waits for it
+        assert smi.call_args.kwargs == {"timeout": 5, "text": True}
+        with self._smi(return_value=SimpleNamespace(returncode=0, stdout=f"{self.ENOUGH - 1}\n")):
+            assert devices.no_room_reason("NVIDIA", self.CARD, helpers) == (
+                f"{self.ENOUGH - 1} MB of memory is free and another needs {self.ENOUGH} MB"
+            )
+
+    def test_a_hung_nvidia_driver_gets_no_more(self):
+        with self._smi(side_effect=subprocess.TimeoutExpired("nvidia-smi", 5)):
+            assert devices.no_room_reason("NVIDIA", self.CARD, 1) == "nvidia-smi didn't answer"
 
     @pytest.mark.parametrize(
         "run",
@@ -206,25 +235,46 @@ class TestFreeGpuMemory:
             {"return_value": SimpleNamespace(returncode=0, stdout="[N/A]\n")},
             {"return_value": SimpleNamespace(returncode=9, stdout="5420\n")},
             {"side_effect": FileNotFoundError("nvidia-smi")},
-            {"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)},
         ],
-        ids=["no-number", "exit-code", "not-installed", "no-answer"],
+        ids=["no-number", "exit-code", "not-installed"],
     )
-    def test_nvidia_smi_not_telling_is_unknown(self, run):
-        assert self._free(**run)[0] is None
+    def test_an_nvidia_card_whose_memory_cant_be_told_gets_two_in_all(self, run):
+        with self._smi(**run):
+            assert devices.no_room_reason("NVIDIA", self.CARD, 1) is None
+            assert "can't tell" in devices.no_room_reason("NVIDIA", self.CARD, 2)
 
-    def test_a_card_without_an_address_isnt_asked_about(self):
-        with patch.object(devices.subprocess, "run") as smi:
-            assert devices.free_gpu_memory_mib("NVIDIA", None) is None
+    def test_an_nvidia_card_without_an_address_isnt_asked_about(self):
+        with self._smi() as smi:
+            assert devices.no_room_reason("NVIDIA", None, 1) is None
+            assert "can't tell" in devices.no_room_reason("NVIDIA", None, 2)
         smi.assert_not_called()
 
-    @pytest.mark.parametrize(("free", "expected"), [(3 << 30, 3072), (None, None)], ids=["known", "unknown"])
-    @pytest.mark.parametrize("gpu", ["INTEL", "AMD", "APPLE"])
-    def test_any_other_gpus_is_the_ram(self, monkeypatch, gpu, free, expected):
-        monkeypatch.setattr(devices, "ram_total_and_free", lambda: (16 << 30, free))
-        with patch.object(devices.subprocess, "run") as smi:
-            assert devices.free_gpu_memory_mib(gpu, "0000:00:02.0") == expected
-        smi.assert_not_called()
+    def test_intels_integrated_gpu_needs_ram(self, monkeypatch):
+        self.ram(monkeypatch, self.ENOUGH)
+        assert devices.no_room_reason("INTEL", self.INTEGRATED, 5) is None
+        self.ram(monkeypatch, self.ENOUGH - 1)
+        assert f"{self.ENOUGH - 1} MB of memory is free" in devices.no_room_reason("INTEL", self.INTEGRATED, 1)
+
+    @pytest.mark.parametrize(
+        ("gpu", "pci"), [("INTEL", "0000:03:00.0"), ("AMD", "0000:03:00.0"), ("APPLE", None), ("INTEL", None)]
+    )
+    def test_another_gpu_gets_two_in_all_while_there_is_ram(self, monkeypatch, gpu, pci):
+        assert devices.no_room_reason(gpu, pci, 1) is None
+        assert "can't tell" in devices.no_room_reason(gpu, pci, 2)
+        self.ram(monkeypatch, None)  # macOS has no /proc/meminfo
+        assert devices.no_room_reason(gpu, pci, 1) is None
+        assert "can't tell" in devices.no_room_reason(gpu, pci, 2)
+        self.ram(monkeypatch, self.ENOUGH - 1)
+        assert "MB of memory is free" in devices.no_room_reason(gpu, pci, 1)
+
+    @pytest.mark.parametrize(("guc", "several"), [(False, False), (True, True), (None, True)])
+    def test_an_i915_gpu_without_guc_gets_one(self, monkeypatch, guc, several):
+        asked: list = []
+        monkeypatch.setattr(devices, "i915_guc_submission", lambda pci: asked.append(pci) or guc)
+        assert (devices.no_room_reason("INTEL", self.INTEGRATED, 1) is None) == several
+        assert asked == [self.INTEGRATED]
+        assert devices.no_room_reason("AMD", self.CARD, 1) is None  # not Intel's driver
+        assert asked == [self.INTEGRATED]
 
 
 @pytest.mark.parametrize(

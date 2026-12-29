@@ -62,8 +62,8 @@ class Env:
         )
         # Not the test machine's own sysfs: a test about Intel GPUs without GuC sets this itself.
         monkeypatch.setattr(th, "i915_guc_submission", lambda pci: None)
-        # Nor its nvidia-smi: a test about a full GPU sets this itself.
-        monkeypatch.setattr(th, "free_gpu_memory_mib", lambda gpu, pci: None)
+        # Nor its free memory: a test about a full GPU sets this itself.
+        monkeypatch.setattr(th, "no_room_reason", lambda gpu, pci, helpers: None)
         for name in ("VK_DRIVER_FILES", "INTEL_DEBUG", *PIN_ENV):
             monkeypatch.delenv(name, raising=False)
 
@@ -170,9 +170,19 @@ def run_concurrently(call, *, threads: int, each: int = 1) -> tuple[list, list[B
 @pytest.fixture
 def release(monkeypatch, tmp_path):
     """Lets the fake's ``held`` requests answer: until it is called, each one waits."""
-    path = tmp_path / "release"
-    monkeypatch.setenv("FAKE_RELEASE_FILE", str(path))
-    return path.touch
+    return Release(monkeypatch, tmp_path / "release")
+
+
+class Release:
+    def __init__(self, monkeypatch, path: Path):
+        self._path = path
+        monkeypatch.setenv("FAKE_RELEASE_FILE", str(path))
+
+    def __call__(self) -> None:
+        self._path.touch()
+
+    def hold_again(self) -> None:
+        self._path.unlink()
 
 
 def _bug_report_details(caplog) -> list[dict]:

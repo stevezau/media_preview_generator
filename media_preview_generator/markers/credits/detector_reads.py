@@ -4,6 +4,7 @@ the reader of single frames."""
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 import os
 from collections.abc import Callable, Sequence
@@ -186,7 +187,6 @@ class StepReader:
         phase: str,
         step: str,
         limit_s: float,
-        blank_from_s: float = 0.0,
     ) -> None:
         """Start the step's clock.
 
@@ -198,8 +198,6 @@ class StepReader:
             phase: The step text shown before each read.
             step: What the timeout message says ran out of time ("finding the credits sections").
             limit_s: The step's time limit.
-            blank_from_s: A read from here on that the GPU gives no frame for (past the last one) reads as no text, as
-                on the CPU, so it can't send the whole file there. Before it, the GPU failed and the read raises.
         """
         self._path = path
         self._name = os.path.basename(path)
@@ -209,7 +207,6 @@ class StepReader:
         self._phase = phase
         self._step = step
         self._limit_s = limit_s
-        self._blank_from_s = blank_from_s
         self._freeze = Freeze.of(decode["pause_check"])
         self._deadline = self._freeze.clock() + limit_s
 
@@ -231,15 +228,17 @@ class StepReader:
             frames.DecodeTimeoutError: The step's time ran out before or during the read.
             frames.FrameDecodeError, TextDetUnavailableError, ...: As :func:`frames.read_text_at`.
         """
+        read = functools.partial(frames.read_text_at, self._path, at_s=at_s, scale=cards.READ_SCALE,
+                                 read_text=self._read_text)  # fmt: skip
         left_s = self.time_left()
         self._show(self._phase)
         try:
-            lines = frames.read_text_at(self._path, at_s=at_s, scale=cards.READ_SCALE, read_text=self._read_text,
-                                        timeout_s=left_s, **self._reading)  # fmt: skip
+            lines = read(timeout_s=left_s, **self._reading)
         except frames.GpuReadNothingError:
-            if at_s < self._blank_from_s:
-                raise
-            lines = []
+            # Past the last frame, or with under half a second of picture left, FFmpeg gives no frame on any device. The
+            # CPU tells that from a frame the GPU missed, without reading the whole file there.
+            on_cpu: dict[str, Any] = {**self._reading, "gpu": None, "gpu_device_path": None}
+            lines = read(timeout_s=self.time_left(), **on_cpu)
         logger.debug("{}: the frame at {:.1f} s reads {}", self._name, at_s, lines)
         return lines
 

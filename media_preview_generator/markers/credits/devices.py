@@ -14,6 +14,7 @@ from loguru import logger
 
 from ...gpu.pci import drm_pci_bus_id, normalise_pci_bus_id
 from ...ram import ram_total_and_free
+from ...subprocesses.bounded_process import run_bounded
 
 # The metadata key onnxruntime-ep-webgpu 0.3.0 puts a device's PCI address under (measured).
 PCI_METADATA_KEYS: tuple[str, ...] = ("pci_bus_id",)
@@ -21,6 +22,13 @@ SYSFS_PCI_DEVICES = "/sys/bus/pci/devices"
 INTEL_DEBUG_ENV = "INTEL_DEBUG"
 # i915 has had the GuC SLPC sysfs file since Linux 6.5; on older kernels its absence says nothing.
 SLPC_SYSFS_KERNEL = (6, 5)
+# Where every Intel integrated GPU is; a discrete one is behind a bridge, on another bus.
+INTEL_INTEGRATED_PCI = "0000:00:02.0"
+# The free memory, in MiB, a GPU needs for one more text detection helper. One takes about 1000, and the videos being
+# decoded for credits and previews need the rest.
+HELPER_FREE_MIB = 2048
+# How many helpers a GPU gets when how much memory it has free can't be told.
+MAX_HELPERS_MEMORY_UNKNOWN = 2
 
 # Which physical GPU a Vulkan process runs on is decided by Mesa's device-select implicit layer (mesa-vulkan-drivers, in
 # the app image), which the Vulkan loader applies to every ICD including NVIDIA's proprietary one. Measured: DRI_PRIME's
@@ -142,26 +150,45 @@ def _read_nvidia_pci_bus_ids() -> dict[str, str]:
     return found
 
 
-def free_gpu_memory_mib(gpu: str | None, pci_bus_id: str | None) -> int | None:
-    """The memory a GPU has free now, in MiB; None when it can't be told.
+def no_room_reason(gpu: str | None, pci_bus_id: str | None, helpers: int) -> str | None:
+    """Why a GPU that has ``helpers`` text detection helpers can't have one more, as a clause; None when it can.
 
-    An NVIDIA card's is its own. Any other GPU's is the RAM this process may still use: an integrated one, which most
-    of them are, has no other.
+    A helper's memory is an NVIDIA card's own, and RAM on Intel's integrated GPU. How much another GPU has free can't
+    be told, so it gets no more than ``MAX_HELPERS_MEMORY_UNKNOWN``, and those only while there is RAM too: it may be an
+    integrated one.
     """
-    if gpu != "NVIDIA":
+    if gpu == "INTEL" and i915_guc_submission(pci_bus_id) is False:
+        # These read boxes wrong without an error when submissions overlap (issue #403). Waiting for each batch
+        # (:func:`sync_intel_submissions`) keeps one process's apart, not two processes'.
+        return "its driver can't run several safely"
+    if gpu == "NVIDIA":
+        try:
+            free_mib, known = _nvidia_free_memory_mib(pci_bus_id), True
+        except subprocess.TimeoutExpired:
+            return "nvidia-smi didn't answer"
+    else:
         free = ram_total_and_free()[1]
-        return None if free is None else free // (1 << 20)
+        free_mib, known = None if free is None else free // (1 << 20), pci_bus_id == INTEL_INTEGRATED_PCI
+    if free_mib is not None and free_mib < HELPER_FREE_MIB:
+        return f"{free_mib} MB of memory is free and another needs {HELPER_FREE_MIB} MB"
+    if (free_mib is None or not known) and helpers >= MAX_HELPERS_MEMORY_UNKNOWN:
+        return "this app can't tell how much memory it has free for another"
+    return None
+
+
+def _nvidia_free_memory_mib(pci_bus_id: str | None) -> int | None:
+    """An NVIDIA card's free memory now, in MiB; None without an address or when nvidia-smi can't tell.
+
+    Raises:
+        subprocess.TimeoutExpired: nvidia-smi didn't answer: the driver hangs.
+    """
     if pci_bus_id is None:
         return None
+    command = ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", pci_bus_id]
     try:
-        proc = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", pci_bus_id],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        proc = run_bounded(command, timeout=5, text=True)
         return int(proc.stdout.strip()) if proc.returncode == 0 else None
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError) as exc:
         logger.debug("Couldn't read the free memory of the NVIDIA GPU at {}: {}", pci_bus_id, exc)
         return None
 

@@ -82,8 +82,7 @@ def read_on_sections(
     the servers' sections have joined them: a server's section the answer's own runs into keeps its end. Its start then
     takes in the cards that open it right before it (:func:`from_cards_before`). The reads share
     ``SECTIONS_TIMEOUT_S``: when it runs out, what was read is kept and nothing more is started. Any other read that
-    fails the way the sections' reading may keeps ``found`` as it was. A GPU that
-    gives no frame at a read (past the last frame) reads no text there."""
+    fails the way the sections' reading may keeps ``found`` as it was."""
     if not found.sections:
         return found
     name = os.path.basename(path)
@@ -260,12 +259,8 @@ def find_sections(
     name = os.path.basename(path)
     duration_s = decode["duration_s"] if picture_end is None else picture_end
     scale = found.scale
-    # Every read here is at a frame that was decoded, so a GPU giving none there failed and the read raises. Not at the
-    # last one: with under half a second of picture left, FFmpeg gives no frame on any device.
-    last_frame_s = max((row[0] for row in (*found.key_rows, *found.fine_rows, *found.end_rows)), default=math.inf)
     reader = StepReader(path, decode=decode, read_text=read_text, show=show, phase=READING_SECTIONS_PHASE,
-                         step="finding the credits sections", limit_s=SECTIONS_TIMEOUT_S,
-                         blank_from_s=last_frame_s - 1.0)  # fmt: skip
+                         step="finding the credits sections", limit_s=SECTIONS_TIMEOUT_S)  # fmt: skip
     read, time_left = reader.read, reader.time_left
     show(READING_SECTIONS_PHASE)
 
