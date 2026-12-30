@@ -147,13 +147,16 @@ def test_the_plex_database_node_leaves_a_stopped_worker_nodes_port_alone(mac, po
     assert 9495 < int(command[2]) < 9514, said
 
 
-def _worker_port(mac: Path, installed_port: str = "") -> int:
-    """The port install-worker.sh takes without --port: its own lines, as a full run needs a real Mac to get to them."""
-    start = TEXT.index('[[ -n "$port" ]] || port=')
+def _picked_port(mac: Path, installer: Path, installed_port: str = "", stubs: str = "") -> int:
+    """The port an installer takes without --port: its own lines, as a full run says it only on a real Mac."""
+    text = installer.read_text(encoding="utf-8")
+    start = text.index('if [[ -z "$port" ]]; then')
+    lines = text[start : text.index("\nfi\n", start) + len("\nfi")]
     script = f"""set -euo pipefail
 source ./_common.sh
-port=""; old_port="{installed_port}"
-{TEXT[start : TEXT.index("health=", start)]}
+{stubs}
+port=""; old_port="{installed_port}"; worker_agent="$HOME/none"
+{lines}
 echo "$port"
 """
     env = {**os.environ, "HOME": str(mac / "home"), "PATH": f"{mac / 'bin'}:{os.environ['PATH']}"}
@@ -163,13 +166,20 @@ echo "$port"
 
 
 def test_the_worker_node_installs_beside_a_plex_database_node(mac, port_9494_taken):
-    assert 9494 < _worker_port(mac) < 9514
-    assert _worker_port(mac, "9500") == 9500
+    assert 9494 < _picked_port(mac, INSTALLER) < 9514
+    assert _picked_port(mac, INSTALLER, "9500") == 9500
 
 
 def test_the_worker_node_leaves_a_stopped_plex_database_nodes_port_alone(mac, port_9494_taken):
     _agent(mac, DATABASE_NODE, {"ProgramArguments": ["PlexDbNode", "--port", "9495"]})
-    assert 9495 < _worker_port(mac) < 9514
+    assert 9495 < _picked_port(mac, INSTALLER) < 9514
+
+
+@pytest.mark.parametrize("script", ["install.sh", "install-worker.sh"])
+def test_a_port_the_installer_picked_is_not_refused_a_moment_later(mac, script):
+    # Free on the first look and busy on the next, as when another program takes it in between.
+    port_busy = 'port_busy() { [[ -e "$HOME/looked" ]] || { : >"$HOME/looked"; return 1; }; }'
+    assert _picked_port(mac, MACOS / script, stubs=port_busy) == 9494
 
 
 def test_a_port_the_user_picked_is_never_swapped_for_another(mac, port_9494_taken):

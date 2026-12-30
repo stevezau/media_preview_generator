@@ -393,13 +393,14 @@ keep_link_settings
 old_real_python="$(real_python "$old_python" || true)"
 listed_before=false
 firewall_lists "$old_real_python" && listed_before=true
-[[ -n "$port" ]] || port="$(default_port "$old_port" "$(plist_value ProgramArguments.2 \
-    "$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist")")"
-health="http://127.0.0.1:$port/v1/health"
 # Checked again once the old node is stopped; this only saves a long build when another program has the port.
-if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
+if [[ -z "$port" ]]; then
+    port="$(default_port "$old_port" "$(plist_value ProgramArguments.2 \
+        "$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist")")"
+elif [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi
+health="http://127.0.0.1:$port/v1/health"
 
 if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
     fail "launchd runs the node ($label), but its login item $agent can't be read. Run uninstall-worker.sh, then this again."

@@ -75,8 +75,9 @@ fi
 # The node's current port, when it is installed: arguments are <program> --port <port> ...
 old_port=""
 [[ ! -f "$agent" ]] || old_port="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
-[[ -n "$port" ]] || port="$(default_port "$old_port" "$(plist_value EnvironmentVariables.NODE_PORT "$worker_agent")")"
-if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
+if [[ -z "$port" ]]; then
+    port="$(default_port "$old_port" "$(plist_value EnvironmentVariables.NODE_PORT "$worker_agent")")"
+elif [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi
 # For a failure after the stop below: the node would otherwise stay down until the next login.
