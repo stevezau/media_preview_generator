@@ -803,12 +803,6 @@ def extract_chapter_frame(
     local_config = copy.copy(config)
     local_config.thumbnail_quality = _QUALITY
     threads = max(1, int(ffmpeg_threads_override or config.ffmpeg_threads or 2))
-    scale = f"scale=w={CHAPTER_IMAGE_WIDTH}:h=-2"
-    if hdr:
-        # Tone mapping produces limited-range SDR; JPEG requires full-range
-        # samples. Convert the levels during resize, rather than just tagging
-        # limited-range pixels as full-range or relaxing MJPEG compliance.
-        scale += ":in_range=tv:out_range=pc,format=yuvj420p"
     # Container color metadata may be absent from decoded frames (notably PQ).
     # Supply only the input properties the source actually declares.
     input_colors = []
@@ -829,6 +823,15 @@ def extract_chapter_frame(
         if mapped:
             input_colors.append(f"{option}={mapped}")
     tonemap = build_hdr10_zscale_chain(config.tonemap_algorithm, input_colors)
+    scale = f"scale=w={CHAPTER_IMAGE_WIDTH}:h=-2"
+    if hdr:
+        # Tone mapping produces limited-range SDR; JPEG requires full-range
+        # samples. Convert the levels during a resize, rather than just tagging
+        # limited-range pixels as full-range or relaxing MJPEG compliance.
+        tonemap += f",{scale}:in_range=tv:out_range=pc,format=yuvj420p"
+        # The runner applies this scale before the tone map: only ever shrink there, so a smaller video isn't
+        # enlarged first.
+        scale = f"scale=w='min(iw,{CHAPTER_IMAGE_WIDTH})':h=-2"
     runner_from = partial(
         create_ffmpeg_runner,
         video_file=video_path,

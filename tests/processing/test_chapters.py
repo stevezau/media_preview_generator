@@ -400,8 +400,10 @@ def test_timestamp_runner_uses_correct_color_path_and_bounded_threads(tmp_path, 
     assert kwargs["gpu"] is None
     expected_scale = "scale=w=1280:h=-2"
     if kind != "sdr":
-        expected_scale += ":in_range=tv:out_range=pc,format=yuvj420p"
-        assert kwargs["hdr10_zscale_chain"].endswith("zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+        expected_scale = "scale=w='min(iw,1280)':h=-2"
+        assert kwargs["hdr10_zscale_chain"].endswith(
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p,scale=w=1280:h=-2:in_range=tv:out_range=pc,format=yuvj420p"
+        )
     assert kwargs["base_scale"] == expected_scale
     assert kwargs["path_kind"] == ("sdr" if kind == "sdr" else "hdr10_zscale")
     assert runner.call_args.kwargs == {"use_skip": False}

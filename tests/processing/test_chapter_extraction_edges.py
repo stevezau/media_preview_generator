@@ -50,7 +50,11 @@ def test_declared_hdr_input_colors_reach_zscale(extraction, transfer, expected):
     options = factory.call_args.kwargs
     assert options["path_kind"] == "hdr10_zscale"
     assert options["hdr10_zscale_chain"].startswith(f"zscale=tin={expected}:pin=bt2020:min=bt2020nc:t=linear")
-    assert options["base_scale"] == "scale=w=1280:h=-2:in_range=tv:out_range=pc,format=yuvj420p"
+    # Before the tone map the frame is only ever shrunk; a smaller video is enlarged after it.
+    assert options["base_scale"] == "scale=w='min(iw,1280)':h=-2"
+    assert options["hdr10_zscale_chain"].endswith(
+        "format=yuv420p,scale=w=1280:h=-2:in_range=tv:out_range=pc,format=yuvj420p"
+    )
 
 
 @pytest.mark.parametrize("transfer,hdr", [(None, None), (None, "SMPTE ST 2086"), ("BT.709", None)])
