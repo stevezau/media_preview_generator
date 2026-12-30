@@ -348,7 +348,7 @@ class StoreBase:
             finally:
                 self._tx_owner = None
                 if seen.tables and not cached_reads_unchanged:
-                    self._local.writes = getattr(self._local, "writes", 0) + 1
+                    self._local.writes = self.writes_by_this_thread() + 1
                     if seen.tables & _READ_TABLES:
                         self.data_generation += 1
                         if not season_reads_unchanged:
@@ -368,12 +368,17 @@ class StoreBase:
         finally:
             self._local.memo = None
 
+    def writes_by_this_thread(self) -> int:
+        """How many transactions of this thread changed something a cached read returns. The same number twice: this
+        thread stored nothing in between."""
+        return getattr(self._local, "writes", 0)
+
     def _current_memo(self) -> dict | None:
         """This thread's read memo, emptied first when anything it read from may have changed since."""
         memo = getattr(self._local, "memo", None)
         if memo is None:
             return None
-        tag = (self.data_generation, getattr(self._local, "writes", 0))
+        tag = (self.data_generation, self.writes_by_this_thread())
         if self._local.memo_tag != tag:
             memo.clear()
             self._local.memo_tag = tag

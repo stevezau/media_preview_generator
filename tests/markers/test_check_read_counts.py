@@ -11,12 +11,16 @@ import os
 import re
 import threading
 from collections import Counter
+from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.marker_types import Source
+from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline_setup import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.season_cache import SeasonCache
+from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
 from tests.markers.audio.helpers import INTRO, N_POINTS, Audio, noise
 from tests.markers.audio.season_helpers import season_context
 from tests.markers.fakes import ready_publisher
@@ -123,3 +127,39 @@ def test_a_decided_file_costs_a_bounded_number_of_reads(season, steady_season, s
     assert per_file["queries"] <= MAX_QUERIES_PER_FILE[season], reads.statements.most_common(15)
     assert per_file["stats"] <= MAX_STATS_PER_FILE[season]
     assert per_file.get("listings", 0) <= MAX_LISTINGS_PER_FILE[season]
+
+
+class TestDecidedOncePerChange:
+    """Deciding a file from its stored answers is most of the work of checking one that is done."""
+
+    @staticmethod
+    def _decisions(monkeypatch):
+        decide = MagicMock(wraps=pipeline.decide_from_stored)
+        monkeypatch.setattr(pipeline, "decide_from_stored", decide)
+        return decide
+
+    def test_a_file_with_nothing_new_is_decided_once_and_settled(self, steady_season, monkeypatch):
+        ctx, paths, publishers = steady_season
+        decide = self._decisions(monkeypatch)
+        out, _ = _check(ctx, paths[0], publishers)
+        assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+        assert decide.call_count == 2
+
+    def test_an_answer_stored_during_the_check_is_decided_on(self, steady_season, store, monkeypatch):
+        ctx, paths, publishers = steady_season
+        rec = store.get_file(paths[0])
+        store.replace_evidence(rec.id, Source.CHAPTERS, [], version=CHAPTER_RULES_VERSION - 1)  # read again
+        decide = self._decisions(monkeypatch)
+        seen = []
+        run_decide = pipeline._FileRun._decide
+
+        def spied(run):
+            before = decide.call_count
+            run_decide(run)
+            seen.append((store.evidence_version(run.rec.id, Source.CHAPTERS), decide.call_count - before))
+
+        monkeypatch.setattr(pipeline._FileRun, "_decide", spied)
+        _check(ctx, paths[0], publishers)
+        first_with_it = next(i for i, (version, _) in enumerate(seen) if version == CHAPTER_RULES_VERSION)
+        assert seen[first_with_it][1] == 1
+        assert sum(ran for _version, ran in seen[first_with_it + 1 :]) == 0

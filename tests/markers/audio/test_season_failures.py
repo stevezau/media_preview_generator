@@ -300,11 +300,11 @@ class TestFailures:
         def probe(path, **kwargs):
             if path == e2:
                 raise ProbeStalledError(f"Not reading {path}: 2 earlier ffprobes are still stuck")
-            return MediaProbe(DUR, ())
+            return MediaProbe(DUR, (Chapter(0, 30_000, "Intro"), Chapter(30_000, None, "C1")))
 
         with patch.object(season_members, "probe_media", side_effect=probe):
             limit = season_members.season_intro_chapter_limit(season_context(store, e1), e1)
-        assert limit is None
+        assert limit is None  # one other episode's length is not enough
         assert store.member_probe_failed_at(FileIdentity(e2, *on_disk_identity(e2))) is None  # read again next time
         assert store.get_file(e3) is not None and store.get_file(e2) is None
 
