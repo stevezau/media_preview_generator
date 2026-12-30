@@ -772,7 +772,7 @@ class JobManager(JobRecoveryMixin, JobControlMixin, JobLogsMixin, JobRetentionMi
             return job
 
     def set_job_slow_path_files(self, job_id: str, count: int, interval: int) -> Optional["Job"]:
-        """Store how many of a job's files needed a full decode, and the thumbnail interval they ran with.
+        """Store how many of a job's files needed a slow decode, and the thumbnail interval they ran with.
 
         Args:
             job_id: Job identifier.

@@ -72,6 +72,7 @@ from .filter_chain import (
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
+    FRAMES_IN_ORDER_FILTER,
     SDR_TRANSFER_FILTER,
 )
 from .hwaccel import hwaccel_decode_args
@@ -86,6 +87,8 @@ DIAGNOSTIC_LIMIT_LINE = "[media_preview_generator] FFmpeg exceeded the chapter d
 _CAPPED_READ_BYTES = 64 * 1024
 _CAPPED_KEPT_LINES = 256
 _CAPPED_STICKY_LINES = 12
+# Most characters of one FFmpeg argument in the log.
+_LOGGED_ARG_CHARS = 1000
 # How long a stopped FFmpeg may take to exit before it is left to a reaper thread. One blocked in the kernel on a dead
 # mount can't die until the read returns.
 _EXIT_WAIT_S = 5
@@ -543,6 +546,7 @@ class _Tier:
     init_vulkan: bool
     dv5_software_decode: bool
     path_kind_override: str | None
+    packet_filter: str | None
 
 
 @dataclass(frozen=True)
@@ -851,6 +855,9 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, drop_sei_bsf: str | N
     if vf is None:
         vf = _assemble_vf(settings, hw_decode_active, route.kind)
 
+    if tier.packet_filter is not None:
+        args += ["-bsf:V:0", tier.packet_filter]
+        vf = f"{FRAMES_IN_ORDER_FILTER},{vf}"
     if drop_sei_bsf is not None:
         # The first video stream, the one ``side_data_twice_fix`` read the codec of. FFmpeg maps the largest one,
         # so a file with two real video streams of different codecs could be left as it was and fail again.
@@ -1105,6 +1112,11 @@ def _log_how_it_ended(
         )
 
 
+def _shortened(arg: str) -> str:
+    """An argument as the log shows it: a long film's packet filter runs to 100,000 characters."""
+    return arg if len(arg) <= _LOGGED_ARG_CHARS else f"{arg[:_LOGGED_ARG_CHARS]}… ({len(arg)} characters)"
+
+
 def _run_ffmpeg(
     settings: _RunSettings,
     state: _RunnerState,
@@ -1113,12 +1125,14 @@ def _run_ffmpeg(
     init_vulkan: bool = False,
     dv5_software_decode: bool = False,
     path_kind_override: str | None = None,
+    packet_filter: str | None = None,
 ) -> tuple[int, float, str, list[str]]:
     """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
 
     A video FFmpeg refuses for its side data (``side_data_twice_fix``) is run again at once without its SEI, and so is
     every later run of this runner, never keyframe-only: H.264's SEI also carries the recovery points that let
-    ``-skip_frame nokey`` decode an open-GOP encode's keyframes, so keyframe-only decode would keep only the first.
+    ``-skip_frame nokey`` decode an open-GOP encode's keyframes, so keyframe-only decode would keep only the first. Such
+    a run drops no packets either (``packet_filter``), which relies on those keyframes too.
     """
     drop_sei_bsf = state.drop_sei_bsf
     tier = _Tier(
@@ -1127,6 +1141,7 @@ def _run_ffmpeg(
         init_vulkan=init_vulkan,
         dv5_software_decode=dv5_software_decode,
         path_kind_override=path_kind_override,
+        packet_filter=packet_filter if drop_sei_bsf is None else None,
     )
     command = _build_command(settings, tier, drop_sei_bsf=drop_sei_bsf)
     if settings.last_command is not None:
@@ -1136,7 +1151,7 @@ def _run_ffmpeg(
     logger.info("Encoding thumbnails for {} ({})", settings.video_file, "GPU" if settings.gpu else "CPU")
     # Full argv at DEBUG only: at INFO, with retries on a large library, it would be hundreds of thousands of lines,
     # and the -i path may carry credentials in some setups.
-    logger.debug("FFmpeg command: {}", " ".join(command.args))
+    logger.debug("FFmpeg command: {}", " ".join(_shortened(arg) for arg in command.args))
 
     run = _execute(settings, command, _vulkan_environment() if command.uses_vulkan else None)
     if settings.save_stopped_run_log:
@@ -1170,6 +1185,7 @@ def _run_ffmpeg(
             init_vulkan=init_vulkan,
             dv5_software_decode=dv5_software_decode,
             path_kind_override=path_kind_override,
+            packet_filter=packet_filter,
         )
     return run.returncode, seconds, speed, run.lines
 

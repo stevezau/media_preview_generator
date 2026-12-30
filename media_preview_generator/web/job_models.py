@@ -399,7 +399,7 @@ class JobProgress:
     marker_sources: dict[str, dict[str, int]] | None = None
     # Files a GPU worker finished on the CPU because its GPU failed (JobTracker.cpu_fallback_files).
     cpu_fallback_files: int = 0
-    # Files fully decoded because their snapshot frames were further apart than the thumbnail interval
+    # Files that needed a slow decode because their snapshot frames were further apart than the thumbnail interval
     # (JobTracker.slow_path_files), and that interval in seconds.
     slow_path_files: int = 0
     slow_path_interval: int = 0

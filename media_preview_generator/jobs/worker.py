@@ -373,7 +373,7 @@ class Worker:
         # True once the last finished file needed the CPU fallback (cancelled files stay False); the dispatcher
         # folds it into the job's "N files ran on the CPU because the GPU failed" tally.
         self.last_task_cpu_fallback = False
-        # The thumbnail interval when the last finished file was fully decoded because its snapshot frames were too
+        # The thumbnail interval when the last finished file needed a slow decode because its snapshot frames were too
         # far apart (else None); the dispatcher folds it into the job's slow-path tally.
         self.last_task_slow_path_interval: int | None = None
 

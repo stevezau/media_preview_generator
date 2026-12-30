@@ -52,6 +52,7 @@ from .ffmpeg_exits import (
     hwaccel_in,
     io_cut_off,
     io_error_places,
+    missed_references,
     video_has_no_decoder,
     video_input_unreadable,
     was_interrupted,
@@ -94,6 +95,7 @@ from .media_details import (
 from .retry_cascade import (
     classify_dv_safe_retry_reason,
 )
+from .thumbnail_packets import plan_packets
 
 
 def _refuse_profile_5_on_a_mac(
@@ -307,15 +309,29 @@ def _plan_base_layer(video_file: str, track: Any, range_kind: str) -> _ToneMappi
     return _ToneMapping()
 
 
-def _keyframe_skip_is_safe(
+@dataclass(frozen=True)
+class _DecodePlan:
+    """How much of a video the first run decodes: the whole of it, unless a field says otherwise.
+
+    Attributes:
+        keyframes_only: Only the keyframes (``-skip_frame:v nokey``).
+        packet_filter: Only the packets the thumbnails need (``thumbnail_packets``).
+    """
+
+    keyframes_only: bool = False
+    packet_filter: str | None = None
+
+
+def _plan_decode(
     video_file: str,
     media_info: Any,
     config: Config,
     *,
+    fps_value: float,
     keyframes_without_pts: bool,
     report_slow_path: Callable[[], None],
-) -> bool:
-    """Whether a keyframe-only decode (``-skip_frame:v nokey``) gives every thumbnail its own picture.
+) -> _DecodePlan:
+    """Pick the least decoding that gives every thumbnail its own picture: the keyframes alone where they are enough.
 
     With keyframes further apart than the thumbnail interval, the fps filter has no new frame for some thumbnails and
     repeats the previous keyframe (#238). The probe samples keyframe spacing at windows across the runtime (#283: a
@@ -344,18 +360,20 @@ def _keyframe_skip_is_safe(
             "Decoding the whole video instead of reusing snapshot frames (slower).",
             os.path.basename(video_file),
         )
-        return False
+        return _DecodePlan()
     if max_gap > gap_limit:
+        packets = plan_packets(video_file, media_info, fps_value=fps_value, ffmpeg_path=config.ffmpeg_path)
         logger.info(
             "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
-            "while thumbnails are set to every {}s. Decoding the whole video so each thumbnail is "
+            "while thumbnails are set to every {}s. Decoding {} so each thumbnail is "
             "unique (slower).",
             os.path.basename(video_file),
             max_gap,
             interval,
+            f"about {packets.share:.0%} of the video" if packets else "the whole video",
         )
         report_slow_path()
-        return False
+        return _DecodePlan(packet_filter=packets.packet_filter if packets else None)
     logger.debug(
         "keyframe-probe: file='{}' max_gap={:.2f}s interval={}s gap_limit={:.2f}s → keep -skip_frame nokey",
         video_file,
@@ -363,7 +381,7 @@ def _keyframe_skip_is_safe(
         interval,
         gap_limit,
     )
-    return True
+    return _DecodePlan(keyframes_only=True)
 
 
 @dataclass(frozen=True)
@@ -456,6 +474,16 @@ class _FileRuns:
         if self._cancel_check and self._cancel_check():
             raise CancellationError(f"Processing cancelled for {self.video_file}")
 
+    def asked_for(self, argument: str) -> bool:
+        """Whether the latest run's command holds ``argument``."""
+        return argument in self._last_command
+
+    def decode_in_full(self, *, init_vulkan: bool) -> _Run:
+        """Decode the whole video after a run that left some of it out, whose frames are deleted."""
+        self.retried = "full_decode"
+        clean_output_images(self.output_folder)
+        return self.run(use_skip=False, init_vulkan=init_vulkan)
+
     def hwaccel(self) -> str | None:
         """The decoder the latest run asked for."""
         return hwaccel_in(self._last_command)
@@ -537,10 +565,19 @@ def _log_stderr_excerpt(lines: list[str]) -> None:
     logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", "\n".join(lines[-5:]) if lines else "No stderr output")
 
 
-def _decode_frames(runs: _FileRuns, *, use_skip: bool, init_vulkan: bool, report_slow_path: Callable[[], None]) -> _Run:
-    """The first run, followed by one full decode when the keyframe-only run wasn't good enough."""
-    first = runs.run(use_skip, init_vulkan=init_vulkan)
-    if not use_skip:
+def _decode_frames(
+    runs: _FileRuns, plan: _DecodePlan, *, init_vulkan: bool, report_slow_path: Callable[[], None]
+) -> _Run:
+    """The first run, followed by one full decode when a run that left something out wasn't good enough."""
+    if plan.packet_filter is not None:
+        first = runs.run(use_skip=False, init_vulkan=init_vulkan, packet_filter=plan.packet_filter)
+        if not runs.asked_for(plan.packet_filter):
+            return first  # the runner read the file without its SEI, and then it decodes the whole video
+        if first.rc != 0:
+            return _full_decode_after_failure(runs, first, init_vulkan=init_vulkan)
+        return _full_decode_after_missed_packets(runs, first, init_vulkan=init_vulkan)
+    first = runs.run(plan.keyframes_only, init_vulkan=init_vulkan)
+    if not plan.keyframes_only:
         return first
     if first.rc != 0:
         return _full_decode_after_failure(runs, first, init_vulkan=init_vulkan)
@@ -548,7 +585,7 @@ def _decode_frames(runs: _FileRuns, *, use_skip: bool, init_vulkan: bool, report
 
 
 def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: bool) -> _Run:
-    """Decode the whole video after a failed keyframe-only run, unless that would end the same way."""
+    """Decode the whole video after a failed run that left frames out, unless that would end the same way."""
     stderr_lines = first.stderr_lines
     # Not after the decoder said it can't decode the file (on this GPU, or at all), nor after the GPU turned out to
     # have no decoder for it: full-frame decode asks the same one.
@@ -563,16 +600,34 @@ def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: boo
     if cant_decode or stalled or is_shutting_down():
         return first
     runs.raise_if_cancelled()
-    runs.retried = "full_decode"
     logger.warning(
-        "The fast keyframe-only decode of {} stopped with exit code {} after {} thumbnail(s). Retrying with a "
+        "The quick decode of {} stopped with exit code {} after {} thumbnail(s). Retrying with a "
         "full decode (slower). This is automatic. No action needed.",
         runs.video_file,
         first.rc,
         runs.frames_written(),
     )
-    clean_output_images(runs.output_folder)
-    return runs.run(use_skip=False, init_vulkan=init_vulkan)
+    return runs.decode_in_full(init_vulkan=init_vulkan)
+
+
+def _full_decode_after_missed_packets(runs: _FileRuns, first: _Run, *, init_vulkan: bool) -> _Run:
+    """Decode the whole video when a successful run with packets left out turned out to need some of them.
+
+    The file was checked first (``plan_packets``), so this is for one that differs where it wasn't looked at.
+    """
+    written = runs.frames_written()
+    came_up_short = fast_pass_came_up_short(written, runs.expected_frames)
+    if not (came_up_short or missed_references(first.stderr_lines)):
+        return first
+    runs.raise_if_cancelled()
+    logger.info(
+        "Re-running '{}' with a full decode: {}.",
+        os.path.basename(runs.video_file),
+        f"the quick decode made only {written} thumbnail(s)"
+        if came_up_short
+        else "the quick decode skipped frames some thumbnails need",
+    )
+    return runs.decode_in_full(init_vulkan=init_vulkan)
 
 
 def _full_decode_after_thin_fast_pass(
@@ -589,17 +644,16 @@ def _full_decode_after_thin_fast_pass(
     if not (came_up_short or has_duplicate_thumbnails(runs.output_folder)):
         return first
     runs.raise_if_cancelled()
-    runs.retried = "full_decode"
     if came_up_short:
         logger.warning(
-            "Re-running '{}' with a full decode: the quick pass made only {} thumbnail(s){}.",
+            "Re-running '{}' with a full decode: the quick decode made only {} thumbnail(s){}.",
             os.path.basename(runs.video_file),
             written,
             f" of the ~{runs.expected_frames:.0f} this video needs" if runs.expected_frames else "",
         )
     else:
         logger.warning(
-            "Re-running '{}' without snapshot reuse: the first pass produced duplicate "
+            "Re-running '{}' without snapshot reuse: the quick decode produced duplicate "
             "thumbnails even though the upfront check looked safe. This file has unusual "
             "snapshot spacing, so it is decoded in full.",
             os.path.basename(runs.video_file),
@@ -607,8 +661,7 @@ def _full_decode_after_thin_fast_pass(
         # Only here: the job's slow-path note says a longer interval helps, which no interval does for a file whose
         # snapshot frames can't be decoded alone.
         report_slow_path()
-    clean_output_images(runs.output_folder)
-    return runs.run(use_skip=False, init_vulkan=init_vulkan)
+    return runs.decode_in_full(init_vulkan=init_vulkan)
 
 
 def _retry_libplacebo_after_cuda(
@@ -944,7 +997,7 @@ def generate_images(
         cancel_check: Optional callable returning ``True`` when the job is cancelled.
         pause_check: Optional callable returning ``True`` while FFmpeg should be suspended.
         slow_path_callback: Optional callable invoked when this file's snapshot frames are too far apart for the
-            interval, so it is fully decoded (decided up front, or after the fast pass produced duplicate thumbnails).
+            interval, so more than those is decoded (decided up front, or after the fast pass produced duplicates).
             Not for a file whose layout couldn't be read: the interval isn't why that one is slow.
         cut_short_callback: Optional callable invoked with the second where the video really ends when the file stops
             well before the runtime it states (an interrupted download or copy).
@@ -1029,13 +1082,19 @@ def generate_images(
     )
     report_slow_path = slow_path_callback or (lambda: None)
 
-    # Profile 5 is never decoded keyframe-only: its RPU data depends on the frames between keyframes.
-    use_skip = not (plan.dv5_on_gpu or plan.dv5_without_vulkan) and _keyframe_skip_is_safe(
-        video_file,
-        media_info,
-        config,
-        keyframes_without_pts=keyframes_without_pts,
-        report_slow_path=report_slow_path,
+    # Profile 5 is always decoded whole: its RPU data depends on the frames between keyframes.
+    profile_5 = plan.dv5_on_gpu or plan.dv5_without_vulkan
+    decode_plan = (
+        _DecodePlan()
+        if profile_5
+        else _plan_decode(
+            video_file,
+            media_info,
+            config,
+            fps_value=fps_value,
+            keyframes_without_pts=keyframes_without_pts,
+            report_slow_path=report_slow_path,
+        )
     )
 
     # The frame-cache folder of a file is always the same one, and the renaming maps frame numbers onto seconds, so a
@@ -1054,7 +1113,7 @@ def generate_images(
         expected_frames=expected_frame_count(media_info, config.thumbnail_interval),
     )
     # The retry tiers, in order. The last one is the worker's: a GPU failure raises CodecNotSupportedError.
-    run = _decode_frames(runs, use_skip=use_skip, init_vulkan=plan.dv5_on_gpu, report_slow_path=report_slow_path)
+    run = _decode_frames(runs, decode_plan, init_vulkan=plan.dv5_on_gpu, report_slow_path=report_slow_path)
     outcome = _Outcome(run, runs.usable_frames(run))
     verdict = _FileVerdict(
         no_decoder=run.rc != 0 and video_has_no_decoder(run.stderr_lines),
