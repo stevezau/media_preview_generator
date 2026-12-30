@@ -260,8 +260,8 @@ class _FileRun:
         # checks their credits sections, ``credits.detector_due.server_credits_sections_ms``); their own turn reports
         # this read.
         self.servers_read = False
-        # This thread's count of writes to the store when ``decisions`` were made (:meth:`_decide`).
-        self.decided_at: int | None = None
+        # What the store held when ``decisions`` were made (:meth:`_decide`).
+        self.decided_at: tuple[int, int] | None = None
 
     def run(self) -> ItemOutcome | None:
         """Run the stage.
@@ -535,13 +535,12 @@ class _FileRun:
         return _Turns.TAKEN
 
     def _decide(self) -> None:
-        """Decide from what is stored, unless this run stored nothing since it last did: most sources' answers are saved
-        ones, and deciding is most of the work of checking a file that is done. What another run stores meanwhile (a
-        sibling's intro) counts when the file is settled, which always decides again."""
-        writes = self.ctx.store.writes_by_this_thread()
-        if self.decided_at != writes:
+        """Decide from what is stored, unless nothing was stored since this run last did: most sources' answers are
+        saved ones, and deciding is most of the work of checking a file that is done."""
+        stored = self.ctx.store.reads_as_of()
+        if self.decided_at != stored:
             self.decisions = decide_from_stored(self.ctx, self.rec, self.types, self.intro_limit)
-            self.decided_at = writes
+            self.decided_at = stored
 
     def _not_needed(self, source: Source) -> bool:
         """Whether a source's turn passes unasked because stored answers already decide everything."""
