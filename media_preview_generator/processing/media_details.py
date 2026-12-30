@@ -351,6 +351,24 @@ def is_avi_container(media_info: MediaInfo) -> bool:
     return any(track.format == "AVI" for track in getattr(media_info, "general_tracks", ()))
 
 
+def has_steady_frame_rate(media_info: MediaInfo) -> bool:
+    """Whether the video is known to show at least 10 frames a second throughout, as films and episodes do.
+
+    In a slideshow or screen recording, a frame no other frame is predicted from can stay on screen for seconds, so
+    leaving it out would repeat the thumbnail before it.
+
+    Args:
+        media_info: The file's ``MediaInfo.parse`` result.
+    """
+    tracks = media_info.video_tracks
+    if not tracks or tracks[0].frame_rate_mode == "VFR":
+        return False
+    try:
+        return float(tracks[0].frame_rate) >= 10
+    except (TypeError, ValueError):
+        return False
+
+
 def is_mpeg4_part2(media_info: MediaInfo) -> bool:
     """Whether the video is MPEG-4 Part 2 (Xvid, DivX), as MediaInfo reads it.
 

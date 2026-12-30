@@ -19,9 +19,6 @@ from media_preview_generator.processing.ffmpeg_output import (
     verify_tmp_folder_health,
 )
 from media_preview_generator.processing.hdr_detection import (
-    detect_dolby_vision_rpu_error as _detect_dolby_vision_rpu_error,
-)
-from media_preview_generator.processing.hdr_detection import (
     detect_zscale_colorspace_error as _detect_zscale_colorspace_error,
 )
 from tests.helpers.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
@@ -310,30 +307,6 @@ class TestDetectZscaleColorspaceError:
     def test_empty_lines(self) -> None:
         assert _detect_zscale_colorspace_error([]) is False
         assert _detect_zscale_colorspace_error(None) is False
-
-
-class TestDetectDolbyVisionRPUError:
-    """Unit tests for _detect_dolby_vision_rpu_error."""
-
-    def test_detects_multiple_rpus(self) -> None:
-        lines = ["Multiple Dolby Vision RPUs found in one AU"]
-        assert _detect_dolby_vision_rpu_error(lines) is True
-
-    def test_detects_multiple_rpus_with_skipping(self) -> None:
-        lines = ["multiple dolby vision rpus found in one au. skipping previous."]
-        assert _detect_dolby_vision_rpu_error(lines) is True
-
-    def test_case_insensitive(self) -> None:
-        lines = ["MULTIPLE DOLBY VISION RPUS FOUND IN ONE AU"]
-        assert _detect_dolby_vision_rpu_error(lines) is True
-
-    def test_no_match_on_unrelated(self) -> None:
-        lines = ["Codec error: unsupported codec"]
-        assert _detect_dolby_vision_rpu_error(lines) is False
-
-    def test_empty_input(self) -> None:
-        assert _detect_dolby_vision_rpu_error([]) is False
-        assert _detect_dolby_vision_rpu_error(None) is False
 
 
 class TestSaveFFmpegFailureLog:

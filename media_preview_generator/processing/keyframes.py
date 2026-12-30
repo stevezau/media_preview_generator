@@ -38,7 +38,7 @@ KEYFRAME_DUPLICATE_TOLERANCE = 0.06
 #
 # Sampling can miss a sparse stretch that a full scan would have caught; that
 # residual is what the post-extract duplicate check exists for (it re-runs the
-# file without ``-skip_frame`` when the output is duplicate-heavy), so a miss
+# file past the keyframes when the output is duplicate-heavy), so a miss
 # costs one wasted fast pass rather than a wrong BIF.
 KEYFRAME_PROBE_WINDOWS = 12
 

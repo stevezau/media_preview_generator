@@ -25,10 +25,7 @@ The tiers (from first to last):
 from __future__ import annotations
 
 from .exit_signals import signal_name
-from .hdr_detection import (
-    detect_dolby_vision_rpu_error,
-    detect_zscale_colorspace_error,
-)
+from .hdr_detection import detect_zscale_colorspace_error
 
 # ---------------------------------------------------------------------------
 # Tier 3 — DV-safe filter retry
@@ -43,15 +40,18 @@ def classify_dv_safe_retry_reason(
 ) -> str | None:
     """Decide whether to retry with the DV-safe fps+scale filter chain.
 
-    Fires on any of the three error shapes that are specific to the
+    Fires on either of the two error shapes that are specific to the
     colour-aware filter stages (zscale/tonemap, libplacebo):
 
-    * Dolby Vision RPU parsing error (detected via stderr signature).
-    * zscale colorspace-conversion error (same).
+    * zscale colorspace-conversion error (detected via stderr signature).
     * Catch-all tone-mapper failure when a DV5 GPU tone mapper was
-      active and neither of the above matched — this covers Vulkan init
+      active and the above didn't match — this covers Vulkan init
       failures, driver issues, etc., where swapping to the simple
       fps+scale chain lets us still produce usable thumbnails.
+
+    Not on "Multiple Dolby Vision RPUs found in one AU": a run that skips
+    frames prints it about every healthy Dolby Vision video, so a GPU out
+    of memory would end in a preview in the wrong colours.
 
     Args:
         stderr_lines_all: Combined stderr from every attempt so far.
@@ -64,14 +64,9 @@ def classify_dv_safe_retry_reason(
         A human-readable reason string when the DV-safe retry should
         fire, or ``None`` to skip this tier.
     """
-    is_dv_rpu = detect_dolby_vision_rpu_error(stderr_lines_all)
-    is_zscale = detect_zscale_colorspace_error(stderr_lines_all)
-    is_libplacebo_fail = use_libplacebo and not is_dv_rpu and not is_zscale
-    if is_dv_rpu:
-        return "Dolby Vision RPU parsing error"
-    if is_zscale:
+    if detect_zscale_colorspace_error(stderr_lines_all):
         return "zscale colorspace conversion error"
-    if is_libplacebo_fail:
+    if use_libplacebo:
         return f"{tone_mapper} tone mapping error"
     return None
 

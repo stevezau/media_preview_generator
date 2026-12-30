@@ -79,7 +79,7 @@ NO_DECODER_PHRASE = NO_DECODER_HINTS[0]
 # What FFmpeg prints when it can't open or parse the file at all (gone, or a damaged container).
 INPUT_OPEN_FAILED_PHRASE = "Error opening input"
 _INPUT_FILE_ERRORS = ("No such file or directory", "Invalid data found when processing input", "Permission denied")
-# A keyframe-only run stops earlier, at input open: with no decoder for any video stream nothing takes
+# A run that skips frames stops earlier, at input open: with no decoder for any video stream nothing takes
 # ``-skip_frame:v`` (previews) or the bare ``-skip_frame`` (Intro & Credits; only a video decoder takes it, so unknown
 # audio next to a video that decodes never leaves it over), and FFmpeg rejects the leftover option before it gets to
 # say the phrase above. The wording in the brackets depends on the build.

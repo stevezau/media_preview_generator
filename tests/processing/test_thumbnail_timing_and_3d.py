@@ -254,15 +254,15 @@ class TestAVideoWithSideDataTwiceIsReadAgainWithoutItsSei:
         ("gpu", "hwaccel"),
         [pytest.param(None, None, id="cpu"), pytest.param("INTEL", "vaapi", id="vaapi"), ("NVIDIA", "cuda")],
     )
-    def test_the_refused_run_is_read_again_without_the_sei_decoding_every_frame(self, ffmpeg_run, gpu, hwaccel):
+    def test_the_refused_run_is_read_again_without_the_sei_and_not_keyframe_only(self, ffmpeg_run, gpu, hwaccel):
         outcome, calls, records = _run_scripted(ffmpeg_run, gpu, stripped_exits=[0])
 
         assert_published(outcome, EXPECTED)
         assert len(calls) == 2
         first, again = calls
-        assert "-skip_frame:v" in first and not _reads_without_sei(first)
+        assert "nokey" in first and not _reads_without_sei(first)
         # Without the SEI, keyframe-only decode keeps only an open-GOP encode's first keyframe (no recovery points).
-        assert _reads_without_sei(again) and "-skip_frame:v" not in again
+        assert _reads_without_sei(again) and "nokey" not in again
         if hwaccel:
             assert again[again.index("-hwaccel") + 1] == hwaccel
         assert not [line for line in records if line.startswith("ERROR|")], records
@@ -274,7 +274,7 @@ class TestAVideoWithSideDataTwiceIsReadAgainWithoutItsSei:
         outcome, calls, _records = _run_scripted(ffmpeg_run, "INTEL", stripped_exits=[1, 0])
 
         assert len(calls) >= 3
-        assert all(_reads_without_sei(c) and "-skip_frame:v" not in c for c in calls[1:])
+        assert all(_reads_without_sei(c) and "nokey" not in c for c in calls[1:])
         assert_published(outcome, EXPECTED)
 
     def test_a_run_without_the_sei_still_refused_fails_with_its_error(self, ffmpeg_run):
@@ -290,7 +290,7 @@ class TestAVideoWithSideDataTwiceIsReadAgainWithoutItsSei:
 
         assert_published(outcome, EXPECTED)
         assert len(calls) == 2
-        assert _reads_without_sei(calls[1], DROP_HEVC_SEI) and "-skip_frame:v" not in calls[1]
+        assert _reads_without_sei(calls[1], DROP_HEVC_SEI) and "nokey" not in calls[1]
 
     def test_other_codecs_are_not_read_again(self, ffmpeg_run):
         mpeg2 = H264_3D_STREAM.replace("h264 (High)", "mpeg2video (Main)")
@@ -357,10 +357,10 @@ class TestAVideoWithSideDataTwiceIsReadAgainWithoutItsSei:
         assert_published(outcome, 6)
         assert not [w for w in outcome.warnings if "Retrying with a full decode" in w or "Re-running" in w]
         decodes = [args for args in commands if args[0] == FFMPEG and args[-1].endswith(".jpg")]
-        assert "-skip_frame:v" in decodes[0]
-        # FFmpeg 8 refuses the file as it is, and the runner reads it again without the SEI, decoding every frame.
+        assert "nokey" in decodes[0]
+        # FFmpeg 8 refuses the file as it is, and the runner reads it again without the SEI, never keyframe-only.
         for again in decodes[1:]:
-            assert "-bsf:V:0" in again and "-skip_frame:v" not in again
+            assert "-bsf:V:0" in again and "nokey" not in again
         assert len(decodes) <= 2
 
 

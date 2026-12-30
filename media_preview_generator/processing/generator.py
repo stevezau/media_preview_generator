@@ -68,7 +68,6 @@ from .filter_chain import (
     build_hdr10_zscale_chain,
 )
 from .hdr_detection import (
-    detect_dolby_vision_rpu_error,
     is_dolby_vision,
     track_dynamic_range,
 )
@@ -85,6 +84,7 @@ from .keyframes import (
 )
 from .media_details import (
     display_turn,
+    has_steady_frame_rate,
     is_avi_container,
     is_greyscale_h264,
     is_mpeg4_part2,
@@ -123,7 +123,6 @@ class _ToneMapping:
         dv5_without_vulkan: Profile 5 with no working Vulkan where the path needs it: the plain SDR chain, without
             keyframe skip. zscale on a Profile 5 stream gives a green overlay (no HDR10 base layer to read), so its
             thumbnails keep normal brightness with a green and purple tint.
-        hdr_format: MediaInfo's HDR format of the video track.
     """
 
     path_kind: str = "sdr"
@@ -134,7 +133,6 @@ class _ToneMapping:
     dv5_on_intel_opencl: bool = False
     vulkan_is_hardware: bool = False
     dv5_without_vulkan: bool = False
-    hdr_format: str | None = None
 
 
 def _mac_profile_5_refusal(gpu: str | None, ffmpeg_path: str) -> tuple[str, str] | None:
@@ -220,7 +218,6 @@ def _plan_profile_5(
             dv5_on_cuda=on_cuda,
             dv5_on_intel_opencl=on_intel_opencl,
             dv5_without_vulkan=True,
-            hdr_format=track.hdr_format,
         )
 
     on_vaapi_vulkan = False
@@ -271,7 +268,6 @@ def _plan_profile_5(
         dv5_on_vaapi_vulkan=on_vaapi_vulkan,
         dv5_on_intel_opencl=on_intel_opencl,
         vulkan_is_hardware=vulkan_is_hardware,
-        hdr_format=track.hdr_format,
     )
 
 
@@ -298,7 +294,7 @@ def _plan_base_layer(video_file: str, track: Any, range_kind: str) -> _ToneMappi
                 video_file,
                 transfer,
             )
-        return _ToneMapping(path_kind="hdr10_zscale", hdr_format=hdr_format)
+        return _ToneMapping(path_kind="hdr10_zscale")
     if is_dolby_vision(hdr_format):
         # A Dolby Vision record on a video that declares an SDR curve: the picture is ordinary SDR, so tone mapping
         # would ruin it.
@@ -308,7 +304,7 @@ def _plan_base_layer(video_file: str, track: Any, range_kind: str) -> _ToneMappi
             video_file,
             transfer,
         )
-    return _ToneMapping(hdr_format=hdr_format)
+    return _ToneMapping()
 
 
 def _keyframe_skip_is_safe(
@@ -345,14 +341,14 @@ def _keyframe_skip_is_safe(
     if max_gap is None:
         logger.info(
             "Slow path for '{}': couldn't read this file's snapshot frame layout. "
-            "Decoding every frame instead of reusing snapshot frames (slower).",
+            "Decoding the whole video instead of reusing snapshot frames (slower).",
             os.path.basename(video_file),
         )
         return False
     if max_gap > gap_limit:
         logger.info(
             "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
-            "while thumbnails are set to every {}s. Decoding every frame so each thumbnail is "
+            "while thumbnails are set to every {}s. Decoding the whole video so each thumbnail is "
             "unique (slower).",
             os.path.basename(video_file),
             max_gap,
@@ -552,7 +548,7 @@ def _decode_frames(runs: _FileRuns, *, use_skip: bool, init_vulkan: bool, report
 
 
 def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: bool) -> _Run:
-    """Run again without ``-skip_frame`` after a failed keyframe-only run, unless that would end the same way."""
+    """Decode the whole video after a failed keyframe-only run, unless that would end the same way."""
     stderr_lines = first.stderr_lines
     # Not after the decoder said it can't decode the file (on this GPU, or at all), nor after the GPU turned out to
     # have no decoder for it: full-frame decode asks the same one.
@@ -582,7 +578,7 @@ def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: boo
 def _full_decode_after_thin_fast_pass(
     runs: _FileRuns, first: _Run, *, init_vulkan: bool, report_slow_path: Callable[[], None]
 ) -> _Run:
-    """Run again without ``-skip_frame`` when a successful keyframe-only run wrote repeats or far too few frames.
+    """Decode the whole video when a successful keyframe-only run wrote repeats or far too few frames.
 
     Repeats happen on the rare file whose keyframe spacing the probe cleared but which is too sparse in the middle
     (#238). Too few frames happen with intra refresh, or any stream whose flagged keyframes are P-frames with a
@@ -849,7 +845,7 @@ def _name_thumbnails_by_time(output_folder: str, interval: int) -> int:
 # How the log line of a finished file names its last retry tier: after success, and after failure.
 _RETRY_SUFFIXES = {
     None: ("", ""),
-    "full_decode": (" (retry no-skip)", " after retry"),
+    "full_decode": (" (retry full decode)", " after retry"),
     "libplacebo": (" (libplacebo retry)", " after libplacebo retry"),
     "sw_libplacebo": (" (sw libplacebo retry)", " after sw libplacebo retry"),
     "dv_safe": (" (DV-safe retry)", " after DV-safe retry"),
@@ -888,13 +884,13 @@ def _report_failed_file(
             video_file,
             reason,
             f" ({dead_end})" if dead_end else "",
-            _failed_file_advice(runs, outcome.run, plan),
+            _failed_file_advice(outcome.run),
         )
     record_failure(video_file, rc, reason, worker_type="GPU" if runs.gpu is not None else "CPU")
     return error_summary
 
 
-def _failed_file_advice(runs: _FileRuns, run: _Run, plan: _ToneMapping) -> str:
+def _failed_file_advice(run: _Run) -> str:
     """What the reader of a failed file's error line can do about it."""
     stalled = STALL_WATCHDOG_LINE in run.stderr_lines
     if stalled or io_cut_off(run.rc, run.stderr_lines):
@@ -909,23 +905,11 @@ def _failed_file_advice(runs: _FileRuns, run: _Run, plan: _ToneMapping) -> str:
             "Something outside this file stopped FFmpeg, such as the container stopping. The file is tried again in a "
             "later job."
         )
-    advice = (
+    return (
         "The file may be damaged or use a codec this FFmpeg can't read. Try playing it in a media "
         f"player (if it plays, FFmpeg may need an upgrade), then {debug_logging_hint()} to see "
         "FFmpeg's own output. The file is skipped."
     )
-    # A file with an HDR10 or HLG base layer keeps its colors without the Dolby Vision data (HEVC NAL types 62 and
-    # 63). A Profile 5 file has no other color information, so it gets no such advice.
-    if (
-        plan.path_kind == "hdr10_zscale"
-        and is_dolby_vision(plan.hdr_format)
-        and detect_dolby_vision_rpu_error(runs.stderr_lines_all)
-    ):
-        advice += (
-            " Removing the Dolby Vision data may help an HEVC file: `ffmpeg -i input -map 0 -c copy "
-            "-bsf:v filter_units=remove_types=62-63 output`."
-        )
-    return advice
 
 
 def generate_images(
@@ -1041,10 +1025,11 @@ def generate_images(
         last_command=last_command,
         turn=shown_turn,
         keyframes_low_delay=keyframes_without_pts,
+        every_frame=not has_steady_frame_rate(media_info),
     )
     report_slow_path = slow_path_callback or (lambda: None)
 
-    # Profile 5 can't skip frames: its RPU data depends on the frames between keyframes.
+    # Profile 5 is never decoded keyframe-only: its RPU data depends on the frames between keyframes.
     use_skip = not (plan.dv5_on_gpu or plan.dv5_without_vulkan) and _keyframe_skip_is_safe(
         video_file,
         media_info,
