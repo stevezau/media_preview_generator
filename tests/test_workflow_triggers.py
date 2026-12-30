@@ -96,6 +96,14 @@ class TestGlobMatching:
         assert _watched(path, filters) is expected
 
 
+class TestAfterAMerge:
+    @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml", "macos-worker-node.yml", "plugins-ci.yml"])
+    def test_a_merge_into_dev_starts_it_for_the_same_files(self, name: str) -> None:
+        # A pull request may merge without the latest dev in it, so two that clash first meet on dev.
+        triggers = _triggers(_load(name))
+        assert triggers["push"] == {"branches": ["dev"], "paths": triggers["pull_request"]["paths"]}
+
+
 class TestNodeWorkflows:
     @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml", "macos-worker-node.yml"])
     def test_a_change_to_any_test_file_it_runs_starts_it(self, name: str) -> None:
@@ -107,12 +115,6 @@ class TestNodeWorkflows:
         assert [f for f in files if not _watched(f, filters)] == []
         for f in files:
             assert (REPO_ROOT / f).is_file(), f"{name} lists {f}, which doesn't exist"
-
-    @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml", "macos-worker-node.yml"])
-    def test_a_merge_into_dev_starts_it_for_the_same_files(self, name: str) -> None:
-        # A pull request may merge without the latest dev in it, so two that clash first meet on dev.
-        triggers = _triggers(_load(name))
-        assert triggers["push"] == {"branches": ["dev"], "paths": triggers["pull_request"]["paths"]}
 
     @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml"])
     def test_a_change_to_a_helper_its_tests_import_starts_it(self, name: str) -> None:

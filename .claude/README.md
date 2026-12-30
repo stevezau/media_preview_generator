@@ -37,7 +37,8 @@ issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests
   in the AI review of that push, and no release pull request open. Keep a pull request a draft to stop it.
 - Rulesets: `dev` and `main` take only pull requests with green required checks and can't be force-pushed or deleted.
   A pull request into `dev` needn't have the latest `dev` in it: that made every open one rerun its checks after each
-  merge. Two that clash turn `dev`'s own run red, and CI ships no `:dev` image until that is fixed.
+  merge. Two that clash show up in the runs on `dev` after the second merge. A red lint, unit, e2e or image build there
+  stops the `:dev` image; the Plex database node image, the Mac and Windows nodes and the plugins only show red.
   Only the owner creates or moves tags. A token with write access could still merge a green pull request. That publishes
   nothing: CI publishes images, plugins and the docs site only for the owner's own push.
 - `no_merge_guard.py` lets an agent merge into `dev` (`gh pr merge <number> --merge` as the whole command) and use

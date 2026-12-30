@@ -91,7 +91,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-node-${{ github.ref }}
+  # By event too, so a manual run on dev and the run after a merge don't cancel each other.
+  group: windows-node-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
