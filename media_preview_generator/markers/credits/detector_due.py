@@ -41,6 +41,7 @@ CREDITS_TEXT_CHANGES: dict[int, Change] = {
     # of the x265 answers with credits moved once it didn't.
     19: Change(steps=frozenset({Step.SCENE}), found_nothing=True, unrecorded=False, codecs=frozenset({"hevc"})),
     # Reads nothing differently: 19 left the HEVC answers out at first, and only a new version offers its redo again.
+    # No release has 19 with the old FFmpeg, so its own answers stand.
     20: Change(unrecorded=False),
 }
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this

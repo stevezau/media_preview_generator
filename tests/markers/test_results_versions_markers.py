@@ -326,7 +326,12 @@ def test_a_redo_reads_an_hevc_file_and_keeps_another_codecs_answer(store, episod
 
 @pytest.mark.parametrize(
     ("version", "options"),
-    [(18, {}), (18, {"force": True}), (17, {"redo_older": True}), (19, {"redo_older": True})],
+    [
+        (18, {}),
+        (18, {"force": True, "redo_older": True}),
+        (17, {"redo_older": True}),
+        (19, {"redo_older": True}),
+    ],
     ids=["no-redo", "re-detect", "read-whatever-the-codec", "nothing-to-redo"],
 )
 def test_the_codec_is_looked_at_only_when_it_decides(store, episode, codec_of, version, options):
