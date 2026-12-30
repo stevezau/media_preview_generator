@@ -130,7 +130,7 @@ def pull_problems(pull: dict) -> list[str]:
         }
         <= AUTHORS,
         f"it carries {ai_review.OVERRIDE_LABEL}": ai_review.OVERRIDE_LABEL in labels,
-        # GitHub's word for up to date with dev, no conflict and every check green, the ones it doesn't require too.
+        # GitHub's word for no conflict and every check green, the ones it doesn't require too.
         f"GitHub says {pull['mergeStateStatus']}, not CLEAN": pull["mergeStateStatus"] != "CLEAN",
     }
     return [problem for problem, stops in problems.items() if stops]

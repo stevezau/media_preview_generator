@@ -1,8 +1,37 @@
-// The parts of a panel that writes a command to run on another machine: node_pairing.js (a worker node) and
-// plex_db_node.js (a Plex database node) use them. Everything typed or sent is put on the page as text.
+// What the Nodes page's scripts share: the parts of a panel that writes a command to run on another machine
+// (node_pairing.js, plex_db_node.js, node_update.js), and two facts about a node. Everything typed or sent is put on the
+// page as text.
 
 (function () {
     'use strict';
+
+    // The app's image, which a worker node runs, and what the macOS installer is made of.
+    const IMAGE = 'stevezzau/media_preview_generator';
+    const MAC_FILES = '{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}';
+    const MAC_RAW = 'https://raw.githubusercontent.com/stevezau/media_preview_generator';
+    // What the install commands call a node's container, by its role.
+    const CONTAINERS = { worker: 'media-preview-node', plexDb: 'plex-marker-agent' };
+    const NO_MAC = 'The Mac installer needs a released version or a published dev build. This app runs neither.';
+
+    // In these the node didn't just answer as itself, so its version, cores, GPUs, load and files running are an old
+    // answer (or another machine's).
+    const OLD_FACTS = ['offline', 'connecting', 'disabled', 'key_refused', 'duplicate'];
+
+    function answers(node) {
+        return !OLD_FACTS.includes(node.state);
+    }
+
+    // The system's name as people say it, when its icon stands for it: a node reports "Windows", "Darwin" or "Linux".
+    function systemName(node) {
+        const os = String((node.platform || {}).os || '').toLowerCase();
+        if (os.startsWith('win')) return 'Windows';
+        return os === 'darwin' ? 'macOS' : '';
+    }
+
+    // The image of a worker node that matches this app's build.
+    function workerImage({ version, released }) {
+        return `${IMAGE}:${released ? version : 'dev'}`;
+    }
 
     // One word of a POSIX shell command: quoted unless every character is plain to the shell.
     function shellWord(value) {
@@ -40,7 +69,8 @@
         return { wrap, input, note };
     }
 
-    // One choice of several. labels: {value: text}; chosen() is the value picked, focus() puts the cursor on it.
+    // One choice of several. labels: {value: text}; first: the one picked at the start, "" for none. chosen() is the
+    // value picked or "", focus() puts the cursor on it.
     function kindPicker(id, title, labels, first, onChange) {
         const wrap = element('div', 'sm-fld');
         const lab = element('span', 'sm-lab', title);
@@ -58,7 +88,11 @@
         });
         wrap.append(lab, group);
         const picked = () => group.querySelector('input:checked');
-        return { wrap, chosen: () => picked().value, focus: () => picked().focus() };
+        return {
+            wrap,
+            chosen: () => (picked() ? picked().value : ''),
+            focus: () => (picked() || group.querySelector('input')).focus(),
+        };
     }
 
     // The command with its Copy button. show("") hides it.
@@ -85,5 +119,45 @@
         };
     }
 
-    window.NodeCommand = { shellWord, isLocal, element, field, kindPicker, commandBox };
+    // A dev build has no tag: its installer and its files come from the commit it was built from. The steps are chained,
+    // so a download that fails never runs an older installer left in the folder. Without an app address and a code it
+    // updates a node that is already set up. "" for a build nobody can download.
+    function macCommand(v) {
+        if (!v.released && !v.commit) return '';
+        const option = (flag, value) => (value ? ` ${flag} ${shellWord(value)}` : '');
+        const commit = v.released ? '' : option('--commit', v.commit);
+        const ref = encodeURIComponent(v.released ? v.version : v.commit);
+        const options = option('--app', v.app) + option('--code', v.code) + option('--name', v.name);
+        return [
+            'mkdir -p ~/mpg-node && cd ~/mpg-node &&',
+            `  curl -fsSLO --fail-early "${MAC_RAW}/${ref}/nodes/macos/${MAC_FILES}" &&`,
+            '  chmod +x *.sh &&',
+            `  ./install-worker.sh --version ${shellWord(v.version)}${commit}${options}`,
+        ].join('\n');
+    }
+
+    // A status with a spinner or an icon, in host. tone: "", "ok" or "bad"; icon: "spin" or a Bootstrap icon's class.
+    // Rebuilt only when it says something new: a screen reader reads a status each time it changes. say('') empties it.
+    function statusLine(host) {
+        let shown = '';
+        return function say(tone, icon, title, detail = []) {
+            const key = JSON.stringify([tone, icon, title, detail]);
+            if (key === shown) return;
+            shown = key;
+            host.replaceChildren();
+            if (!title) return;
+            const line = element('div', `np-state ${tone}`);
+            const mark = element('i', icon === 'spin' ? 'sm-spin' : `bi ${icon}`);
+            mark.setAttribute('aria-hidden', 'true');
+            const words = element('div', 'np-words');
+            words.append(element('div', 'np-title', title));
+            detail.filter(Boolean).forEach((part) => words.append(element('div', 'sm-hint', part)));
+            line.append(mark, words);
+            host.append(line);
+        };
+    }
+
+    window.NodeCommand = {
+        CONTAINERS, NO_MAC, answers, systemName, workerImage, shellWord, isLocal, element, field, kindPicker, commandBox, macCommand, statusLine,
+    };
 })();

@@ -143,6 +143,10 @@ class FingerprintBusyError(Exception):
     its schedule's stop time). Nothing about the file: nothing is recorded against it, and it is asked again later."""
 
 
+class FingerprintHeldError(Exception):
+    """Another caller holds the file's fingerprint and this one asked not to wait."""
+
+
 class FingerprintSkippedError(Exception):
     """The caller's ``skip`` said not to run ffmpeg on the file (season audio: it failed on it lately)."""
 
@@ -601,6 +605,7 @@ def ensure_fingerprint(
     pause_check: Callable[[], bool] | Freeze | None = None,
     progress: StepFactory | None = None,
     span_s: tuple[float, float] | None = None,
+    wait: bool = True,
 ) -> np.ndarray | None:
     """A file's fingerprint from the cache, computing and storing it when missing.
 
@@ -624,6 +629,7 @@ def ensure_fingerprint(
             to run, so a cached fingerprint shows nothing.
         span_s: A stretch of the file to fingerprint (start and length in seconds) instead of the window from its
             start, cached under a window of its own.
+        wait: False raises :class:`FingerprintHeldError` at once when another caller holds the file, instead of waiting.
 
     Returns:
         The points, or None when the file's row changed identity while ffmpeg ran (nothing stored).
@@ -633,7 +639,7 @@ def ensure_fingerprint(
         FingerprintStalledError: ``MAX_STUCK_PROCESSES`` earlier ffmpegs are still stuck reading their files; none is
         started. FingerprintBusyError: Another job's run of the file held it past ``LOCK_WAIT_S``. FingerprintError: The
         file has no known duration, ffmpeg failed, or the job was cancelled. FingerprintSkippedError: ``skip`` said not
-        to run ffmpeg.
+        to run ffmpeg. FingerprintHeldError: ``wait`` is False and another caller holds the file.
     """
     name = os.path.basename(rec.canonical_path)
     freeze = Freeze.of(pause_check)
@@ -649,7 +655,10 @@ def ensure_fingerprint(
                 "its schedule's stop time)"
             )
 
-    with _FILE_LOCKS.hold(rec.id, while_waiting=while_waiting):
+    lock = _FILE_LOCKS.hold(rec.id, while_waiting=while_waiting) if wait else _FILE_LOCKS.try_hold(rec.id, 0)
+    with lock as taken:
+        if taken is False:  # hold() yields None
+            raise FingerprintHeldError(f"Not waiting to fingerprint {name}")
         if not rec.duration_ms:
             raise FingerprintError(f"No known duration for {name}")
         stored = cached_fingerprint(store, rec, retime, span_s)

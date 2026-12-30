@@ -772,9 +772,9 @@ def _assemble_vf(settings: _RunSettings, hw_decode_active: bool, kind: str) -> s
     """The filter chain of one run.
 
     On SDR and HDR10 / DV P7+8 the chain follows the vendor: with NVIDIA or VAAPI decode the downscale runs on the
-    GPU and only the small frame is downloaded, so the mjpeg encode (and HDR10's zscale tone mapping) works on a
-    320 wide frame instead of a 4K one. The Dolby Vision Profile 5 chains come ready made: they already hold fps,
-    their hwupload/hwmap/hwdownload and, where frames stay on the GPU, the turn.
+    GPU and only the small frame is downloaded; otherwise the CPU scales. Either way HDR10's zscale tone mapping and
+    the mjpeg encode work on a small frame instead of a 4K one. The Dolby Vision Profile 5 chains come ready made:
+    they already hold fps, their hwupload/hwmap/hwdownload and, where frames stay on the GPU, the turn.
 
     ``kind`` can differ from the file's own, so the DV-safe retry turns the HDR10 zscale chain into plain fps and
     scale and keeps the GPU scale.
@@ -793,7 +793,9 @@ def _assemble_vf(settings: _RunSettings, hw_decode_active: bool, kind: str) -> s
     head = settings.fps_filter if kind == "hdr10_zscale" else f"{settings.fps_filter},{SDR_TRANSFER_FILTER}"
     if gpu_scale is None:
         if kind == "hdr10_zscale":
-            return f"{head},{settings.hdr10_zscale_chain},{settings.base_scale}"
+            # Shrink first: tone mapping a 4K frame costs far more than a small one. zscale refuses an odd width or
+            # height on 4:2:0 frames, and a letterboxed video can fit the box as 320x133.
+            return f"{head},{settings.base_scale}:force_divisible_by=2,{settings.hdr10_zscale_chain}"
         # SDR (also covers the software Dolby Vision fallback: DV-safe fps+scale).
         return f"{head},{settings.base_scale}"
     vf = f"{head},{gpu_scale}"

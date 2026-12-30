@@ -5,6 +5,8 @@ import re
 import requests
 from loguru import logger
 
+from ..app_release import API_URL
+
 
 def get_current_version() -> str:
     """Get the current version from package metadata.
@@ -66,7 +68,7 @@ def parse_version(version_str: str) -> tuple[int, int, int]:
     return (int(major), int(minor), int(patch))
 
 
-_GITHUB_API = "https://api.github.com/repos/stevezau/media_preview_generator"
+_GITHUB_API = API_URL
 
 
 def _is_rate_limit(response: requests.Response) -> bool:

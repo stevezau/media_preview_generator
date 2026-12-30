@@ -84,6 +84,10 @@ Inside `media_preview_generator/`, start here:
   results change; `results_versions/registry.py` says where each one is. A new version of an Intro & Credits detector also
   says which answers it can change (`markers/changes.py`), so a redo reads only those files. A redo never
   replaces locked markers, or chapter images and loudness that Plex made.
+- **Only a Mac worker node that calls the app updates itself.** The app sends a version and a commit, never a script or an
+  address. The node installs a commit only once GitHub says it is in the history of this project's `main` or `dev`, and
+  reads the outcome from disk after its restart (`nodes/server/self_update.py`). A container can't replace itself without control of Docker,
+  so the page gives a command for every other node.
 - **A wrong skip is worse than a missing one.** Detection rules are general: nothing is tuned to one file, show or library.
 - **An intro is the title sequence**, with the theme montage before its card when that montage is the same in every
   episode. A recap, a cold open, a network ident and an episode title card are not part of it.

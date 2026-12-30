@@ -49,6 +49,9 @@ from .registry import NodeRegistry, get_registry
 
 # How often a running task is polled; a cancel or a pause flip is forwarded within one slice of it.
 POLL_INTERVAL_S = 1.0
+# Many steps end within a second, so a new task is asked after this long, then twice as long each time up to
+# POLL_INTERVAL_S.
+FIRST_POLL_INTERVAL_S = 0.1
 _SLICE_S = 0.2
 # A task's node counts as gone once its polls have failed for this long, and at least MAX_FAILED_POLLS of them in a
 # row. By time, not count alone: a refused connection fails at once, so three polls would be a 2 s blip.
@@ -370,6 +373,7 @@ class _TaskRun:
         self._cancel_seen_at: float | None = None
         self._cancel_delivered = False
         self._paused_at: float | None = None
+        self._poll_after_s = min(FIRST_POLL_INTERVAL_S, POLL_INTERVAL_S)
         self._forgotten = False
         # The node refused the key mid-task (recreated with a new one, or its NODE_KEY changed): nothing more is sent
         # to it, since each wrong key from this address brings the node closer to holding it back (429).
@@ -484,7 +488,8 @@ class _TaskRun:
     def _sleep(self) -> None:
         # A control that reached the node ends the wait so the next poll shows its effect; one that didn't is sent
         # again each slice without polling any faster.
-        deadline = time.monotonic() + POLL_INTERVAL_S
+        deadline = time.monotonic() + self._poll_after_s
+        self._poll_after_s = min(self._poll_after_s * 2, POLL_INTERVAL_S)
         while (left := deadline - time.monotonic()) > 0:
             time.sleep(min(_SLICE_S, left))
             if self._controls_changed() and self._forward_controls():
@@ -551,6 +556,7 @@ class _TaskRun:
                 # The node answered: it holds back this app's address (wrong keys from something else there), not
                 # the task, which keeps running until no poll has reached it for the node's unpolled-task expiry.
                 logger.debug("{}poll held back: {}", self._prefix, exc)
+                self._poll_after_s = POLL_INTERVAL_S
                 failed_polls = 0
                 held_back = True
                 if time.monotonic() - reached_at > RATE_LIMITED_GIVE_UP_S:
@@ -566,6 +572,8 @@ class _TaskRun:
                 failed_polls += 1
                 if failed_polls >= MAX_FAILED_POLLS and time.monotonic() - failing_since >= self._gone_after_s():
                     raise self._unavailable(f"{name} stopped answering: {exc}") from exc
+                # Closer polls would use up MAX_FAILED_POLLS sooner.
+                self._poll_after_s = POLL_INTERVAL_S
                 self._sleep()
                 continue
             else:

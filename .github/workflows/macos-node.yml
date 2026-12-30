@@ -4,7 +4,7 @@ name: macOS node
 # started, called, installed as a launchd agent and removed.
 on:
   pull_request:
-    paths:
+    paths: &paths
       - "nodes/**"
       - "docker/build-requirements.txt" # the build scripts install it
       - "!nodes/macos/install-worker.sh"
@@ -88,13 +88,18 @@ on:
       - "tests/markers/plex_db_publisher_helpers.py"
       - "tests/test_filesystem.py"
       - ".github/workflows/macos-node.yml"
+  # A pull request may merge without the latest dev in it, so two that clash first meet here.
+  push:
+    branches: [dev]
+    paths: *paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-node-${{ github.ref }}
+  # By event too, so a manual run on dev and the run after a merge don't cancel each other.
+  group: macos-node-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

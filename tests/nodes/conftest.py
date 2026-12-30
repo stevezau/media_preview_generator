@@ -14,6 +14,7 @@ NODE_ENV_VARS = (
     "NODE_CODE",
     "NODE_HOST",
     "NODE_IMAGE_ROLES",
+    "NODE_INSTALLER",
     "NODE_KEY",
     "NODE_NAME",
     "NODE_PORT",

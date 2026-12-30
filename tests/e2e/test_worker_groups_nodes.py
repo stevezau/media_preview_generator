@@ -164,8 +164,9 @@ def test_settings_row_and_editor_flag_an_offline_node_member(
         # Its reason and Setup Health say "Update this app"; the chip said "node needs an update".
         ("update_needed", "app_behind", "Update this app to 9.9.10.", "app needs an update"),
         ("update_needed", "", "Update the node to 9.9.9.", "node needs an update"),
+        ("update_needed", "updating", "tower is updating to 9.9.9.", "node updating"),
     ],
-    ids=["restarting", "asks_to_wait", "app_behind", "node_behind"],
+    ids=["restarting", "asks_to_wait", "app_behind", "node_behind", "updating"],
 )
 def test_editor_says_why_a_node_member_has_no_workers_when_nothing_on_the_node_is_wrong(
     authed_page: Page,

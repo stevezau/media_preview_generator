@@ -120,8 +120,8 @@ def _target(entry: _Code, hello: Hello, nodes: list[dict], servers: list) -> dic
             raise wire.Refused(wire.KIND_CODE, wire.CODE_GONE)
         known = existing.get("node_uid")
         if known != hello.node_uid:
-            # A node that already calls the app may move to another machine (New command). One added by address may
-            # not: its code is there to move that very node. No machine may take a second entry.
+            # A node that already calls the app may move to another machine (Reconnect this node). One added by address
+            # may not: its code is there to move that very node. No machine may take a second entry.
             replaceable = is_linked(existing) or not known
             if not replaceable or any(n["id"] != existing["id"] for n in same_machine):
                 name = existing.get("name")

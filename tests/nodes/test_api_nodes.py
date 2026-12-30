@@ -19,6 +19,7 @@ from media_preview_generator.nodes.client import (
     NodeRequestError,
     NodeTimeoutError,
     NodeUnreachableError,
+    NodeUpdateRunningError,
 )
 from media_preview_generator.web.routes import api_nodes
 from tests.helpers.sign_in import sign_in
@@ -50,6 +51,8 @@ NODE_ROW_KEYS = {
     "edit_tag",
     "running",
     "workers",
+    "update",
+    "cause",
 }
 GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "error": None}
 GPU_ON_CPU_TEXT = {**GPU, "credit_text": {"on_gpu": False, "reason": "Vulkan reports no hardware GPU"}}
@@ -84,6 +87,8 @@ class FakeNode:
         }
         self.access_requests: list = []
         self.folders: list[str] = []
+        self.update_answer: object = None
+        self.updates: list = []
 
     def info(self):
         if isinstance(self.info_answer, Exception):
@@ -92,6 +97,12 @@ class FakeNode:
 
     def rescan_gpus(self):
         return {"ok": True, "worker": {"gpus": [GPU], "gpu_error": None}}
+
+    def update(self, version, commit):
+        self.updates.append((version, commit))
+        if isinstance(self.update_answer, Exception):
+            raise self.update_answer
+        return {"ok": True, "update": {"state": "waiting", "version": version, "message": ""}}
 
     def access_check(self, mappings, files):
         self.access_requests.append((mappings, files))
@@ -201,7 +212,21 @@ class TestListAndProbe:
     def test_an_install_without_nodes(self, client, nodes):
         body = client.get("/api/nodes").get_json()
         assert body["nodes"] == [] and body["app_version"] == APP_VERSION
-        assert set(body) == {"nodes", "this_app", "app_version"}
+        assert set(body) == {"nodes", "this_app", "app_version", "app_commit", "app_released"}
+
+    @pytest.mark.parametrize(
+        ("sha", "version", "commit", "released"),
+        [("a" * 40, "9.9.9", "a" * 40, True), ("abc1234", "9.9.9.dev3", "", False), ("", "9.9.9", "", True)],
+    )
+    def test_the_apps_build_is_listed_for_the_update_command(
+        self, client, nodes, monkeypatch, sha, version, commit, released
+    ):
+        monkeypatch.setenv("GIT_SHA", sha)
+        monkeypatch.setattr(api_nodes, "app_version", lambda: version)
+
+        body = client.get("/api/nodes").get_json()
+
+        assert (body["app_commit"], body["app_released"]) == (commit, released)
 
     def test_probe_reports_what_answers_without_saving(self, client, nodes):
         resp = client.post("/api/nodes/probe", json={"url": "http://nuc:9494", "key": "node-key"})
@@ -1829,6 +1854,7 @@ class TestTheReference:
             source = (server / module).read_text(encoding="utf-8")
             read |= set(re.findall(r'environ(?:\.get\(|\[)"([A-Z][A-Z0-9_]*)"', source))
         read.discard("NODE_IMAGE_ROLES")  # set by the Plex database image itself, never by a user
+        read.discard("NODE_INSTALLER")  # set by the macOS installer in the login item, never by a user
         text = self.REFERENCE.read_text(encoding="utf-8")
         assert {"NODE_TEMP_DIR", "NODE_HOST", "NODE_NAME"} <= read
         assert sorted(name for name in read if f"`{name}" not in text) == []
@@ -1919,3 +1945,100 @@ class TestRunningFiles:
     def test_a_node_without_workers_has_neither(self, client, nodes):
         row = _add(client).get_json()
         assert (row["workers"], row["running"]) == ([], [])
+
+
+class TestSelfUpdate:
+    COMMIT = "a" * 40
+
+    @pytest.fixture(autouse=True)
+    def published(self, monkeypatch):
+        monkeypatch.setenv("GIT_SHA", self.COMMIT)
+
+    def _node(self, client, nodes, *, version: str = "9.9.8", update: object = None) -> tuple[str, FakeNode]:
+        """A saved node whose check found it at ``version``, able to update itself unless ``update`` is False."""
+        fake = nodes("http://nuc:9494")
+        info = _info(version=version)
+        if update is not False:
+            info["update"] = update or {"state": "", "version": "", "message": ""}
+        fake.info_answer = info
+        node_id = _add(client).get_json()["id"]
+        _checked(client, node_id)
+        return node_id, fake
+
+    def test_the_node_is_asked_for_the_apps_version_and_commit(self, client, nodes, loguru_caplog):
+        node_id, fake = self._node(client, nodes)
+        row = _row(client, node_id)
+        assert (row["update"], row["cause"]) == ({"state": "", "version": "", "message": ""}, "")
+
+        resp = client.post(f"/api/nodes/{node_id}/update")
+
+        assert resp.status_code == 202, resp.get_json()
+        assert fake.updates == [(APP_VERSION, self.COMMIT)]
+        row = resp.get_json()
+        assert set(row) == NODE_ROW_KEYS
+        assert row["update"] == {"state": "waiting", "version": APP_VERSION, "message": ""}
+        assert (row["state"], row["cause"], row["reason"]) == (
+            "update_needed",
+            "updating",
+            f"nuc is updating to {APP_VERSION}.",
+        )
+        assert f"Asked nuc to update from 9.9.8 to {APP_VERSION}" in loguru_caplog.text
+
+    def test_a_node_that_cant_update_itself_has_no_update_in_its_row(self, client, nodes):
+        node_id, _ = self._node(client, nodes, update=False)
+        assert _row(client, node_id)["update"] is None
+
+    def test_an_unknown_node_is_404(self, client, nodes):
+        assert client.post("/api/nodes/gone/update").status_code == 404
+
+    @pytest.mark.parametrize(
+        ("version", "update", "sha", "message"),
+        [
+            ("9.9.8", False, COMMIT, "can't update itself"),
+            (APP_VERSION, None, COMMIT, "doesn't need an update"),
+            ("9.9.10", None, COMMIT, "Update this app"),
+            ("9.9.8", None, "abc1234", "published"),
+            ("9.9.8", None, "", "published"),
+        ],
+        ids=["no-block", "current", "app-behind", "short-commit", "no-commit"],
+    )
+    def test_an_update_that_cant_go_ahead_is_409_and_nothing_is_asked(
+        self, client, nodes, monkeypatch, version, update, sha, message
+    ):
+        monkeypatch.setenv("GIT_SHA", "")  # no build is compared while the node is checked
+        node_id, fake = self._node(client, nodes, version=version, update=update)
+        monkeypatch.setenv("GIT_SHA", sha)
+
+        resp = client.post(f"/api/nodes/{node_id}/update")
+
+        assert resp.status_code == 409
+        assert message in resp.get_json()["error"]
+        assert fake.updates == []
+
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            (NodeUpdateRunningError("This node is already updating."), 409),
+            (NodeRequestError("This node can't update itself"), 409),
+            (NodeUnreachableError("nuc didn't answer"), 502),
+            (NodeAuthError("nuc refused the key"), 502),
+        ],
+    )
+    def test_what_the_node_answers_instead(self, client, nodes, error, status):
+        node_id, fake = self._node(client, nodes)
+        fake.update_answer = error
+
+        resp = client.post(f"/api/nodes/{node_id}/update")
+
+        assert resp.status_code == status
+        assert str(error) in resp.get_json()["error"]
+
+    def test_a_node_that_stopped_answering_is_502(self, client, nodes):
+        node_id, fake = self._node(client, nodes)
+        fake.info_answer = NodeUnreachableError("nuc didn't answer")
+        assert client.post(f"/api/nodes/{node_id}/check").status_code == 202
+        wait_for(lambda: _row(client, node_id)["state"] == "offline")
+
+        resp = client.post(f"/api/nodes/{node_id}/update")
+
+        assert resp.status_code == 502 and fake.updates == []

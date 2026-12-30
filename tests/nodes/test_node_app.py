@@ -882,3 +882,128 @@ class TestSecretFiles:
         assert "FILE__NODE_KEY" in str(refused.value) and "set NODE_KEY to the value itself" in str(refused.value)
         assert key not in str(refused.value)
         assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+COMMIT = "a" * 40
+UPDATE = {"version": "9.9.10", "commit": COMMIT}
+
+
+class FakeUpdate:
+    """Stands in for ``SelfUpdate`` behind the route; ``raises`` is what ``start`` does instead."""
+
+    def __init__(self, raises: Exception | None = None):
+        self.raises = raises
+        self.started: list = []
+        self.state = {"state": "", "version": "", "message": ""}
+
+    def block(self) -> dict:
+        return self.state
+
+    def start(self, version, commit) -> None:
+        if self.raises is not None:
+            raise self.raises
+        self.started.append((version, commit))
+        self.state = {"state": "waiting", "version": version, "message": ""}
+
+
+def _linked_mac(monkeypatch, *, installer: str = "macos", platform: str = "darwin") -> None:
+    monkeypatch.setenv("APP_URL", "http://app:8080")
+    monkeypatch.setenv("NODE_CODE", "K7QF-29XM")
+    monkeypatch.setenv("NODE_INSTALLER", installer)
+    monkeypatch.setattr(node_app.sys, "platform", platform)
+
+
+class TestSelfUpdateOffered:
+    def test_a_mac_worker_that_calls_the_app_and_came_from_the_installer_has_it(self, make_app, monkeypatch, tmp_path):
+        _linked_mac(monkeypatch)
+        monkeypatch.setenv("GIT_SHA", COMMIT)
+
+        app = make_app(config_dir=str(tmp_path / "config"))
+
+        update = app.extensions[node_app.EXTENSION].self_update
+        assert update._folder == str(tmp_path / "config" / "update")
+        assert (update._version, update._build) == (__version__, COMMIT)
+        info = app.test_client().get("/v1/info", headers=HEADERS).get_json()
+        assert info["update"] == {"state": "", "version": "", "message": ""}
+
+    @pytest.mark.parametrize(
+        ("installer", "platform", "linked"),
+        [("", "darwin", True), ("docker", "darwin", True), ("macos", "linux", True), ("macos", "win32", True),
+         ("macos", "darwin", False)],
+    )  # fmt: skip
+    def test_any_other_node_has_neither_the_block_nor_the_route(
+        self, make_app, monkeypatch, installer, platform, linked
+    ):
+        _linked_mac(monkeypatch, installer=installer, platform=platform)
+        if not linked:
+            monkeypatch.delenv("APP_URL")
+        client = make_app().test_client()
+
+        assert "update" not in client.get("/v1/info", headers=HEADERS).get_json()
+        response = client.post("/v1/update", headers=HEADERS, json=UPDATE)
+
+        assert response.status_code == 400
+        assert response.get_json()["error"] == {
+            "kind": protocol.KIND_REQUEST,
+            "message": "This node can't update itself",
+        }
+
+
+class TestUpdateRoute:
+    def _client(self, make_app, update):
+        app = make_app()
+        app.extensions[node_app.EXTENSION].self_update = update
+        return app.test_client()
+
+    def test_an_accepted_update_answers_202_with_its_block(self, make_app):
+        update = FakeUpdate()
+        client = self._client(make_app, update)
+
+        response = client.post("/v1/update", headers=HEADERS, json=UPDATE)
+
+        assert response.status_code == 202
+        body = response.get_json()
+        assert body["ok"] is True and body["node"]["version"] == __version__
+        assert body["update"] == {"state": "waiting", "version": "9.9.10", "message": ""}
+        assert update.started == [("9.9.10", COMMIT)]
+
+    def test_it_needs_the_key(self, make_app):
+        update = FakeUpdate()
+        client = self._client(make_app, update)
+
+        assert client.post("/v1/update", json=UPDATE).status_code == 401
+        assert update.started == []
+
+    def test_a_running_update_is_409_with_its_block(self, make_app):
+        from media_preview_generator.nodes.server.self_update import UpdateRunning
+
+        update = FakeUpdate(UpdateRunning("This node is already updating."))
+        update.state = {"state": "installing", "version": "9.9.10", "message": ""}
+
+        response = self._client(make_app, update).post("/v1/update", headers=HEADERS, json=UPDATE)
+
+        assert response.status_code == 409
+        body = response.get_json()
+        assert body["error"] == {"kind": protocol.KIND_FAILED, "message": "This node is already updating."}
+        assert body["ok"] is False and body["update"] == update.state
+
+    @pytest.mark.parametrize("raw", ["[]", "not json", '"x"'])
+    def test_a_body_that_isnt_an_object_is_400(self, make_app, raw):
+        update = FakeUpdate()
+
+        response = self._client(make_app, update).post(
+            "/v1/update", headers=HEADERS, data=raw, content_type="application/json"
+        )
+
+        assert response.status_code == 400 and update.started == []
+
+    def test_a_bad_value_is_400_saying_which(self, make_app, tmp_path):
+        from media_preview_generator.nodes.server.self_update import SelfUpdate
+
+        update = SelfUpdate(str(tmp_path / "update"), lambda: 0, "9.9.9", "")
+
+        response = self._client(make_app, update).post("/v1/update", headers=HEADERS, json={**UPDATE, "commit": "main"})
+
+        assert response.status_code == 400
+        assert response.get_json()["error"]["kind"] == protocol.KIND_REQUEST
+        assert "commit" in response.get_json()["error"]["message"]

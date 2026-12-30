@@ -4,16 +4,14 @@
 (function () {
     'use strict';
 
-    const { shellWord, isLocal, element, field, kindPicker, commandBox } = window.NodeCommand;
+    const {
+        CONTAINERS, NO_MAC, systemName, workerImage, shellWord, isLocal, element, field, kindPicker, commandBox, macCommand, statusLine,
+    } = window.NodeCommand;
 
     const POLL_MS = 2000;
     const QUIET_AFTER_MS = 120000;
     // The app names a new node's GPU after its first check, a moment after it says "connected".
     const GPU_WAIT_MS = 15000;
-    const IMAGE = 'stevezzau/media_preview_generator';
-    const MAC_FILES = '{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}';
-    const MAC_RAW = 'https://raw.githubusercontent.com/stevezau/media_preview_generator';
-
     const KINDS = {
         nvidia: { label: 'Docker, NVIDIA', args: '--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all' },
         'intel-amd': { label: 'Docker, Intel or AMD', args: '--device /dev/dri:/dev/dri' },
@@ -26,7 +24,6 @@
     const MOVE_KINDS = ['docker', 'mac'];
 
     const LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost.";
-    const NO_MAC = "The Mac installer needs a released version or a published dev build. This app runs neither, so it can't use a Mac node.";
 
     // Where the browser reaches this app, which may be under a path; "" when only this machine could use it.
     function addressFrom(href) {
@@ -42,29 +39,15 @@
     }
 
     function dockerCommand(v) {
-        const lines = ['docker run -d --name media-preview-node --restart unless-stopped'];
+        const lines = [`docker run -d --name ${CONTAINERS.worker} --restart unless-stopped`];
         if (v.gpuArgs) lines.push(v.gpuArgs);
         // A container's own host name is its id, so the shell there is asked for the machine's.
         const name = v.name ? shellWord(v.name) : '"$(hostname)"';
         lines.push(`-e MODE=node -e APP_URL=${shellWord(v.app)} -e NODE_CODE=${shellWord(v.code)} -e NODE_NAME=${name}`);
         lines.push(`-e PUID=${shellWord(v.puid)} -e PGID=${shellWord(v.pgid)}`);
-        lines.push(`-v ${shellWord(`${v.folder}:/media:ro`)} -v media-preview-node:/config`);
-        lines.push(shellWord(`${IMAGE}:${v.released ? v.version : 'dev'}`));
+        lines.push(`-v ${shellWord(`${v.folder}:/media:ro`)} -v ${CONTAINERS.worker}:/config`);
+        lines.push(shellWord(workerImage(v)));
         return lines.join(' \\\n  ');
-    }
-
-    // A dev build has no tag: its installer and its files come from the commit it was built from. The steps are chained,
-    // so a download that fails never runs an older installer left in the folder.
-    function macCommand(v) {
-        const name = v.name ? ` --name ${shellWord(v.name)}` : '';
-        const commit = v.released ? '' : ` --commit ${shellWord(v.commit)}`;
-        const ref = encodeURIComponent(v.released ? v.version : v.commit);
-        return [
-            'mkdir -p ~/mpg-node && cd ~/mpg-node &&',
-            `  curl -fsSLO --fail-early "${MAC_RAW}/${ref}/nodes/macos/${MAC_FILES}" &&`,
-            '  chmod +x *.sh &&',
-            `  ./install-worker.sh --version ${shellWord(v.version)}${commit} --app ${shellWord(v.app)} --code ${shellWord(v.code)}${name}`,
-        ].join('\n');
     }
 
     // ``seconds`` since the epoch, as the time on this machine's clock.
@@ -74,7 +57,7 @@
 
     // The kind a node we already know would be started with again.
     function kindFor(node) {
-        if (String((node.platform || {}).os || '').toLowerCase() === 'darwin') return 'mac';
+        if (systemName(node) === 'macOS') return 'mac';
         const types = (node.gpus || []).map((gpu) => String(gpu.type || '').toUpperCase());
         if (types.includes('NVIDIA')) return 'nvidia';
         return types.some((t) => t === 'INTEL' || t === 'AMD') ? 'intel-amd' : 'cpu';
@@ -83,15 +66,15 @@
     // host: an empty element with an id, which becomes the panel. onConnected(state) gets the app's answer once.
     function create(host, { onConnected } = {}) {
         const id = host.id;
-        // mode: "add" (a new node), "new" (New command for a linked node) or "move" (a node added by address).
+        // mode: "add" (a new node), "new" (Reconnect this node, a linked one) or "move" (a node added by address).
         const panel = { mode: 'add', node: null, code: null, state: null, error: '', ranOut: false, askedAt: 0, connectedAt: 0 };
         // run: bumped on every start and stop, so a late answer knows it is out of date.
         let run = 0;
         let active = false;
         let asking = false;
         let timer = null;
-        let shown = '';
         let refs = null;
+        let say = null;
 
         function build() {
             const { mode, node } = panel;
@@ -122,7 +105,7 @@
             const root = element('div', 'np');
             root.append(picker.wrap, fields, command.box, noMac, status, retry);
             host.replaceChildren(root);
-            shown = '';
+            say = statusLine(status);
             refs = { picker, name, folder, app, command, noMac, status, retry };
         }
 
@@ -150,23 +133,6 @@
             return dockerCommand(v);
         }
 
-        // Rebuilt only when it says something new: a screen reader reads a status each time it changes.
-        function say(tone, icon, title, detail) {
-            const key = JSON.stringify([tone, icon, title, detail]);
-            if (key === shown) return;
-            shown = key;
-            refs.status.replaceChildren();
-            if (!title) return;
-            const line = element('div', `np-state ${tone}`);
-            const mark = element('i', icon === 'spin' ? 'sm-spin' : `bi ${icon}`);
-            mark.setAttribute('aria-hidden', 'true');
-            const words = element('div', 'np-words');
-            words.append(element('div', 'np-title', title));
-            detail.filter(Boolean).forEach((part) => words.append(element('div', 'sm-hint', part)));
-            line.append(mark, words);
-            refs.status.append(line);
-        }
-
         function renderState(v) {
             const { state, code, mode, node, error } = panel;
             refs.retry.classList.toggle('d-none', !error);
@@ -191,7 +157,7 @@
                 return;
             }
             if (Date.now() - panel.askedAt >= QUIET_AFTER_MS) {
-                let where = 'docker logs media-preview-node';
+                let where = `docker logs ${CONTAINERS.worker}`;
                 // This app doesn't know what a container it didn't write the command for is called.
                 if (v.kind === 'docker') where = 'docker logs, with its container name';
                 if (v.kind === 'mac') where = 'the Terminal window';

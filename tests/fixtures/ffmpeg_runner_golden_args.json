@@ -414,7 +414,7 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2,ZSCALE_CHAIN",
    "-frame_drop_threshold",
    "0.5",
    "/tmp/golden-out/img-%06d.jpg"
@@ -444,7 +444,7 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2,ZSCALE_CHAIN",
    "-frame_drop_threshold",
    "0.5",
    "/tmp/golden-out/img-%06d.jpg"
@@ -974,7 +974,7 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2,ZSCALE_CHAIN",
    "-frame_drop_threshold",
    "0.5",
    "/tmp/golden-out/img-%06d.jpg"
@@ -1000,7 +1000,7 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2,ZSCALE_CHAIN",
    "-frame_drop_threshold",
    "0.5",
    "/tmp/golden-out/img-%06d.jpg"
@@ -2606,7 +2606,7 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2,ZSCALE_CHAIN",
    "-frame_drop_threshold",
    "0.5",
    "/tmp/golden-out/img-%06d.jpg"
@@ -2628,7 +2628,7 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2,ZSCALE_CHAIN",
    "-frame_drop_threshold",
    "0.5",
    "/tmp/golden-out/img-%06d.jpg"
@@ -2862,7 +2862,7 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2,ZSCALE_CHAIN",
    "-frame_drop_threshold",
    "0.5",
    "/tmp/golden-out/img-%06d.jpg"
@@ -2896,7 +2896,7 @@
    "-q:v",
    "4",
    "-vf",
-   "fps=fps=0.1:round=up:start_time=0,ZSCALE_CHAIN,scale=w=320:h=240:force_original_aspect_ratio=decrease",
+   "fps=fps=0.1:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease:force_divisible_by=2,ZSCALE_CHAIN",
    "-frame_drop_threshold",
    "0.5",
    "/tmp/golden-out/img-%06d.jpg"

@@ -500,7 +500,7 @@ are best set to **Never**.
 
 ### Reverse proxy
 
-The app serves HTTP on port `8080`. Its [live updates](reference.md#websocket-events) are ordinary HTTP requests, so your
+The app serves HTTP on port `8080`. Its [live updates](reference.md#live-update-events) are ordinary HTTP requests, so your
 reverse proxy needs no WebSocket settings.
 
 A proxy with its own sign-in can [sign users in](reference.md#reverse-proxy-sign-in-auth_methodproxy) to this app too.
@@ -704,8 +704,8 @@ A worker node you added by address can call the app instead. It keeps its name, 
 3. On Docker, add the `APP_URL` and `NODE_CODE` it shows to the container's environment variables, then recreate the
    container. On a Mac, run the installer command it shows.
 
-For a node that already calls the app, **New command** on the same tab makes a new code. Use it to replace the machine,
-to update a Mac, or after the node lost its `/config`.
+For a node that already calls the app, **Reconnect this node** on the same tab makes a new command. Use it for a node
+that lost its settings or moved to another machine.
 
 ### When the app's address changes
 
@@ -735,52 +735,34 @@ A node that calls the app needs nothing. For a node added by address:
 
 ### Updating a node
 
-When you update the app, update every worker node to the same version. Until you do, the node shows **Update needed** and
-gets no work.
+A worker node must run the same version as the app. After you update the app, a worker node that is behind shows
+**Update needed** and gets no work until you update it.
+
+Click **Update** on the node's card. The window shows what to do for that node, and says when it is up to date. The
+node keeps its name, folders and worker groups.
 
 #### Update a worker node on Docker
 
-Change the image tag to the app's, and keep the same settings and `/config`. `X.Y.Z` is the app's version (use `dev` if
-the app runs the `dev` image).
-
-With Docker Compose, set the tag in your compose file, then run:
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-With `docker run`, get the new image and remove the old container:
-
-```bash
-docker pull stevezzau/media_preview_generator:X.Y.Z
-docker stop media-preview-node
-docker rm media-preview-node
-```
-
-Then run your original `docker run` command again with the new tag. You can leave its one-time code in.
+Choose how you installed it: **Compose**, **docker run** or **Unraid**. Then follow the steps the window shows, with the
+same settings and `/config`. The one-time code is used only the first time, so you can leave it in.
 
 Watchtower can update the node if it and the app use a tag that moves, such as `latest`.
 
 #### Update a worker node on a Mac
 
-Every version has its own installer. For a node that calls the app:
+Click **Update now**. The node finishes the files it is working on, installs the app's version and comes back.
 
-1. Open the node's **Settings** tab and click **New command**.
-2. Run the command it shows on the Mac. Add `--no-icon` to the end if you installed with it.
+When the window has no **Update now**, paste the command it shows into Terminal on that Mac. A node added by address
+always needs the command. A node that calls the app needs the command once, to get the button.
 
-For a Mac you added by address, follow
-[Update in the Mac worker node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md#update).
+Add `--no-icon` to the end of the command if you installed the node with it.
 
 #### Update a Plex database node
 
-Its version doesn't have to match the app's. Its **Setup Health** says when it is too old.
+Its version doesn't have to match the app's. Its card shows **Update needed** when it is too old.
 
-Keep its `/config`, which holds the loudness undo record. The steps depend on where it runs:
-
-- [Docker or Linux](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md#update)
-- [Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md#update)
-- [macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md#update)
+On Docker, follow the steps for how you installed it. On Windows or a Mac, run the command the window shows on that
+machine. Keep a Docker node's `/config`, which holds the loudness undo record.
 
 ### Removing a node
 

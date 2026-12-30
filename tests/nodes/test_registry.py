@@ -2315,3 +2315,68 @@ class TestCleanGpusKeepsTheVulkanCheck:
         (gpu,) = _clean_gpus([{"type": "INTEL", "vulkan": {"ok": "yes", "title": "x"}}])
 
         assert gpu["vulkan"]["ok"] is False
+
+
+def _updating(state: str, version: str = "9.9.8", target: str = APP_VERSION, **block) -> dict:
+    return _info(version=version, update={"state": state, "version": target, "message": "", **block})
+
+
+@pytest.mark.parametrize("state", ["waiting", "downloading", "installing"])
+def test_a_node_that_is_updating_says_so(h, state):
+    h.client().default_info = _updating(state)
+
+    view = check_now(h.registry, "n1")
+
+    assert (view.state, view.cause) == (reg.STATE_UPDATE_NEEDED, reg.UPDATE_UPDATING)
+    assert view.reason == f"nuc is updating to {APP_VERSION}."
+    assert h.registry.capacity("n1") == reg.NodeCapacity(False, False, "node updating")
+
+
+@pytest.mark.parametrize("state", ["", "failed"])
+def test_a_node_that_isnt_updating_still_needs_an_update(h, state):
+    h.client().default_info = _updating(state)
+
+    view = check_now(h.registry, "n1")
+
+    assert (view.state, view.cause) == (reg.STATE_UPDATE_NEEDED, "")
+    assert view.reason.endswith(f"Update the node to {APP_VERSION}.")
+
+
+def test_an_update_block_is_kept_as_one_line_of_known_values(h):
+    h.client().default_info = _updating("failed", message="no\nspace", extra="x")
+
+    check_now(h.registry, "n1")
+
+    assert h.registry.details("n1").info["update"] == {
+        "state": "failed",
+        "version": APP_VERSION,
+        "message": "no\\nspace",
+    }
+
+
+@pytest.mark.parametrize(
+    "junk", [{"state": "rebooting"}, {"version": "1"}, "installing", ["installing"], {"state": []}]
+)
+def test_an_update_block_that_isnt_one_is_left_out(h, junk):
+    h.client().default_info = _info(version="9.9.8", update=junk)
+
+    view = check_now(h.registry, "n1")
+
+    assert view.cause == "" and "update" not in h.registry.details("n1").info
+
+
+def test_an_accepted_update_shows_without_waiting_for_a_check(h):
+    h.client().default_info = _updating("")
+    check_now(h.registry, "n1")
+    revision = h.registry.revision
+
+    h.registry.record_update("n1", {"state": "waiting", "version": APP_VERSION, "message": ""})
+
+    view = h.registry.view("n1")
+    assert (view.cause, view.reason) == (reg.UPDATE_UPDATING, f"nuc is updating to {APP_VERSION}.")
+    assert h.registry.details("n1").info["update"]["state"] == "waiting"
+    assert h.registry.revision > revision
+
+
+def test_recording_an_update_of_an_unknown_node_does_nothing(h):
+    h.registry.record_update("gone", {"state": "waiting", "version": "1", "message": ""})
