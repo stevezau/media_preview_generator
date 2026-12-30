@@ -39,7 +39,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
 from ..servers.plex import PlexServer
 from ..servers.plex_chapters import chapter_images_folder, chapter_manifest_path
 from ..servers.plex_item_data import preview_flag_shown
-from ..servers.plex_library import library_videos_key
+from ..servers.plex_library import library_videos_key, whole_number
 from ..voice.guard import create_voice_db
 from ..voice.plex_db import mark_done, mark_of
 from .disk import DiskLook, unseen_previews
@@ -681,8 +681,8 @@ def _count_from_api(
                     title = (
                         _episode_title(
                             video.get("grandparentTitle"),
-                            _int_or_none(video.get("parentIndex")),
-                            _int_or_none(video.get("index")),
+                            whole_number(video.get("parentIndex")),
+                            whole_number(video.get("index")),
                             video.get("title"),
                         )
                         if video.get("type") == "episode"
@@ -716,10 +716,3 @@ def _count_from_api(
                 cells[Feature.PREVIEWS] = Cell(CellState.ERROR, reason=error_reason(exc))
         libraries.append(LibraryResult(scope.library_id, scope.name, scope.kind, total, cells))
     return libraries, todo
-
-
-def _int_or_none(value: str | None) -> int | None:
-    try:
-        return int(value) if value is not None else None
-    except ValueError:
-        return None

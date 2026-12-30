@@ -306,7 +306,7 @@ def plex_server(
 def episode_title(show: str, title: str, season_episode: str) -> str:
     """How an episode is named to the user: ``Show S01E02``, or ``Show Title`` for one Plex has no number for."""
     if not show:
-        return f"{title} {season_episode}".strip()
+        return f"{title or 'Unknown'} {season_episode}".strip()
     return f"{show} {season_episode or title}".strip()
 
 
@@ -315,7 +315,7 @@ def build_episode_title(item: Any) -> str:
     season_episode = str(getattr(item, "seasonEpisode", "")).upper()
     return episode_title(
         getattr(item, "grandparentTitle", "") or "",
-        getattr(item, "title", "") or "Unknown",
+        getattr(item, "title", "") or "",
         "" if "NONE" in season_episode else season_episode,  # plexapi writes a missing number as "None"
     )
 

@@ -150,7 +150,8 @@ def listing_row(item: Any, kind: str) -> ListingRow:
     return ListingRow(_plex_item_id(item), title, original_title, plex_client.extract_item_locations(item))
 
 
-def _whole_number(value: str | None) -> int | None:
+def whole_number(value: str | None) -> int | None:
+    """A number of a listing's XML; None when Plex sent none, or something that isn't one."""
     try:
         number = int(value or "")
     except ValueError:
@@ -165,7 +166,7 @@ def _listed_items(video: ET.Element, kind: str, library_id: str) -> Iterator[Med
     and it asks Plex again for each item that lacks a field.
     """
     title = video.get("title") or ""
-    season, episode = _whole_number(video.get("parentIndex")), _whole_number(video.get("index"))
+    season, episode = whole_number(video.get("parentIndex")), whole_number(video.get("index"))
     original_title = None
     if kind == "episode":
         code = "" if season is None or episode is None else f"S{season:02d}E{episode:02d}"
@@ -187,7 +188,7 @@ def _listed_items(video: ET.Element, kind: str, library_id: str) -> Iterator[Med
                 media_type=kind,
                 series_id=metadata_id(video.get("grandparentRatingKey")),
                 season_number=season,
-                year=metadata_integer(_whole_number(video.get("year")), minimum=1),
+                year=metadata_integer(whole_number(video.get("year")), minimum=1),
                 original_title=original_title,
             )
 
@@ -293,7 +294,7 @@ class PlexLibrary(PlexConnection):
             videos = page.findall("Video")
             yield from videos
             start += len(videos)
-            total = _whole_number(page.get("totalSize"))
+            total = whole_number(page.get("totalSize"))
             if not videos or (len(videos) < _LIST_ITEMS_PAGE_SIZE if total is None else start >= total):
                 return
 
