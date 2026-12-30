@@ -104,6 +104,24 @@ class TestAfterAMerge:
         assert triggers["push"] == {"branches": ["dev"], "paths": triggers["pull_request"]["paths"]}
 
 
+class TestMacsAreScarce:
+    @pytest.mark.parametrize("name", ["macos-node.yml", "macos-worker-node.yml"])
+    def test_a_run_needs_one_mac(self, name: str) -> None:
+        # GitHub often has none free for 15 minutes and cancels the job, so each extra one is another way to turn red.
+        jobs = _load(name)["jobs"].values()
+        assert [job["runs-on"] for job in jobs] == ["macos-15"]
+
+    def test_a_run_no_mac_took_is_started_again(self) -> None:
+        # The restarter goes by file name, so a renamed or new Mac workflow would silently get no restarts.
+        script = _load("mac-restart.yml")["jobs"]["restart"]["steps"][0]["run"]
+        on_a_mac = [
+            path.name
+            for path in WORKFLOWS.glob("*.yml")
+            if "pull_request" in _triggers(_load(path.name)) and "runs-on: macos" in path.read_text(encoding="utf-8")
+        ]
+        assert sorted(re.findall(r"[\w-]+\.yml", script)) == sorted(on_a_mac)
+
+
 class TestNodeWorkflows:
     @pytest.mark.parametrize("name", ["macos-node.yml", "windows-node.yml", "macos-worker-node.yml"])
     def test_a_change_to_any_test_file_it_runs_starts_it(self, name: str) -> None:
