@@ -2,7 +2,7 @@
 
 Run with::
 
-    pytest -m integration --no-cov tests/integration/test_e2e_vendor_connection.py
+    pytest -m integration -n 0 --no-cov tests/integration/test_e2e_vendor_connection.py
 """
 
 from __future__ import annotations

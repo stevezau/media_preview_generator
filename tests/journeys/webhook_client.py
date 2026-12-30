@@ -16,11 +16,12 @@ def post_webhook(app, payload: dict, url: str = "/api/webhooks/incoming"):
     )
 
 
-def assert_webhook_queued(response, kind: str, canonical: str) -> None:
+def assert_webhook_queued(response, kind: str, canonical: str, *, sent_path: bool = True) -> None:
     """Assert a webhook was accepted, classified as ``kind`` and queued as one Job for ``canonical``.
 
     Webhooks only queue a Job (run later by the job runner), so the response
-    cannot say anything about published output.
+    cannot say anything about published output. A sender that named the file by
+    its id (``sent_path=False``) must not be told its path.
     """
     from media_preview_generator.web.jobs import get_job_manager
 
@@ -28,7 +29,11 @@ def assert_webhook_queued(response, kind: str, canonical: str) -> None:
     body = response.get_json()
     assert body["status"] == "queued", body
     assert body["kind"] == kind, body
-    assert body["canonical_path"] == canonical, body
+    if sent_path:
+        assert body["canonical_path"] == canonical, body
+    else:
+        assert canonical not in response.get_data(as_text=True), body
+        assert "canonical_path" not in body, body
     job = get_job_manager().get_job(body["job_id"])
     assert job is not None, body
     assert job.config["webhook_paths"] == [canonical], job.config

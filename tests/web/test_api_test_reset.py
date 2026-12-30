@@ -7,6 +7,7 @@ import os
 import pytest
 from flask import Flask
 
+from media_preview_generator.web import settings_manager
 from media_preview_generator.web.routes import api_test
 
 
@@ -43,9 +44,9 @@ def _reset(body: dict) -> dict:
 CLEARED = [
     "ScheduleManager",
     "JobManager",
-    "SettingsManager",
     "JobGate",
     "Stores",
+    "SettingsManager",
     "ScheduleManager:restarted",
     "WebhookState",
     "NotificationSession",
@@ -72,3 +73,15 @@ def test_a_step_that_fails_is_reported_and_the_others_still_run(config_dir, monk
 
     assert answer["errors"] == ["JobGate: RuntimeError: stuck"]
     assert answer["cleared_singletons"] == [name for name in [*CLEARED, "JobManager:rebuilt"] if name != "JobGate"]
+
+
+def test_settings_read_during_a_reset_do_not_bring_the_old_ones_back(config_dir, monkeypatch):
+    settings_manager.reset_settings_manager()
+    settings_manager.get_settings_manager(str(config_dir)).complete_setup()
+    # The app's background threads read settings at any moment, also halfway through a reset.
+    monkeypatch.setattr("media_preview_generator.web.job_gate.reset_job_gate", settings_manager.get_settings_manager)
+
+    answer = _reset({})
+
+    assert answer["errors"] == []
+    assert settings_manager.get_settings_manager().is_setup_complete() is False

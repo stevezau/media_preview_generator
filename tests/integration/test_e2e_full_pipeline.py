@@ -182,4 +182,4 @@ class TestEmbyWebhookByItemId:
             },
         )
 
-        assert_webhook_queued(response, "emby", movie["Path"].replace("/em-media", str(media_root), 1))
+        assert_webhook_queued(response, "emby", movie["Path"].replace("/em-media", str(media_root), 1), sent_path=False)

@@ -22,7 +22,7 @@ deselects. ``test_stack_setup.py``, the one ``tooling`` file here, needs no serv
 
 Explicit invocations:
 
-* ``pytest -m integration --no-cov tests/integration/`` — full suite
+* ``pytest -m integration -n 0 --no-cov tests/integration/`` — full suite
   against the live containers (boot the stack first).
 * ``pytest --no-cov tests/integration/`` — collects the whole directory but
   selects no live-server test (default ``-m`` filter still applies).  Confirms no ImportError.
