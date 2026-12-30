@@ -38,7 +38,7 @@ CREDITS_TEXT_CHANGES: dict[int, Change] = {
     # Names on a panel beside a picture. Older answers don't say whether a scene was checked. The ones that lost their
     # credits to it found nothing. The ones whose start only moved past it are left out: about 1 in 100 of those would
     # start earlier now. HEVC: the FFmpeg before 19 handed on an open-GOP video's keyframes out of order, and 1 in 20
-    # of the x265 answers with credits moved once it didn't.
+    # of the x265 answers with credits moved once it didn't. 1 in 4 of those without any then got some.
     19: Change(steps=frozenset({Step.SCENE}), found_nothing=True, unrecorded=False, codecs=frozenset({"hevc"})),
     # Reads nothing differently: 19 left the HEVC answers out at first, and only a new version offers its redo again.
     # No release has 19 with the old FFmpeg, so its own answers stand.
