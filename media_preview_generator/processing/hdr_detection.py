@@ -141,32 +141,6 @@ def track_dynamic_range(track: object) -> DynamicRange:
     return dynamic_range(getattr(track, "hdr_format", None), profile, getattr(track, "transfer_characteristics", None))
 
 
-def detect_dolby_vision_rpu_error(stderr_lines: list[str]) -> bool:
-    """Detect FFmpeg Dolby Vision RPU parsing failures that can abort processing.
-
-    This is intentionally narrow to avoid false positives. It matches a small
-    allow-list of known fatal signatures from upstream FFmpeg/libdovi output.
-
-    Args:
-        stderr_lines: List of FFmpeg stderr lines
-
-    Returns:
-        bool: True if the Dolby Vision RPU error is detected
-    """
-    if not stderr_lines:
-        return False
-
-    # Known fatal Dolby Vision parsing signatures (extend as new cases are reported).
-    # Keep these specific to avoid triggering on benign informational/warning messages.
-    fatal_signatures = [
-        # Some FFmpeg builds append more context after this core message.
-        "multiple dolby vision rpus found in one au",
-    ]
-
-    stderr_text = " ".join(stderr_lines).lower()
-    return any(sig in stderr_text for sig in fatal_signatures)
-
-
 _ZSCALE_FAILURE_RE = re.compile(
     r"no path between colorspaces"
     r"|zscale: generic error in an external library"

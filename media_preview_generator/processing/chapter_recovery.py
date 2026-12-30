@@ -5,7 +5,6 @@ from __future__ import annotations
 import bisect
 import io
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -15,6 +14,7 @@ from typing import IO, TYPE_CHECKING, cast
 
 from PIL import Image
 
+from ..media import matroska
 from ..output.bif_reader import read_checked_index
 from ..output.journal import outputs_have_content
 from ..output.plex_hash import (
@@ -26,7 +26,7 @@ from ..output.plex_hash import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
 
     from ..servers.plex_chapters import Chapter
     from .chapters import ChapterPlan
@@ -34,16 +34,9 @@ if TYPE_CHECKING:
 # The width of every chapter image, seeked or recovered.
 CHAPTER_IMAGE_WIDTH = 1280
 
-# The source file and the preview file may be damaged, so everything read from either is bounded.
-# Most bytes of a Cues element (the seek index of a long video is well under this) read into memory.
-_MAX_INDEX_BYTES = 4 * 1024 * 1024
-# The other elements read (SeekHead, Info, Tracks) are a few KiB; SeekHead is also expected this close to the start.
-_MAX_HEADER_BYTES = 64 * 1024
-# Top-level elements walked while looking for the SeekHead.
-_MAX_TOP_LEVEL_ELEMENTS = 64
 # Clusters probed, one disk seek each.
 _MAX_PROBED_CLUSTERS = 256
-# Most seek points or preview frames held: over 20 days of video at one a second is damage, not a long film.
+# The preview file may be damaged, so what is read from it is bounded. Over 20 days of frames at one a second is damage.
 _MAX_FRAMES = 200_000
 _MAX_JPEG_BYTES = 8 * 1024 * 1024
 # A frame or its upscaled copy above these would cost far more memory than any video frame.
@@ -59,62 +52,6 @@ _MAX_REQUEST_BYTES = 100_000
 # The child prints one short sentence or ``null``.
 _MAX_REPLY_BYTES = 4096
 
-# Matroska (EBML) element ids, marker bits included.
-_EBML_HEADER = 0x1A45DFA3
-_SEGMENT = 0x18538067
-_SEEK_HEAD = 0x114D9B74
-_SEEK = 0x4DBB
-_SEEK_ID = 0x53AB
-_SEEK_POSITION = 0x53AC
-_INFO = 0x1549A966
-_TIMESTAMP_SCALE = 0x2AD7B1
-_TRACKS = 0x1654AE6B
-_TRACK_ENTRY = 0xAE
-_TRACK_TYPE = 0x83
-_TRACK_NUMBER = 0xD7
-_CLUSTER = 0x1F43B675
-_CUES = 0x1C53BB6B
-_CUE_POINT = 0xBB
-_CUE_TIME = 0xB3
-_CUE_TRACK_POSITIONS = 0xB7
-_CUE_TRACK = 0xF7
-_CUE_CLUSTER_POSITION = 0xF1
-
-_VIDEO_TRACK_TYPE = 1
-# Matroska's TimestampScale default: cue times count in milliseconds.
-_DEFAULT_TIMESTAMP_SCALE_NS = 1_000_000
-
-
-def _id_bytes(element_id: int) -> bytes:
-    return element_id.to_bytes(4, "big")
-
-
-def _vint(data: bytes, at: int, *, element_id: bool = False) -> tuple[int, int]:
-    first = data[at]
-    length = 1
-    while length <= 8 and not first & (1 << (8 - length)):
-        length += 1
-    if length > 8 or at + length > len(data):
-        raise ValueError("Invalid EBML integer")
-    value = int.from_bytes(data[at : at + length], "big")
-    if not element_id:
-        value &= (1 << (7 * length)) - 1
-        if value == (1 << (7 * length)) - 1:
-            raise ValueError("Unknown EBML size")
-    return value, at + length
-
-
-def _elements(data: bytes) -> Iterator[tuple[int, bytes]]:
-    at = 0
-    while at < len(data):
-        element, start = _vint(data, at, element_id=True)
-        size, start = _vint(data, start)
-        end = start + size
-        if end > len(data):
-            raise ValueError("Incomplete EBML element")
-        yield element, data[start:end]
-        at = end
-
 
 def _inspect_index(path: str, expected: SourceFingerprint, starts: list[int]) -> str | None:
     """Inspect only bounded headers/index bytes; uncertain formats are not corruption."""
@@ -122,94 +59,20 @@ def _inspect_index(path: str, expected: SourceFingerprint, starts: list[int]) ->
         raise SourceFileChangedError("Source changed during seek-index inspection")
     result = None
     with open(path, "rb") as source:
-        size = os.fstat(source.fileno()).st_size
-
-        def header(offset: int) -> tuple[int, int, int]:
-            source.seek(offset)
-            # An element's id is at most 4 bytes and its size at most 8.
-            data = source.read(12)
-            element, at = _vint(data, 0, element_id=True)
-            length, at = _vint(data, at)
-            return element, offset + at, length
-
-        def payload(offset: int, expected_id: int, limit: int) -> bytes:
-            element, at, length = header(offset)
-            if element != expected_id or length > limit or at + length > size:
-                raise ValueError("Unsupported or incomplete index")
-            source.seek(at)
-            return source.read(length)
-
-        first, start, length = header(0)
-        if first != _EBML_HEADER:
-            return None
-        element, segment, _ = header(start + length)
-        if element != _SEGMENT:
-            return None
-        offset = segment
-        seeks: dict[int, int] = {}
-        for _ in range(_MAX_TOP_LEVEL_ELEMENTS):
-            element, at, length = header(offset)
-            if element == _SEEK_HEAD:
-                for eid, entry in _elements(payload(offset, element, _MAX_HEADER_BYTES)):
-                    if eid == _SEEK:
-                        fields = dict(_elements(entry))
-                        seeks[int.from_bytes(fields[_SEEK_ID], "big")] = segment + int.from_bytes(
-                            fields[_SEEK_POSITION], "big"
-                        )
-            if element == _CLUSTER:
-                break
-            offset = at + length
-            if offset >= size or offset - segment > _MAX_HEADER_BYTES:
-                break
-        cues_at = seeks.get(_CUES)
-        if cues_at is None:
-            return None
-        source.seek(cues_at)
-        if source.read(4) != _id_bytes(_CUES):
-            result = "Matroska seek index points to invalid Cues data"
+        try:
+            index = matroska.read_video_index(source)
+        except matroska.InvalidIndexError as exc:
+            result = str(exc)
         else:
-            scale = _DEFAULT_TIMESTAMP_SCALE_NS
-            info_at = seeks.get(_INFO)
-            if info_at is not None:
-                info = dict(_elements(payload(info_at, _INFO, _MAX_HEADER_BYTES)))
-                if _TIMESTAMP_SCALE in info:
-                    scale = int.from_bytes(info[_TIMESTAMP_SCALE], "big")
-            tracks_at = seeks.get(_TRACKS)
-            if tracks_at is None or not scale:
+            if index is None:
                 return None
-            video_track = None
-            for eid, entry in _elements(payload(tracks_at, _TRACKS, _MAX_HEADER_BYTES)):
-                if eid == _TRACK_ENTRY:
-                    fields = dict(_elements(entry))
-                    if int.from_bytes(fields.get(_TRACK_TYPE, b""), "big") == _VIDEO_TRACK_TYPE:
-                        video_track = int.from_bytes(fields[_TRACK_NUMBER], "big")
-                        break
-            points = []
-            for eid, entry in _elements(payload(cues_at, _CUES, _MAX_INDEX_BYTES)):
-                if eid != _CUE_POINT:
-                    continue
-                cue_fields = list(_elements(entry))
-                timestamp = next(
-                    int.from_bytes(value, "big") * scale / 1_000_000 for key, value in cue_fields if key == _CUE_TIME
-                )
-                for key, value in cue_fields:
-                    if key == _CUE_TRACK_POSITIONS:
-                        position = dict(_elements(value))
-                        if int.from_bytes(position.get(_CUE_TRACK, b""), "big") == video_track:
-                            points.append((timestamp, segment + int.from_bytes(position[_CUE_CLUSTER_POSITION], "big")))
-                if len(points) > _MAX_FRAMES:
-                    return None
-            if not points or any(b[0] < a[0] for a, b in zip(points, points[1:], strict=False)):
-                return None
-            timestamps = [point[0] for point in points]
-            offsets = {points[max(0, bisect.bisect_right(timestamps, stamp) - 1)][1] for stamp in starts}
+            offsets = {
+                index.cluster_offsets[max(0, bisect.bisect_right(index.times_ms, stamp) - 1)] for stamp in starts
+            }
             if len(offsets) > _MAX_PROBED_CLUSTERS:
                 return None
-            for offset in offsets:
-                source.seek(offset)
-                if source.read(4) != _id_bytes(_CLUSTER):
-                    result = "Matroska seek index points to invalid video Cluster data"
-                    break
+            if not all(matroska.is_cluster(source, offset) for offset in offsets):
+                result = "Matroska seek index points to invalid video Cluster data"
     if not same_source(get_source_fingerprint(path), expected):
         raise SourceFileChangedError("Source changed during seek-index inspection")
     return result

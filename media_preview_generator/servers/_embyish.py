@@ -46,9 +46,11 @@ from .base import (
     ServerConfig,
     ServerNoAnswerError,
     ServerType,
+    chosen_name,
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from .ownership import left_alone
 
 # How long a found path-to-item answer is reused. It only goes wrong if the server drops the file inside that time.
 _REVERSE_LOOKUP_TTL_S = 300.0
@@ -316,7 +318,7 @@ class EmbyApiClient(MediaServer):
             return ConnectionResult(
                 ok=True,
                 server_id=str(data.get("Id") or "") or None,
-                server_name=str(data.get("ServerName") or "") or None,
+                server_name=chosen_name(data.get("ServerName")),
                 version=str(data.get("Version") or "") or None,
                 message="Connected",
             )
@@ -399,9 +401,16 @@ class EmbyApiClient(MediaServer):
         """
         return [(library_folder_id(raw), raw) for raw in self._virtual_folders() if is_video_library_folder(raw)]
 
+    def _without_turned_off(self, folders: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+        """``folders`` less the libraries whose previews are off in this app (``ownership.left_alone``)."""
+        off = {lib.id for lib in self._config.libraries if not lib.enabled}
+        locations = {lib_id: [str(path or "") for path in raw.get("Locations") or []] for lib_id, raw in folders}
+        alone = left_alone(locations, off, self._config.path_mappings)
+        return [(lib_id, raw) for lib_id, raw in folders if lib_id not in alone]
+
     def _update_video_library_options(
         self,
-        edit: Callable[[str, dict], list[str]],
+        edit: Callable[[str, dict, bool], list[str]],
         *,
         library_ids: Collection[str] | None = None,
         key_per_flag: bool = True,
@@ -413,8 +422,9 @@ class EmbyApiClient(MediaServer):
         revert to their defaults.
 
         Args:
-            edit: ``edit(library_id, options)`` mutates ``options`` in place and
-                returns the flag names it changed (empty to leave the library alone).
+            edit: ``edit(library_id, options, turned_off)`` mutates ``options`` in place and
+                returns the flag names it changed (empty to leave the library alone). ``turned_off``
+                (:meth:`_without_turned_off`) libraries are changed only when the user names them.
             library_ids: Restrict to these libraries; ``None`` means all.
             key_per_flag: Result keys are ``"<library_id>:<flag>"`` when True,
                 else just ``"<library_id>"``.
@@ -431,11 +441,12 @@ class EmbyApiClient(MediaServer):
             return {"_global": redact_secrets(f"failed to fetch libraries: {exc}")}
 
         results: dict[str, str] = {}
+        in_use = {lib_id for lib_id, _raw in self._without_turned_off(folders)}
         for lib_id, raw in folders:
             if library_ids is not None and lib_id not in library_ids:
                 continue
             options = dict(raw.get("LibraryOptions") or {})
-            changed = edit(lib_id, options)
+            changed = edit(lib_id, options, lib_id not in in_use)
             if not changed:
                 continue
             keys = [f"{lib_id}:{flag}" for flag in changed] if key_per_flag else [lib_id]
@@ -960,7 +971,7 @@ class EmbyApiClient(MediaServer):
                     library_id=library_id,
                     title=title,
                     remote_path=version_path,
-                    added_at=parse_added_at(raw.get("DateCreated"), naive_is_utc=True),
+                    added_at=parse_added_at(raw.get("DateCreated")),
                     media_type=media_type,
                     series_id=metadata_id(raw.get("SeriesId")),
                     season_number=metadata_integer(raw.get("ParentIndexNumber")),

@@ -79,7 +79,7 @@ NO_DECODER_PHRASE = NO_DECODER_HINTS[0]
 # What FFmpeg prints when it can't open or parse the file at all (gone, or a damaged container).
 INPUT_OPEN_FAILED_PHRASE = "Error opening input"
 _INPUT_FILE_ERRORS = ("No such file or directory", "Invalid data found when processing input", "Permission denied")
-# A keyframe-only run stops earlier, at input open: with no decoder for any video stream nothing takes
+# A run that skips frames stops earlier, at input open: with no decoder for any video stream nothing takes
 # ``-skip_frame:v`` (previews) or the bare ``-skip_frame`` (Intro & Credits; only a video decoder takes it, so unknown
 # audio next to a video that decodes never leaves it over), and FFmpeg rejects the leftover option before it gets to
 # say the phrase above. The wording in the brackets depends on the build.
@@ -717,6 +717,24 @@ def gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None,
             [line for line in stderr_lines_all if _HWACCEL_INIT_FAILED not in line.lower()]
         )
     return _decoded_in_software(stderr_lines, hwaccel) and not _detect_hwaccel_runtime_error(stderr_lines_all)
+
+
+# What FFmpeg's H.264 and HEVC decoders print when a frame's reference is missing. The GPU decoders print them too:
+# FFmpeg keeps the list of references for them.
+_MISSING_REFERENCE_LINES = (
+    "Could not find ref with POC",
+    "Duplicate POC in a sequence",
+    "Error constructing the frame RPS",
+    "Missing reference picture",
+    "reference picture missing during reorder",
+    "mmco: unref short failure",
+    "co located POCs unavailable",
+)
+
+
+def missed_references(stderr_lines: list[str]) -> bool:
+    """Whether a run's decoder missed a frame it needed, so some thumbnails may be damaged."""
+    return any(said in line for line in stderr_lines for said in _MISSING_REFERENCE_LINES)
 
 
 def without_sei_args(packet_filters: str) -> list[str]:

@@ -18,12 +18,9 @@ class TestClassifyDvSafeRetryReason:
     def test_no_stderr_returns_none(self):
         assert classify_dv_safe_retry_reason([], use_libplacebo=False) is None
 
-    def test_dv_rpu_stderr_picks_dv_label(self):
-        # Real upstream FFmpeg signature.
-        stderr = [
-            "Multiple Dolby Vision RPUs found in one AU. Skipping previous.",
-        ]
-        assert classify_dv_safe_retry_reason(stderr, use_libplacebo=False) == "Dolby Vision RPU parsing error"
+    def test_a_line_healthy_dolby_vision_films_print_is_no_reason(self):
+        stderr = ["Multiple Dolby Vision RPUs found in one AU. Skipping previous."]
+        assert classify_dv_safe_retry_reason(stderr, use_libplacebo=False) is None
 
     def test_zscale_stderr_picks_zscale_label(self):
         # Real zscale error shape from FFmpeg when tonemapping DV5.
@@ -48,7 +45,7 @@ class TestClassifyDvSafeRetryReason:
         assert classify_dv_safe_retry_reason(stderr, use_libplacebo=False) == "zscale colorspace conversion error"
 
     def test_libplacebo_failure_only_fires_when_libplacebo_was_active(self):
-        # Generic failure stderr that doesn't match DV-RPU or zscale
+        # Generic failure stderr that doesn't match the zscale
         # patterns; libplacebo was active so we should catch it here.
         stderr = ["Conversion failed"]
         assert classify_dv_safe_retry_reason(stderr, use_libplacebo=True) == "libplacebo tone mapping error"
@@ -56,15 +53,6 @@ class TestClassifyDvSafeRetryReason:
     def test_libplacebo_failure_ignored_without_libplacebo(self):
         stderr = ["Conversion failed"]
         assert classify_dv_safe_retry_reason(stderr, use_libplacebo=False) is None
-
-    def test_dv_rpu_wins_over_libplacebo_catchall(self):
-        # Both conditions present; DV label should be preferred as it's
-        # the more specific diagnosis.
-        stderr = [
-            "Multiple Dolby Vision RPUs found in one AU",
-            "Conversion failed",
-        ]
-        assert classify_dv_safe_retry_reason(stderr, use_libplacebo=True) == "Dolby Vision RPU parsing error"
 
     def test_catchall_names_cuda_when_tonemap_cuda_ran(self):
         stderr = ["[Parsed_tonemap_cuda_1 @ 0x5600] Failed to configure output pad", "Conversion failed"]

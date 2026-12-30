@@ -9,12 +9,40 @@ readonly icon_name="Media Preview Node.app"
 readonly icon_zip_name="media-preview-node-icon-macos.zip"
 readonly icon_app="${HOME:-}/Applications/$icon_name"
 readonly icon_agent="${HOME:-}/Library/LaunchAgents/$icon_label.plist"
+# The login items of the two nodes; one Mac can have both.
+readonly worker_agent="${HOME:-}/Library/LaunchAgents/dev.mediapreviewgenerator.workernode.plist"
+readonly database_agent="${HOME:-}/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist"
 # For the nodes' login items: System Settings then lists them under the app's name.
 readonly icon_association="    <key>AssociatedBundleIdentifiers</key><string>$icon_label</string>"
 
+# MPG_FAILURE_FILE: a node updating itself reads why its installer stopped from there.
 fail() {
     echo "$*" >&2
+    [[ -z "${MPG_FAILURE_FILE:-}" ]] || { echo "$*" >"$MPG_FAILURE_FILE"; } 2>/dev/null || true
     exit 1
+}
+
+# one_at_a_time <file>: stops here while another install or removal of the worker node runs. Two at once, such as the
+# node updating itself and one started by hand, would each put back what the other just replaced.
+# The holder has <file>; one that finds its holder gone takes <file>.1, then <file>.2 and so on. None is removed or
+# written again, so of those started at once only one gets each: ln fails when the name is taken, and the file it makes
+# already holds the pid.
+one_at_a_time() {
+    local _c_lock="$1" _c_mine="$1.new$$" _c_next=0 _c_pid
+    echo "$$" >"$_c_mine" 2>/dev/null || fail "Couldn't write $_c_mine. Check that you own that folder."
+    until ln "$_c_mine" "$_c_lock" 2>/dev/null; do
+        [[ -e "$_c_lock" ]] || fail "Couldn't write $_c_lock. Check that you own that folder."
+        _c_pid="$(cat "$_c_lock" 2>/dev/null || true)"
+        # -ww: without it ps may cut a long path short. $$: a pid is used again, and may now be this run's.
+        if [[ "$_c_pid" != "$$" ]] \
+            && [[ "$(ps -ww -o command= -p "${_c_pid:-0}" 2>/dev/null || true)" == *install-worker.sh* ]]; then
+            rm -f "$_c_mine"
+            fail "Another install or removal of this node is running. Wait for it to finish, then run this again."
+        fi
+        _c_next=$((_c_next + 1))
+        _c_lock="$1.$_c_next"
+    done
+    rm -f "$_c_mine"
 }
 
 # require_mac <not-a-Mac message> <what this installs> <run-as message>
@@ -35,7 +63,38 @@ port_busy() {
 }
 
 fail_port_busy() {
-    fail "Port $1 is in use (the Docker worker and the Plex database node both default to 9494). Pass --port with another number."
+    fail "Port $1 is in use. Pass --port with another number."
+}
+
+# plist_value <key path> <plist or JSON file>: nothing when the file or the key isn't there.
+plist_value() {
+    local _value
+    _value="$(plutil -extract "$1" raw -o - "$2" 2>/dev/null)" || return 0
+    printf '%s' "$_value"
+}
+
+# The port in each node's login item, or nothing: install-worker.sh writes it there as NODE_PORT, and install.sh as
+# <program> --port <port>.
+worker_node_port() {
+    plist_value EnvironmentVariables.NODE_PORT "$worker_agent"
+}
+database_node_port() {
+    plist_value ProgramArguments.2 "$database_agent"
+}
+
+# default_port <installed node's port, or nothing> <the same for this Mac's other node>: the port when --port isn't given.
+# An installed node keeps its own. A new one gets the first free port from 9494, so both kinds of node install on one Mac;
+# the other node's is never free, as that node may only be stopped. Anything but a number counts as nothing.
+default_port() {
+    local _c_port
+    if [[ "$1" =~ ^[0-9]+$ ]]; then
+        echo "$1"
+        return 0
+    fi
+    for (( _c_port = 9494; _c_port < 9514; _c_port++ )); do
+        [[ "$_c_port" == "$2" ]] || port_busy "$_c_port" || { echo "$_c_port"; return 0; }
+    done
+    fail "Ports 9494 to 9513 are all in use. Pass --port with another number."
 }
 
 # bootout_agent <label>: stop a launchd agent by its label alone and wait (up to 30 s) until launchd no longer has it.

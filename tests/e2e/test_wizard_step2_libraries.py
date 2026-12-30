@@ -205,8 +205,11 @@ class TestSignInWithPlex:
         assert server_tokens == ["signed-in-token"]
 
 
-def _sign_in_with_two_servers(page: Page, app_url: str) -> None:
-    """Sign in on step 1 against a mocked plex.tv that approves at once and lists two servers, then open step 2."""
+def _sign_in_with_two_servers(page: Page, app_url: str, first_name: str | None = "Attic") -> None:
+    """Sign in on step 1 against a mocked plex.tv that approves at once and lists two servers, then open step 2.
+
+    ``first_name`` is None for a server that nobody has named.
+    """
     servers = [
         {
             "name": name,
@@ -218,7 +221,7 @@ def _sign_in_with_two_servers(page: Page, app_url: str) -> None:
             "uri": f"http://{host}:32400",
             "owned": True,
         }
-        for name, machine_id, host in (("Attic", "aaa", "attic.lan"), ("Loft", "bbb", "loft.lan"))
+        for name, machine_id, host in ((first_name, "aaa", "attic.lan"), ("Loft", "bbb", "loft.lan"))
     ]
     page.route(
         "**/api/plex/auth/pin**",
@@ -266,6 +269,22 @@ class TestPickingTheServerOnStep2:
             "plex_token": "signed-in-token",
             "selected_libraries": [{"id": "1", "name": "Movies", "type": "movie"}],
         }
+
+    def test_a_server_without_a_name_is_listed_by_its_address_and_saved_without_one(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        saved = capture_settings_save(wizard_page)
+        _sign_in_with_two_servers(wizard_page, app_url_wizard, first_name=None)
+        select = wizard_page.locator("#serverSelect")
+
+        expect(select.locator("option").nth(1)).to_have_text("Unnamed Plex (attic.lan:32400) (owned)")
+        select.select_option(index=1)
+        wizard_page.locator(".library-card").first.click()
+        wizard_page.locator("#step2Next").click()
+
+        expect_wizard_step(wizard_page, 3)
+        assert (saved[0]["plex_url"], saved[0]["plex_name"]) == ("http://attic.lan:32400", None)
 
     def test_a_late_library_list_for_the_server_picked_before_is_dropped(
         self, wizard_page: Page, app_url_wizard: str

@@ -4,8 +4,9 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from ..gpu.cache import ensure_gpu_cache
 from ..web.settings_manager import SettingsManager, get_settings_manager
-from ..worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS, future_capacity
+from ..worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS, future_capacity, groups_from_legacy, member_policies
 
 if TYPE_CHECKING:
     from .worker import WorkerPool
@@ -14,6 +15,28 @@ if TYPE_CHECKING:
 def future_job_capacity(settings: SettingsManager, kind: str) -> int:
     """Count configured compatible capacity with some time outside global quiet hours."""
     return future_capacity(settings.worker_groups, settings.get("quiet_hours"), kind)
+
+
+def use_detected_gpus() -> None:
+    """Give each GPU that works a group of one worker while the app is being set up.
+
+    A new install starts with a CPU worker only, because its groups are made before the GPUs are known. Once setup is
+    finished a GPU without a group is what the user chose, so nothing changes then.
+    """
+    settings = get_settings_manager()
+    # Before the lock: the check runs FFmpeg.
+    working = [gpu for gpu in ensure_gpu_cache() if gpu.get("status") != "failed"]
+    with settings.locked():
+        if settings.is_setup_complete():
+            return
+        groups = settings.worker_groups
+        used = {policy["device"] for policy in member_policies(groups) if not policy.get("node")}
+        added = groups_from_legacy({"cpu_threads": 0}, [gpu for gpu in working if gpu.get("device") not in used])
+        if not added:
+            return
+        settings.update_worker_groups([*groups, *added])
+    logger.info("Added a worker for each GPU found: {}", ", ".join(group["name"] for group in added))
+    reconcile_group_settings(settings)
 
 
 def reconcile_group_settings(settings: SettingsManager) -> str | None:

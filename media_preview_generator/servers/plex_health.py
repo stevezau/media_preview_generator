@@ -19,6 +19,7 @@ from .base import (
     HealthCheckIssue,
     chapter_thumbnails_on,
 )
+from .ownership import left_alone
 from .plex_connection import PlexConnection, pref_bool
 from .plex_scheduled_jobs import MOVIE_TV_SECTION_TYPES
 
@@ -64,7 +65,7 @@ class PlexHealth(PlexConnection):
         ``0`` or ``1``. (NOT ``scannerThumbnailVideoFiles``, which modern
         Plex sections don't have.)
 
-        ``library_ids=None`` means "every library on this server".
+        ``library_ids=None`` means every library on this server but the ones this app makes no previews in.
         """
 
         try:
@@ -73,6 +74,7 @@ class PlexHealth(PlexConnection):
             return {"_global": f"failed to list sections: {redact_secrets(str(exc))}"}
 
         target = None if library_ids is None else set(library_ids)
+        skipped = self._left_alone(sections) if target is None else set()
         results: dict[str, str] = {}
         # Setting value goes to Plex as 0/1 in the query string.
         value = 1 if scan_extraction else 0
@@ -85,7 +87,7 @@ class PlexHealth(PlexConnection):
             section_key = str(getattr(section, "key", "") or "")
             if not section_key:
                 continue
-            if target is not None and section_key not in target:
+            if section_key in skipped or (target is not None and section_key not in target):
                 continue
             error = self._put_library_prefs(
                 section_key,
@@ -95,8 +97,24 @@ class PlexHealth(PlexConnection):
             results[section_key] = "ok" if error is None else f"error: {error}"
         return results
 
+    def _left_alone(self, sections: list[Any]) -> set[str]:
+        """The keys of the libraries whose previews are off in this app (``ownership.left_alone``).
+
+        Once libraries are saved, one that isn't among them is off, as in ``PlexLibrary.list_libraries``.
+        """
+        saved = self._server_config.libraries
+        if not saved:
+            return set()
+        folders = {
+            str(getattr(section, "key", "") or ""): [str(path) for path in getattr(section, "locations", None) or []]
+            for section in sections
+        }
+        off = folders.keys() - {str(lib.id) for lib in saved if lib.enabled}
+        return left_alone(folders, off, self._server_config.path_mappings)
+
     def get_vendor_extraction_status(self) -> dict[str, Any]:
-        """Audit each movie and TV library's ``enableBIFGeneration``, the setting ``set_vendor_extraction`` writes.
+        """Audit ``enableBIFGeneration``, the setting ``set_vendor_extraction`` writes, in each movie and TV library
+        this app makes previews in.
 
         Returns:
             Aggregate counts plus ``libraries``, one ``{key, name, state}`` per library. ``state`` is ``"extracting"``,
@@ -110,12 +128,15 @@ class PlexHealth(PlexConnection):
 
         extracting = stopped = unreadable = 0
         libraries: list[dict[str, Any]] = []
+        skipped = self._left_alone(sections)
         for section in sections:
             # ``section.type``, not ``METADATA_TYPE``, which is "episode" for a TV library. Music and photo libraries
             # have no preview setting.
             if str(getattr(section, "type", "") or "") not in MOVIE_TV_SECTION_TYPES:
                 continue
             section_key = str(getattr(section, "key", "") or "")
+            if section_key in skipped:
+                continue
             section_title = str(getattr(section, "title", "") or section_key or "Unknown library")
             library: dict[str, Any] = {"key": section_key, "name": section_title}
             libraries.append(library)

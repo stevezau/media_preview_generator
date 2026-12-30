@@ -169,6 +169,8 @@ class Resolution:
         arr_event: The Sonarr or Radarr event the files came from.
         one_job: Whether all files go into one job (a whole show or season) rather than one each.
         noun: What the files are to each other, for the answer to several jobs.
+        looked_up: The sender named an item by its id, and the paths came from the server. The answer leaves them out:
+            whoever holds the webhook secret could otherwise list a library by counting through the ids.
     """
 
     files: list[tuple[str, dict[str, str]]] = field(default_factory=list)
@@ -181,6 +183,7 @@ class Resolution:
     arr_event: ArrEvent | None = None
     one_job: bool = False
     noun: str = "version"
+    looked_up: bool = False
 
 
 def _file_ids(entries: list[tuple[str, object]]) -> dict[str, str]:
@@ -292,7 +295,10 @@ def resolve_arr_event(kind: str, payload: dict[str, Any], pin: str | None) -> Re
         return Resolution(reason=f"Ignored event: {event.event_type}", arr_event=event)
     if not event.paths:
         return Resolution(
-            reason="payload did not carry a usable file path", history_status="ignored_no_path", arr_event=event
+            reason="payload did not carry a usable file path",
+            history_status="ignored_no_path",
+            title=event.title if event.titled else None,
+            arr_event=event,
         )
     paths = new_import_paths(kind, pin, event)
     if not paths:

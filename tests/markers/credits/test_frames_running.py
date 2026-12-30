@@ -13,13 +13,13 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
-from pymediainfo import MediaInfo
 
 from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.frames import (
     DecodeCancelledError,
     GpuDecodeError,
 )
+from media_preview_generator.processing.media_details import MediaInfo
 from media_preview_generator.subprocesses import bounded_process
 from tests.helpers.waiting import wait_for
 from tests.markers.credits.frames_helpers import MOVIE, _assert_gone, _detector, _reapers

@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.upgrade import CURRENT_SCHEMA_VERSION
+from media_preview_generator.web import auth
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.helpers.routes_app import (
@@ -641,12 +642,21 @@ class TestBackupRestore:
         assert sm.get("log_retention_count") == 9
 
     @staticmethod
-    def _anonymous_settings_answer_after_a_restart(config_dir: str) -> int:
-        """GET /api/settings without signing in, on the app started again from ``config_dir``."""
+    def _asks_for_a_token_after_a_restart(config_dir: str, monkeypatch) -> bool:
+        """Whether the app started again from ``config_dir``, on a token it made itself, lets a visitor choose one."""
+        auth_file = os.path.join(config_dir, "auth.json")
+        monkeypatch.delenv("WEB_AUTH_TOKEN")
+        monkeypatch.setattr(auth, "AUTH_FILE", auth_file)
+        with open(auth_file, "w") as f:
+            json.dump({"token": "made-by-the-app-itself", "generated": True}, f)
         reset_settings_manager()
         restarted = create_app(config_dir=config_dir)
         restarted.config["TESTING"] = True
-        return restarted.test_client().get("/api/settings").status_code
+        return restarted.test_client().get("/choose-token").status_code == 200
+
+    def test_a_restart_in_the_middle_of_setup_asks_for_a_token(self, client, monkeypatch, tmp_path):
+        """What the two tests below rule out."""
+        assert self._asks_for_a_token_after_a_restart(str(tmp_path), monkeypatch) is True
 
     @pytest.mark.parametrize(
         "contents",
@@ -657,9 +667,8 @@ class TestBackupRestore:
             pytest.param("null", id="null"),
         ],
     )
-    def test_a_settings_backup_that_cant_be_read_is_refused_and_sign_in_stays_required(self, client, contents):
-        """A backup cut short by a full disk was restored as a new install: no ``setup_complete``, so after the next
-        start the setup pages (and the settings they save) answered without signing in."""
+    def test_a_settings_backup_that_cant_be_read_is_refused_and_the_token_stays(self, client, monkeypatch, contents):
+        """Restored as a new install, with no ``setup_complete``, it would let the next visitor choose the token."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -680,8 +689,7 @@ class TestBackupRestore:
         with open(live) as f:
             assert f.read() == before
         assert sm.get("log_retention_count") == 9
-        assert client.application.test_client().get("/api/settings").status_code == 401
-        assert self._anonymous_settings_answer_after_a_restart(str(sm.config_dir)) == 401
+        assert self._asks_for_a_token_after_a_restart(str(sm.config_dir), monkeypatch) is False
 
     @pytest.mark.parametrize(
         "contents",
@@ -691,9 +699,9 @@ class TestBackupRestore:
             pytest.param({"setup_complete": False, "_schema_version": CURRENT_SCHEMA_VERSION}, id="setup-unfinished"),
         ],
     )
-    def test_a_settings_restore_never_starts_setup_again(self, client, contents):
-        """Until setup is finished its pages, and the settings they save, answer without signing in. Every install's
-        first backup holds nothing but ``_env_migrated``, and the Backups list offers it."""
+    def test_a_settings_restore_never_starts_setup_again(self, client, monkeypatch, contents):
+        """Until setup is finished, a visitor may choose the token. Every install's first backup holds nothing but
+        ``_env_migrated``, and the Backups list offers it."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -710,8 +718,7 @@ class TestBackupRestore:
         assert sm.is_setup_complete()
         with open(os.path.join(sm.config_dir, "settings.json")) as f:
             assert json.load(f)["setup_complete"] is True
-        assert client.application.test_client().get("/api/settings").status_code == 401
-        assert self._anonymous_settings_answer_after_a_restart(str(sm.config_dir)) == 401
+        assert self._asks_for_a_token_after_a_restart(str(sm.config_dir), monkeypatch) is False
 
     @pytest.mark.parametrize("schema", [0, 27], ids=["from-3x", "from-the-last-version"])
     def test_a_restored_backup_from_before_the_upgrade_is_upgraded(self, client, schema):
@@ -761,7 +768,7 @@ class TestBackupRestore:
 
     def test_a_restored_settings_file_that_cant_be_read_back_is_not_written_over(self, client, monkeypatch):
         """Migrated and saved, the nothing a failed read leaves would replace the restored file with a new install
-        (no ``setup_complete``), open without signing in after the next start."""
+        (no ``setup_complete``), whose next visitor may choose the token."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()

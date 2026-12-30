@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.helpers.sign_in import sign_in
+
 ENDPOINT = "/api/setup/preview-file-path"
 
 SHARED_FLASK_APP = "signed_in"
@@ -49,6 +51,30 @@ def test_webhook_alias_and_segment_boundary(authed_client, media_root):
         authed_client.post(ENDPOINT, json={"path": "/imports-extra/video.mkv", "path_mappings": mappings}).status_code
         == 400
     )
+
+
+@pytest.mark.parametrize("source", ["/server/video.mkv", "/imports/video.mkv"], ids=["server", "webhook"])
+def test_a_file_is_found_on_whichever_disk_has_it(authed_client, media_root, source):
+    for disk in ("disk1", "disk2"):
+        (media_root / disk).mkdir()
+    (media_root / "disk2" / "video.mkv").touch()
+    mappings = [
+        {"remote_prefix": "/server", "local_prefix": str(media_root / disk), "webhook_prefixes": ["/imports"]}
+        for disk in ("disk1", "disk2")
+    ]
+
+    answer = authed_client.post(ENDPOINT, json={"path": source, "path_mappings": mappings}).json
+
+    assert (answer["local_path"], answer["readable"]) == (str(media_root / "disk2" / "video.mkv"), True)
+
+
+def test_a_folder_mapped_to_itself_and_to_another_disk(authed_client, media_root):
+    (media_root / "video.mkv").touch()
+    mappings = [{"remote_prefix": str(media_root), "local_prefix": local} for local in ("/disk2", str(media_root))]
+
+    answer = authed_client.post(ENDPOINT, json={"path": f"{media_root}/video.mkv", "path_mappings": mappings}).json
+
+    assert (answer["local_path"], answer["readable"]) == (str(media_root / "video.mkv"), True)
 
 
 @pytest.mark.parametrize("kind", ["missing", "directory", "unreadable"])
@@ -131,10 +157,13 @@ def test_auth_required_after_setup_and_setup_state_private(client, media_root):
     assert client.get("/api/setup/state").status_code == 401
 
 
-def test_available_during_initial_setup(client, media_root):
+def test_initial_setup_needs_the_access_token_too(client, media_root):
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     get_settings_manager().set("setup_complete", False)
+    assert client.post(ENDPOINT, json={"path": str(media_root)}).status_code == 401
+
+    sign_in(client)
     assert client.post(ENDPOINT, json={"path": str(media_root)}).status_code == 200
 
 
@@ -145,12 +174,8 @@ def test_default_root_still_requires_absolute_path(authed_client, media_root, mo
 
 
 def test_request_body_limit(authed_client):
-    assert (
-        authed_client.post(
-            ENDPOINT, data='{"path":"' + "a" * (1024 * 1024) + '"}', content_type="application/json"
-        ).status_code
-        == 413
-    )
+    body = '{"path":"' + "a" * (1024 * 1024) + '"}'
+    assert authed_client.post(ENDPOINT, data=body, content_type="application/json").status_code == 413
 
 
 @pytest.mark.parametrize("prefix", ["relative", "Z:Movies"])

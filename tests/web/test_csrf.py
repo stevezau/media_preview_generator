@@ -382,21 +382,12 @@ class TestSetupWizard:
 
     def test_wizard_step_saves_with_the_page_token(self, fresh_app):
         client = fresh_app.test_client()
+        sign_in(client)
         token = page_token(client, "/setup")
 
         resp = client.post("/api/setup/state", json={"current_step": 2}, headers={"X-CSRFToken": token})
 
         assert resp.status_code == 200
-
-    def test_another_site_cannot_drive_the_wizard_before_setup(self, fresh_app):
-        # Before setup the wizard's routes need no sign-in, so the CSRF token is the only thing stopping a page on
-        # another site from choosing this app's token for the user.
-        resp = fresh_app.test_client().post(
-            "/api/setup/set-token", json={"token": "attacker-token", "confirm_token": "attacker-token"}
-        )
-
-        assert resp.status_code == 400
-        assert REFUSED in resp.get_json()["error"]
 
 
 class TestExternalAuth:

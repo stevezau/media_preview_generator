@@ -1,8 +1,16 @@
-// What pages share: the request helper (also used by worker groups), and for Servers and Nodes server type names, the ⓘ button and the Setup Health buckets and rows.
+// What pages share: the request helper (also used by worker groups), and for Servers, Nodes and setup: server type names, the ⓘ button, a preview's thumbnails and the Setup Health buckets and rows.
 // Loaded in <head>, before any page script; escapeHtml (app.js) is only needed once something renders. Each page adds its own badge text, action buttons and notes to a row.
 
 (function () {
     'use strict';
+
+    // What a failed answer of requestJson says went wrong; fallback when it says nothing.
+    function errorText(r, fallback) {
+        const error = r.data && r.data.error;
+        if (typeof error === 'string' && error) return error;
+        if (error && typeof error === 'object' && error.message) return error.message;
+        return `${fallback} (HTTP ${r.status})`;
+    }
 
     // apiRequest() (app.js) with the rule these pages follow: an expired session sends a failed read to Sign in, and a
     // failed write stays on the page, so typed changes aren't lost, and the caller says why.
@@ -29,6 +37,19 @@
         const detail = detailHtml ? ` data-explain-html="${escapeHtml(detailHtml)}"` : '';
         const name = label ? ` aria-label="${escapeHtml(label)}"` : '';
         return `<button type="button" class="${classes}" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(title)}"${detail}${name}><i class="bi bi-info-circle"></i></button>`;
+    }
+
+    // The image of one thumbnail of a preview, as /api/inspector/file describes the preview.
+    function thumbnailUrl(preview, index) {
+        const i = Math.max(0, Math.min(index, preview.frame_count - 1));
+        if (preview.kind === 'trickplay') {
+            const params = new URLSearchParams({
+                server_id: preview.server_id || '', sheets_dir: preview.sheets_dir || preview.path || '', index: String(i),
+                tile_width: String(preview.tile_width || 10), tile_height: String(preview.tile_height || 10),
+            });
+            return `/api/bif/trickplay/frame?${params}`;
+        }
+        return `/api/bif/frame?path=${encodeURIComponent(preview.path)}&index=${i}`;
     }
 
     // ---------- Setup Health -------------------------------------------------------------------------------------
@@ -182,8 +203,12 @@
 
     window.MPGShared = window.MPGShared || {};
     window.MPGShared.requestJson = requestJson;
+    window.MPGShared.errorText = errorText;
     window.MPGShared.infoIcon = infoIcon;
     window.MPGShared.isServerType = isServerType;
     window.MPGShared.serverTypeName = serverTypeName;
+    // A Plex server that nobody has named, in a list of servers to pick from.
+    window.MPGShared.UNNAMED_PLEX = 'Unnamed Plex';
+    window.MPGShared.thumbnailUrl = thumbnailUrl;
     window.MPGShared.health = { splitChecks, appendBuckets, checkRow, formatValue };
 })();

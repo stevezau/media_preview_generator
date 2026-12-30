@@ -13,6 +13,8 @@
       note: CUDA decoding, also on Windows through WSL2
     - name: Intel and AMD
       note: VAAPI decoding on Linux
+    - name: Apple silicon
+      note: a Mac as a worker node
     - name: Another machine's GPU
       note: worker node
     - name: No GPU

@@ -122,8 +122,8 @@ def unreachable_advice(
         )
     if reason == UNREACHABLE_REFUSED:
         return (
-            f"Nothing is listening on that port. Check the port ({protocol.DEFAULT_PORT} unless you set NODE_PORT), and that the node "
-            "is running."
+            f"Nothing is listening on that port. Check the port ({protocol.DEFAULT_PORT} unless the installer printed "
+            "another or you set NODE_PORT), and that the node is running."
         )
     if reason == UNREACHABLE_TIMEOUT:
         return (
@@ -188,15 +188,23 @@ class NodeProtocolError(NodeError):
         message: What went wrong.
         node: The ``node`` block of a node that refused this app's protocol (it names the node's version); None when
             whatever answered isn't a node of this app (an older Plex helper answers without one).
+        update: That refusal's ``update`` block, from a node that can update itself.
         web_page: What answered sent a web page (HTML), not a node's JSON.
         app_instance: What answered is this app's web side (``protocol.APP_INSTANCE_HEADER``): its instance id.
     """
 
     def __init__(
-        self, message: str, *, node: dict | None = None, web_page: bool = False, app_instance: str = ""
+        self,
+        message: str,
+        *,
+        node: dict | None = None,
+        update: object = None,
+        web_page: bool = False,
+        app_instance: str = "",
     ) -> None:
         super().__init__(message)
         self.node = node
+        self.update = update
         self.web_page = web_page
         self.app_instance = app_instance
 
@@ -218,6 +226,10 @@ class NodeCantStartError(NodeError):
 
 class NodeTaskDeletedError(NodeError):
     """The node refused a start whose task id this app had already deleted (409 ``task_deleted``): nothing ran."""
+
+
+class NodeUpdateRunningError(NodeError):
+    """The node is already updating itself (409 ``failed``): nothing new was started."""
 
 
 class NodeVersionError(NodeError):
@@ -637,9 +649,11 @@ class NodeClient:
             raise NodeProtocolError(f"{self._address.name} doesn't know {path} (an older Plex database node?)")
         if response.status_code == 409 and kind == protocol.KIND_PROTOCOL:
             node = body.get("node")
-            raise NodeProtocolError(message, node=node if isinstance(node, dict) else None)
+            raise NodeProtocolError(message, node=node if isinstance(node, dict) else None, update=body.get("update"))
         if response.status_code == 409 and kind == protocol.KIND_TASK_DELETED:
             raise NodeTaskDeletedError(message)
+        if response.status_code == 409 and kind == protocol.KIND_FAILED:
+            raise NodeUpdateRunningError(message)
         if response.status_code == 400 and kind == protocol.KIND_FAILED:
             raise NodeCantStartError(message)
         if response.status_code == 400:
@@ -655,6 +669,15 @@ class NodeClient:
     def rescan_gpus(self) -> dict:
         """``POST /v1/gpus/rescan``: run GPU detection again and answer with the fresh list."""
         return self._call("POST", protocol.ROUTE_GPUS_RESCAN, json={}, read_timeout=GPU_RESCAN_TIMEOUT_S)
+
+    def update(self, version: str, commit: str) -> dict:
+        """``POST /v1/update``: install ``version``, built from ``commit``, in the background.
+
+        Raises:
+            NodeUpdateRunningError: It is already updating.
+            NodeRequestError: It can't update itself.
+        """
+        return self._call("POST", protocol.ROUTE_UPDATE, json={"version": version, "commit": commit})
 
     def access_check(self, mappings: list[protocol.PathMapping], files: list[dict]) -> dict:
         """``POST /v1/access-check`` for up to a few dozen ``{"path", "size", "mtime_ns"}`` files."""

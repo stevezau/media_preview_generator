@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from typing import Any
+from typing import Any, BinaryIO
 
 from loguru import logger
 
@@ -17,7 +17,7 @@ from ..subprocesses import bounded_process
 from .hdr_detection import is_profile_5
 
 try:
-    from pymediainfo import MediaInfo
+    from pymediainfo import MediaInfo as MediaInfoByName
 except ImportError:
     logger.error(
         "The pymediainfo package is missing, so the app can't read video metadata and will exit. "
@@ -25,6 +25,40 @@ except ImportError:
         "For local development, run: pip install pymediainfo"
     )
     sys.exit(1)
+
+
+# How much of a file is read at once. A smaller read costs a turn at Python's lock more often: with other threads busy,
+# at 64 KB a video of a few hundred megabytes took many seconds.
+_READ_SIZE = 1 << 20
+
+
+class _UntilUnreadable:
+    """An open file that ends at the first spot that can't be read, as a file MediaInfo opens itself does: a bad sector
+    costs the details after it, not the whole file."""
+
+    def __init__(self, opened: BinaryIO) -> None:
+        self._opened = opened
+        self.seek, self.tell = opened.seek, opened.tell
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            return self._opened.read(size)
+        except OSError:
+            return b""
+
+
+class MediaInfo(MediaInfoByName):
+    """MediaInfo that is given a file's bytes and never its name.
+
+    Given a name, it follows the addresses in a playlist, over the network too, and a playlist in a library can be named
+    like a video.
+    """
+
+    @classmethod
+    def parse(cls, filename: str, **options: Any) -> "MediaInfo":  # type: ignore[override]  # paths only
+        """Read a file's details; the options are pymediainfo's."""
+        with open(filename, "rb") as opened:
+            return super().parse(_UntilUnreadable(opened), buffer_size=_READ_SIZE, **options)
 
 
 def _exit_without_mediainfo() -> None:
@@ -241,8 +275,7 @@ def read_media_info(video_file: str, *, ffmpeg_path: str | None = None, **parse_
         The file's details, or a video track holding ffprobe's when MediaInfo's answer can't be read.
 
     Raises:
-        OSError: The file is missing, or the MediaInfo library can't be loaded.
-        RuntimeError: MediaInfo couldn't open the file.
+        OSError: The file is missing or can't be opened, or the MediaInfo library can't be loaded.
     """
     try:
         media_info = MediaInfo.parse(video_file, **parse_options)
@@ -316,6 +349,24 @@ def is_avi_container(media_info: MediaInfo) -> bool:
     A variant this misses only leaves low_delay and the DTS fallback off, which is the behaviour without them.
     """
     return any(track.format == "AVI" for track in getattr(media_info, "general_tracks", ()))
+
+
+def has_steady_frame_rate(media_info: MediaInfo) -> bool:
+    """Whether the video is known to show at least 10 frames a second throughout, as films and episodes do.
+
+    In a slideshow or screen recording, a frame no other frame is predicted from can stay on screen for seconds, so
+    leaving it out would repeat the thumbnail before it.
+
+    Args:
+        media_info: The file's ``MediaInfo.parse`` result.
+    """
+    tracks = media_info.video_tracks
+    if not tracks or tracks[0].frame_rate_mode == "VFR":
+        return False
+    try:
+        return float(tracks[0].frame_rate) >= 10
+    except (TypeError, ValueError):
+        return False
 
 
 def is_mpeg4_part2(media_info: MediaInfo) -> bool:

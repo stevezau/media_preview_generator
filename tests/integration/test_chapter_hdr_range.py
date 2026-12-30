@@ -10,10 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageChops, ImageStat
-from pymediainfo import MediaInfo
 
 from media_preview_generator.config import resolve_ffmpeg_path
 from media_preview_generator.processing import chapters
+from media_preview_generator.processing.media_details import MediaInfo
 
 pytestmark = pytest.mark.integration
 

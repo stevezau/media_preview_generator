@@ -139,7 +139,7 @@ class TestBIFGeneration:
             assert frame_interval == 10000  # 10 seconds = 10000ms
 
 
-_RPU_ERROR = "Multiple Dolby Vision RPUs found in one AU. Skipping previous.\n"
+_ZSCALE_ERROR = "[Parsed_zscale_1 @ 0x55eb] code 3074: no path between colorspaces\n"
 
 
 class TestGenerateImages:
@@ -239,14 +239,14 @@ class TestGenerateImages:
         assert ran.result.kind == "hwaccel"
         assert len(ran.commands) == 2, "the keyframe-only run and the full decode, both on the GPU"
 
-    def test_generate_images_dolby_vision_rpu_error_retries_with_dv_safe_filter_on_gpu(self, tmp_path, mock_config):
-        """DV RPU parsing errors should trigger a third DV-safe (fps+scale) FFmpeg run on GPU before CPU handoff."""
+    def test_generate_images_zscale_error_retries_with_dv_safe_filter_on_gpu(self, tmp_path, mock_config):
+        """zscale errors should trigger a third DV-safe (fps+scale) FFmpeg run on GPU before CPU handoff."""
         ran = generate(
             mock_config,
             str(tmp_path),
             gpu="NVIDIA",
             hdr_format="HDR10",
-            runs=(FfmpegRun(187, _RPU_ERROR), FfmpegRun(187, _RPU_ERROR), FfmpegRun()),
+            runs=(FfmpegRun(187, _ZSCALE_ERROR), FfmpegRun(187, _ZSCALE_ERROR), FfmpegRun()),
         )
 
         success, image_count, hw_used, *_ = ran.result
@@ -259,21 +259,21 @@ class TestGenerateImages:
         assert "zscale" not in vf
         assert "tonemap" not in vf
 
-    def test_generate_images_dolby_vision_rpu_error_cpu_returns_failure(self, tmp_path, mock_config):
-        """DV RPU parsing errors on CPU should fail cleanly without raising CodecNotSupportedError."""
-        ran = generate(mock_config, str(tmp_path), runs=(FfmpegRun(187, _RPU_ERROR),))
+    def test_generate_images_zscale_error_cpu_returns_failure(self, tmp_path, mock_config):
+        """zscale errors on CPU should fail cleanly without raising CodecNotSupportedError."""
+        ran = generate(mock_config, str(tmp_path), runs=(FfmpegRun(187, _ZSCALE_ERROR),))
 
         success, image_count, hw_used, *_ = ran.result
         assert (success, image_count, hw_used) == (False, 0, False)
         assert len(ran.commands) == 3
 
-    def test_generate_images_dolby_vision_rpu_error_retries_with_dv_safe_filter_on_cpu(self, tmp_path, mock_config):
-        """DV RPU parsing errors should trigger a third DV-safe (fps+scale) FFmpeg run on CPU."""
+    def test_generate_images_zscale_error_retries_with_dv_safe_filter_on_cpu(self, tmp_path, mock_config):
+        """zscale errors should trigger a third DV-safe (fps+scale) FFmpeg run on CPU."""
         ran = generate(
             mock_config,
             str(tmp_path),
             hdr_format="HDR10",
-            runs=(FfmpegRun(187, _RPU_ERROR), FfmpegRun(187, _RPU_ERROR), FfmpegRun()),
+            runs=(FfmpegRun(187, _ZSCALE_ERROR), FfmpegRun(187, _ZSCALE_ERROR), FfmpegRun()),
         )
 
         success, image_count, hw_used, *_ = ran.result
@@ -399,8 +399,8 @@ class TestSkipFrameInitialDefaults:
 
         assert _after(args, "-skip_frame:v") == "nokey"
 
-    def test_retry_drops_skip_frame_when_first_attempt_fails(self, tmp_path, mock_config):
+    def test_retry_decodes_more_than_keyframes_when_first_attempt_fails(self, tmp_path, mock_config):
         first, retry = generate(mock_config, str(tmp_path), runs=(FfmpegRun(1), FfmpegRun())).commands
 
-        assert "-skip_frame:v" in first
-        assert "-skip_frame:v" not in retry
+        assert _after(first, "-skip_frame:v") == "nokey"
+        assert _after(retry, "-skip_frame:v") == "noref"

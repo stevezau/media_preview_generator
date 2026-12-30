@@ -62,15 +62,15 @@ def test_real_worker_paths_drive_live_inspector(
     client.find_item_id = resolve
     client.get_bundle_metadata = lambda item_id, **_kwargs: []
     # Simulate Plex's external listing response; enumeration and canonical-path resolution stay real.
-    movies = [
-        SimpleNamespace(ratingKey=str(i + 1), title=Path(path).stem, locations=[path]) for i, path in enumerate(paths)
-    ]
-    section = SimpleNamespace(
-        key="1", title="Movies", locations=[str(env.media)], METADATA_TYPE="movie", search=lambda **kwargs: movies
+    listing = ET.Element("MediaContainer", totalSize=str(len(paths)))
+    for i, path in enumerate(paths, start=1):
+        movie = ET.SubElement(listing, "Video", ratingKey=str(i), title=Path(path).stem)
+        ET.SubElement(ET.SubElement(movie, "Media"), "Part", file=path)
+    section = SimpleNamespace(key="1", title="Movies", locations=[str(env.media)], METADATA_TYPE="movie")
+    connection = SimpleNamespace(
+        library=SimpleNamespace(sections=lambda: [section]), query=lambda _key, **_kwargs: listing
     )
-    monkeypatch.setattr(
-        PlexServer, "connect", lambda self: SimpleNamespace(library=SimpleNamespace(sections=lambda: [section]))
-    )
+    monkeypatch.setattr(PlexServer, "connect", lambda self: connection)
     monkeypatch.setattr(api_inspector, "server_registry", lambda **kwargs: registry)
     monkeypatch.setattr(api_markers, "server_registry", lambda **kwargs: registry)
     monkeypatch.setattr(api_inspector, "MEDIA_ROOT", str(env.media))

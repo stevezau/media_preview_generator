@@ -7,6 +7,7 @@ different modules in the application.
 import errno
 import functools
 import glob
+import ipaddress
 import json
 import math
 import os
@@ -22,6 +23,7 @@ import uuid
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from loguru import logger
 
@@ -218,6 +220,18 @@ def is_docker_environment() -> bool:
         or os.environ.get("container") == "docker"
         or os.environ.get("DOCKER_CONTAINER") == "true"
     )
+
+
+def is_loopback_url(url: str) -> bool:
+    """True when ``url`` names the machine it is opened on: inside a container, the container itself."""
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
 
 
 def _cgroup_cpu_limit(cgroup_root: str) -> int | None:

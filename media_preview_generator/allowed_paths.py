@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable
 
-from .path_mapping import library_local_folders
+from .path_mapping import local_folders
 from .servers import ServerRegistry
 from .servers.base import ServerConfig
 from .utils import sanitize_path
@@ -66,14 +66,7 @@ def path_under_roots(path: object, roots: Iterable[str]) -> str | None:
 
 def server_library_roots(cfg: ServerConfig) -> list[str]:
     """Local folders of every library on one server, whatever the library's preview switch."""
-    return [
-        local
-        for library in cfg.libraries
-        for remote in library.remote_paths
-        if (remote or "").strip()
-        for local in library_local_folders(remote, cfg.path_mappings or [])
-        if (local or "").strip()
-    ]
+    return [local for library in cfg.libraries for local in local_folders(library.remote_paths, cfg.path_mappings)]
 
 
 def library_roots(registry: ServerRegistry) -> list[str]:
@@ -121,3 +114,12 @@ def user_path_within(user_path: str, allowed_root: str) -> str | None:
         return None
     # POSIX keeps two leading slashes, and "//media/TV" is in no library either.
     return absolute[1:] if absolute.startswith("//") else absolute
+
+
+def first_file_within(user_paths: Iterable[str], allowed_root: str) -> str | None:
+    """The first of ``user_paths`` that is a file inside *allowed_root*, as :func:`user_path_within` gives it."""
+    for user_path in user_paths:
+        path = user_path_within(user_path, allowed_root)
+        if path and os.path.isfile(path):
+            return path
+    return None

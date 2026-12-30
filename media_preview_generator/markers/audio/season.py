@@ -39,6 +39,7 @@ from . import end_picture, season_files, title_pictures, title_text
 from .fingerprint import (
     FingerprintBusyError,
     FingerprintError,
+    FingerprintHeldError,
     FingerprintSkippedError,
     FingerprintStartError,
     cached_fingerprint,
@@ -660,9 +661,11 @@ def detect_season_audio(
         retime: float | None = None,
         span_s: tuple[float, float] | None = None,
         progress: WorkerProgress | None = progress_callback,
+        wait: bool = True,
     ) -> np.ndarray | None:
         """A group file's fingerprint (retimed by ``retime``, or of one stretch ``span_s``), computed when missing; None
-        leaves it out. Only the episode's own opening is needed for an answer."""
+        leaves it out. Only the episode's own opening is needed for an answer. With ``wait`` False, a file another
+        caller holds raises :class:`FingerprintHeldError`."""
         own_file = member.id == rec.id
         needed = own_file and span_s is None
         try:
@@ -679,6 +682,7 @@ def detect_season_audio(
                     pause_check=pause_check,
                     progress=lambda total_s, clock: StepProgress.maybe(progress, total_s, clock=clock),
                     span_s=span_s,
+                    wait=wait,
                 )
         except FileNotVisibleError as exc:
             if own_file:
@@ -732,22 +736,45 @@ def detect_season_audio(
     points: dict[str, np.ndarray] = {rec.canonical_path: cast(np.ndarray, own)}
     others = [p for p in group.episodes if p != rec.canonical_path]
     freeze = Freeze(pause_check)
-    for n, path in enumerate(others, 1):
+
+    def before_sibling(path: str) -> None:
         freeze.hold(cancel_check=cancel_check, name=os.path.basename(path))
         if cancel_check and cancel_check():
             raise DetectorUnavailableError("cancelled")
+
+    def fingerprint_sibling(n: int, member: FileRecord, *, wait: bool) -> np.ndarray | None:
+        cached = cached_points(ctx, member)
+        if cached is None:
+            phase(f"Fingerprinting season audio {n}/{len(others)}…")
+            cached = fingerprint_of(member, progress=one_of(progress_callback, n, len(others)), wait=wait)
+        return cached
+
+    # In the group's order, which matching sees. A sibling another worker is fingerprinting is waited for only after
+    # the rest, so that this worker reads one nobody has meanwhile.
+    siblings: dict[str, tuple[FileRecord, np.ndarray | None]] = {}
+    held: list[tuple[int, str]] = []
+    for n, path in enumerate(others, 1):
+        before_sibling(path)
         try:
             member = member_record(ctx, path)
         except ProbeStalledError as exc:
             raise DetectorUnavailableError(str(exc)) from exc  # every later sibling would meet the same stall
         if member is None:
             continue
-        cached = cached_points(ctx, member)
-        if cached is None:
-            phase(f"Fingerprinting season audio {n}/{len(others)}…")
-            cached = fingerprint_of(member, progress=one_of(progress_callback, n, len(others)))
-        if cached is not None:
-            records[path], points[path] = member, cached
+        try:
+            siblings[path] = member, fingerprint_sibling(n, member, wait=False)
+        except FingerprintHeldError:
+            siblings[path] = member, None
+            held.append((n, path))
+    for n, path in held:
+        before_sibling(path)
+        member = siblings[path][0]
+        siblings[path] = member, fingerprint_sibling(n, member, wait=True)
+    if held and cancel_check and cancel_check():
+        raise DetectorUnavailableError("cancelled")  # a cancel ended the last wait: matching isn't started
+    for path, (member, heard) in siblings.items():
+        if heard is not None:
+            records[path], points[path] = member, heard
 
     # Where intros are listed past the opening: this episode's stretches, then, when it has any, the other episodes'.
     spot_unread = False

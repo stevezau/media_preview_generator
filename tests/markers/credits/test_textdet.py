@@ -268,46 +268,77 @@ class TestSessions:
         textdet.cpu_session("/models/det.onnx", intra_op_threads=5)
         _assert_rapidocr_options(fake_ort.sessions[0].options, intra_op_threads=5)
 
-    def test_webgpu_session_adds_the_device_to_rapidocrs_options(self, fake_ort, monkeypatch):
+    def test_gpu_session_adds_the_device_to_rapidocrs_options(self, fake_ort, monkeypatch):
         monkeypatch.setattr(textdet.ort, "SessionOptions", FakeOptions)
         fake_ort.providers = ["WebGpuExecutionProvider", "CPUExecutionProvider"]
         gpu = ep_device("WebGpuExecutionProvider")
-        textdet.webgpu_session("/models/det.onnx", gpu, intra_op_threads=3)
+        textdet.gpu_session("/models/det.onnx", gpu, intra_op_threads=3)
         assert fake_ort.verified == ["/models/det.onnx"]
         [session] = fake_ort.sessions
         assert session.path == "/models/det.onnx" and session.providers is None
         assert session.options.devices == [([gpu], {})]
         _assert_rapidocr_options(session.options, intra_op_threads=3)
 
-    def test_a_webgpu_session_that_came_up_on_the_cpu_is_refused(self, fake_ort, monkeypatch):
+    def test_a_gpu_session_that_came_up_on_the_cpu_is_refused(self, fake_ort, monkeypatch):
         monkeypatch.setattr(textdet.ort, "SessionOptions", FakeOptions)
         fake_ort.providers = ["CPUExecutionProvider"]
-        with pytest.raises(textdet.WebGpuSessionError, match="didn't start WebGpuExecutionProvider"):
-            textdet.webgpu_session("/models/det.onnx", ep_device("WebGpuExecutionProvider"))
+        with pytest.raises(textdet.GpuSessionError, match="didn't start WebGpuExecutionProvider"):
+            textdet.gpu_session("/models/det.onnx", ep_device("WebGpuExecutionProvider"))
+
+    def test_an_openvino_session_asks_for_full_precision_under_the_devices_own_name(self, fake_ort, monkeypatch):
+        # Under any other name ("GPU") OpenVINO ignores the setting and computes in 16 bits, which moves boxes.
+        monkeypatch.setattr(textdet.ort, "SessionOptions", FakeOptions)
+        fake_ort.providers = ["OpenVINOExecutionProvider", "CPUExecutionProvider"]
+        gpu = ep_device("OpenVINOExecutionProvider", ov_device="GPU.1")
+        textdet.gpu_session("/models/det.onnx", gpu)
+        [(devices, options)] = fake_ort.sessions[0].options.devices
+        assert devices == [gpu] and options.keys() == {"load_config"}
+        assert json.loads(options["load_config"]) == {"GPU.1": {"INFERENCE_PRECISION_HINT": "f32"}}
 
 
-class TestWebGpuDevices:
-    def test_the_plugin_registers_once_and_only_its_devices_are_listed(self, monkeypatch):
-        plugin = types.ModuleType("onnxruntime_ep_webgpu")
-        plugin.get_library_path = lambda: "/plugins/libonnxruntime_providers_webgpu.so"
-        plugin.get_ep_name = lambda: "WebGpuExecutionProvider"
+class TestPluginDevices:
+    @pytest.fixture
+    def registered(self, monkeypatch):
+        calls: list[tuple] = []
+        monkeypatch.setattr(textdet, "_registered", set())
+        monkeypatch.setattr(textdet.ort, "register_execution_provider_library", lambda *args: calls.append(args))
+        return calls
+
+    @pytest.fixture
+    def plugin(self, monkeypatch):
+        def install(module, ep_name, library):
+            made = types.ModuleType(module)
+            made.get_library_path = lambda: library
+            made.get_ep_name = lambda: ep_name
+            monkeypatch.setitem(sys.modules, module, made)
+
+        return install
+
+    def test_the_webgpu_plugin_registers_once_and_only_its_devices_are_listed(self, monkeypatch, registered, plugin):
+        plugin("onnxruntime_ep_webgpu", "WebGpuExecutionProvider", "/plugins/webgpu.so")
         gpu = ep_device("WebGpuExecutionProvider")
-        registered = []
-        monkeypatch.setitem(sys.modules, "onnxruntime_ep_webgpu", plugin)
-        monkeypatch.setattr(textdet, "_webgpu_registered", False)
-        monkeypatch.setattr(textdet.ort, "register_execution_provider_library", lambda *args: registered.append(args))
         monkeypatch.setattr(textdet.ort, "get_ep_devices", lambda: [ep_device("CPUExecutionProvider"), gpu,
                                                                      ep_device("CUDAExecutionProvider")])  # fmt: skip
         assert textdet.webgpu_devices() == [gpu]
         assert textdet.webgpu_devices() == [gpu]
-        assert registered == [("webgpu", "/plugins/libonnxruntime_providers_webgpu.so")]
+        assert registered == [("webgpu", "/plugins/webgpu.so")]
 
-    def test_no_plugin_means_no_devices(self, monkeypatch):
-        registered = []
-        monkeypatch.setitem(sys.modules, "onnxruntime_ep_webgpu", None)  # makes the import raise ImportError
-        monkeypatch.setattr(textdet, "_webgpu_registered", False)
-        monkeypatch.setattr(textdet.ort, "register_execution_provider_library", lambda *args: registered.append(args))
-        assert textdet.webgpu_devices() == []
+    def test_openvino_registers_once_and_only_its_gpus_are_listed(self, monkeypatch, registered, plugin):
+        plugin("onnxruntime_ep_openvino", "OpenVINOExecutionProvider", "/plugins/openvino.so")
+        first, second = (ep_device("OpenVINOExecutionProvider", ov_device=f"GPU.{n}") for n in range(2))
+        others = [ep_device("OpenVINOExecutionProvider", ov_device="CPU"), ep_device("CPUExecutionProvider")]
+        monkeypatch.setattr(textdet.ort, "get_ep_devices", lambda: [*others, first, second])
+        assert textdet.openvino_devices() == [first, second]
+        assert textdet.openvino_devices() == [first, second]
+        assert registered == [("openvino", "/plugins/openvino.so")]
+
+    @pytest.mark.parametrize(
+        ("module", "listed"),
+        [("onnxruntime_ep_webgpu", textdet.webgpu_devices), ("onnxruntime_ep_openvino", textdet.openvino_devices)],
+    )
+    def test_no_plugin_means_no_devices(self, monkeypatch, registered, module, listed):
+        monkeypatch.setitem(sys.modules, module, None)  # makes the import raise ImportError
+        assert listed() == []
         assert registered == []
 
 

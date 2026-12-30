@@ -31,7 +31,6 @@
 <div class="setup-container">
     <div class="setup-header">
         <h1>Set up your server</h1>
-        <p class="text-muted">You can change everything later on the Servers and Settings pages.</p>
     </div>
 
     <!-- Progress Indicator -->
@@ -48,17 +47,17 @@
         <div class="step-connector"></div>
         <div class="progress-step" data-step="3">
             <div class="step-number">3</div>
-            <span class="d-none d-md-inline">Paths</span>
+            <span class="d-none d-md-inline">Files</span>
         </div>
         <div class="step-connector"></div>
         <div class="progress-step" data-step="4">
             <div class="step-number">4</div>
-            <span class="d-none d-md-inline">Options</span>
+            <span class="d-none d-md-inline">Hardware</span>
         </div>
         <div class="step-connector"></div>
         <div class="progress-step" data-step="5">
             <div class="step-number">5</div>
-            <span class="d-none d-md-inline">Security</span>
+            <span class="d-none d-md-inline">Try it</span>
         </div>
     </div>
     <p class="setup-progress-current" id="setupProgressCurrent">Step 1 of 5 · Server type</p>
@@ -150,12 +149,13 @@
                    (#step-connect-back) is the single source of truth — no
                    duplicate top-of-panel back link. #}
                 <div id="ejConnectPanel" class="d-none mt-3">
+                    {% set in_setup = true %}
                     {% include "_server_connection_form.html" %}
                 </div>
             </div>
             <div class="setup-card-footer">
                 <button type="button" class="btn btn-outline-secondary btn-sm" id="skipSetupBtn"
-                        title="Finish setup and add a server later on the Servers page">
+                        title="End the wizard and add a server later on the Servers page">
                     <i class="bi bi-skip-forward me-1"></i>Skip for now
                 </button>
                 <button type="button" class="btn btn-primary d-none" id="step1Next" disabled>
@@ -235,17 +235,18 @@
         </div>
     </div>
 
-    <!-- Step 3: Path Configuration. Universal across vendors — the
-         Plex-specific config-folder block (#step3PlexConfigSection) is
-         shown only when the just-added server is Plex; path mappings +
-         exclude paths apply to every vendor. Labels are vendor-neutral
-         and resolved at runtime via .step3-server-name updates from the
-         mediaServerAdded event handler. -->
+    <!-- Step 3: Files. Emby and Jellyfin choose their libraries here (Plex did on step 2); only Plex has a config
+         folder to set. -->
     <div class="setup-step" data-step="3">
         <div class="card setup-card">
             <div class="card-body">
-                <h2 class="setup-step-title">Paths</h2>
-                <p class="setup-lead">Check that this app can see your media, and where previews are written.</p>
+                <h2 class="setup-step-title">Files</h2>
+                <p class="setup-lead">Check that this app can open your files.</p>
+
+                <fieldset class="setup-group d-none" id="step3Libraries">
+                    <legend>Libraries for previews</legend>
+                    <div id="step3LibraryGrid" class="library-grid"></div>
+                </fieldset>
 
                 <fieldset class="setup-group" id="step3PlexConfigSection">
                     <legend>Plex config folder</legend>
@@ -255,37 +256,33 @@
                        #auth-fields-token-plex on /setup but still in the DOM, so
                        getElementById('plexConfigFolder') would return the wrong
                        element and the validator would silently no-op. #}
-                    <label for="wizardPlexConfigFolder" class="form-label">
-                        Plex config folder
-                    </label>
                     <div class="input-group">
-                        <input type="text" class="form-control" id="wizardPlexConfigFolder"
+                        <input type="text" class="form-control" id="wizardPlexConfigFolder" aria-label="Plex config folder"
                                value="/plex" placeholder="/plex">
-                        <button type="button" class="btn btn-outline-secondary" id="wizardPlexConfigFolderBrowseBtn" title="Browse folders">
+                        <button type="button" class="btn btn-outline-secondary" id="wizardPlexConfigFolderBrowseBtn" title="Browse folders" aria-label="Browse folders">
                             <i class="bi bi-folder2-open"></i>
                         </button>
                         <div class="invalid-feedback small"></div>
-                        <div class="valid-feedback small">Looks like a valid Plex config folder</div>
+                        <div class="valid-feedback small">Plex config folder found</div>
                     </div>
-                    <div class="form-text">Enter the path <strong>inside this container</strong>, where previews are written. If Plex's config folder is mounted as <code>/plex</code> here, enter <code>/plex</code>. This is the folder that contains <code>Media</code>, for example <code>/config/plex/Library/Application Support/Plex Media Server</code> inside the Plex container.</div>
+                    <div class="form-text">Previews are saved here, where Plex looks for them. Enter the folder as this container sees it: the one that contains <code>Media</code>.</div>
                 </fieldset>
 
-                <section class="setup-path-preview" aria-labelledby="setupPathPreviewHeading">
-                    <h3 class="setup-legend" id="setupPathPreviewHeading">Check a real file</h3>
-                    <p class="setup-helper">Paste a media file path from your server or a webhook. This app applies your path mappings (Advanced), including unsaved edits, and checks that it can read the file.</p>
-                    <label class="form-label small" for="setupSamplePath">File path on the server or webhook</label>
-                    <div class="input-group">
-                        <input class="form-control" id="setupSamplePath" type="text" placeholder="/media/movies/Example.mkv" autocomplete="off" maxlength="4096">
-                        <button class="btn btn-outline-secondary" type="button" id="setupCheckFile"><i class="bi bi-search me-1"></i>Check file</button>
+                <section aria-labelledby="fileCheckHeading">
+                    <h3 class="setup-legend" id="fileCheckHeading">One video from each library</h3>
+                    <ul class="setup-checks mb-2" id="fileCheckFix" hidden></ul>
+                    <ul class="setup-checks" id="fileCheckRows"></ul>
+                    <div class="d-flex align-items-center justify-content-between gap-3 mt-2">
+                        <p class="setup-helper" id="fileCheckStatus" role="status"></p>
+                        <button type="button" class="btn btn-outline-secondary btn-sm flex-shrink-0" id="fileCheckAgain"><i class="bi bi-arrow-clockwise me-1"></i>Check again</button>
                     </div>
-                    <div id="setupPathPreviewResult" class="small mt-2" role="status" aria-live="polite"></div>
                 </section>
 
                 <details class="setup-advanced" id="setupAdvancedDetails">
                     <summary>
                         <i class="bi bi-sliders" aria-hidden="true"></i>
                         <span>Advanced</span>
-                        <small>path mappings, excluded paths</small>
+                        <small>path mappings, excluded paths, check one path</small>
                         <i class="bi bi-chevron-down setup-chevron" aria-hidden="true"></i>
                     </summary>
                     <div class="setup-advanced-body">
@@ -351,6 +348,17 @@
                         </button>
                     </div>
                 </fieldset>
+
+                <section class="setup-path-preview" aria-labelledby="setupPathPreviewHeading">
+                    <h3 class="setup-legend" id="setupPathPreviewHeading">Check one path</h3>
+                    <p class="setup-helper">Paste a file path from your server or a webhook. The mappings above are used, saved or not.</p>
+                    <label class="form-label small" for="setupSamplePath">File path on the server or webhook</label>
+                    <div class="input-group">
+                        <input class="form-control" id="setupSamplePath" type="text" placeholder="/media/movies/Example.mkv" autocomplete="off" maxlength="4096">
+                        <button class="btn btn-outline-secondary" type="button" id="setupCheckFile"><i class="bi bi-search me-1"></i>Check file</button>
+                    </div>
+                    <div id="setupPathPreviewResult" class="small mt-2" role="status" aria-live="polite"></div>
+                </section>
                     </div>
                 </details>
 
@@ -366,11 +374,29 @@
         </div>
     </div>
 
-    <!-- Step 4: Options -->
+    <!-- Step 4: Hardware -->
     <div class="setup-step" data-step="4">
         <div class="card setup-card">
             <div class="card-body">
-                <h2 class="setup-step-title">Options</h2>
+                <h2 class="setup-step-title" id="hardwareTitle">Hardware</h2>
+                <p class="setup-lead" id="hardwareLead">Checking for a GPU…</p>
+
+                <div>
+                    <ul class="setup-checks" id="hardwareList"></ul>
+                    <button type="button" class="btn btn-outline-secondary btn-sm mt-2" id="gpuRescanBtn">
+                        <i class="bi bi-arrow-clockwise me-1"></i>Rescan GPUs
+                    </button>
+                </div>
+
+                <details class="setup-advanced" id="setupHardwareAdvanced">
+                    <summary>
+                        <i class="bi bi-sliders" aria-hidden="true"></i>
+                        <span>Advanced</span>
+                        <small>worker groups, GPU tuning, thumbnails</small>
+                        <i class="bi bi-chevron-down setup-chevron" aria-hidden="true"></i>
+                    </summary>
+                    <div class="setup-advanced-body">
+                <div class="setup-group settings-page" id="workerGroupSettings"><p class="text-body-secondary">Loading worker groups…</p></div>
 
                 <fieldset class="setup-group">
                 <legend>GPU device tuning</legend>
@@ -384,13 +410,7 @@
                     </div>
                     <div id="gpuConfigList"></div>
                 </div>
-                <button type="button" class="btn btn-outline-secondary btn-sm mt-2"
-                        id="gpuRescanBtn">
-                    <i class="bi bi-arrow-clockwise me-1"></i>Rescan GPUs
-                </button>
                 </fieldset>
-
-                <div class="setup-group settings-page" id="workerGroupSettings"><p class="text-body-secondary">Loading worker groups…</p></div>
 
                 <fieldset class="setup-group">
                 <legend>Thumbnails</legend>
@@ -419,6 +439,8 @@
                     </div>
                 </div>
                 </fieldset>
+                    </div>
+                </details>
             </div>
             <div class="setup-card-footer">
                 <button type="button" class="btn btn-outline-secondary" id="step4Back">
@@ -431,50 +453,31 @@
         </div>
     </div>
 
-    <!-- Step 5: Security / Access Token -->
+    <!-- Step 5: Try it. Setup is saved by now, so there is no way back from here. -->
     <div class="setup-step" data-step="5">
         <div class="card setup-card">
             <div class="card-body">
-                <h2 class="setup-step-title">Security</h2>
+                <h2 class="setup-step-title" id="tryTitle">Try one video</h2>
+                <p class="setup-lead" id="tryLead" role="status"></p>
 
-                <p class="setup-lead" id="tokenLead">
-                    Your access token signs in to this app. Pick a new one that differs from the generated token you used to sign in.
-                </p>
-
-                <!-- Environment variable notice -->
-                <div id="tokenEnvNotice" class="alert alert-info d-none">
-                    <i class="bi bi-info-circle me-2"></i>
-                    <strong>The access token is set by an environment variable.</strong>
-                    <br><code>WEB_AUTH_TOKEN</code> is set, so you can't change the token here.
+                <div class="setup-try">
+                    <button type="button" class="btn btn-primary" id="tryStart" hidden>Make previews</button>
+                    <div id="tryProgress" hidden>
+                        <div class="progress" aria-hidden="true"><div class="progress-bar" id="tryBar" style="width: 0%"></div></div>
+                        <p class="setup-helper mt-2" id="tryStatus" role="status"></p>
+                    </div>
+                    <p class="text-danger mb-0" id="tryError" role="alert" hidden></p>
+                    <div class="setup-thumbnails" id="tryThumbnails" hidden></div>
                 </div>
 
-                <fieldset class="setup-group" id="customTokenSection">
-                    <legend>Access token</legend>
-                    <div class="mb-3">
-                        <label for="newToken" class="form-label">New access token</label>
-                        <input type="password" class="form-control" id="newToken"
-                               placeholder="At least 8 characters" minlength="8" autocomplete="new-password" required>
-                    </div>
-
-                    <div class="mb-3">
-                        <label for="confirmToken" class="form-label">Confirm access token</label>
-                        <input type="password" class="form-control" id="confirmToken"
-                               placeholder="Type the same token again" autocomplete="new-password" required>
-                    </div>
-
-                    <div id="tokenError" class="alert alert-danger d-none"></div>
-                    <div id="tokenSuccess" class="alert alert-success d-none">
-                        <i class="bi bi-check-circle me-2"></i>Access token updated.
-                    </div>
-                </fieldset>
+                <section aria-labelledby="setupNextHeading">
+                    <h3 class="setup-legend" id="setupNextHeading">What to do next</h3>
+                    <ul class="setup-checks" id="setupNextSteps"></ul>
+                </section>
             </div>
             <div class="setup-card-footer">
-                <button type="button" class="btn btn-outline-secondary" id="step5Back">
-                    <i class="bi bi-arrow-left me-1"></i> Back
-                </button>
-                <button type="button" class="btn btn-primary" id="finishSetup">
-                    <i class="bi bi-check-lg me-1"></i> Finish setup
-                </button>
+                <span class="setup-helper">Everything here can be changed on the Servers and Settings pages.</span>
+                <a class="btn btn-outline-secondary" id="setupToDashboard" href="/">Go to the Dashboard</a>
             </div>
         </div>
     </div>
@@ -493,5 +496,6 @@
 <script src="{{ url_for('static', filename='js/gpu_config_panel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/path_rows.js') }}"></script>
 <script src="{{ url_for('static', filename='js/servers.js') }}"></script>
+<script src="{{ url_for('static', filename='js/setup_steps.js') }}"></script>
 <script src="{{ url_for('static', filename='js/setup_page.js') }}"></script>
 {% endblock %}

@@ -50,24 +50,28 @@ WORKDIR /build
 # ---------------------------------------------------------------------------
 # Layer A: pre-cache the DEPENDENCY wheels, at the versions and hashes in uv.lock.
 #
-# This layer is keyed only on pyproject.toml and uv.lock. Without the split,
+# This layer is keyed only on pyproject.toml, uv.lock and docker/build-requirements.txt. Without the split,
 # every Python source change at the next layer would invalidate the wheel cache
 # and force pip to rebuild ~50 dep wheels (Flask, plexapi, APScheduler,
 # gunicorn, transitive deps) from scratch — adding 30-60s per build job
 # (one build job per platform in CI).
 #
 # uv only turns the lock into a requirements file for this platform and the others (--locked fails the build when the
-# lock no longer matches pyproject.toml). Its version is the uv==x pin in the dev extras.
+# lock no longer matches pyproject.toml). uv and what builds our wheel (Layer B) come from a lock with hashes too, so
+# nothing unpinned runs in a release build. --ignore-installed: pip can't uninstall a copy apt brought in.
+# --only-binary: a dependency published only as an sdist would fetch its build backend without a hash.
 # ---------------------------------------------------------------------------
 COPY pyproject.toml uv.lock ./
-RUN pip3 install --no-cache-dir "$(sed -nE 's/^ *"(uv==[0-9.]+)".*/\1/p' pyproject.toml)" && \
+COPY docker/build-requirements.txt ./
+RUN pip3 install --no-cache-dir --ignore-installed --only-binary=:all: --require-hashes -r build-requirements.txt && \
     uv export --locked --no-emit-project --quiet -o requirements.txt && \
-    pip3 wheel --wheel-dir=/wheels --no-cache-dir --require-hashes -r requirements.txt
+    pip3 wheel --wheel-dir=/wheels --no-cache-dir --require-hashes -r requirements.txt --only-binary=:all:
 
 # ---------------------------------------------------------------------------
 # Layer B: build the APP wheel only, reusing the cached deps above.
 #
 # --no-deps tells pip to skip dep resolution (already pre-built).
+# --no-build-isolation builds with Layer A's locked tools; isolation would fetch them again without hashes.
 # Source-only changes invalidate just this layer (~5-10s of work),
 # keeping iteration speed high.
 #
@@ -79,9 +83,9 @@ COPY media_preview_generator/ ./media_preview_generator/
 ARG SETUPTOOLS_SCM_PRETEND_VERSION=""
 RUN if [ -n "$SETUPTOOLS_SCM_PRETEND_VERSION" ]; then \
       SETUPTOOLS_SCM_PRETEND_VERSION_FOR_MEDIA_PREVIEW_GENERATOR=$SETUPTOOLS_SCM_PRETEND_VERSION \
-      pip3 wheel --wheel-dir=/wheels --no-cache-dir --no-deps .; \
+      pip3 wheel --wheel-dir=/wheels --no-cache-dir --no-build-isolation --no-deps .; \
     else \
-      pip3 wheel --wheel-dir=/wheels --no-cache-dir --no-deps .; \
+      pip3 wheel --wheel-dir=/wheels --no-cache-dir --no-build-isolation --no-deps .; \
     fi
 
 # =============================================================================
@@ -128,7 +132,7 @@ FROM linuxserver/ffmpeg:8.1.2-cli-ls76
 ARG JELLYFIN_FFMPEG_VERSION=8.1.4-1
 # The other packages aren't pinned, and CI caches this layer by its text: without a change here they stay as old as
 # the cached layer. The release skill sets the date, which rebuilds the layer with current packages.
-ARG APT_PACKAGES_DATE=2026-12-25
+ARG APT_PACKAGES_DATE=2026-12-31
 RUN echo "apt packages as of ${APT_PACKAGES_DATE}" && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -166,8 +170,10 @@ RUN echo "apt packages as of ${APT_PACKAGES_DATE}" && \
 # Install pre-built wheels from builder (no compiler needed)
 COPY --from=builder /wheels /tmp/wheels
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
+# OpenVINO reads credits on Intel GPUs only, so its CPU and NPU parts (76 MB) go.
 RUN pip3 install --no-cache-dir --no-index /tmp/wheels/*.whl \
     --ignore-installed blinker && \
+    find /usr/local/lib -name 'libopenvino_intel_[cn]pu_plugin.so' -delete && \
     rm -rf /tmp/wheels
 
 # The dedicated patched binary is used only for Plex loudness analysis.
@@ -236,6 +242,9 @@ ENV PUID=1000 \
 
 # utils.is_docker_environment reads it where an engine leaves no marker file.
 ENV DOCKER_CONTAINER=true
+
+# The app sets its own log level once it has read its settings. Until then, keep debug lines out of `docker logs`.
+ENV LOGURU_LEVEL=INFO
 
 # Tell s6-overlay to preserve environment variables
 ENV S6_KEEP_ENV=1

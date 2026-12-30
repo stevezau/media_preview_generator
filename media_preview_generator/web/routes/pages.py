@@ -2,16 +2,20 @@
 
 from urllib.parse import urlencode
 
-from flask import redirect, render_template, request, session, url_for
+from flask import redirect, render_template, request, url_for
 from loguru import logger
 
 from ...jobs import routing
 from ..auth import (
+    choose_first_token,
+    end_session,
     is_authenticated,
     login_required,
+    needs_first_token,
     proxy_logout_url,
     signed_in_by_proxy,
     start_signed_in_session,
+    token_typed_twice,
     validate_token,
 )
 from . import main
@@ -40,7 +44,26 @@ def index():
 
     if not get_settings_manager().is_setup_complete():
         return redirect(url_for("main.setup_wizard"))
-    return render_template("index.html")
+    return render_template("index.html", star_card_files=_star_card_files())
+
+
+def _star_card_files() -> int | None:
+    """The number on the Dashboard's star card (whole thousands), or None when the card isn't shown."""
+    from ..jobs import get_job_manager
+    from ..settings_manager import get_settings_manager
+
+    try:
+        if get_settings_manager().get("star_card_answered") is True:
+            return None
+        thousands = get_job_manager().generated_preview_count() // 1000
+    except Exception as exc:
+        logger.warning(
+            "Couldn't count the files with new previews: {}: {}. The Dashboard's GitHub star card is hidden.",
+            type(exc).__name__,
+            exc,
+        )
+        return None
+    return thousands * 1000 or None
 
 
 @main.route("/login", methods=["GET", "POST"])
@@ -58,7 +81,29 @@ def login():
 
     if is_authenticated():
         return redirect(url_for("main.index"))
+    if needs_first_token():
+        return redirect(url_for("main.choose_token"))
     return render_template("login.html")
+
+
+@main.route("/choose-token", methods=["GET", "POST"])
+def choose_token():
+    """The first page of a new install: its first visitor chooses the access token and is signed in with it.
+
+    Once a token is chosen this is a way to the sign-in page, so nobody else can choose another one here.
+    """
+    if not needs_first_token():
+        return redirect(url_for("main.login"))
+    if request.method == "GET":
+        return render_template("choose_token.html")
+    token = token_typed_twice(request.form.get("token", ""), request.form.get("confirm_token", ""))
+    if token is None:
+        return render_template("choose_token.html", error="The two access tokens don't match. Type them again."), 400
+    saved = choose_first_token(token)
+    if not saved["success"]:
+        return render_template("choose_token.html", error=saved["error"]), 400
+    start_signed_in_session()
+    return redirect(url_for("main.setup_wizard"))
 
 
 @main.route("/logout", methods=["GET", "POST"])
@@ -73,7 +118,7 @@ def logout():
     """
     if request.method == "POST":
         by_proxy = signed_in_by_proxy()
-        session.clear()
+        end_session()
         if not by_proxy:
             return redirect(url_for("main.login"))
         if proxy_logout_url():
@@ -203,13 +248,15 @@ def nodes_page():
 def setup_wizard():
     """Setup wizard page, for a first run or an unfinished one.
 
-    A signed-in user of a finished install goes to the dashboard instead.
+    A finished install goes to the dashboard instead.
     """
     from ..settings_manager import get_settings_manager
 
-    settings = get_settings_manager()
-
-    if settings.is_setup_complete() and is_authenticated():
+    if needs_first_token():
+        return redirect(url_for("main.choose_token"))
+    if not is_authenticated():
+        return redirect(url_for("main.login"))
+    if get_settings_manager().is_setup_complete():
         return redirect(url_for("main.index"))
 
     return render_template("setup.html")

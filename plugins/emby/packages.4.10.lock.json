@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "dependencies": {
+    ".NETStandard,Version=v2.0": {
+      "MediaBrowser.Server.Core": {
+        "type": "Direct",
+        "requested": "[4.10.0.24-beta2, )",
+        "resolved": "4.10.0.24-beta2",
+        "contentHash": "6bkdAKdDsDACFVYaIqdhbvCd8Ek9z6wY5KVkNWZjW8sxmFrbfL1ieuxZn4AoDuqXDN+/WtILhLPEItvJIh0xTw==",
+        "dependencies": {
+          "MediaBrowser.Common": "4.10.0.24-beta2"
+        }
+      },
+      "NETStandard.Library": {
+        "type": "Direct",
+        "requested": "[2.0.3, )",
+        "resolved": "2.0.3",
+        "contentHash": "st47PosZSHrjECdjeIzZQbzivYBJFv6P2nv4cj2ypdI204DO+vZ7l5raGMiX4eXMJ53RfOIg+/s4DHVZ54Nu2A==",
+        "dependencies": {
+          "Microsoft.NETCore.Platforms": "1.1.0"
+        }
+      },
+      "MediaBrowser.Common": {
+        "type": "Transitive",
+        "resolved": "4.10.0.24-beta2",
+        "contentHash": "I2PWkmrclq0idYIvWY0plCn6AdxdIJG2gY5nVXTFdC1Z2dtb+cIP/7nDTH0pjsBK9bh/tgDwvbge9w0zq3xVgg=="
+      },
+      "Microsoft.NETCore.Platforms": {
+        "type": "Transitive",
+        "resolved": "1.1.0",
+        "contentHash": "kz0PEW2lhqygehI/d6XsPCQzD7ff7gUJaVGPVETX611eadGsA3A877GdSlU0LRVMCTH/+P3o2iDTak+S08V2+A=="
+      }
+    }
+  }
+}

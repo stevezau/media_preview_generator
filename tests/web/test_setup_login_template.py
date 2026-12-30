@@ -7,7 +7,12 @@ import re
 import pytest
 from flask import render_template
 
+from media_preview_generator.web import auth
+from tests.helpers.sign_in import sign_in
+
 SHARED_FLASK_APP = True
+
+FORGOT_TOKEN_DOCS = "https://mediapreviewgenerator.dev/getting-started/#authentication-token"
 
 
 def _login_html(flask_app, **context) -> str:
@@ -17,6 +22,8 @@ def _login_html(flask_app, **context) -> str:
 
 @pytest.fixture
 def setup_html(client) -> str:
+    auth.choose_first_token("a-token-i-chose")  # a new install asks for one before /setup opens
+    sign_in(client)
     return client.get("/setup").get_data(as_text=True)
 
 
@@ -37,19 +44,29 @@ class TestLoginPage:
         assert 'aria-label="Show access token"' in button
         assert 'aria-pressed="false"' in button
 
-    def test_help_is_collapsed_by_default(self, flask_app):
-        html = _login_html(flask_app)
-
-        details = re.search(r'<details[^>]*id="loginTokenHelp"[^>]*>', html).group(0)
-        assert " open" not in details
-        assert "/config/auth.json" in html
-        assert "WEB_AUTH_TOKEN" in html
-
-    @pytest.mark.parametrize("context", [{"error": "Invalid token"}, {"rate_limited": True}])
-    def test_help_opens_when_sign_in_failed_or_was_rate_limited(self, flask_app, context):
+    @pytest.mark.parametrize("context", [{}, {"page_expired": True}])
+    def test_no_forgotten_token_help_until_a_sign_in_fails(self, flask_app, context):
         html = _login_html(flask_app, **context)
 
-        assert re.search(r'<details[^>]*id="loginTokenHelp"[^>]* open', html)
+        assert FORGOT_TOKEN_DOCS not in html
+        assert "aria-describedby" not in html
+
+    @pytest.mark.parametrize("context", [{"error": "Invalid token"}, {"rate_limited": True}])
+    def test_links_to_forgotten_token_docs_when_sign_in_failed_or_was_rate_limited(self, flask_app, context):
+        html = _login_html(flask_app, **context)
+
+        alert = html[html.index('id="loginAlert"') : html.index("<form")]
+        assert f'href="{FORGOT_TOKEN_DOCS}"' in alert
+        assert re.search(r'<input[^>]*id="token"[^>]*aria-describedby="loginAlert"', html)
+
+    @pytest.mark.parametrize(
+        "context", [{}, {"error": "Invalid token"}, {"rate_limited": True}, {"page_expired": True}]
+    )
+    def test_never_shows_where_the_token_is_kept(self, flask_app, context):
+        html = _login_html(flask_app, **context)
+
+        for place in ("auth.json", "WEB_AUTH_TOKEN", "docker"):
+            assert place not in html
 
     def test_wrong_token_shows_danger_alert_and_marks_field_invalid(self, flask_app):
         html = _login_html(flask_app, error="Invalid token")
@@ -86,7 +103,7 @@ class TestSetupPage:
             setup_html,
         )
 
-        assert labels == [("1", "Server type"), ("2", "Connect"), ("3", "Paths"), ("4", "Options"), ("5", "Security")]
+        assert labels == [("1", "Server type"), ("2", "Connect"), ("3", "Files"), ("4", "Hardware"), ("5", "Try it")]
 
     def test_skip_lives_inside_the_step_one_card_as_a_secondary_button(self, setup_html):
         step1 = setup_html[setup_html.index('data-step="1">\n') : setup_html.index("<!-- Step 2")]
@@ -103,17 +120,22 @@ class TestSetupPage:
         assert "wizard-vendor-btn" in button
         assert "btn-outline" not in button
 
-    def test_finish_is_the_primary_amber_button(self, setup_html):
-        button = re.search(r'<button[^>]*id="finishSetup"[^>]*>', setup_html).group(0)
+    def test_make_previews_is_the_primary_amber_button(self, setup_html):
+        button = re.search(r'<button[^>]*id="tryStart"[^>]*>', setup_html).group(0)
 
         assert "btn-primary" in button
         assert "btn-success" not in button
 
     def test_every_wizard_control_id_survives_the_redesign(self, setup_html):
         ids = [
-            *(f"step{n}Back" for n in range(2, 6)),
+            *(f"step{n}Back" for n in range(2, 5)),
             *(f"step{n}Next" for n in range(1, 5)),
-            "finishSetup",
+            "tryStart",
+            "setupToDashboard",
+            "step3LibraryGrid",
+            "fileCheckRows",
+            "fileCheckAgain",
+            "gpuRescanBtn",
             "vendorPickerBackBtn",
             "manualPlexTestBtn",
             "serverUrlApply",
@@ -123,8 +145,6 @@ class TestSetupPage:
             "setupCheckFile",
             "setupSamplePath",
             "setupAddExcludePathBtn",
-            "newToken",
-            "confirmToken",
             "libraryGrid",
             "librariesCard",
         ]
@@ -132,13 +152,13 @@ class TestSetupPage:
         missing = [i for i in ids if f'id="{i}"' not in setup_html]
         assert missing == []
 
-    def test_path_mappings_and_excludes_sit_in_the_advanced_disclosure(self, setup_html):
+    def test_path_mappings_excludes_and_the_path_check_sit_in_the_advanced_disclosure(self, setup_html):
         opens = setup_html.index('id="setupAdvancedDetails"')
         advanced = setup_html[opens : setup_html.index("</details>", opens)]
 
-        for control in ("setupAddPathMappingBtn", "setupAddExcludePathBtn"):
+        for control in ("setupAddPathMappingBtn", "setupAddExcludePathBtn", "setupCheckFile"):
             assert f'id="{control}"' in advanced
-        assert setup_html.index('id="setupCheckFile"') < setup_html.index('id="setupAdvancedDetails"')
+        assert setup_html.index('id="fileCheckRows"') < opens
 
     def test_slim_top_bar_has_sign_out_and_theme_buttons(self, setup_html):
         assert 'id="setupLogoutBtn"' in setup_html

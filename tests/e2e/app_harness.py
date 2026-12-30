@@ -99,7 +99,8 @@ def start_app(
         "WEB_AUTH_TOKEN": token,
         **({"MPG_TEST_RESET": "1"} if allow_reset else {}),
         **(extra_env or {}),
-        "PYTHONPATH": _REPO_ROOT,
+        # This checkout first, then what the test run itself was given, such as a newer library to try.
+        "PYTHONPATH": os.pathsep.join(filter(None, [_REPO_ROOT, os.environ.get("PYTHONPATH")])),
     }
     # Output goes to a file: an undrained PIPE fills up and blocks the server mid-run.
     log_path = Path(config_dir).parent / f"app-{port}.log"

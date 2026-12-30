@@ -298,6 +298,7 @@ def submit_webhook_follow_up(
     source: str,
     item_id_hints: dict[str, dict[str, str]] | None = None,
     server_id: str | None = None,
+    title: str | None = None,
     delay_s: int = 0,
 ) -> str | None:
     """Queue the Intro & Credits job for a webhook's or a Recently Added scan's files.
@@ -315,6 +316,7 @@ def submit_webhook_follow_up(
         source: Webhook source (``sonarr``, ``plex``…).
         item_id_hints: ``{path: {server_id: item_id}}`` from vendor webhooks.
         server_id: Publish to this server only (``submit_follow_ups``).
+        title: What the webhook calls its one file, for the job's title; None for the file name.
         delay_s: Seconds a new job waits before it starts: the webhook delay, so the servers can add the files first.
 
     Returns:
@@ -370,7 +372,7 @@ def submit_webhook_follow_up(
         preview = jm.get_job(preview_job_id) if preview_job_id else None
         hints = {p: h for p, h in (item_id_hints or {}).items() if p in rest}
         job = create_intro_credits_job(
-            library_name=follow_up_name(JOB_KIND_LABELS[JOB_KIND_INTRO_CREDITS], rest, paths, preview),
+            library_name=follow_up_name(JOB_KIND_LABELS[JOB_KIND_INTRO_CREDITS], rest, paths, preview, title),
             priority=follow_up_priority(preview),
             source=source,
             file_paths=rest,
@@ -394,7 +396,13 @@ class _ServerLookup:
 
 
 def submit_follow_ups(
-    *, preview_job_id: str | None, items: list[ProcessableItem], source: str, pin: str | None, delay_s: int = 0
+    *,
+    preview_job_id: str | None,
+    items: list[ProcessableItem],
+    source: str,
+    pin: str | None,
+    title: str | None = None,
+    delay_s: int = 0,
 ) -> list[str]:
     """Queue the Intro & Credits jobs of a webhook's or a Recently Added scan's files, by the server each publishes to.
 
@@ -407,6 +415,7 @@ def submit_follow_ups(
         items: The files, with the server each came from (``ProcessableItem.server_id``) and their item id hints.
         source: What sent the files (``sonarr``, ``emby``, ``recently_added``…).
         pin: The webhook's or the scan's server pin; None when it has none.
+        title: What a webhook calls its one file (``submit_webhook_follow_up``).
         delay_s: Seconds a new job waits before it starts (``submit_webhook_follow_up``).
 
     Returns:
@@ -432,6 +441,7 @@ def submit_follow_ups(
             source=source,
             server_id=server_id,
             item_id_hints=hints or None,
+            title=title,
             delay_s=delay_s,
         )
         if job_id:
@@ -445,6 +455,7 @@ def submit_webhook_jobs(
     source: str,
     pin: str | None,
     item_id_hints: dict[str, dict[str, str]] | None = None,
+    title: str | None = None,
     delay_s: int = 0,
 ) -> list[str]:
     """Queue a webhook's Intro & Credits, Plex loudness and Plex voice activity jobs.
@@ -459,6 +470,7 @@ def submit_webhook_jobs(
         source: Webhook source (``sonarr``, ``plex``…).
         pin: The server the webhook is pinned to; None when it isn't.
         item_id_hints: ``{path: {server_id: item_id}}`` from vendor webhooks.
+        title: What the webhook calls its one file; None when it lists several or names none.
         delay_s: The webhook delay in seconds.
 
     Returns:
@@ -476,14 +488,16 @@ def submit_webhook_jobs(
     ]
     queued: list[str] = []
     try:
-        queued += submit_follow_ups(preview_job_id=None, items=items, source=source, pin=pin, delay_s=delay_s)
+        queued += submit_follow_ups(
+            preview_job_id=None, items=items, source=source, pin=pin, title=title, delay_s=delay_s
+        )
     except Exception:
         logger.exception("Couldn't create the Intro & Credits job for a {} webhook", source)
     from ..loudness.job import LOUDNESS_KIND
     from ..voice.job import VOICE_KIND
 
     for spec in (LOUDNESS_KIND, VOICE_KIND):
-        queued += submit_audio_follow_up(spec, None, paths, source, pin, delay_s=delay_s)
+        queued += submit_audio_follow_up(spec, None, paths, source, pin, title=title, delay_s=delay_s)
     return queued
 
 

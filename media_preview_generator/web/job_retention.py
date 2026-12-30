@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 
 from loguru import logger
 
+from ..job_kinds import JOB_KIND_PREVIEWS
+from ..processing.failures import ProcessingResult
 from ..setting_values import whole_number_setting
 from ..utils import parse_utc
 from . import job_models
@@ -23,6 +25,12 @@ from .job_models import (
 )
 
 
+def previews_made(job: Job) -> int:
+    """How many files a job made previews for; 0 for the other job kinds, or when its saved count isn't a number."""
+    made = (job.progress.outcome or {}).get(ProcessingResult.GENERATED.value, 0)
+    return made if job.kind == JOB_KIND_PREVIEWS and isinstance(made, int) else 0
+
+
 class JobRetentionMixin(FileResultsMixin):
     """Forget jobs that have expired and keep the liveness file current."""
 
@@ -36,7 +44,9 @@ class JobRetentionMixin(FileResultsMixin):
             logger.debug("Could not remove job log file {}: {}", path, e)
 
     def _forget_job(self, job_id: str) -> None:
-        """Remove a job and everything kept under its id. Caller must hold _lock.
+        """Remove a job and everything kept under its id, except what it adds to the total of previews made.
+
+        Caller must hold _lock.
 
         Dropping the cancellation flag is safe: a job that no longer exists counts as cancelled.
         """
@@ -47,7 +57,9 @@ class JobRetentionMixin(FileResultsMixin):
         self._pause_flags.pop(job_id, None)
         self._cancellation_flags.pop(job_id, None)
         removed = self._jobs.pop(job_id)
-        self._persist_delete(job_id, removed.config)
+        made = previews_made(removed)
+        self._removed_jobs_previews += made
+        self._persist_delete(job_id, removed.config, made)
 
     def _get_job_history_days(self) -> int:
         """Read job_history_days from settings; unreadable, not a number or below 1 reads as the default."""

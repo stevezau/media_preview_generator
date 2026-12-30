@@ -6,7 +6,6 @@ processes only the file path(s) from the payload(s) — no full-library scan.
 """
 
 import base64
-import os
 from dataclasses import replace
 from functools import wraps
 from typing import Any, cast
@@ -33,6 +32,7 @@ from .webhook_batching import (
     pending_batch_summaries,
     schedule_webhook_job,
     validate_webhook_delay,
+    webhook_title,
 )
 from .webhook_history import (
     add_history_entry,
@@ -183,7 +183,7 @@ def queue_webhook_files(
                 options["file_id"] = found.file_ids[path]
             if found.deleted_paths:
                 options["deleted_paths"] = found.deleted_paths
-            if schedule_webhook_job(source, found.title or "Unknown", path, **options):
+            if schedule_webhook_job(source, found.title, path, **options):
                 queued.append(path)
         if queued:
             nudge_once_per_folder(cast(list[str], queued), source, server_id)
@@ -290,30 +290,31 @@ def _receive_arr(source: str, label: str, advice: str):
     if not event.about_new_file:
         return _ignore_event_response(source, label, event_type)
 
+    title = event.title if event.titled or not event.paths else webhook_title(None, event.paths[0])
     # A single import with no path still goes to the queue, which logs what the sender's template is missing.
     files = found.files if event.paths else [("", {})]
     queued = queue_webhook_files(
         source,
-        replace(found, files=files, title=event.title),
+        replace(found, files=files),
         grouping=Grouping.BATCHED,
         server_id=server_id,
         delay=g.webhook_delay,
     )
     if queued:
-        message = f"Job created for '{event.title}' ({len(queued)} file(s))" if event.import_complete else None
-        return _queued_response(source, "Download", event.title, url_server_labels(), message)
+        message = f"Job created for '{title}' ({len(queued)} file(s))" if event.import_complete else None
+        return _queued_response(source, "Download", title, url_server_labels(), message)
     if event.import_complete:
         logger.debug(
             "Webhook from {}: import-complete event for {!r} ignored: its {} file(s) were already queued by their "
             "own import events",
             source,
-            event.title,
+            title,
             len(event.paths),
         )
-        return jsonify({"success": True, "message": f"'{event.title}': every file already has a job"}), 200
+        return jsonify({"success": True, "message": f"'{title}': every file already has a job"}), 200
     if not event.paths:
-        return _ignore_no_path_response(source, label, event.title, data)
-    return _not_queued_response(event.title)
+        return _ignore_no_path_response(source, label, title, data)
+    return _not_queued_response(title)
 
 
 @webhooks_bp.route("/radarr", methods=["POST"])
@@ -456,7 +457,7 @@ def custom_webhook():
     Expected JSON body:
         file_path  (str):        Single file path to process.
         file_paths (list[str]):  Multiple file paths to process.
-        title      (str, opt):   Display label for history/jobs (defaults to first basename).
+        title      (str, opt):   Display label for history/jobs (without one, each file's own name).
         eventType  (str, opt):   Set to "Test" to verify connectivity without processing.
 
     At least one of ``file_path`` or ``file_paths`` is required (unless eventType is "Test").
@@ -485,11 +486,13 @@ def custom_webhook():
             400,
         )
 
-    title = str(data.get("title", "")).strip() or os.path.basename(paths[0])
+    sent_title = str(data.get("title", "")).strip()
+    title = webhook_title(sent_title, paths[0])
 
     queued = queue_webhook_files(
         "custom",
-        Resolution(files=[(path, {}) for path in paths], title=title),
+        # Without a title each job is named after its own file, not after the delivery's first.
+        Resolution(files=[(path, {}) for path in paths], title=sent_title or None),
         grouping=Grouping.BATCHED,
         server_id=url_server_id(),
         delay=g.webhook_delay,

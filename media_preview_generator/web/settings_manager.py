@@ -873,8 +873,9 @@ class SettingsManager:
         - The setup_complete flag was explicitly set (wizard finished, or saved at start-up), or
         - The wizard is not in progress and a server is set up (switched off or not).
 
-        A partial wizard run (e.g. Step 2 saved a server but the user never finished) is not complete. False
-        opens the app to anyone, so switching a server off must not be enough for it.
+        A partial wizard run (e.g. Step 2 saved a server but the user never finished) is not complete. While it is
+        False and nobody has chosen the access token, whoever opens the app may (``auth.needs_first_token``), so
+        switching a server off must not be enough for it.
         """
         with self._lock:
             if self._load_failed:

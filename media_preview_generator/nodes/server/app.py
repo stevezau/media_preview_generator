@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import platform
+import sys
 import time
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from . import access, identity, nodelog, tasks
 
 if TYPE_CHECKING:
     from .link import LinkRunner
+    from .self_update import SelfUpdate
 
 # The app's largest requests are tens of KB (a Test access batch with its mapping rows, a film's chapter rows).
 # waitress (``wsgi``) and Flask both refuse a larger body before anything is parsed.
@@ -57,6 +59,7 @@ class NodeServerState:
     worker_info: Any = None
     plex_db: Any = None  # plex_db.PlexDbRole, imported only when the role is on
     link: LinkRunner | None = None  # on a node that calls the app
+    self_update: SelfUpdate | None = None  # on a Mac worker node that can install the app's version itself
     asked_at: float | None = None  # when the app last sent a request with the key (time.monotonic)
 
     def note_asked(self) -> None:
@@ -273,6 +276,14 @@ def create_node_app(
     )
     app.extensions[EXTENSION] = state
 
+    # Only a node that calls the app: one added by address would need its new Python let through the firewall, which
+    # takes a password at the Mac. NODE_INSTALLER is the macOS installer's word in the login item.
+    if sys.platform == "darwin" and worker and linked and os.environ.get("NODE_INSTALLER") == "macos":
+        from .self_update import SelfUpdate
+
+        folder = os.path.join(config_dir or get_config_dir(), "update")
+        state.self_update = SelfUpdate(folder, table.busy, __version__, node_block["build"])
+
     app.register_blueprint(_node_blueprint(state, identity.wrong_key_limit(app)))
 
     if plex_config_dir is not None:
@@ -310,16 +321,20 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             error["message"] = message
         return answer({"error": error}, status, ok=False)
 
+    def update_block() -> dict[str, Any]:
+        return {} if state.self_update is None else {"update": state.self_update.block()}
+
     @bp.before_request
     def _guard() -> Any:
         if request.path == protocol.ROUTE_HEALTH:
             return None
-        caller = request.remote_addr or ""
-        wait_s = wrong_keys.blocked_for(caller)
-        if wait_s:
+        checked = identity.check_caller(
+            request.headers.get("Authorization", ""), key_bytes, wrong_keys, request.remote_addr or ""
+        )
+        if checked.wait_s:
             body, status = refuse(protocol.KIND_RATE_LIMITED, 429)
-            return body, status, {"Retry-After": str(wait_s)}
-        if not identity.key_accepted(request.headers.get("Authorization", ""), key_bytes, wrong_keys, caller):
+            return body, status, {"Retry-After": str(checked.wait_s)}
+        if not checked.accepted:
             # No reason given. The node block that comes with it is what /v1/health answers without a key.
             return refuse(protocol.KIND_AUTH, 401)
         if request.path in (protocol.ROUTE_STATUS, protocol.ROUTE_PAUSE):
@@ -329,12 +344,14 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         else:
             state.note_asked()
         asked = request.headers.get(protocol.PROTOCOL_HEADER, "").strip()
-        if protocol.whole_number(asked) != protocol.NODE_PROTOCOL:
-            return refuse(
-                protocol.KIND_PROTOCOL,
-                409,
+        # An app of another protocol can still ask for the update that ends the difference, and follow it.
+        if protocol.whole_number(asked) != protocol.NODE_PROTOCOL and request.path != protocol.ROUTE_UPDATE:
+            message = (
                 f"This node is version {__version__} and speaks node protocol {protocol.NODE_PROTOCOL}; the app "
-                f"asked for {asked[:PROTOCOL_ECHO_MAX] or 'none'}.",
+                f"asked for {asked[:PROTOCOL_ECHO_MAX] or 'none'}."
+            )
+            return answer(
+                {"error": {"kind": protocol.KIND_PROTOCOL, "message": message}, **update_block()}, 409, ok=False
             )
         return None
 
@@ -413,7 +430,25 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             body["plex_db"] = state.plex_db.info_block()
             # The app's health check reads the role's version here (its MIN_AGENT_VERSION rule).
             body["agent"] = state.plex_db.agent_block()
-        return answer(body)
+        return answer({**body, **update_block()})
+
+    @bp.post(protocol.ROUTE_UPDATE)
+    def self_update() -> Any:
+        if state.self_update is None:
+            return refuse(protocol.KIND_REQUEST, 400, "This node can't update itself")
+        body = json_body()
+        if body is None:
+            return refuse(protocol.KIND_REQUEST, 400, "The request body must be a JSON object")
+        from .self_update import UpdateRunning
+
+        try:
+            state.self_update.start(body.get("version"), body.get("commit"))
+        except ValueError as exc:
+            return refuse(protocol.KIND_REQUEST, 400, str(exc))
+        except UpdateRunning as exc:
+            error = {"kind": protocol.KIND_FAILED, "message": str(exc)}
+            return answer({"error": error, **update_block()}, 409, ok=False)
+        return answer(update_block(), 202)
 
     @bp.post(protocol.ROUTE_GPUS_RESCAN)
     def gpus_rescan() -> Any:

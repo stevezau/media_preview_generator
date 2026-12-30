@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
+from media_preview_generator import __file__ as package_file
 from media_preview_generator.nodes import protocol
+from media_preview_generator.nodes.registry import STATES_NOT_ANSWERING
 
 
 class TestRelayedJson:
@@ -54,3 +58,16 @@ def test_finite_number_refuses_everything_that_isnt_one(value):
 def test_a_node_is_the_older_side_only_when_every_protocol_it_lists_is_older(spoken, older):
     """Anything else has moved past this app: "update the node" again would send the user in a circle."""
     assert protocol.only_older(spoken, 3) is older
+
+
+@pytest.mark.parametrize(
+    ("script", "name", "states"),
+    [
+        ("node_update.js", "RUNNING", protocol.UPDATE_RUNNING),
+        ("node_command.js", "OLD_FACTS", STATES_NOT_ANSWERING),
+    ],
+)
+def test_the_page_knows_the_same_states(script, name, states):
+    text = (Path(package_file).parent / "web/static/js" / script).read_text(encoding="utf-8")
+    listed = re.search(rf"const {name} = \[(.*?)\];", text)
+    assert set(re.findall(r"'(\w+)'", listed.group(1))) == states

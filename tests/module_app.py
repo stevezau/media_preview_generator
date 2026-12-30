@@ -172,6 +172,10 @@ def _reset_job_manager(config_dir) -> None:
         jm._cancellation_flags.clear()
         jm._pause_flags.clear()
         jm._active_worker_pools.clear()
+        # A deleted job's previews stay in the app's total, which the next test's Dashboard would show.
+        jm._removed_jobs_previews = 0
+        if jm._storage is not None:
+            jm._storage._conn.execute("DELETE FROM totals")
 
 
 def _reset_schedules() -> None:

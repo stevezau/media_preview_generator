@@ -39,10 +39,7 @@ IMAGE = "stevezzau/media_preview_generator"
 MAC_RAW = "https://raw.githubusercontent.com/stevezau/media_preview_generator"
 MAC_FILES = "{install-worker.sh,uninstall-worker.sh,_common.sh,micromamba.pins,worker-env.lock}"
 LOCALHOST_HINT = "Enter this machine's address on your network: the node can't reach localhost."
-NO_MAC = (
-    "The Mac installer needs a released version or a published dev build. This app runs neither, so it can't use a Mac "
-    "node."
-)
+NO_MAC = "The Mac installer needs a released version or a published dev build. This app runs neither."
 GPU_ARGS = {
     "nvidia": ["--gpus", "all", "-e", "NVIDIA_DRIVER_CAPABILITIES=all"],
     "intel-amd": ["--device", "/dev/dri:/dev/dri"],
@@ -613,7 +610,7 @@ class TestLinkedNode:
         expect(off.locator(".nd-sub")).to_contain_text(CALLED_BEFORE)
         expect(off).to_contain_text(offline_reason)
 
-    def test_settings_has_new_command_and_no_address_or_key(self, authed_page: Page, app_url: str) -> None:
+    def test_settings_has_reconnect_and_no_address_or_key(self, authed_page: Page, app_url: str) -> None:
         page = authed_page
         gpu = [{"type": "INTEL", "device": "/dev/dri/renderD128", "name": "UHD 770", "status": "ok"}]
         api = _open_nodes(page, app_url, [_linked(gpus=gpu)])
@@ -625,7 +622,7 @@ class TestLinkedNode:
         expect(pane.locator("#nodeConnState")).to_have_text("Connected")
         assert not api.bodies("POST", "/nodes/pairing"), "no code until it is asked for"
 
-        pane.get_by_role("button", name="New command").click()
+        pane.get_by_role("button", name="Reconnect this node").click()
 
         panel = _panel(page, "nodeLinkPanel")
         expect(panel.get_by_role("radio", name="Docker, Intel or AMD")).to_be_checked()
@@ -654,7 +651,7 @@ class TestLinkedNode:
         _open_node(page, "n-nuc")
         pane = _node_tab(page, "settings")
         expect(pane.locator("#nodeSetUrl")).to_be_visible()
-        expect(pane.get_by_role("button", name="New command")).to_be_hidden()
+        expect(pane.get_by_role("button", name="Reconnect this node")).to_be_hidden()
 
         pane.get_by_role("button", name="Let the node connect to this app").click()
 

@@ -23,14 +23,14 @@ together. ``route.continue_()`` would send them to the network past the other mo
 
 from __future__ import annotations
 
+import base64
 import json
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import Locator, Page, Route
+from playwright.sync_api import Locator, Page, Request, Route
 
 from media_preview_generator.worker_groups import MAX_CPU_WORKERS, MAX_GPU_WORKERS
 
@@ -122,6 +122,9 @@ def capture_servers_save(
         "type": vendor,
         "name": f"{vendor.title()} Test",
         "enabled": True,
+        "libraries": [],
+        "path_mappings": [],
+        "exclude_paths": [],
         **(extra_response or {}),
     }
 
@@ -146,6 +149,19 @@ def capture_servers_save(
     page.route("**/api/servers", handler)
     page.route(f"**/api/servers/{server_id}", patch_handler)
     return captured
+
+
+def record_server_patches(page: Page, server_id: str) -> list[dict]:
+    """The bodies of PATCH /api/servers/<id>, in order. The mock or route registered before it answers them."""
+    patched: list[dict] = []
+
+    def record(route: Route) -> None:
+        if route.request.method == "PATCH":
+            patched.append(route.request.post_data_json)
+        route.fallback()
+
+    page.route(f"**/api/servers/{server_id}", record)
+    return patched
 
 
 def mock_servers_test_connection(
@@ -354,35 +370,106 @@ def mock_servers_refresh_libraries(page: Page, count: int = 2) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def mock_setup_token_info(page: Page, *, env_controlled: bool = False, generated: bool = True) -> None:
-    """GET /api/setup/token-info."""
-    body = {
-        "env_controlled": env_controlled,
-        "token": "****wxyz",
-        "token_length": 32,
-        "source": "environment" if env_controlled else "config",
-        "generated": generated and not env_controlled,
-        "auth_method": "internal",
+def checked_file(library: str = "Movies", status: str = "ok", **fields) -> dict:
+    """One row of a check-files answer: a library folder's file, usable unless ``status`` says otherwise."""
+    path = f"/media/{library}/Film (2024).mkv"
+    return {
+        "library_id": "1",
+        "library": library,
+        "server_path": path,
+        "local_path": path,
+        "status": status,
+        "reason": "",
+        "title": f"{library} film",
+        "size": 1000,
+        **fields,
     }
 
+
+def mock_check_files(
+    page: Page, files: list[dict] | None = None, suggested: list[dict] | None = None, *, saves_beside: bool = False
+) -> list[dict]:
+    """POST /api/servers/<id>/check-files. Returns the bodies sent, each with its ``server_id``.
+
+    ``files`` defaults to one usable film. Change the two lists between calls to change the next answer.
+    """
+    answer = {
+        "files": [checked_file()] if files is None else files,
+        "suggested_mappings": suggested or [],
+        "saves_beside_the_video": saves_beside,
+    }
+    asked: list[dict] = []
+
     def handler(route: Route) -> None:
-        _fulfill_json(route, body)
+        asked.append({"server_id": route.request.url.rsplit("/", 2)[1], **(route.request.post_data_json or {})})
+        _fulfill_json(route, answer)
 
-    page.route("**/api/setup/token-info", handler)
+    page.route("**/api/servers/*/check-files", handler)
+    return asked
 
 
-def capture_setup_set_token(page: Page, *, ok: bool = True, error: str | None = None) -> list[dict]:
-    """POST /api/setup/set-token — capture submitted tokens."""
-    captured: list[dict] = []
-    body = {"success": True} if ok else {"success": False, "error": error or "Token rejected"}
-    status = 200 if ok else 400
+def mock_setup_workers(page: Page) -> list[bool]:
+    """POST /api/setup/workers. Returns a list with an entry for each call."""
+    called: list[bool] = []
 
     def handler(route: Route) -> None:
-        captured.append(route.request.post_data_json or {})
-        _fulfill_json(route, body, status=status)
+        called.append(True)
+        _fulfill_json(route, {"success": True})
 
-    page.route("**/api/setup/set-token", handler)
-    return captured
+    page.route("**/api/setup/workers", handler)
+    return called
+
+
+def mock_first_preview(
+    page: Page,
+    *,
+    outcome: str = "generated",
+    reason: str = "",
+    preview: dict | None = None,
+    ends: str = "completed",
+    error: str | None = None,
+) -> list[dict]:
+    """The job the wizard's last step starts, its result and its preview. Returns the bodies that started it.
+
+    The job runs for two polls, so a check that looks once a second sees it. Then it has the status ``ends`` and the
+    job's own ``error``, and its file ends with ``outcome`` and ``reason``; ``outcome=""`` leaves the file out.
+    ``preview`` is what the app then finds for the file: a Plex BIF of 40 thumbnails by default, ``{}`` for nothing.
+    """
+    started: list[dict] = []
+    polls: list[str] = []
+    if preview is None:
+        preview = {"kind": "bif", "path": "/plex/index-sd.bif", "server_id": "plex-1", "frame_count": 40}
+
+    def start(route: Route) -> None:
+        started.append(route.request.post_data_json)
+        polls.clear()
+        _fulfill_json(route, {"id": "job-1", "status": "pending", "progress": {"percent": 0}}, status=201)
+
+    def job(route: Route) -> None:
+        polls.append(route.request.url)
+        done = {"status": ends, "progress": {"percent": 100}, "error": error}
+        running = {"status": "running", "progress": {"percent": 42.4}}
+        _fulfill_json(route, {"id": "job-1", "error": None, **(running if len(polls) < 3 else done)})
+
+    page.route("**/api/jobs/manual", start)
+    page.route("**/api/jobs/job-1", job)
+    page.route(
+        "**/api/jobs/job-1/files",
+        lambda route: _fulfill_json(route, {"files": [{"outcome": outcome, "reason": reason}] if outcome else []}),
+    )
+    page.route("**/api/inspector/file?**", lambda route: _fulfill_json(route, {"preview": preview or None}))
+    pixel = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+    page.route("**/api/bif/**", lambda route: route.fulfill(content_type="image/gif", body=pixel))
+    return started
+
+
+def mock_readiness(page: Page, checks: list[dict] | None = None) -> None:
+    """GET /api/servers/<id>/previews-readiness with one section holding ``checks``; nothing to fix by default."""
+    section = {"id": "server", "title": "Server", "checks": checks or []}
+    page.route(
+        "**/api/servers/*/previews-readiness",
+        lambda route: _fulfill_json(route, {"overall_ok": not checks, "sections": [section]}),
+    )
 
 
 def mock_setup_complete(page: Page, redirect: str = "/") -> list[bool]:
@@ -599,8 +686,9 @@ def mock_validate_plex_config_folder(
         "valid_plex_structure": True,
         "shard_count": 16,
         "writable": True,
-        "detail": "Looks like a valid Plex install (16/16 shards)",
+        "detail": "Plex config folder found, and this app can write to it.",
         "error": None,
+        "suggested_folder": None,
     }
     missing = {
         "exists": False,
@@ -609,6 +697,7 @@ def mock_validate_plex_config_folder(
         "writable": False,
         "detail": "",
         "error": error or "Folder not found",
+        "suggested_folder": None,
     }
     asked: list[str] = []
 
@@ -1009,8 +1098,9 @@ class WizardMocks:
 
     settings_saved: list[dict]
     worker_groups: dict
-    tokens: list[dict]
     completed: list[bool]
+    files_checked: list[dict]
+    workers_added: list[bool]
 
 
 def mock_wizard(
@@ -1019,9 +1109,10 @@ def mock_wizard(
     libs: list[dict] | None = None,
     gpus: list[dict] | None = None,
     plex_folder_valid: bool = True,
-    env_controlled: bool = False,
 ) -> WizardMocks:
-    """Every endpoint a walk through the setup wizard touches, and a stand-in for "/" where Finish lands.
+    """Every endpoint a walk through the setup wizard touches.
+
+    The Plex server (``plex-1``) is there once step 2 has saved it.
 
     A mock registered afterwards takes over its own URL.
     """
@@ -1032,10 +1123,27 @@ def mock_wizard(
     mock_setup_status(page, complete=False)
     mock_validate_plex_config_folder(page, valid=plex_folder_valid)
     mock_system_status(page, gpus)
-    mock_setup_token_info(page, env_controlled=env_controlled)
     worker_groups = mock_worker_groups(page)
-    tokens = capture_setup_set_token(page)
-    completed = mock_setup_complete(page, redirect="/")
-    # The wizard app never finishes setup, so the real "/" would send the browser back to /setup.
-    page.route(re.compile(r"/$"), lambda route: route.fulfill(content_type="text/html", body="<html>home</html>"))
-    return WizardMocks(settings_saved, worker_groups, tokens, completed)
+    completed = mock_setup_complete(page)
+    mock_readiness(page)
+    mock_servers_refresh_libraries(page)
+
+    # Seen on the request, so a test that answers /api/settings itself still gets the server step 2 saved.
+    picks: list[dict] = []
+
+    def note_picks(request: Request) -> None:
+        if request.method == "POST" and request.url.endswith("/api/settings"):
+            picks.extend((request.post_data_json or {}).get("selected_libraries", []))
+
+    page.on("request", note_picks)
+
+    def servers(route: Route) -> None:
+        if route.request.method != "GET":
+            route.fallback()
+            return
+        libraries = [{**lib, "enabled": True} for lib in picks]
+        plex = {"id": "plex-1", "type": "plex", "name": "Home Plex", "enabled": True, "libraries": libraries}
+        _fulfill_json(route, {"servers": [plex] if picks else []})
+
+    page.route("**/api/servers", servers)
+    return WizardMocks(settings_saved, worker_groups, completed, mock_check_files(page), mock_setup_workers(page))

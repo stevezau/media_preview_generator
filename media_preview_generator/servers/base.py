@@ -7,6 +7,7 @@ specifics live in concrete subclasses under this package.
 """
 
 import os
+import re
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Iterable, Iterator
@@ -219,12 +220,6 @@ class MediaItem:
         remote_path: Absolute path to the underlying media file from the server's
             perspective. Apply server path mappings to obtain a canonical local
             path before reading from disk.
-        bundle_metadata: Vendor-specific pre-fetched ``(hash, file)`` pairs
-            captured during enumeration. Plex populates this from
-            ``item.media[*].parts[*].(hash, file)`` so :class:`PlexBundleAdapter`
-            can compute the BIF output path without one ``/library/metadata/{id}/tree``
-            request per item. Empty for Emby and Jellyfin, and for paths that didn't
-            come from a listing (a webhook that carries only a path).
         added_at: Date added to the media server, normalized to aware UTC.
         media_type: Movie, episode, or another vendor item type in lowercase.
         series_id: Stable show identifier; never a title-based grouping.
@@ -238,7 +233,6 @@ class MediaItem:
     library_id: str
     title: str
     remote_path: str
-    bundle_metadata: tuple[tuple[str, str], ...] = ()
     added_at: datetime | None = None
     media_type: str | None = None
     series_id: str | None = None
@@ -296,6 +290,18 @@ class WebhookEvent:
     raw: dict[str, Any] | None = None
 
 
+_CONTAINER_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def chosen_name(reported: object) -> str | None:
+    """The name a server gives itself, or None when nobody has chosen one.
+
+    A server without a name reports its hostname, and in Docker that is the container's id.
+    """
+    name = str(reported or "").strip()
+    return None if _CONTAINER_ID.fullmatch(name) else name or None
+
+
 @dataclass(frozen=True)
 class ConnectionResult:
     """Outcome of a server connection probe.
@@ -304,7 +310,7 @@ class ConnectionResult:
         ok: True when the probe succeeded and the server identified itself.
         server_id: Server-reported unique identifier (Plex ``machineIdentifier``,
             Emby/Jellyfin ``ServerId``). Used for webhook auto-routing.
-        server_name: Server-reported friendly name.
+        server_name: The name the server gives itself; None when it has none (see :func:`chosen_name`).
         version: Server software version string.
         message: Human-readable status (success summary or error text).
         auth_rejected: The server answered that the credentials aren't accepted (HTTP 401 or 403).
@@ -806,8 +812,10 @@ class MediaServer(ABC):
         Args:
             targets: List of ``{flag, value, library_ids}`` rows. Omitting
                 ``library_ids`` (or passing ``None``) means "every library
-                this vendor supports for that flag"; server-wide flags
-                (e.g. Plex prefs) ignore ``library_ids`` entirely.
+                this vendor supports for that flag", on Emby and Jellyfin
+                without the ones Setup Health leaves alone because their
+                previews are off in this app; server-wide flags (e.g. Plex
+                prefs) ignore ``library_ids`` entirely.
 
         Returns:
             Same ``{"<library_id>:<flag>": "ok"|"error: ..."}`` shape as
@@ -943,3 +951,10 @@ class ServerConfig:
     loudness: dict[str, Any] = field(default_factory=dict)
     # Plex voice activity per-server block; validated by voice.settings.validate_server_voice.
     voice: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def saves_beside_the_video(self) -> bool:
+        """Whether this server's previews go into the media folder: always for Emby, by default for Jellyfin."""
+        if self.type is ServerType.JELLYFIN:
+            return bool((self.output or {}).get("save_with_media", True))
+        return self.type is ServerType.EMBY

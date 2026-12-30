@@ -2,7 +2,11 @@ name: Plugins — build
 
 on:
   pull_request:
-    paths: ["plugins/jellyfin/**", "plugins/emby/**", ".github/workflows/plugins-ci.yml"]
+    paths: &paths ["plugins/jellyfin/**", "plugins/emby/**", ".github/workflows/plugins-ci.yml"]
+  # A pull request may merge without the latest dev in it, so two that clash first meet here.
+  push:
+    branches: [dev]
+    paths: *paths
   workflow_dispatch:
 
 permissions:

@@ -31,7 +31,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from pymediainfo import MediaInfo
 
 from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.processing.keyframes import (
@@ -48,7 +47,7 @@ from media_preview_generator.processing.keyframes import (
     probe_max_keyframe_gap,
     video_duration_seconds,
 )
-from media_preview_generator.processing.media_details import ffprobe_output, is_avi_container, is_mpeg4_part2
+from media_preview_generator.processing.media_details import MediaInfo, ffprobe_output, is_avi_container, is_mpeg4_part2
 from tests.helpers.fake_ffmpeg import make_integration_config, run_with_fake_ffmpeg
 from tests.helpers.skips import needs_ffmpeg
 
@@ -1028,9 +1027,14 @@ def test_dupe_detection_matches_md5_signature(tmp_path):
 # subprocess.Popen, filesystem.  No autouse helper-patching.
 
 
+def _skipped_frames(argv: list[str]) -> str | None:
+    """Which frames a run doesn't decode: ``nokey`` (keyframe-only), ``noref``, or None for none."""
+    return argv[argv.index("-skip_frame:v") + 1] if "-skip_frame:v" in argv else None
+
+
 def test_integration_probe_unsafe_disables_skip_frame(tmp_path, loguru_caplog):
-    """Probe returns max_gap > interval → first FFmpeg call drops
-    ``-skip_frame:v nokey`` and the slow-path line is logged once, at INFO.
+    """Probe returns max_gap > interval → the one FFmpeg call skips only the frames no other frame
+    needs (``-skip_frame:v noref``) and the slow-path line is logged once, at INFO.
 
     Mirrors the Dhurandhar production case: keyframes at 0 s and 10 s,
     user's interval is 2 s, gap exceeds interval → slow path required.
@@ -1042,11 +1046,9 @@ def test_integration_probe_unsafe_disables_skip_frame(tmp_path, loguru_caplog):
             probe_stdout="0.000000,0.000000,K_\n10.000000,10.000000,K_\n",  # 10s gap > 2s interval
         )
 
-    # Exactly one FFmpeg call, and that call had NO -skip_frame flag.
     assert len(run.ffmpeg_argvs) == 1, "Probe-driven slow path must not retry FFmpeg"
-    assert "-skip_frame:v" not in run.ffmpeg_argvs[0], (
-        "Probe said max_gap=10s > interval=2s — FFmpeg must run without "
-        "-skip_frame:v nokey to produce unique thumbnails"
+    assert _skipped_frames(run.ffmpeg_argvs[0]) == "noref", (
+        "Probe said max_gap=10s > interval=2s — a keyframe-only run would repeat thumbnails"
     )
     # User-friendly line fired exactly once, at INFO: a normal file with correct output is not a warning.
     slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]
@@ -1061,6 +1063,25 @@ def test_integration_probe_unsafe_disables_skip_frame(tmp_path, loguru_caplog):
     run.has_duplicates.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("frame_rate", "frame_rate_mode", "skipped"),
+    [("23.976", "CFR", "noref"), ("10.000", None, "noref"), ("1.000", "CFR", None), ("29.970", "VFR", None)]
+    + [(None, None, None)],
+)
+def test_integration_only_a_steady_frame_rate_leaves_frames_out(tmp_path, frame_rate, frame_rate_mode, skipped):
+    """In a slideshow or a screen recording a frame nothing depends on can stay for seconds: without it thumbnails
+    would repeat."""
+    run = run_with_fake_ffmpeg(
+        tmp_path,
+        video_path="/test/slides.mkv",
+        probe_stdout="0.000000,0.000000,K_\n60.000000,60.000000,K_\n",
+        frame_rate=frame_rate,
+        frame_rate_mode=frame_rate_mode,
+    )
+
+    assert _skipped_frames(run.ffmpeg_argvs[0]) == skipped
+
+
 def test_integration_probe_inconclusive_disables_skip_frame(tmp_path, loguru_caplog):
     """Probe returns no usable keyframes (corrupt headers, no I-frames)
     → ``_probe_max_keyframe_gap`` returns ``None`` → callers treat it
@@ -1072,7 +1093,7 @@ def test_integration_probe_inconclusive_disables_skip_frame(tmp_path, loguru_cap
         run = run_with_fake_ffmpeg(tmp_path, video_path="/test/unknown.mkv", probe_stdout="")
 
     assert len(run.ffmpeg_argvs) == 1
-    assert "-skip_frame:v" not in run.ffmpeg_argvs[0]
+    assert _skipped_frames(run.ffmpeg_argvs[0]) == "noref"
     slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]
     assert [r.levelname for r in slow_path_lines] == ["INFO"]
     assert "couldn't read" in slow_path_lines[0].message.lower()
@@ -1095,12 +1116,8 @@ def test_integration_validator_retry_fires_when_fast_path_duplicates(tmp_path, l
             has_duplicates=True,  # validator fires the retry
         )
 
-    # Exactly two FFmpeg calls: first WITH skip_frame, second WITHOUT.
-    assert len(run.ffmpeg_argvs) == 2, "Validator-driven retry must produce exactly two FFmpeg calls"
-    first_args, second_args = run.ffmpeg_argvs
-    assert "-skip_frame:v" in first_args, "First pass should attempt the fast path"
-    assert first_args[first_args.index("-skip_frame:v") + 1] == "nokey"
-    assert "-skip_frame:v" not in second_args, "Retry must drop -skip_frame to produce unique thumbnails"
+    # Exactly two FFmpeg calls: keyframes only, then every frame another one needs.
+    assert [_skipped_frames(argv) for argv in run.ffmpeg_argvs] == ["nokey", "noref"]
     # Validator was consulted exactly once (after first pass; not again after retry).
     run.has_duplicates.assert_called_once()
     # User-friendly WARN explains why we re-ran.
@@ -1142,8 +1159,9 @@ def test_integration_gap_just_within_tolerance_keeps_skip_frame(
     # Single fast-path FFmpeg call, WITH -skip_frame, no slow-path warning.
     assert len(run.ffmpeg_argvs) == 1, "Within-tolerance file must not slow-decode"
     args = run.ffmpeg_argvs[0]
-    assert "-skip_frame:v" in args, "10.4s gap is within the 6% tolerance of a 10s interval — keep the fast path"
-    assert args[args.index("-skip_frame:v") + 1] == "nokey"
+    assert _skipped_frames(args) == "nokey", (
+        "10.4s gap is within the 6% tolerance of a 10s interval — keep the fast path"
+    )
     # MPEG-4 Part 2 keyframes in AVI keep their own timestamps only with low_delay (see create_ffmpeg_runner).
     low_delay = video_format == "MPEG-4 Visual" and container == "AVI"
     assert ("+low_delay" in args) is low_delay
@@ -1172,7 +1190,7 @@ def test_integration_gap_just_beyond_tolerance_disables_skip_frame(tmp_path, log
         )
 
     assert len(run.ffmpeg_argvs) == 1, "Probe-driven slow path must not retry FFmpeg"
-    assert "-skip_frame:v" not in run.ffmpeg_argvs[0], "10.9s gap exceeds the 6% tolerance — must slow-decode"
+    assert _skipped_frames(run.ffmpeg_argvs[0]) == "noref", "10.9s gap exceeds the 6% tolerance — must slow-decode"
     slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]
     assert [r.levelname for r in slow_path_lines] == ["INFO"]
     assert "~10.9s" in slow_path_lines[0].message
@@ -1217,7 +1235,7 @@ def test_integration_known_duration_samples_instead_of_scanning(tmp_path, loguru
     assert float(intervals[0].split("%+")[1]) == round(expected_window)
 
     assert len(run.ffmpeg_argvs) == 1
-    assert "-skip_frame:v" in run.ffmpeg_argvs[0], (
+    assert _skipped_frames(run.ffmpeg_argvs[0]) == "nokey", (
         "1s keyframes at a 10s interval — the fast path must survive sampling"
     )
     slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]

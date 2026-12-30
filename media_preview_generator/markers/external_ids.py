@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 from collections.abc import Iterable
@@ -228,6 +229,7 @@ def is_extra(canonical_path: str) -> bool:
     return bool(parts) and _is_extra(os.path.splitext(parts[-1])[0], parts[:-1])
 
 
+@functools.lru_cache(maxsize=8192)  # a season's checks ask for the same names about a hundred times a file
 def ids_from_path(canonical_path: str) -> MediaIds:
     """Parse ids, season and episode from a TRaSH/Jellyfin-style path.
 

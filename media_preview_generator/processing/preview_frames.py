@@ -28,6 +28,7 @@ from .ffmpeg_exits import (
     gpu_fallback_announcement,
     working_folder_failure,
 )
+from .file_waits import FileMustWait
 from .frame_cache import FrameCache, get_frame_cache
 from .generator import generate_images
 from .preview_sources import SourceFile, frame_extraction_key
@@ -40,6 +41,8 @@ if TYPE_CHECKING:
 # Where a set of frames came from, as each publisher's result reports it to the Job UI.
 EXTRACTED = "extracted"
 CACHE_HIT = "cache_hit"
+# How long a file is kept aside for another job that is making its previews, before a worker looks again.
+OTHER_JOB_LIMIT_S = 600.0
 
 
 @dataclass(frozen=True)
@@ -96,15 +99,19 @@ def held_frame_slot(
     canonical_path: str,
     source_fingerprint: SourceFingerprint,
     cancel_check: Callable[[], bool] | None,
+    *,
+    may_wait: bool = False,
 ) -> Iterator[FrameSlot]:
     """Hold the file's generation lock, dropping the slot on the way out when its frames weren't stored.
 
-    A second webhook for the same file within the cache's TTL waits here, then skips FFmpeg. The lock is needed for a
-    regenerate too, which never reads the cache: it empties the shared folder before extracting, and another dispatch
-    for the same path could be reading those JPGs to build its BIF.
+    A second webhook for the same file within the cache's TTL waits here, then skips FFmpeg. With ``may_wait`` it waits
+    in its job instead, which takes no worker. The lock is needed for a regenerate too, which never reads the cache: it
+    empties the shared folder before extracting, and another dispatch for the same path could be reading those JPGs to
+    build its BIF.
 
     Raises:
         CancellationError: Cancelled while another job held the file.
+        FileMustWait: With ``may_wait``, another job holds the file.
     """
     # Anchored at ``tmp_folder``, which stays the same across jobs, not at the per-job ``working_tmp_folder``: the
     # cache has to outlive a job. An empty root would put it in the working directory (often ``/`` under gunicorn).
@@ -116,6 +123,13 @@ def held_frame_slot(
     while not lock.acquire(timeout=0.5):
         if cancel_check and cancel_check():
             raise CancellationError("Cancelled while waiting for another job on the same file")
+        if may_wait:
+            logger.info(
+                "Another job is making the previews of {}. This job goes on with it once that is done; the worker "
+                "takes other files meanwhile.",
+                canonical_path,
+            )
+            raise FileMustWait("another job", lambda: not lock.locked(), OTHER_JOB_LIMIT_S)
 
     try:
         yield slot

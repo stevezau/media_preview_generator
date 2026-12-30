@@ -23,14 +23,8 @@
     const esc = (value) => escapeHtml(value == null ? '' : String(value));
 
     const api = window.MPGShared.requestJson;
-    const { infoIcon, health } = window.MPGShared;
-
-    function errorText(r, fallback) {
-        const error = r.data && r.data.error;
-        if (typeof error === 'string' && error) return error;
-        if (error && typeof error === 'object' && error.message) return error.message;
-        return `${fallback} (HTTP ${r.status})`;
-    }
+    const { errorText, infoIcon, health } = window.MPGShared;
+    const { CONTAINERS, answers: factsAreCurrent, systemName } = window.NodeCommand;
 
     // Disabling the focused button drops focus to <body>, outside the dialog, where Esc and Tab no longer reach it;
     // focus goes back to the button once it works again.
@@ -83,17 +77,10 @@
         return [state.tone, node.state === 'ready' ? `✓ ${state.label}` : state.label];
     }
 
-    // In these the node didn't just answer as itself, so its cores, GPUs, load and files running are an old answer
-    // (or another machine's): the card says when it was seen instead.
-    const OLD_FACTS = ['offline', 'connecting', 'disabled', 'key_refused', 'duplicate'];
     // Only these can have files running on them.
     const TAKES_FILES = ['ready', 'gpu_lost', 'access_problem'];
     // Only these give workers: in every other state the node gets no work at all, CPU work included.
     const GIVES_WORKERS = ['ready', 'gpu_lost'];
-
-    function factsAreCurrent(node) {
-        return !OLD_FACTS.includes(node.state);
-    }
 
     // A linked node calls this app, which has no address for it.
     function isLinked(node) {
@@ -127,13 +114,6 @@
 
     function isPlexDb(node) {
         return roles(node).includes(ROLE_PLEX_DB);
-    }
-
-    // The system's name as people say it, when its icon stands for it: a node reports "Windows", "Darwin" or "Linux".
-    function systemName(node) {
-        const os = String((node.platform || {}).os || '').toLowerCase();
-        if (os.startsWith('win')) return 'Windows';
-        return os === 'darwin' ? 'macOS' : '';
     }
 
     function gpus(node) {
@@ -186,7 +166,7 @@
 
     // ---------- list ---------------------------------------------------------------------------------------------
 
-    const page = { nodes: [], thisApp: null, appVersion: '', loaded: false, timer: null, loading: false, checking: false, openId: null, writes: 0, pausing: new Set() };
+    const page = { nodes: [], thisApp: null, appVersion: '', appCommit: '', appReleased: false, loaded: false, timer: null, loading: false, checking: false, openId: null, writes: 0, pausing: new Set() };
 
     function nodeIcon(node) {
         const system = systemName(node);
@@ -347,6 +327,8 @@
         if (!FIX_TAB[node.state]) return '';
         const [tone, text] = stateOf(node);
         const name = esc(node.name || node.id);
+        // A node behind this app is updated from here; one ahead of it waits for the app's own update.
+        const [act, label] = node.state === 'update_needed' && node.cause !== 'app_behind' ? ['update', 'Update'] : ['fix', 'Fix'];
         const checkText = node.checking ? 'Checking…' : 'Check again';
         // An offline node is checked less and less often: someone who just fixed it needn't wait. One that calls the
         // app is noticed when it calls. aria-disabled keeps the focus on the button while it checks.
@@ -358,7 +340,7 @@
                     <i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i>
                     <span>${esc(node.reason || text)}</span>
                     ${check}
-                    <button type="button" class="btn btn-sm btn-warning" data-act="fix" aria-label="Fix ${name}">Fix</button>
+                    <button type="button" class="btn btn-sm btn-warning" data-act="${act}" aria-label="${label} ${name}">${label}</button>
                 </div>`;
     }
 
@@ -499,6 +481,8 @@
         }
         page.nodes = Array.isArray(r.data && r.data.nodes) ? r.data.nodes : [];
         page.appVersion = (r.data && r.data.app_version) || '';
+        page.appCommit = (r.data && r.data.app_commit) || '';
+        page.appReleased = Boolean(r.data && r.data.app_released);
         page.thisApp = (r.data && r.data.this_app) || null;
         const first = !page.loaded;
         page.loaded = true;
@@ -600,6 +584,18 @@
             return;
         }
         replaceNode(r.data);
+    }
+
+    function openUpdate(node) {
+        const id = node.id;
+        const name = node.name || node.id;
+        window.NodeUpdate.open(node, {
+            appVersion: page.appVersion,
+            appCommit: page.appCommit,
+            appReleased: page.appReleased,
+            onRow: replaceNode,
+            onRemoved: () => nodeRemoved(id, name),
+        });
     }
 
     function openFromHash() {
@@ -982,7 +978,7 @@
         switch (kind) {
             case 'auth':
                 if (add.view === 'plexdb') {
-                    return "Key refused: the node at this address was started with another key. Run the command above there again (in Docker, first remove the old one: docker rm -f plex-marker-agent), or click Connect by address instead and enter its key.";
+                    return `Key refused: the node at this address was started with another key. Run the command above there again (in Docker, first remove the old one: docker rm -f ${CONTAINERS.plexDb}), or click Connect by address instead and enter its key.`;
                 }
                 return "Key refused. Copy the key again from the node's log (Docker) or node.json (Windows and macOS, where the installer also prints it), or use the NODE_KEY (or AGENT_TOKEN) you set.";
             case 'unreachable':
@@ -992,16 +988,16 @@
                 // A node on another protocol says which version it runs; anything else isn't a node of this app.
                 if (error.node_version) return error.message;
                 if (error.reason === 'this_app') {
-                    return "This address is this app itself, not a node. Use the address of the machine running the node, with the node's port (9494 unless you set NODE_PORT).";
+                    return "This address is this app itself, not a node. Use the address of the machine running the node, with the node's port (9494 unless the installer printed another or you set NODE_PORT).";
                 }
                 if (error.reason === 'other_app') {
-                    return "This address is another copy of this app, not a node. Run that machine as a node (MODE=node) and use the node's port (9494 unless you set NODE_PORT).";
+                    return "This address is another copy of this app, not a node. Run that machine as a node (MODE=node) and use the node's port (9494 unless the installer printed another or you set NODE_PORT).";
                 }
                 if (error.reason === 'web_page') {
-                    return "This address answers with a web page, not a node. Check the address and the port: a node uses 9494 unless you set NODE_PORT.";
+                    return "This address answers with a web page, not a node. Check the address and the port: a node uses 9494 unless the installer printed another or you set NODE_PORT.";
                 }
                 if (error.reason === 'not_a_node') {
-                    return 'Something else answers at this address, not a node. Check the address and the port: a node uses 9494 unless you set NODE_PORT.';
+                    return 'Something else answers at this address, not a node. Check the address and the port: a node uses 9494 unless the installer printed another or you set NODE_PORT.';
                 }
                 return `Something answered, but not as a node this app can use. Update the node to the same version as this app${page.appVersion ? ` (${page.appVersion})` : ''}.`;
             case 'request':
@@ -1611,9 +1607,9 @@
         const state = $('#nodeConnState');
         state.classList.toggle('d-none', !linked);
         state.textContent = linked ? connectionText(node) : '';
-        $('#nodeLinkBtn').textContent = linked ? 'New command' : 'Let the node connect to this app';
+        $('#nodeLinkBtn').textContent = linked ? 'Reconnect this node' : 'Let the node connect to this app';
         $('#nodeLinkHint').textContent = linked
-            ? 'For a node that lost its config folder, to move it to another machine, or to update a Mac.'
+            ? 'For a node that lost its settings or moved to another machine.'
             : 'The node then needs no open port, and its address can change.';
     }
 
@@ -2007,13 +2003,21 @@
         const ok = check.ok !== false;
         const sev = check.severity || 'info';
         let badge = '';
-        if (!ok && check.fix_where === 'node') {
+        if (!ok && check.fix_where === 'node' && check.fix_tab !== 'update') {
             badge = '<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="This app can\'t change this for you: fix it on the node\'s machine.">Fix on the node</span>';
         } else if (ok && sev === 'critical') {
             badge = '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle" title="Required check, passing.">Required</span>';
         }
         const row = health.checkRow(check, { tone: ok ? 'ok' : (sev === 'critical' ? 'bad' : 'warn'), badge });
         const acts = $('.rd-acts', row);
+        if (!ok && check.fix_tab === 'update') {
+            const update = document.createElement('button');
+            update.type = 'button';
+            update.className = 'btn btn-sm btn-warning nd-health-fix';
+            update.textContent = check.fix_label || 'Update';
+            update.addEventListener('click', () => openUpdate(openNodeObj()));
+            acts.appendChild(update);
+        }
         if (!ok && ['media', 'settings', 'overview'].includes(check.fix_tab)) {
             const fix = document.createElement('button');
             fix.type = 'button';
@@ -2119,6 +2123,7 @@
             edit: (node) => openNode(node.id, 'settings'),
             health: (node) => openNode(node.id, 'health'),
             fix: (node) => openNode(node.id, FIX_TAB[node.state]),
+            update: openUpdate,
             check: checkOne,
             pause: togglePause,
             remove: removeNode,

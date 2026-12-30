@@ -14,8 +14,8 @@ def _is_setup_state(data: Any) -> bool:
 
 
 # Whether a file's contents have its shape. One that doesn't (cut short by a full disk, or edited by hand) must not be
-# used: settings.json would read as a new install, open without signing in, and schedules.json as no schedules while
-# their crons go on running.
+# used: settings.json would read as a new install, which lets its first visitor choose the access token, and
+# schedules.json as no schedules while their crons go on running.
 _SHAPES: dict[str, Callable[[Any], bool]] = {
     "settings.json": lambda data: isinstance(data, dict),
     # Its schedules an object too: a load that meets anything else fails part way, as on a corrupt file.

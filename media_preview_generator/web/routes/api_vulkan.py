@@ -16,7 +16,7 @@ from flask import jsonify
 
 from ...gpu import vulkan_check, vulkan_diagnosis
 from ...gpu.cache import ensure_gpu_cache
-from ..auth import setup_or_auth_required
+from ..auth import api_token_required
 from . import api
 
 
@@ -56,14 +56,14 @@ def _credits_text_lines() -> list[str]:
 
 
 @api.route("/system/vulkan")
-@setup_or_auth_required
+@api_token_required
 def get_vulkan():
     """Return container Vulkan device info and warn if misconfigured for DV5."""
     return jsonify(vulkan_diagnosis.get_vulkan_info())
 
 
 @api.route("/system/vulkan/debug")
-@setup_or_auth_required
+@api_token_required
 def get_vulkan_debug():
     """Return a plain-text Vulkan diagnostic bundle for GitHub issue reports.
 

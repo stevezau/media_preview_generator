@@ -1,0 +1,22 @@
+# The landing page's "What it takes over" table, the same rows as README.md's. `plex_only` jobs exist only in Plex.
+- name: Preview thumbnails
+  note: BIF files and trickplay
+  url: /how-to/
+  runs_on: GPU or CPU
+- name: Skip Intro and Skip Credits
+  url: /skip-intro-credits/
+  runs_on: GPU or CPU
+- name: Loudness analysis
+  note: For even volume
+  url: /plex-loudness-normalization/
+  runs_on: CPU
+  plex_only: true
+- name: Voice activity
+  note: For subtitle sync
+  url: /plex-subtitle-auto-sync/
+  runs_on: CPU
+  plex_only: true
+- name: Chapter thumbnails
+  url: /guides/#plex-chapter-thumbnails
+  runs_on: CPU
+  plex_only: true

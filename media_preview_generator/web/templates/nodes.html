@@ -97,7 +97,7 @@
                         </div>
                         <div class="sm-fld">
                             <label class="sm-lab" for="addNodeUrl">Address
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How this app reaches the node, with its port: 9494 unless you set NODE_PORT."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How this app reaches the node, with its port: 9494 unless the installer printed another or you set NODE_PORT."><i class="bi bi-info-circle"></i></button>
                             </label>
                             <input type="url" class="form-control font-monospace" id="addNodeUrl" autocomplete="off" placeholder="http://host.lan:9494">
                         </div>
@@ -109,7 +109,7 @@
                         </div>
                     </div>
                     <div class="sm-hint nd-address-only">The node prints its key in its log on first start. On Windows and macOS, the installer prints it and node.json holds it.</div>
-                    <div class="sm-hint nd-plexdb-only">When the command has finished, check the address and click Connect.</div>
+                    <div class="sm-hint nd-plexdb-only">When the command has finished, check the address and click Connect. On a Mac, use the port the installer printed.</div>
                     <div class="sm-warnline bad d-none" id="addNodeError" role="alert"></div>
                     <div class="sm-card d-none" id="addNodeProbe" role="status"></div>
                     <div class="sm-fld d-none" id="addNodeFor">
@@ -292,6 +292,22 @@
     </div>
 </div>
 
+<!-- Updates one node. After #nodeModal, so it opens over it from Setup Health. node_update.js fills the body. -->
+<div class="modal fade sm-modal nd-modal" id="nodeUpdateModal" tabindex="-1" aria-hidden="true" aria-labelledby="nodeUpdateTitle">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header sm-header">
+                <span class="sm-logo"><i class="bi bi-arrow-up-circle" aria-hidden="true"></i></span>
+                <div class="sm-title">
+                    <h5 class="modal-title sm-name" id="nodeUpdateTitle"></h5>
+                </div>
+                <button type="button" class="btn-close flex-shrink-0" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body nd-add-body" id="nodeUpdateBody"></div>
+        </div>
+    </div>
+</div>
+
 <template id="infoNodesWhatTpl">
     <p>A <strong>worker node</strong> lends its GPU or CPU: this app hands it one heavy step of a file (frames, loudness, voice activity, or Intro &amp; Credits detection) and gets the result back. It gets no server token and writes nothing outside its own temp folder.</p>
     <p>A <strong>Plex database node</strong> runs where Plex runs (also on Windows and macOS) and opens Plex's database for Intro &amp; Credits, chapter thumbnails, loudness, voice activity and Library Health counts.</p>
@@ -307,5 +323,6 @@
 <script src="{{ url_for('static', filename='js/node_command.js') }}"></script>
 <script src="{{ url_for('static', filename='js/node_pairing.js') }}"></script>
 <script src="{{ url_for('static', filename='js/plex_db_node.js') }}"></script>
+<script src="{{ url_for('static', filename='js/node_update.js') }}"></script>
 <script src="{{ url_for('static', filename='js/nodes.js') }}"></script>
 {% endblock %}

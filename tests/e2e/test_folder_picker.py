@@ -11,12 +11,9 @@ from ._helpers import drive_wizard_to, expect_modal_shown, watch_modal_shown
 from ._mocks import (
     _fulfill_json,
     capture_posts,
-    capture_settings_save,
     mock_browse_directories,
     mock_dashboard_defaults,
-    mock_plex_libraries,
-    mock_setup_status,
-    mock_validate_plex_config_folder,
+    mock_wizard,
 )
 
 
@@ -53,17 +50,10 @@ def _go_to(page: Page, path: str) -> None:
     expect(page.locator("#folderPickerSelectedPath")).to_have_text(path)
 
 
-def _wizard_mocks(page: Page) -> None:
-    mock_plex_libraries(page)
-    capture_settings_save(page)
-    mock_setup_status(page, complete=False)
-    mock_validate_plex_config_folder(page, valid=True)
-
-
 @pytest.mark.e2e
 class TestFolderPicker:
     def test_picker_opens_at_the_path_in_the_field(self, wizard_page: Page, app_url_wizard: str) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         # Echo mode: the box shows whatever path the picker asked for.
         mock_browse_directories(wizard_page)
         queries = _browse_queries(wizard_page)
@@ -73,7 +63,7 @@ class TestFolderPicker:
         assert [q["path"] for q in queries] == [["/config"]]
 
     def test_typing_and_enter_navigates(self, wizard_page: Page, app_url_wizard: str) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
         _open_picker_via_wizard(wizard_page, app_url_wizard)
         queries = _browse_queries(wizard_page)
@@ -82,7 +72,7 @@ class TestFolderPicker:
         assert [q["path"] for q in queries] == [["/data"]]
 
     def test_up_button_disabled_at_root(self, wizard_page: Page, app_url_wizard: str) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
         _open_picker_via_wizard(wizard_page, app_url_wizard)
 
@@ -90,7 +80,7 @@ class TestFolderPicker:
         expect(wizard_page.locator("#folderPickerUpBtn")).to_be_disabled()
 
     def test_clicking_folder_row_drills_in(self, wizard_page: Page, app_url_wizard: str) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
         _open_picker_via_wizard(wizard_page, app_url_wizard)
 
@@ -100,7 +90,7 @@ class TestFolderPicker:
         expect(wizard_page.locator("#folderPickerPathInput")).to_have_value("/data")
 
     def test_up_and_breadcrumb_go_to_a_parent_folder(self, wizard_page: Page, app_url_wizard: str) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
         _open_picker_via_wizard(wizard_page, app_url_wizard, start="/a/b/c")
         selected = wizard_page.locator("#folderPickerSelectedPath")
@@ -114,7 +104,7 @@ class TestFolderPicker:
         assert [q["path"] for q in queries] == [["/a/b"], ["/a"]]
 
     def test_show_hidden_asks_for_hidden_folders(self, wizard_page: Page, app_url_wizard: str) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
         queries = _browse_queries(wizard_page)
         _open_picker_via_wizard(wizard_page, app_url_wizard)
@@ -127,7 +117,7 @@ class TestFolderPicker:
     def test_a_folder_that_cannot_be_read_says_why_and_keeps_the_typed_path(
         self, wizard_page: Page, app_url_wizard: str
     ) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
         wizard_page.route(
             "**/api/system/browse?path=%2Fnope",
@@ -143,7 +133,7 @@ class TestFolderPicker:
         expect(wizard_page.locator("#folderPickerPathInput")).to_have_value("/nope")
 
     def test_pick_button_closes_modal_and_populates_input(self, wizard_page: Page, app_url_wizard: str) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
         _open_picker_via_wizard(wizard_page, app_url_wizard)
         _go_to(wizard_page, "/data")
@@ -194,7 +184,7 @@ class TestFolderPicker:
     def test_a_start_folder_that_will_not_open_leaves_nothing_to_pick(
         self, wizard_page: Page, app_url_wizard: str
     ) -> None:
-        _wizard_mocks(wizard_page)
+        mock_wizard(wizard_page)
         mock_browse_directories(wizard_page)
         wizard_page.route(
             "**/api/system/browse?path=%2Fnope",

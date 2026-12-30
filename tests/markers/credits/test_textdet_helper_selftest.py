@@ -361,7 +361,7 @@ class StubTextDet:
     class ModelError(TextDetError):
         pass
 
-    class WebGpuSessionError(TextDetError):
+    class GpuSessionError(TextDetError):
         pass
 
     def __init__(
@@ -377,9 +377,11 @@ class StubTextDet:
         webgpu_error=None,
         cpu_error=None,
         gpu_fail_after=None,
+        openvino=("{domain: 0 bus: 0x65 device: 0 function: 0}", "{domain: 0 bus: 0x2 device: 0 function: 0}"),
     ):
         self.clock = clock
         self.devices = [SimpleNamespace(device=SimpleNamespace(metadata={"pci_bus_id": pci})) for pci in addresses]
+        self.openvino_gpus = [SimpleNamespace(ep_metadata={"DEVICE_PCI_INFO": info}) for info in openvino]
         self.gpu_ms, self.cpu_ms = gpu_ms, cpu_ms
         self.gpu_counts = gpu_counts if gpu_counts is not None else list(range(th.SELFTEST_FRAMES))
         self.gpu_shift, self.gpu_large_shift = gpu_shift, gpu_large_shift
@@ -387,7 +389,7 @@ class StubTextDet:
         self.frame_sizes: list[tuple] = []
         self.webgpu_error, self.cpu_error, self.gpu_fail_after = webgpu_error, cpu_error, gpu_fail_after
         self.cpu_sessions: list[tuple] = []
-        self.webgpu_sessions: list = []
+        self.gpu_sessions: list = []
         self.listed = 0
 
     def cpu_session(self, model, threads=2):
@@ -400,8 +402,11 @@ class StubTextDet:
         self.listed += 1
         return self.devices
 
-    def webgpu_session(self, model, device, threads=2):
-        self.webgpu_sessions.append(device)
+    def openvino_devices(self):
+        return self.openvino_gpus
+
+    def gpu_session(self, model, device, threads=2):
+        self.gpu_sessions.append(device)
         if self.webgpu_error is not None:
             raise self.webgpu_error
         return "gpu-session"
@@ -409,7 +414,7 @@ class StubTextDet:
     def TextDetector(self, session, *, backend):  # the name textdet exports
         if backend == "cpu":
             return StubDetector(self.cpu_counts, self.cpu_ms, self.clock, backend="cpu")
-        return StubDetector(self.gpu_counts, self.gpu_ms, self.clock, backend="webgpu",
+        return StubDetector(self.gpu_counts, self.gpu_ms, self.clock, backend=backend,
                             fail_after=self.gpu_fail_after, shift=self.gpu_shift,
                             large_shift=self.gpu_large_shift)  # fmt: skip
 
@@ -425,7 +430,7 @@ class StubReader:
         self.detector, self.differs = detector, differs
 
     def read(self, frames):
-        word = "gpu" if self.differs and self.detector.backend == "webgpu" else "cpu"
+        word = "gpu" if self.differs and self.detector.backend != "cpu" else "cpu"
         return [[f"NAME {i} {word}."] for i in range(len(frames))]
 
     def read_scripts(self, frames):
@@ -439,7 +444,7 @@ class StubTextRec:
         self.gpu_reads_differ, self.webgpu_error = gpu_reads_differ, webgpu_error
         self.script_webgpu_error = script_webgpu_error
         self.cpu_sessions: list[tuple] = []
-        self.webgpu_sessions: list = []
+        self.gpu_sessions: list = []
         self.script_sessions: list[tuple] = []
         self.readers: list[list] = []
 
@@ -447,8 +452,8 @@ class StubTextRec:
         self.cpu_sessions.append((model, threads))
         return "cpu-rec-session"
 
-    def webgpu_session(self, model, device, threads=2):
-        self.webgpu_sessions.append(device)
+    def gpu_session(self, model, device, threads=2):
+        self.gpu_sessions.append(device)
         if self.webgpu_error is not None:
             raise self.webgpu_error
         return "gpu-rec-session"
@@ -457,7 +462,7 @@ class StubTextRec:
         self.script_sessions.append(("cpu", model))
         return f"cpu-script-session {model}"
 
-    def script_webgpu_session(self, model, device, threads=2):
+    def script_gpu_session(self, model, device, threads=2):
         self.script_sessions.append(("webgpu", model))
         if self.script_webgpu_error is not None:
             raise self.script_webgpu_error
@@ -577,7 +582,7 @@ class TestHelperProcessBackendChoice:
             "selftest": None,
             "reason": f"WebGPU would run on {listed[0][0]}, a software renderer, not on this GPU",
         }
-        assert stub.webgpu_sessions == []  # checked before a session is built on it
+        assert stub.gpu_sessions == []  # checked before a session is built on it
 
     @pytest.mark.parametrize(
         "listed",
@@ -632,13 +637,13 @@ class TestHelperProcessBackendChoice:
     @pytest.mark.parametrize(
         "listed", [[("Test GPU", th.VK_DISCRETE_GPU)], [], None], ids=["hardware-listed", "none-listed", "unknown"]
     )
-    def test_a_webgpu_session_error_is_a_cpu_fallback_not_a_crash(self, selftest_clock, adapters, listed):
+    def test_a_gpu_session_error_is_a_cpu_fallback_not_a_crash(self, selftest_clock, adapters, listed):
         # Dawn gave no adapter, whatever Vulkan lists (a GPU Dawn rejects, say): the GPU can't run text detection here,
         # a verdict for the process rather than a failure that is tried again. A GPU that has served and then comes back
         # this way is a failure all the same (_accept_gpu_helper).
         adapters[0] = listed
         stub = StubTextDet(
-            selftest_clock, webgpu_error=StubTextDet.WebGpuSessionError("providers: ['CPUExecutionProvider']")
+            selftest_clock, webgpu_error=StubTextDet.GpuSessionError("providers: ['CPUExecutionProvider']")
         )
         detector, ready = self._start(stub)
         assert detector.backend == "cpu"
@@ -651,13 +656,38 @@ class TestHelperProcessBackendChoice:
         detector, ready = self._start(stub)
         assert detector.backend == "cpu"
         assert ready["reason"] == "no WebGPU device is this GPU (2 found)"
-        assert stub.webgpu_sessions == []  # no session was built on someone else's device
+        assert stub.gpu_sessions == []  # no session was built on someone else's device
 
     def test_the_session_is_built_on_the_workers_own_ep_device(self, selftest_clock):
         stub = StubTextDet(selftest_clock, addresses=("0000:07:00.0", "0000:02:00.0"))
         detector, ready = self._start(stub)
         assert detector.backend == "webgpu" and ready["backend"] == "webgpu"
-        assert stub.webgpu_sessions == [stub.devices[1]]
+        assert stub.gpu_sessions == [stub.devices[1]]
+
+    def test_openvino_runs_on_the_workers_own_gpu_after_the_same_self_test(self, selftest_clock, monkeypatch):
+        monkeypatch.setattr(th, "_vulkan_adapters", lambda: pytest.fail("OpenVINO doesn't run on Vulkan"))
+        stub = StubTextDet(selftest_clock)
+        detector, ready = self._start(stub, backend="openvino")
+        assert detector.backend == "openvino" and ready["backend"] == "openvino"
+        assert ready["selftest"]["pictures"] == 31 and ready["selftest"]["wrong"] == 0
+        assert stub.gpu_sessions == [stub.openvino_gpus[1]]
+        assert stub.listed == 0  # WebGPU's plugin isn't loaded beside it
+
+    @pytest.mark.parametrize(
+        ("stub", "reason"),
+        [
+            ({"openvino": ()}, "no OpenVINO device is this GPU (0 found)"),
+            ({"webgpu_error": RuntimeError("no kernel")}, "the OpenVINO session failed: RuntimeError: no kernel"),
+            ({"webgpu_error": StubTextDet.GpuSessionError("on the CPU")},
+             "this GPU has no usable OpenVINO adapter: on the CPU"),
+            ({"gpu_shift": 1}, "the GPU got 19 of 31 test pictures wrong"),
+        ],
+        ids=["no-device", "failed", "no-provider", "other-boxes"],
+    )  # fmt: skip
+    def test_openvino_that_cant_serve_says_why(self, selftest_clock, stub, reason):
+        detector, ready = self._start(StubTextDet(selftest_clock, **stub), backend="openvino")
+        assert detector.backend == "cpu" and ready["backend"] == "cpu"
+        assert ready["reason"].startswith(reason)
 
     def test_a_cpu_helper_never_lists_the_vulkan_adapters(self, selftest_clock, monkeypatch):
         monkeypatch.setattr(th, "_vulkan_adapters", lambda: pytest.fail("a CPU helper has no adapter to check"))
@@ -781,7 +811,7 @@ def test_a_gpu_whose_reads_differ_serves_from_the_cpu_in_the_helper_process(monk
     assert ready["backend"] == "cpu" and ready["selftest"]["same_text"] is False
     assert ready["reason"] == "the GPU got 3 of 31 test pictures wrong"
     # Both models on each side: the recognition model's GPU session on the same EP device, a CPU session beside it.
-    assert len(rec.webgpu_sessions) == 1 and rec.cpu_sessions == [("/m/rec.onnx", 2)]
+    assert len(rec.gpu_sessions) == 1 and rec.cpu_sessions == [("/m/rec.onnx", 2)]
 
 
 def test_a_recognition_session_that_fails_on_the_gpu_is_a_cpu_fallback_this_time(monkeypatch):

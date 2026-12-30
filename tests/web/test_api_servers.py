@@ -2349,3 +2349,88 @@ class TestTrickplayOptionsRoute:
 
         assert response.status_code == 400
         assert response.get_json()["error"] == "trickplay-options is Jellyfin-only"
+
+
+class TestCheckFiles:
+    """POST /api/servers/<id>/check-files: the wizard's check of one real file from each library."""
+
+    @pytest.fixture
+    def film(self, tmp_path, monkeypatch):
+        """A film Jellyfin lists under /data and this app has under tmp_path; returns its path here."""
+        from media_preview_generator.servers.base import MediaItem
+
+        folder = tmp_path / "movies"
+        folder.mkdir()
+        file = folder / "Film.mkv"
+        file.write_bytes(b"x")
+        item = MediaItem(id="i1", library_id="1", title="Film", remote_path="/data/movies/Film.mkv", media_type="movie")
+        monkeypatch.setattr(JellyfinServer, "list_items", lambda self, library_id, **_: iter([item]))
+        _seed_media_servers(
+            [
+                {
+                    "id": "jf",
+                    "type": "jellyfin",
+                    "name": "Jellyfin",
+                    "enabled": True,
+                    "url": "http://jf:8096",
+                    "auth": {"method": "api_key", "api_key": "secret-key"},
+                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
+                    "path_mappings": [],
+                }
+            ]
+        )
+        return file
+
+    def _check(self, client, auth_headers, body, server="jf"):
+        return client.post(f"/api/servers/{server}/check-files", headers=auth_headers, json=body)
+
+    def test_the_rows_on_screen_are_used_and_not_saved(self, client, auth_headers, film):
+        rows = [{"remote_prefix": "/data", "local_prefix": str(film.parents[1])}]
+
+        assert self._check(client, auth_headers, {}).get_json()["files"][0]["status"] == "not_found"
+        answer = self._check(client, auth_headers, {"path_mappings": rows}).get_json()
+
+        assert (answer["files"][0]["status"], answer["files"][0]["local_path"]) == ("ok", str(film))
+        assert _read_media_servers()[0]["path_mappings"] == []
+
+    def test_the_saved_rows_are_used_without_any(self, client, auth_headers, film):
+        servers = _read_media_servers()
+        servers[0]["path_mappings"] = [{"remote_prefix": "/data", "local_prefix": str(film.parents[1])}]
+        _seed_media_servers(servers)
+
+        assert self._check(client, auth_headers, {}).get_json()["files"][0]["status"] == "ok"
+
+    def test_the_ticks_on_screen_are_used_and_not_saved(self, client, auth_headers, film):
+        def libraries(body):
+            return [row["library_id"] for row in self._check(client, auth_headers, body).get_json()["files"]]
+
+        assert libraries({"library_ids": []}) == []
+        servers = _read_media_servers()
+        servers[0]["libraries"][0]["enabled"] = False
+        _seed_media_servers(servers)
+        assert libraries({}) == []
+
+        assert libraries({"library_ids": ["1"]}) == ["1"]
+        assert _read_media_servers()[0]["libraries"][0]["enabled"] is False
+
+    @pytest.mark.parametrize("rows", ["x", [1], [{"remote_prefix": "/data"}]])
+    def test_rows_of_the_wrong_shape_are_refused(self, client, auth_headers, film, rows):
+        assert self._check(client, auth_headers, {"path_mappings": rows}).status_code == 400
+
+    def test_library_ids_that_are_no_list_are_refused(self, client, auth_headers, film):
+        assert self._check(client, auth_headers, {"library_ids": "1"}).status_code == 400
+
+    def test_a_server_that_cant_be_listed_says_why_without_its_key(self, client, auth_headers, film, monkeypatch):
+        def refuse(self, library_id, **_):
+            raise RuntimeError("HTTP 401 for http://jf:8096/Items?api_key=secret-key")
+
+        monkeypatch.setattr(JellyfinServer, "list_items", refuse)
+
+        answer = self._check(client, auth_headers, {})
+
+        assert answer.get_json()["files"][0]["status"] == "unlisted"
+        assert "HTTP 401" in answer.get_json()["files"][0]["reason"]
+        assert "secret-key" not in answer.get_data(as_text=True)
+
+    def test_an_unknown_server_is_a_404(self, client, auth_headers, film):
+        assert self._check(client, auth_headers, {}, server="nope").status_code == 404

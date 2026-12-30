@@ -36,6 +36,9 @@ issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests
   calculates where an intro or the credits are, with its tests: at most 800 lines, every check green, nothing above LOW
   in the AI review of that push, and no release pull request open. Keep a pull request a draft to stop it.
 - Rulesets: `dev` and `main` take only pull requests with green required checks and can't be force-pushed or deleted.
+  A pull request into `dev` needn't have the latest `dev` in it: that made every open one rerun its checks after each
+  merge. Two that clash show up in the runs on `dev` after the second merge. A red lint, unit, e2e or image build there
+  stops the `:dev` image; the Plex database node image, the Mac and Windows nodes and the plugins only show red.
   Only the owner creates or moves tags. A token with write access could still merge a green pull request. That publishes
   nothing: CI publishes images, plugins and the docs site only for the owner's own push.
 - `no_merge_guard.py` lets an agent merge into `dev` (`gh pr merge <number> --merge` as the whole command) and use
@@ -58,6 +61,9 @@ issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests
 - **`@claude`** ([claude.yml](../.github/workflows/claude.yml)) answers only the owner. It reads unless the comment says
   `@claude go`, which builds. It can't push `dev`, `main` or tags or edit `.claude/`, and secrets are scrubbed from what
   it runs.
+- **Macs:** GitHub often has none free and cancels the job after about 15 minutes, so the run turns red untested.
+  [mac-restart.yml](../.github/workflows/mac-restart.yml) starts the two Mac node workflows again on `dev` and on open
+  pull requests, up to five times.
 - `tests/test_ai_workflow_policy.py` fails if a workflow gives Claude tools on a stranger's text. Every bot job reaches
   only GitHub, Anthropic and the package registries it needs.
 - Known gap: a hijacked `@claude` run could add or replace a file on an existing GitHub release. The Jellyfin plugin

@@ -10,18 +10,12 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from ._helpers import expect_wizard_step
+from ._helpers import expect_wizard_step, fill_emby_connection
 from ._mocks import (
-    _fulfill_json,
     capture_servers_save,
-    capture_settings_save,
     mock_emby_password_auth,
     mock_jellyfin_quick_connect,
     mock_servers_test_connection,
-    mock_settings_get,
-    mock_setup_status,
-    mock_setup_token_info,
-    mock_system_status,
     mock_wizard,
 )
 
@@ -29,11 +23,7 @@ from ._mocks import (
 @pytest.mark.e2e
 class TestEmbyInline:
     def test_emby_password_save_advances_to_step3(self, wizard_page: Page, app_url_wizard: str) -> None:
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_settings_get(wizard_page)
-        mock_system_status(wizard_page)
-        mock_setup_token_info(wizard_page, env_controlled=False)
+        mock_wizard(wizard_page)
         mock_emby_password_auth(wizard_page, ok=True)
         mock_servers_test_connection(wizard_page, ok=True, server_name="Test Emby")
         captured = capture_servers_save(wizard_page, vendor="emby")
@@ -77,11 +67,7 @@ class TestEmbyInline:
     def test_saving_the_same_address_again_after_back_updates_the_server(
         self, wizard_page: Page, app_url_wizard: str
     ) -> None:
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_settings_get(wizard_page)
-        mock_system_status(wizard_page)
-        mock_setup_token_info(wizard_page, env_controlled=False)
+        mock_wizard(wizard_page)
         mock_emby_password_auth(wizard_page, ok=True)
         mock_servers_test_connection(wizard_page, ok=True, server_name="Test Emby")
         created = capture_servers_save(wizard_page, vendor="emby")
@@ -125,10 +111,6 @@ class TestEmbyInline:
 @pytest.mark.e2e
 def test_back_from_step_3_keeps_the_added_server_and_next_returns(wizard_page: Page, app_url_wizard: str) -> None:
     mock_wizard(wizard_page)
-    wizard_page.route(
-        "**/api/servers/*",
-        lambda route: _fulfill_json(route, {"id": "x", "type": "emby", "path_mappings": [], "exclude_paths": []}),
-    )
     mock_emby_password_auth(wizard_page, ok=True)
     mock_servers_test_connection(wizard_page, ok=True, server_name="Test Emby")
     captured = capture_servers_save(wizard_page, vendor="emby")
@@ -159,11 +141,7 @@ def test_back_from_step_3_keeps_the_added_server_and_next_returns(wizard_page: P
 @pytest.mark.e2e
 class TestJellyfinInline:
     def test_jellyfin_quick_connect_save_advances_to_step3(self, wizard_page: Page, app_url_wizard: str) -> None:
-        capture_settings_save(wizard_page)
-        mock_setup_status(wizard_page, complete=False)
-        mock_settings_get(wizard_page)
-        mock_system_status(wizard_page)
-        mock_setup_token_info(wizard_page, env_controlled=False)
+        mock_wizard(wizard_page)
         polls = mock_jellyfin_quick_connect(wizard_page, code="ABC123", poll_attempts_until_authenticated=2)
         mock_servers_test_connection(wizard_page, ok=True, server_name="Test Jellyfin")
         captured = capture_servers_save(wizard_page, vendor="jellyfin")
@@ -202,3 +180,44 @@ class TestJellyfinInline:
                 "verify_ssl": True,
             }
         ]
+
+
+@pytest.mark.e2e
+class TestConnectionTestInSetup:
+    def test_a_failed_test_stays_on_the_form_and_test_again_succeeds(
+        self, wizard_page: Page, app_url_wizard: str
+    ) -> None:
+        mock_wizard(wizard_page)
+        mock_emby_password_auth(wizard_page)
+        mock_servers_test_connection(wizard_page, ok=False, message="Connection refused at the URL")
+        created = capture_servers_save(wizard_page, vendor="emby")
+        fill_emby_connection(wizard_page, app_url_wizard)
+
+        wizard_page.locator("#step-connect-test").click()
+
+        expect(wizard_page.locator("#connectFormError")).to_contain_text("Connection refused at the URL")
+        expect(wizard_page.locator("#step-connect-test")).to_contain_text("Test again")
+        # Setup needs a server that answers.
+        expect(wizard_page.locator("#step-connect-save")).to_have_count(0)
+        assert created == []
+
+        mock_servers_test_connection(wizard_page, server_name="Loft Emby")
+        wizard_page.locator("#step-connect-test").click()
+
+        expect(wizard_page.locator("#connectResult")).to_contain_text("Connected to Loft Emby")
+        expect(wizard_page.locator("#connectFormError")).to_be_hidden()
+
+    def test_an_empty_display_name_saves_the_servers_own_name(self, wizard_page: Page, app_url_wizard: str) -> None:
+        mock_wizard(wizard_page)
+        mock_emby_password_auth(wizard_page)
+        mock_servers_test_connection(wizard_page, server_name="Loft Emby")
+        created = capture_servers_save(wizard_page, vendor="emby")
+        fill_emby_connection(wizard_page, app_url_wizard)
+        wizard_page.locator("#step-connect-test").click()
+        save = wizard_page.locator("#step-result-save")
+        expect(save).to_have_text("Save and continue")
+
+        save.click()
+
+        expect_wizard_step(wizard_page, 3)
+        assert [body["name"] for body in created] == ["Loft Emby"]

@@ -9,6 +9,7 @@ import os
 import threading
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -18,6 +19,7 @@ from media_preview_generator import utils
 from media_preview_generator.path_mapping import expand_path_mapping_candidates, path_to_canonical_local
 from media_preview_generator.servers import plex_client
 from media_preview_generator.servers.plex_client import (
+    build_episode_title,
     expand_directory_to_media_files,
     mismatch_covered_by_mappings,
     plex_server,
@@ -366,6 +368,24 @@ class TestRequestsSentToPlex:
             retry_plex_call(plex.query, "/library/sections")
 
         assert len(server.requests) == 4
+
+
+@pytest.mark.parametrize(
+    ("show", "title", "season_episode", "named"),
+    [
+        ("Show", "Pilot", "s01e02", "Show S01E02"),
+        ("Show", "Pilot", "s33eNone", "Show Pilot"),
+        ("Show", "Pilot", "sNoneeNone", "Show Pilot"),
+        ("Show", "", "sNoneeNone", "Show"),
+        ("", "Pilot", "s01e02", "Pilot S01E02"),
+        ("", "Pilot", "sNoneeNone", "Pilot"),
+        (None, None, "s01e02", "Unknown S01E02"),
+    ],
+)
+def test_an_episode_is_named_by_its_number_or_its_own_title(show, title, season_episode, named):
+    item = SimpleNamespace(grandparentTitle=show, title=title, seasonEpisode=season_episode)
+
+    assert build_episode_title(item) == named
 
 
 class TestTriggerPlexPartialScan:

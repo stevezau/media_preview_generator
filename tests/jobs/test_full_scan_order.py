@@ -16,8 +16,8 @@ from tests.helpers.full_scan import fake_server, run_scan
 def test_full_scan_submits_requested_order(monkeypatch: pytest.MonkeyPatch, sort_by: str | None, vendor: str) -> None:
     """Mock only server I/O and dispatch, keeping processors and adapters real.
 
-    Server order deliberately differs from added-date order. Emby/Jellyfin
-    span pages, so forgetting the sort on a later page also fails this test.
+    Server order deliberately differs from added-date order. The listings span
+    pages, so forgetting the sort on a later page also fails this test.
     """
     server_type = ServerType.PLEX if vendor.startswith("plex") else ServerType(vendor)
     kind = vendor.split("_")[1] if server_type is ServerType.PLEX else "movie"
@@ -53,16 +53,15 @@ def test_full_scan_submits_requested_order(monkeypatch: pytest.MonkeyPatch, sort
     else:
         shuffle.assert_not_called()
     assert [item.canonical_path for item in items] == expected_paths
-    assert len(query_calls) == (2 if server_type is ServerType.PLEX else 4)
+    assert len(query_calls) == 4
+    if server_type is ServerType.PLEX:
+        order = {"newest": "addedAt:desc,id:asc", "oldest": "addedAt:asc,id:asc"}.get(sort_by)
+        asked = {"type": "4" if kind == "episode" else "1"} | ({"sort": order} if order else {})
+        pages = [("1", 0), ("1", 2), ("2", 0), ("2", 2)]
+        assert query_calls == [{"section": section, "start": start, **asked} for section, start in pages]
+        return
     for query in query_calls:
-        if server_type is ServerType.PLEX:
-            expected_query = {"container_start": 0, "container_size": 1000, "maxresults": 1000}
-            if vendor == "plex_episode":
-                expected_query["libtype"] = "episode"
-            if sort_by in ("newest", "oldest"):
-                expected_query["sort"] = "addedAt:desc" if sort_by == "newest" else "addedAt:asc"
-            assert query == expected_query
-        elif sort_by in ("newest", "oldest"):
+        if sort_by in ("newest", "oldest"):
             assert query["SortBy"] == "DateCreated"
             assert query["SortOrder"] == ("Descending" if sort_by == "newest" else "Ascending")
         else:

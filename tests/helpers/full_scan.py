@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import parse_qsl, urlsplit
+from xml.etree import ElementTree
 
 import pytest
 
@@ -28,19 +30,21 @@ def _sorted_rows(rows: list[dict], newest_first: bool | None) -> list[dict]:
     return sorted(rows, key=lambda row: row["added"], reverse=newest_first)
 
 
-def _plex_item(row: dict) -> SimpleNamespace:
-    return SimpleNamespace(
-        ratingKey=row["id"],
-        title=row.get("title", row["id"]),
-        addedAt=row["added"],
-        locations=row["paths"],
-        year=row.get("year"),
-        grandparentRatingKey=row.get("series"),
-        parentIndex=row.get("season"),
-        index=1,
-        # One title for every show: seasons must be told apart by the show's id.
-        grandparentTitle="Series",
-    )
+def _plex_video(row: dict) -> str:
+    # One title for every show: seasons must be told apart by the show's id.
+    attrs = {
+        "ratingKey": row["id"],
+        "title": row.get("title", row["id"]),
+        "addedAt": int(row["added"].timestamp()),
+        "year": row.get("year"),
+        "grandparentRatingKey": row.get("series"),
+        "parentIndex": row.get("season"),
+        "index": 1,
+        "grandparentTitle": "Series",
+    }
+    given = " ".join(f'{name}="{value}"' for name, value in attrs.items() if value is not None)
+    parts = "".join(f'<Media><Part file="{path}"/></Media>' for path in row["paths"])
+    return f"<Video {given}>{parts}</Video>"
 
 
 def fake_server(
@@ -56,8 +60,8 @@ def fake_server(
     A library of kind ``movie`` (or none) lists movies, any other kind lists episodes.
 
     Returns:
-        The server's config, and the list every listing query is recorded in: Plex's ``search`` keyword
-        arguments, or the ``/Items`` params of Emby and Jellyfin.
+        The server's config, and the list every listing query is recorded in: Plex's ``section``, ``type``, ``sort``
+        and ``start``, or the ``/Items`` params of Emby and Jellyfin.
     """
     server_cfg = ServerConfig(
         id="server",
@@ -75,19 +79,22 @@ def fake_server(
     queries: list[dict] = []
 
     if server_type is ServerType.PLEX:
-        sections = []
-        for library in libraries:
-            section = MagicMock(key=library.id, title=library.name, METADATA_TYPE=kinds[library.id])
+        monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", _PAGE_SIZE)
 
-            def search(*, _library_id: str = library.id, **kwargs: object) -> list[SimpleNamespace]:
-                queries.append(kwargs)
-                newest_first = {"addedAt:desc": True, "addedAt:asc": False}.get(kwargs.get("sort"))
-                return [_plex_item(row) for row in _sorted_rows(rows[_library_id], newest_first)]
+        def query(key: str, *, headers: dict[str, str]) -> ElementTree.Element:
+            url = urlsplit(key)
+            section, params = url.path.split("/")[3], dict(parse_qsl(url.query))
+            start = int(headers["X-Plex-Container-Start"])
+            queries.append({"section": section, "start": start, **params})
+            newest_first = {"addedAt:desc,id:asc": True, "addedAt:asc,id:asc": False}.get(params.get("sort", ""))
+            listed = _sorted_rows(rows[section], newest_first)[start : start + int(headers["X-Plex-Container-Size"])]
+            return ElementTree.fromstring(f"<MediaContainer>{''.join(map(_plex_video, listed))}</MediaContainer>")
 
-            section.search.side_effect = search
-            sections.append(section)
         connection = MagicMock()
-        connection.library.sections.return_value = sections
+        connection.library.sections.return_value = [
+            MagicMock(key=library.id, title=library.name, METADATA_TYPE=kinds[library.id]) for library in libraries
+        ]
+        connection.query.side_effect = query
         monkeypatch.setattr(client, "connect", lambda: connection)
         return server_cfg, queries
 

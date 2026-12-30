@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from ._helpers import expect_wizard_step
 from ._mocks import (
     capture_servers_save,
     mock_jellyfin_quick_connect,
@@ -54,26 +55,23 @@ class TestJellyfinFullWizard:
         expect(wizard_page.locator("#connectResult")).to_contain_text("Connected", timeout=5000)
         wizard_page.locator("#step-result-save").click()
 
-        # Jellyfin skips Plex-only Step 2 (library multi-select) and visits
-        # Step 3 (path mappings + exclude paths — vendor parity, 3.8+).
-        # The Plex config-folder block is hidden via #step3PlexConfigSection.
-        expect(wizard_page.locator('div.setup-step[data-step="3"]')).to_have_class("setup-step active", timeout=5000)
+        # Step 3: libraries ticked and one file of each checked. No Plex config folder.
+        expect_wizard_step(wizard_page, 3)
         expect(wizard_page.locator("#step3PlexConfigSection")).to_be_hidden()
+        expect(wizard_page.locator("#step3LibraryGrid .library-card")).to_have_count(2)
+        expect(wizard_page.locator("#fileCheckRows li")).to_have_count(1)
         wizard_page.locator("#step3Next").click()
 
-        # Step 4 — GPU + processing options.
-        expect(wizard_page.locator('div.setup-step[data-step="4"]')).to_have_class("setup-step active", timeout=5000)
-        expect(wizard_page.locator("#gpuDetecting")).to_be_hidden(timeout=3000)
+        # Step 4: hardware, with the thumbnail options under Advanced.
+        expect_wizard_step(wizard_page, 4)
+        expect(wizard_page.locator("#step4Next")).to_be_enabled()
+        wizard_page.locator("#setupHardwareAdvanced > summary").click()
         wizard_page.locator("#thumbnailInterval").fill("7")
         wizard_page.locator("#thumbnailQuality").fill("6")
         wizard_page.locator("#step4Next").click()
 
-        # Step 5 — security token.
-        expect(wizard_page.locator('div.setup-step[data-step="5"]')).to_have_class("setup-step active")
-        wizard_page.locator("#newToken").fill("jf-flow-token-42")
-        wizard_page.locator("#confirmToken").fill("jf-flow-token-42")
-        wizard_page.locator("#finishSetup").click()
-        wizard_page.wait_for_url("**/", timeout=5000)
+        # Step 5: setup is saved.
+        expect_wizard_step(wizard_page, 5)
 
         assert captured_servers == [
             {
@@ -91,5 +89,5 @@ class TestJellyfinFullWizard:
             ("/dev/nvidia0", 2),
             ("/dev/nvidia1", 2),
         ]
-        assert mocks.tokens == [{"token": "jf-flow-token-42", "confirm_token": "jf-flow-token-42"}]
-        assert mocks.completed, "POST /api/setup/complete never fired"
+        assert mocks.files_checked == [{"server_id": "srv-test-1", "path_mappings": [], "library_ids": ["1", "2"]}]
+        assert mocks.completed == [True]

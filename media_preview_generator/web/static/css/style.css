@@ -237,8 +237,7 @@ html[data-bs-theme="light"] .badge.bg-secondary {
     color: var(--bs-secondary-text-emphasis) !important;
     border-color: transparent;
 }
-html[data-bs-theme="light"] .badge.bg-success,
-html[data-bs-theme="light"] .alert-success {
+html[data-bs-theme="light"] .badge.bg-success {
     background-color: var(--bs-success-bg-subtle) !important;
     color: var(--bs-success-text-emphasis) !important;
     border-color: transparent;

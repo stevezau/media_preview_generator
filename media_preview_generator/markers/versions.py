@@ -121,10 +121,11 @@ def count_files_with_older_answers(db_path: str) -> int | None:
 
 
 def count_files_to_redo(db_path: str, settings: GlobalMarkersSettings, configs: list[ServerConfig]) -> int | None:
-    """Count the files a ``redo_older`` job over every library reads again.
+    """Count the files a ``redo_older`` job over every library takes.
 
     Those with an older answer from a detector these settings run, in a library Intro & Credits goes to. The job also
-    leaves out a file whose servers all keep their own markers, which only those servers can tell: it stays counted.
+    leaves out a file whose servers all keep their own markers, which only those servers can tell, and one that no
+    version changes in its codec (``changes.Change.codecs``), which only the file can tell: both stay counted.
 
     Args:
         db_path: Path to markers.db. It is opened read-only.

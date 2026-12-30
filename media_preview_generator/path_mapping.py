@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from typing import Any
 
 from .config.paths import normalize_prefix, path_matches_prefix
@@ -173,6 +174,14 @@ def path_mapping_candidates(remote_path: str, mappings: list[dict[str, Any]]) ->
     return candidates
 
 
+def translated_paths(path: str, mappings: list[dict[str, Any]]) -> list[str]:
+    """The distinct local forms of a path that is in a webhook sender's view or in the server's own; no disk access.
+
+    ``path`` itself is among them when one of the two views has no mapping for it.
+    """
+    return list(dict.fromkeys([*apply_webhook_prefixes(path, mappings), *apply_path_mappings(path, mappings)]))
+
+
 def library_local_folders(remote_folder: str, mappings: list[dict[str, Any]]) -> list[str]:
     """Every folder on this app's disk that holds files of a server's library folder.
 
@@ -191,6 +200,24 @@ def library_local_folders(remote_folder: str, mappings: list[dict[str, Any]]) ->
         if remote and local and folder_form(remote) != library and folder_form(remote).startswith(library):
             folders.append(local.rstrip("/") or "/")
     return folders
+
+
+def local_folders(remote_folders: Iterable[str], mappings: list[dict[str, Any]] | None) -> list[str]:
+    """:func:`library_local_folders` for all of a library's folders, in order.
+
+    A blank folder is left out on either side: it would normalise to "/" and hold every file.
+
+    Args:
+        remote_folders: The library's folders as the server sees them.
+        mappings: The server's ``path_mappings``.
+    """
+    return [
+        local
+        for remote in remote_folders
+        if (remote or "").strip()
+        for local in library_local_folders(remote, mappings or [])
+        if (local or "").strip()
+    ]
 
 
 def apply_inverse_path_mappings(local_path: str, mappings: list[dict[str, Any]]) -> list[str]:

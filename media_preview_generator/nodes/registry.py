@@ -53,6 +53,8 @@ STATE_TEMP_PROBLEM = "temp_problem"
 STATE_DISABLED = "disabled"
 # The machine is already added as another node (the same node id answers at both addresses).
 STATE_DUPLICATE = "duplicate"
+# In these the node didn't just answer as itself, so what is kept about it is an old answer (or another machine's).
+STATES_NOT_ANSWERING = frozenset({STATE_CONNECTING, STATE_OFFLINE, STATE_KEY_REFUSED, STATE_DISABLED, STATE_DUPLICATE})
 
 # Why an offline node gets no work (``NodeView.cause``): only "didn't answer" and "not a node" are about its address.
 OFFLINE_UNREACHABLE = "unreachable"
@@ -64,6 +66,8 @@ OFFLINE_RATE_LIMITED = "rate_limited"
 OFFLINE_UNREADABLE = "unreadable_answer"
 # Why a node needs an update (``NodeView.cause``) when this app is the older side: this app is updated.
 UPDATE_APP_BEHIND = "app_behind"
+# The cause while the node is installing this app's version itself.
+UPDATE_UPDATING = "updating"
 
 # What Test access found for one library folder (:func:`library_outcome`). Only "failed" is about the node.
 ACCESS_OK = "ok"
@@ -116,6 +120,9 @@ LOOP_TICK_S = 1.0
 # How long a Plex database request waits for a node's first check (just started, or its address changed) before it
 # is told to wait for it instead: a node that answers takes well under a second.
 FIRST_CHECK_WAIT_S = 5.0
+# The node's own words for its update.
+UPDATE_VERSION_MAX = 64
+UPDATE_MESSAGE_MAX = 500
 # The node's own words for its temp folder's problem go into the reason; a node can't make it any longer than this.
 TEMP_PROBLEM_MAX = 300
 _TEMP_ADVICE = {
@@ -145,6 +152,7 @@ _CAUSE_CAPACITY_REASONS = {
     OFFLINE_RESTARTING: "node restarting",
     OFFLINE_RATE_LIMITED: "node asks to wait",
     UPDATE_APP_BEHIND: "app needs an update",
+    UPDATE_UPDATING: "node updating",
 }
 # The states whose ``NodeView.cause`` is kept (a turned-off node's last check doesn't say why it gets nothing).
 _CAUSE_STATES = (STATE_OFFLINE, STATE_UPDATE_NEEDED)
@@ -167,8 +175,8 @@ class NodeView:
     last_seen: float | None
     # A health check is running or queued for it.
     checking: bool = False
-    # Why an offline node is offline (``OFFLINE_*``), or ``UPDATE_APP_BEHIND`` for a node that needs an update because
-    # this app is older; "" otherwise.
+    # Why an offline node is offline (``OFFLINE_*``), or, for a node that needs an update, ``UPDATE_APP_BEHIND`` when
+    # this app is older and ``UPDATE_UPDATING`` while it installs one; "" otherwise.
     cause: str = ""
     # A Plex database node reported a new id this app couldn't tie to its Plex: its key must be typed again.
     plex_db_unconfirmed: bool = False
@@ -544,6 +552,48 @@ _ANSWER_BLOCKS = ("node", "platform", "agent", "plex_db", "worker")
 _WORKER_BLOCKS = ("cpu", "temp", "ffmpeg")
 
 
+def _clean_update(raw: object) -> dict[str, str] | None:
+    """A node's ``update`` block, or None when it isn't one with a state this app knows."""
+    if not isinstance(raw, dict):
+        return None
+    state = raw.get("state")
+    if not isinstance(state, str) or state not in protocol.UPDATE_STATES:
+        return None
+    return {
+        "state": state,
+        "version": protocol.relayed_text(raw.get("version"), UPDATE_VERSION_MAX),
+        "message": protocol.relayed_text(raw.get("message"), UPDATE_MESSAGE_MAX),
+    }
+
+
+def _while_updating(outcome: _Outcome, name: str) -> _Outcome:
+    """An outdated node that is installing an update says that, not that somebody has to update it."""
+    block = (outcome.info or {}).get("update") or {}
+    if outcome.state != STATE_UPDATE_NEEDED or block.get("state") not in protocol.UPDATE_RUNNING:
+        return outcome
+    return replace(outcome, reason=f"{name} is updating to {block['version']}.", cause=UPDATE_UPDATING)
+
+
+def update_refusal(details: NodeDetails, name: str, commit: str) -> str:
+    """Why a node that answers isn't asked to install this app's version, or "".
+
+    Args:
+        details: What the node's last check said.
+        name: The node's name, for the sentence.
+        commit: The app's full commit, "" when it doesn't know it.
+
+    """
+    if not isinstance((details.info or {}).get("update"), dict):
+        return f"{name} can't update itself. Update it on its own machine."
+    if details.view.cause == UPDATE_APP_BEHIND:
+        return f"{name} runs a newer version than this app. Update this app."
+    if details.view.state != STATE_UPDATE_NEEDED:
+        return f"{name} doesn't need an update."
+    if not commit:
+        return f"This app's build isn't a published one, so {name} can't download it."
+    return ""
+
+
 def _node_answer(raw: object) -> Any:
     """A node's ``/v1/info`` or GPU rescan answer, cut to the ``INFO_*`` bounds, without any block that should be an
     object and isn't one.
@@ -558,6 +608,10 @@ def _node_answer(raw: object) -> Any:
             for name in names:
                 if name in holder and not isinstance(holder[name], dict):
                     del holder[name]
+    if "update" in answer:
+        block = _clean_update(answer.pop("update"))
+        if block is not None:
+            answer["update"] = block
     return answer
 
 
@@ -948,6 +1002,23 @@ class NodeRegistry:
             if node_id not in self._nodes:
                 return
         self._submit(self._background_gpu_check, node_id, device)
+
+    def record_update(self, node_id: str, block: object) -> None:
+        """Take the ``update`` block a node answered an update request with, ahead of its next check."""
+        cleaned = _clean_update(block)
+        self._sync()
+        with self._lock:
+            live = self._nodes.get(node_id)
+            if live is None or live.info is None or cleaned is None:
+                return
+            live.info = {**live.info, "update": cleaned}
+            if live.probe_state == STATE_UPDATE_NEEDED:
+                name = str(live.record.get("name") or "The node")
+                outcome = _while_updating(
+                    _Outcome(live.probe_state, live.probe_reason, info=live.info, cause=live.probe_cause), name
+                )
+                live.probe_reason, live.probe_cause = outcome.reason, outcome.cause
+            self._touch()
 
     def record_access_result(
         self, node_id: str, result: dict, *, tested_mappings: list[dict], tested_url: str | None = None
@@ -1606,8 +1677,7 @@ class NodeRegistry:
                 )
             except NodeProtocolError as exc:
                 if exc.node is not None:
-                    block = _node_answer({"node": exc.node}).get("node", {})
-                    return self._other_protocol(name, block)
+                    return self._other_protocol(name, _node_answer({"node": exc.node, "update": exc.update}))
                 if linked:
                     return _unreadable_answer(name, linked=True)
                 return self._probe_legacy(record)
@@ -1657,21 +1727,26 @@ class NodeRegistry:
             cause=OFFLINE_UNREACHABLE,
         )
 
-    def _other_protocol(self, name: str, block: dict) -> _Outcome:
+    def _other_protocol(self, name: str, refusal: dict) -> _Outcome:
         """A node that refused this app's node protocol: one of the two needs an update (it is a node: no ping)."""
+        block = refusal.get("node", {})
         version = str(block.get("version") or "")
         roles = tuple(r for r in (block.get("roles") or []) if r in protocol.ROLES)
         reason, cause = other_protocol(name, block, self._app_version())
-        return _Outcome(
+        outcome = _Outcome(
             STATE_UPDATE_NEEDED,
             reason,
-            info={"node": dict(block)},
+            info={**refusal, "node": dict(block)},
             version=version,
             roles=roles,
             cause=cause,
         )
+        return _while_updating(outcome, name)
 
     def _read_info(self, record: dict, info: dict) -> _Outcome:
+        return _while_updating(self._judge_info(record, info), str(record.get("name") or "The node"))
+
+    def _judge_info(self, record: dict, info: dict) -> _Outcome:
         from ..plex_db.remote import AGENT_PROTOCOL_NODE_UID, agent_older_than, agent_too_old, too_old_reason
 
         name = str(record.get("name") or "The node")

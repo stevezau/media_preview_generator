@@ -3,8 +3,7 @@
 Keys never come back: a node's key is stored, sent to the node, and nothing else. Posting ``****`` keeps it, also for a
 new address, as a node that moved is still the same node: whatever answers at an address typed wrong is sent that node's
 key. It opens that one node, where a media server's token opens the account, so a new server address asks for its token
-again. Every route needs a signed-in session or the API
-token, even before setup is complete (the setup wizard doesn't use them), because they send stored keys out.
+again. Every route needs a signed-in session or the API token.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from typing import Any
 from flask import current_app, jsonify, request
 from loguru import logger
 
+from ...app_release import is_release
 from ...jobs.group_settings import reconcile_group_settings
 from ...nodes import protocol, switch
 from ...nodes.client import (
@@ -28,6 +28,7 @@ from ...nodes.client import (
     NodeRequestError,
     NodeStalledError,
     NodeTimeoutError,
+    NodeUpdateRunningError,
     unreachable_advice,
 )
 from ...nodes.link.hub import get_links
@@ -35,6 +36,7 @@ from ...nodes.mappings import library_roots, run_test_access, suggested_mappings
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
 from ...nodes.registry import (
     STATE_UPDATE_NEEDED,
+    STATES_NOT_ANSWERING,
     NodeDetails,
     app_version,
     client_for,
@@ -43,6 +45,7 @@ from ...nodes.registry import (
     library_outcome,
     make_client,
     other_protocol,
+    update_refusal,
 )
 from ...nodes.settings import (
     CONNECTS_NODE,
@@ -126,6 +129,9 @@ def _node_row(record: dict, details: NodeDetails | None, work: dict[str, Any]) -
         "busy": details.busy if details else 0,
         "last_seen": view.last_seen if view else None,
         "checking": bool(view.checking) if view else False,
+        "cause": view.cause if view else "",
+        # None for a node that can't update itself.
+        "update": _node_sent((details.info or {}).get("update")) if details else None,
         "path_mappings": list(record.get("path_mappings") or []),
         "used_by": _used_by(record["id"]),
         "to_fix": _to_fix(record, details),
@@ -360,7 +366,14 @@ def _list_body() -> dict[str, Any]:
         for record in get_settings_manager().nodes
         if record.get("id")
     ]
-    return {"nodes": rows, "this_app": _this_app(work), "app_version": app_version()}
+    version = app_version()
+    return {
+        "nodes": rows,
+        "this_app": _this_app(work),
+        "app_version": version,
+        "app_commit": protocol.full_build_sha(),
+        "app_released": is_release(version),
+    }
 
 
 @api.route("/nodes", methods=["GET"])
@@ -594,6 +607,35 @@ def check_node(node_id: str):
     """Start a health check in the background and answer 202 at once with the ``NODE_ROW`` (``checking`` meanwhile)."""
     if get_registry().request_check(node_id) is None:
         return _not_found()
+    return jsonify(_row_for(node_id)), 202
+
+
+@api.route("/nodes/<node_id>/update", methods=["POST"])
+@api_token_required
+def self_update_node(node_id: str):
+    """Ask a node to install this app's version; 202 with the ``NODE_ROW``, the update running on the node."""
+    record = find_node(get_settings_manager().nodes, node_id)
+    if record is None:
+        return _not_found()
+    name = record.get("name") or "The node"
+    registry = get_registry()
+    details = registry.details(node_id)
+    if details is None or details.info is None or details.view.state in STATES_NOT_ANSWERING:
+        reason = details.view.reason if details else ""
+        return jsonify({"error": f"Couldn't update {name}: {reason or 'it has not answered yet'}"}), 502
+    commit = protocol.full_build_sha()
+    refusal = update_refusal(details, name, commit)
+    if refusal:
+        return jsonify({"error": refusal}), 409
+    version = app_version()
+    try:
+        answer = client_for(record).update(version, commit)
+    except (NodeUpdateRunningError, NodeRequestError) as exc:
+        return jsonify({"error": f"Couldn't update {name}: {exc}"}), 409
+    except NodeError as exc:
+        return jsonify({"error": f"Couldn't update {name}: {exc}"}), 502
+    logger.info("Asked {} to update from {} to {}", name, details.view.version, version)
+    registry.record_update(node_id, answer.get("update"))
     return jsonify(_row_for(node_id)), 202
 
 

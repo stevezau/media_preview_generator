@@ -28,6 +28,7 @@ from media_preview_generator.utils import (
     get_config_dir,
     is_docker_environment,
     is_inside,
+    is_loopback_url,
     log_swallowed,
     niced,
     normalise_server_path,
@@ -1274,3 +1275,22 @@ class TestAtomicWriteBytes:
 
         with pytest.raises(FileNotFoundError):
             utils.atomic_write_bytes(str(tmp_path / "gone" / "blob"), b"x")
+
+
+@pytest.mark.parametrize(
+    ("url", "loopback"),
+    [
+        ("http://localhost:8096", True),
+        ("https://LOCALHOST", True),
+        ("http://127.0.0.1:8096", True),
+        ("http://127.1.2.3/emby", True),
+        ("http://[::1]:8096/emby", True),
+        ("http://localhost.example.org:8096", False),
+        ("http://127.example.org", False),
+        ("http://192.168.1.10:8096", False),
+        ("http://[broken", False),
+        ("", False),
+    ],
+)
+def test_is_loopback_url(url, loopback):
+    assert is_loopback_url(url) is loopback

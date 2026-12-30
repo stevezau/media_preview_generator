@@ -436,6 +436,48 @@ class TestAStalledFramesDownload:
             assert ended - gets[0] < client_mod.ARTIFACT_TIMEOUT_S + 2.0
 
 
+class TestPollPacing:
+    """A step on a node is often done in a fraction of a second: asked once a second, each held its worker slot for
+    about half a second more."""
+
+    @staticmethod
+    def _run_scripted(media, monkeypatch, script: list) -> list[float]:
+        """When each poll was asked, in seconds from the first."""
+        clock = FakeClock()
+        monkeypatch.setattr(executor, "time", clock)
+        monkeypatch.setattr(executor, "POLL_INTERVAL_S", 1.0)
+        asked: list[float] = []
+        steps = list(script)
+
+        def poll(client):
+            asked.append(clock.now)
+            return steps.pop(0)
+
+        _install(ScriptedClient([poll]))
+        _run(media)
+        return [round(at - asked[0], 3) for at in asked]
+
+    def test_a_new_task_is_polled_soon_and_then_ever_less_often_up_to_the_usual_pace(self, media, monkeypatch):
+        done = finished(protocol.STATUS_DONE, result={})
+
+        asked = self._run_scripted(media, monkeypatch, [running()] * 7 + [done])
+
+        assert asked == [0.0, 0.1, 0.3, 0.7, 1.5, 2.5, 3.5, 4.5]
+
+    @pytest.mark.parametrize(
+        "error",
+        [unreachable(), NodeRateLimitedError("http://n asks this app to wait")],
+        ids=["failed", "held-back"],
+    )
+    def test_after_a_poll_that_got_no_state_the_usual_pace_holds(self, media, monkeypatch, error):
+        # Close polls would use up MAX_FAILED_POLLS sooner, and add to what a node holding this app back counts.
+        done = finished(protocol.STATUS_DONE, result={})
+
+        asked = self._run_scripted(media, monkeypatch, [running(), error, error, running(), done])
+
+        assert asked == [0.0, 0.1, 1.1, 2.1, 3.1]
+
+
 class TestNodeDrops:
     def test_three_failed_polls_in_a_row_make_the_node_unavailable(self, media):
         client = ScriptedClient([running(), unreachable(), unreachable(), unreachable()])

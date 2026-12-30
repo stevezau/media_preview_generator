@@ -38,9 +38,11 @@ from ..nodes.protocol import APP_INSTANCE_HEADER
 from ..shutdown import on_shutdown
 from ..utils import get_config_dir, parse_bool
 from . import settings_manager
-from .auth import log_token_on_startup, validate_proxy_auth_config
+from .auth import is_auth_external, log_token_on_startup, validate_proxy_auth_config
+from .browser_sessions import ENDED_SESSIONS_FILE, BrowserSessions, EndedSessions
 from .job_models import JobStatus
 from .jobs import get_job_manager
+from .routes.socketio_handlers import guard_live_updates
 from .scheduler import get_schedule_manager
 
 if TYPE_CHECKING:
@@ -105,26 +107,21 @@ def run_scheduled_job(
 
 
 def get_cors_origins() -> tuple[str | list[str], bool]:
-    """Get CORS allowed origins from environment.
+    """The origins whose pages may read this app's answers, from ``CORS_ORIGINS`` (comma-separated).
 
-    Defaults to ``"*"`` (allow all) because this tool is typically accessed
-    over a LAN via IP address, Docker bridge, or hostname — not just
-    ``localhost``. Restricting to ``localhost`` breaks WebSocket upgrades
-    from any other origin and causes SocketIO 400 errors.
-
-    Set ``CORS_ORIGINS`` to a comma-separated list to lock it down, e.g.
-    ``CORS_ORIGINS=http://192.168.1.10:8080,http://mynas:8080``.
+    Without it any origin may read the API (``"*"``): such a page has no session, so it has to send the access token
+    itself. With ``AUTH_METHOD=external`` every request counts as signed in, so there no other origin may.
 
     Returns:
-        Tuple of ``(origins, is_default_wildcard)``. ``origins`` is ``"*"`` or
-        the list of origins; Socket.IO and flask-cors each read a plain string
-        as one origin, so a comma-separated string would match nothing. The
-        second field is ``True`` when the wide-open default is in use; callers
-        should warn.
+        Tuple of ``(origins, is_default_wildcard)``. ``origins`` is ``"*"`` or the list of origins; Socket.IO and
+        flask-cors each read a plain string as one origin, so a comma-separated string would match nothing. The second
+        field is ``True`` when the wide-open default is in use; callers should warn.
     """
     explicit = [origin.strip() for origin in os.environ.get("CORS_ORIGINS", "").split(",") if origin.strip()]
     if explicit:
         return ("*" if "*" in explicit else explicit), False
+    if is_auth_external():
+        return [], False
     return "*", True
 
 
@@ -659,6 +656,9 @@ def _install_csrf_protection(app: Flask) -> None:
             return jsonify({"error": "Authentication required"}), 401
         if request.endpoint == "main.login":
             return render_template("login.html", page_expired=True), 400
+        if request.endpoint == "main.choose_token":
+            expired = "This page expired. Type the token again. If this keeps happening, allow cookies for this site."
+            return render_template("choose_token.html", error=expired), 400
         if request.endpoint == "main.logout":
             # A Logout button on a page older than this session: the confirm page carries a fresh token.
             return redirect(url_for("main.logout"))
@@ -695,14 +695,13 @@ def _install_error_answers(app: Flask) -> None:
 
 
 # The pages a browser needs before a server is saved.
-_PAGES_BEFORE_SETUP = frozenset({"main.login", "main.logout", "main.setup_wizard"})
+_PAGES_BEFORE_SETUP = frozenset({"main.login", "main.logout", "main.choose_token", "main.setup_wizard"})
 
 
 def _install_setup_redirect(app: Flask) -> None:
     """Send a signed-in browser from any page to the setup wizard until a server is saved.
 
-    Pages only: a script or a page's own request to /api would get the wizard's HTML in place of JSON. Each API route's
-    auth decorator decides who may call it before setup.
+    Pages only: a script or a page's own request to /api would get the wizard's HTML in place of JSON.
 
     Args:
         app: The app.
@@ -731,6 +730,9 @@ def _configure_app(app: Flask, config_dir: str) -> None:
     app.config["SESSION_COOKIE_SECURE"] = https_secure
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.session_interface = BrowserSessions(
+        EndedSessions(os.path.join(config_dir, ENDED_SESSIONS_FILE), app.permanent_session_lifetime.total_seconds())
+    )
     app.config["CONFIG_DIR"] = config_dir
     # Identifies this running app to Add node, which refuses its own address (protocol.APP_INSTANCE_HEADER).
     app.config["APP_INSTANCE_ID"] = secrets.token_hex(8)
@@ -764,10 +766,10 @@ def _init_extensions(app: Flask) -> None:
             "multiple) when the web UI is reachable from the public internet."
         )
 
-    # Without CORS_ORIGINS a page of any site may read what this app answers without a sign-in: the API before setup is
-    # finished, and all of it with AUTH_METHOD=external. An answer to a request with cookies stays unreadable, because
-    # credentials aren't allowed here, and changes need the CSRF token.
-    CORS(app, origins=cors_origins)
+    # An answer to a request with cookies stays unreadable to every other origin, because credentials aren't allowed
+    # here, and changes need the CSRF token.
+    if cors_origins:
+        CORS(app, origins=cors_origins)
 
     csrf.init_app(app)
 
@@ -780,18 +782,24 @@ def _init_extensions(app: Flask) -> None:
     #      freezes and Pause/Refresh fetches fail with "Failed to fetch".
     # HTTP long-polling sidesteps both: short-lived requests release threads
     # naturally; dead clients simply stop polling. allow_upgrades=False
-    # explicitly refuses any WebSocket upgrade so a stray client transport
-    # config can't sneak the persistent-socket failure mode back in. See
+    # keeps a polling client from being offered a WebSocket, transports
+    # refuses one that asks for it straight away, and guard_live_updates
+    # one that asks for it in the middle. See
     # commit 59d862a for the original validation; the setting was lost in
     # the plex_generate_previews → media_preview_generator rename.
     socketio.init_app(
         app,
         async_mode="threading",
-        cors_allowed_origins=cors_origins,
+        # Socket.IO lets each origin it allows use the browser's cookies, so "*" would let any page the user opens on
+        # this host (another port is the same site) read the live jobs and logs. [] sends no CORS headers, and doesn't
+        # refuse the app's own page behind a proxy that rewrites Host, as the default would.
+        cors_allowed_origins=[] if cors_origins == "*" else cors_origins,
         ping_timeout=20,
         ping_interval=10,
         allow_upgrades=False,
+        transports=["polling"],
     )
+    guard_live_updates(app)
 
 
 def _load_settings(config_dir: str) -> "SettingsManager":

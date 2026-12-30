@@ -18,7 +18,7 @@ from typing import cast
 
 from flask import jsonify, request
 
-from ..auth import setup_or_auth_required
+from ..auth import api_token_required
 from ..plex_webhook_registration import webhook_url
 from ..webhook_history import get_server_contact
 from ..webhooks import stored_webhook_secret
@@ -44,16 +44,16 @@ _PLUGIN_INSTRUCTIONS = {
     "jellyfin": {
         "plugin_name": "Jellyfin Webhook plugin (official)",
         "install_url": "https://github.com/jellyfin/jellyfin-plugin-webhook",
-        # Jellyfin's official Webhook plugin's Generic Destination
-        # exposes a 'Headers' section — confirmed in the plugin's
-        # configuration page since v15.x. Token goes there, not in URL.
+        # Every name is the plugin's own, from its config page. A Generic Destination without a template sends an empty
+        # body; 'Send All Properties' is the body this app reads the file from.
         "config_steps": [
             "In Jellyfin: Dashboard → Plugins → Catalog → install 'Webhook' (restart Jellyfin if prompted).",
             "Dashboard → Plugins → Webhook → 'Add Generic Destination'.",
             "Set 'Webhook Url' to the address shown above.",
-            "Expand 'Headers', click 'Add Header', set Key: 'X-Auth-Token', Value: [YOUR WEBHOOK SECRET] (set or generate it under Automation → Triggers → Settings).",
+            "Click 'Add Request Header' and set Key: 'X-Auth-Token', Value: [YOUR WEBHOOK SECRET] (set or generate it under Automation → Triggers → Settings).",
             "Under 'Notification Type', tick 'Item Added'.",
-            "Set 'Item Type' to Movie + Episode at minimum.",
+            "Under 'Item Type', tick 'Movies' and 'Episodes'.",
+            "Tick 'Send All Properties (ignores template)'. Without it Jellyfin sends an empty message, and this app can't tell which file is new.",
             "Save.",
         ],
     },
@@ -103,7 +103,7 @@ def _info_handler(vendor: str):
 
 
 @api.route("/settings/emby_webhook/info", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def emby_webhook_info():
     return _info_handler("emby")
 
@@ -114,6 +114,6 @@ def emby_webhook_info():
 
 
 @api.route("/settings/jellyfin_webhook/info", methods=["GET"])
-@setup_or_auth_required
+@api_token_required
 def jellyfin_webhook_info():
     return _info_handler("jellyfin")

@@ -5,6 +5,8 @@ import re
 import requests
 from loguru import logger
 
+from ..app_release import API_URL
+
 
 def get_current_version() -> str:
     """Get the current version from package metadata.
@@ -66,9 +68,6 @@ def parse_version(version_str: str) -> tuple[int, int, int]:
     return (int(major), int(minor), int(patch))
 
 
-_GITHUB_API = "https://api.github.com/repos/stevezau/media_preview_generator"
-
-
 def _is_rate_limit(response: requests.Response) -> bool:
     # GitHub answers 403 as well as 429 at its rate limits, telling them apart from a refusal by these headers.
     if response.status_code == 429:
@@ -90,7 +89,7 @@ def _github_json(path: str, what: str) -> dict | None:
     """
     try:
         headers = {"User-Agent": "media-preview-generator-version-check"}
-        response = requests.get(f"{_GITHUB_API}/{path}", headers=headers, timeout=3)
+        response = requests.get(f"{API_URL}/{path}", headers=headers, timeout=3)
         response.raise_for_status()
         data = response.json()
     except requests.exceptions.Timeout:

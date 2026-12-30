@@ -47,6 +47,7 @@ class JobManagerBase:
     _interrupted_retry_chains: list[Job]
     _jobs_load_failed: bool
     _unreadable_job_ids: set[str]
+    _removed_jobs_previews: int
     _background_failures: dict[str, str]
     previous_alive_at: datetime | None
     _newest_saved_activity: datetime | None
@@ -91,19 +92,20 @@ class JobManagerBase:
         except (OSError, ValueError) as exc:
             logger.warning("Could not remove the parked checkpoint of job {}: {}", job_id, exc)
 
-    def _persist_delete(self, job_id: str, config: dict | None = None) -> None:
+    def _persist_delete(self, job_id: str, config: dict | None = None, previews_made: int = 0) -> None:
         """Delete a single job's row from disk, with the files only its config refers to.
 
         Args:
             job_id: The removed job.
             config: Its config: its saved file list and parked checkpoint go too.
+            previews_made: How many files it made previews for; the saved total keeps them.
         """
         if self._storage is None:
             return
         input_reference = (config or {}).get("file_paths_ref")
         parked = (config or {}).get("parked_checkpoint")
         try:
-            self._storage.delete(job_id)
+            self._storage.delete(job_id, previews_made)
             if parked:
                 self._delete_parked_checkpoint(job_id, parked)
             if (

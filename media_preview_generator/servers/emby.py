@@ -421,10 +421,12 @@ class EmbyServer(EmbyishHealthClient):
     ) -> dict[str, str]:
         """Turn Emby's scan-time chapter image extraction on or off.
 
-        ``library_ids=None`` means "every library".
+        ``library_ids=None`` means every library that isn't turned off in this app.
         """
 
-        def edit(_lib_id: str, options: dict) -> list[str]:
+        def edit(_lib_id: str, options: dict, turned_off: bool) -> list[str]:
+            if turned_off and library_ids is None:
+                return []
             options["ExtractChapterImagesDuringLibraryScan"] = bool(scan_extraction)
             return ["extraction"]
 
@@ -604,7 +606,7 @@ class EmbyServer(EmbyishHealthClient):
                     "phrase": "",
                     "body": (
                         "Stops Emby making its own chapter images during "
-                        "library scans, in all libraries. Existing previews are kept."
+                        "library scans, in libraries with Previews on in this app. Existing previews are kept."
                     ),
                 },
             },
@@ -615,9 +617,9 @@ class EmbyServer(EmbyishHealthClient):
                     "kind": "button",
                     "phrase": "",
                     "body": (
-                        "Lets Emby make its own chapter images during library scans again, in all "
-                        "libraries. That is duplicate CPU work and loses no data. Only turn it on "
-                        "if you plan to stop using this app for Emby previews."
+                        "Lets Emby make its own chapter images during library scans again, in "
+                        "libraries with Previews on in this app. That is duplicate CPU work and loses no data. "
+                        "Only turn it on if you plan to stop using this app for Emby previews."
                     ),
                 },
             },
@@ -636,8 +638,8 @@ class EmbyServer(EmbyishHealthClient):
                     "label": "Emby scan-time extraction",
                     "tooltip": "Stop Emby running its own preview extraction",
                     "explanation": (
-                        "<p>Stops Emby from making its own chapter images while it scans, in every library at "
-                        "once.</p>"
+                        "<p>Stops Emby from making its own chapter images while it scans, in every library with "
+                        "<strong>Previews</strong> on in this app.</p>"
                         "<p>Turn it off. This app makes the previews, so Emby's copy is duplicate CPU work.</p>"
                     ),
                     **state,

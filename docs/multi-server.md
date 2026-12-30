@@ -10,33 +10,64 @@ You can add any number of Plex, Emby and Jellyfin servers to one instance of the
 ## Connect and check your servers
 
 1. [Install the container](getting-started.md). It must reach the same media files your servers use.
-2. Open **Servers → Add server**, choose Plex, Emby or Jellyfin, and complete the connection flow. Click **Test connection**, then **Save server**. Repeat for each server. The **Connection** tab of **Edit** holds authentication and the Plex database choice.
-3. Click **Edit** on a server card, then open **Libraries** to choose which libraries get previews. Use the **Processing** tab for that server's Intro & Credits and, on a Plex server, chapter thumbnails, loudness and voice activity.
-4. Check the **Path mappings** tab when the server and container use different paths. Open **Setup Health** for each server and resolve the output and library checks (see the [Setup Health guide](guides/previews-readiness.md)).
-5. Process one movie or episode that is on several servers with **Process a file or folder** on the Dashboard. Choose **All** in the Jobs list and use **Open logs and files** to see each server's result, then check the preview in each server's player.
+2. [Add each server](#adding-a-server) under **Servers → Add server**.
+3. Click **Edit** on a server card, open **Libraries** and choose which libraries get previews.
+4. If the server and this container use different paths, set them on the **Path mappings** tab.
+5. Open **Setup Health** for each server and fix what it reports ([Setup Health guide](guides/previews-readiness.md)).
+6. On the Dashboard, use **Process a file or folder** on one movie or episode that is on several servers.
+7. In the Jobs list, choose **All** and click **Open logs and files** to see each server's result.
+8. Check the preview in each server's player.
+
+The **Processing** tab of **Edit** turns on Intro & Credits and, for Plex, chapter thumbnails, loudness and voice activity.
 
 ### Adding a server
 
-In **Servers → Add server**, choose the server type and follow its flow:
+Choose the server type, follow its steps, then click **Test connection** and **Save server**.
 
-- Plex: click **Sign in with Plex** (one sign-in at plex.tv). **Discovered Plex servers** lists every server the account can reach. Pick one to fill in its URL and name, set its Plex config folder, then click **Test connection** and **Save server**. To add a second server from the same account, sign in again after saving the first. You can also enter a server URL and token by hand.
-- Emby: enter the server URL, then a username and password or an API key.
-- Jellyfin: enter the server URL, then use **Quick Connect**, a username and password, or an API key. A Jellyfin admin must first turn on Quick Connect under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu, under **Quick Connect**.
+#### Add a Plex server
+
+1. Click **Sign in with Plex** and sign in at plex.tv.
+2. Under **Discovered Plex servers**, pick a server. This fills in its URL and name.
+3. Set its **Plex config folder**.
+
+To add a second server from the same account, save the first, then sign in again. You can also type a URL and token
+yourself.
+
+#### Add an Emby server
+
+Enter the server URL, then a username and password or an API key.
+
+#### Add a Jellyfin server
+
+Enter the server URL, then use **Quick Connect**, a username and password, or an API key. For Quick Connect:
+
+1. In Jellyfin, an admin turns it on under **Server → Quick Connect**.
+2. In this app, click **Start Quick Connect**.
+3. Enter the code it shows in your Jellyfin profile menu, under **Quick Connect**.
 
 To add servers from a script, see [Multi-Media-Server Endpoints](reference.md#multi-media-server-endpoints).
 
 ## Offload preview generation to another machine
 
-Either add a [worker node](remote-nodes.md), or install the app itself on the GPU machine. A worker node only needs to read your media. The app keeps every write.
+You have two choices:
 
-If you install the app there, both machines must reach the same media files, and the container needs network access to each server's API. Map the server's media paths to the paths in this container.
+- Add a [worker node](remote-nodes.md). It only needs to read your media, and the app does all the writing.
+- Install the app itself on the GPU machine.
 
-- Plex previews: mount Plex's config folder read-write. The media mount may be read-only. See [the Plex config folder check](guides/previews-readiness.md#plex-config-folder).
-- Emby previews: the container needs write access to the media, because the preview file is saved next to each video.
-- Jellyfin previews: the default is next to each video as well. [Off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs a writable Jellyfin config mount and the Media Preview Bridge plugin, and the media may be read-only.
-- Plex Intro & Credits and chapter thumbnails: run a [Plex database node](remote-nodes.md) beside Plex.
-- Plex loudness: needs Plex 1.43.4 or newer and database access, local or through a Plex database node (version 1.3.0 or newer). A database on a network share is not supported. See [Plex loudness](plex-loudness-normalization.md).
-- Plex voice activity (Plex only): needs database access, local or through a Plex database node (version 1.3.0 or newer). See [Plex voice activity](plex-subtitle-auto-sync.md).
+If you install the app there, it needs the same media files as your servers and network access to each server. Map the
+server's media paths to the paths in this container.
+
+| Feature | What the app needs |
+|---|---|
+| Plex previews | Plex's config folder mounted read-write ([check](guides/previews-readiness.md#plex-config-folder)) |
+| Emby previews | Write access to the media |
+| Jellyfin previews | Write access to the media, or [off-media mode](#jellyfin-off-media-mode) |
+| Plex Intro & Credits and chapter thumbnails | A [Plex database node](remote-nodes.md) beside Plex |
+| [Plex loudness](plex-loudness-normalization.md) | Database access, and Plex 1.43.4 or newer |
+| [Plex voice activity](plex-subtitle-auto-sync.md) | Database access |
+
+Database access means Plex's database on the same machine, or a Plex database node (version 1.3.0 or newer) beside Plex.
+A database on a network share is not supported.
 
 A network share or a slow disk can limit speed even when the GPU is idle.
 
@@ -49,35 +80,66 @@ The webhook URL for Sonarr, Radarr and the media servers is in **Automation → 
 
 | Server | What is written | Where |
 |---|---|---|
-| Plex | BIF bundle | In the Plex config folder: `Media/localhost/{hash}/.../index-sd.bif` |
-| Emby | BIF file | Next to the video: `{basename}-320-{interval}.bif` |
-| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video: `{basename}.trickplay/320 - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` |
+| Plex | A BIF file | In the Plex config folder |
+| Emby | A BIF file | Next to the video |
+| Jellyfin | Trickplay images (JPG sheets of 10×10 thumbnails) | Next to the video, or in Jellyfin's config folder with [off-media mode](#jellyfin-off-media-mode) |
 
-Emby and default-layout Jellyfin need the media mounted `:rw`. A `:ro` mount fails each write with "Read-only file system". See [Volume mounts](getting-started.md#volume-mounts).
+These are the exact paths, for a movie called `Movie (2010).mkv` and a 10 second interval:
+
+```text
+Plex:                 <config>/Media/localhost/<hash>/.../index-sd.bif
+Emby:                 Movie (2010)-320-10.bif
+Jellyfin:             Movie (2010).trickplay/320 - 10x10/0.jpg
+Jellyfin, off-media:  <config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/0.jpg
+```
+
+Emby previews, and Jellyfin previews saved next to the media, need the media mounted `:rw`. A `:ro` mount fails each
+write with "Read-only file system". See [Volume mounts](getting-started.md#volume-mounts).
 
 ### Jellyfin off-media mode
 
-Turn on **Store trickplay off the media drive** (**Servers → Edit → Connection** for your Jellyfin server). Previews already next to the media stay until you delete them. The mode needs the Media Preview Bridge plugin, Jellyfin's config folder mounted read-write in this container, and Jellyfin's **Save trickplay images next to media** off. [Setup Health](guides/previews-readiness.md#jellyfin-config-folder) checks each.
+This mode saves trickplay in Jellyfin's config folder, so the media can be read-only. Turn on **Store trickplay off the
+media drive** under **Servers → Edit → Connection** for your Jellyfin server.
+
+It needs the Media Preview Bridge plugin and a read-write mount of Jellyfin's config folder. See
+[the full setup](guides/previews-readiness.md#jellyfin-config-folder).
+
+Previews already next to the media stay until you delete them.
 
 ### Jellyfin library settings
 
-Each library needs **Enable trickplay image extraction** on, and **Save trickplay images next to media** matching where this app writes. Setup Health shows and changes both: see [Library settings](guides/previews-readiness.md#library-settings).
+Each library needs **Enable trickplay image extraction** on. **Save trickplay images next to media** must match where
+this app writes. Setup Health checks and changes both ([Library settings](guides/previews-readiness.md#library-settings)).
 
 ### Media Preview Bridge plugin
 
-The **Media Preview Bridge** plugin makes new Jellyfin previews appear at once. Install it with one click from the **Setup Health** tab. Without it, they appear later: see [how Jellyfin finds previews without the plugin](guides/previews-readiness.md#jellyfin-without-plugin). More in the [plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/plugins/jellyfin/README.md).
+With this plugin, new Jellyfin previews appear at once. Without it,
+[they appear later](guides/previews-readiness.md#jellyfin-without-plugin).
 
-To install the plugin by hand, add this URL in Jellyfin under **Dashboard → Plugins → Repositories**, install **Media Preview Bridge** from the Catalogue and restart Jellyfin. Updates then arrive through Jellyfin's normal plugin updates.
+To install it, use the button on the **Setup Health** tab. To install it by hand:
 
-```text
-https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json
-```
+1. In Jellyfin, open **Dashboard → Plugins → Repositories** and add this URL:
+
+   ```text
+   https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json
+   ```
+
+2. Install **Media Preview Bridge** from the Catalogue.
+3. Restart Jellyfin.
+
+Updates arrive through Jellyfin's normal plugin updates. More in the
+[plugin README](https://github.com/stevezau/media_preview_generator/blob/dev/plugins/jellyfin/README.md).
 
 ## Plex generation without waiting for Plex
 
-A Plex preview doesn't need Plex to know the file yet. Start it from **Process a file or folder** or a webhook with a file path. The server, its enabled libraries, path mappings and a writable Plex config folder must be set up. Title searches, library listings and webhooks with only a Plex item ID still need Plex to answer.
+A Plex preview can be made before Plex knows the file. Start it with **Process a file or folder**, or a webhook that
+sends a file path.
 
-Plex may not show a new preview until it has scanned or analysed the file. The app asks Plex to do that. If Plex is offline, the preview shows up after Plex's next scan.
+You need the server, its enabled libraries, path mappings and a writable Plex config folder set up. Title searches,
+library listings and webhooks that send only a Plex item ID still need Plex to answer.
+
+Plex may not show a new preview until it has scanned or analysed the file, and the app asks it to. If Plex is offline,
+the preview shows after Plex's next scan.
 
 > [!WARNING]
 > Plex's **Clean Bundles** task can delete previews for files Plex has not indexed yet. If several Plex servers share one `Media` folder, check each server's libraries before you run it.
@@ -85,69 +147,91 @@ Plex may not show a new preview until it has scanned or analysed the file. The a
 ## Webhook setup per server
 <a id="webhook-configuration-per-vendor"></a>
 
-Set the same URL in every server's webhook settings:
+One URL works for every server:
 
 ```text
 https://<this-app>/api/webhooks/incoming?token=<webhook_secret>
 ```
 
-Plex needs the `token` query parameter. Other servers can send an `X-Auth-Token` header instead (Emby 4.9 or newer).
+Plex needs the `token` in the URL. Emby 4.9 or newer and Jellyfin can send an `X-Auth-Token` header instead.
 
 | Source | Where to add the webhook |
 |---|---|
 | Plex | Server settings → Webhooks → Add webhook (needs Plex Pass) |
 | Emby | [Your user's preferences → Notifications](#emby-webhook) (needs Emby Premiere) |
-| Jellyfin | Install the Jellyfin Webhook plugin, then Plugins → Webhook |
-| Sonarr / Radarr | Settings → Connect → +Webhook |
+| Jellyfin | [The Jellyfin Webhook plugin](#add-the-webhook-in-jellyfin) |
+| Sonarr / Radarr | Settings → Connect → +Webhook ([steps](guides.md#configure-radarr)) |
 
-An Emby or Jellyfin event makes previews only for the server that sent it. A Plex event sent to this shared URL makes them
-for every server that has the file. To limit it to that Plex server, use **Register with Plex**
-([Plex webhook](guides.md#plex-webhook)).
-
-A Sonarr or Radarr webhook makes a job only when they import a file.
+| Webhook from | Previews are made for |
+|---|---|
+| Emby or Jellyfin | The server that sent it |
+| Plex, on this URL | Every server that has the file |
+| Plex, set up with **Register with Plex** ([Plex webhook](guides.md#plex-webhook)) | That Plex server only |
+| Sonarr or Radarr, on import | Every server that has the file |
 
 ### Add the webhook in Emby <a id="emby-webhook"></a>
 
-In Emby's settings, under your user's **Preferences**, open **Notifications**, click **Add Notification** and choose **Webhooks**. In Emby 4.7 and older, open the server dashboard's **Webhooks** page and click **Add Webhook**.
+1. In Emby's settings, under your user's **Preferences**, open **Notifications**. In Emby 4.7 and older, open the server
+   dashboard's **Webhooks** page instead.
+2. Click **Add Notification** and choose **Webhooks** (**Add Webhook** in 4.7 and older).
+3. Paste the URL above.
+4. Under **Events**, tick **New Media Added**.
 
-Paste the URL above and tick **New Media Added** under **Events**. No plugin is needed.
+Emby needs no plugin for this.
 
-To check an Emby or Jellyfin webhook, open **Servers → Edit → Webhook & Scanner**. The card says **Working** once a webhook from that server arrives (Emby's **Test** button counts), or **Rejected** with the reason, such as a wrong secret. A wrong secret shows there only when the webhook uses the URL on that card, not the `/incoming` URL.
+### Add the webhook in Jellyfin
 
-The delay before processing, the per-server URL and the path column are covered in [Webhook integration](guides.md#webhook-integration) and [Set a delay per webhook URL](guides.md#set-a-delay-per-webhook-url).
+1. In Jellyfin, install the **Webhook** plugin from the Catalogue and restart Jellyfin.
+2. Open **Dashboard → Plugins → Webhook** and click **Add Generic Destination**.
+3. Paste the URL above.
+4. Tick **Item Added**, **Movies** and **Episodes**.
+5. Tick **Send All Properties (ignores template)**.
+6. Save.
 
-The Jellyfin Webhook plugin's `ItemAdded` template does not include the file path, so the app asks Jellyfin for it. To skip that step, set the plugin's template body to:
+The plugin has no `{{Item.Path}}` value. If your template uses it, the app gets an empty path and ignores the webhook,
+so tick **Send All Properties** instead.
 
-```json
-{
-  "path": "{{Item.Path}}",
-  "trigger": "file_added"
-}
-```
+### Check an Emby or Jellyfin webhook
 
-If two servers share the same server identifier (for example cloned VMs), give each its own URL: `POST /api/webhooks/server/<server_id>`.
+Open **Servers → Edit → Webhook & Scanner**. The card says **Working** once a webhook from that server arrives (Emby's
+**Test** button counts).
+
+It says **Rejected**, with the reason, if the secret is wrong. That only shows for the URL on the card, not the
+`/incoming` URL.
+
+If two servers share the same server identifier (cloned VMs, say), give each its own URL:
+`POST /api/webhooks/server/<server_id>`.
+
+For the delay, see [Set a delay per webhook URL](guides.md#set-a-delay-per-webhook-url). For paths and everything else,
+see [Webhook integration](guides.md#webhook-integration).
 
 ## Library ownership and retry semantics
 
-What happens when a webhook arrives for a file:
+What happens to each server when a webhook arrives for a file:
 
 | Situation | Result |
 |---|---|
-| The path is in no enabled library of this server | The server is skipped for that file. Untick **Previews** for a library in **Servers → Edit → Libraries** and its files are skipped the same way. |
-| The path is in an enabled library, but the server hasn't scanned the file yet | Plex and Emby previews are written from the local file. Output that needs the server's item ID waits for the retry queue below. |
-| The server is unreachable | Plex and Emby previews can still be written. Anything that needs the server fails or waits for a later scan. |
+| The path is in no library of this server with **Previews** on | The server is skipped for that file. |
+| The server hasn't scanned the file yet | Previews are written anyway, except Jellyfin's in off-media mode. Those, Jellyfin's plugin step and Plex chapter thumbnails are retried. |
+| The server is unreachable | Plex and Emby previews can still be written. The rest fails or waits. |
 
-One server failing does not stop the others. If Jellyfin's write fails, the Emby preview is still saved. The job log shows a result for each server. A server whose preview folder is missing or not mounted fails only its own previews.
+One server failing doesn't stop the others. If Jellyfin's write fails, or its preview folder isn't mounted, the Emby
+preview is still saved. The job log shows a result for each server.
 
 ## Smart dedup: skipping work that's already done
 
-- Webhooks for the same file close together (for example Sonarr and Plex) share the extracted frames. The cache lasts 1 hour by default.
-- A later job skips a file whose preview exists and whose source hasn't changed. A replaced file, such as a Sonarr upgrade, is processed again. For Emby and Jellyfin, a preview the app has no record of counts as current.
+- Webhooks for the same file close together (Sonarr and Plex, say) share the extracted frames. The cache lasts 1 hour
+  by default.
+- A later job skips a file whose preview exists and whose source hasn't changed. A replaced file, such as a Sonarr
+  upgrade, is processed again.
+- For Emby and Jellyfin, a preview the app has no record of counts as current.
 
-To force it, choose **Regenerate all** when you start a job. If Plex isn't showing an existing preview, the app asks Plex to analyze the file.
+To make previews again, choose **Regenerate all** when you start a job. If Plex isn't showing an existing preview, the
+app asks Plex to analyse the file.
 
 > [!WARNING]
-> Plex remembers where each preview image sits in the file the first time someone views it. After **Regenerate all** replaces a Plex preview that someone has viewed since Plex last started, Plex shows broken preview images for that video until you restart Plex. The job log warns when this can happen.
+> Plex remembers the layout of a preview file once someone views it. If you use **Regenerate all** on a preview viewed
+> since Plex last started, that video shows broken preview images until you restart Plex. The job log warns you.
 
 A failed write leaves the previous preview in place.
 
@@ -155,20 +239,29 @@ A failed write leaves the previous preview in place.
 
 When a server hasn't indexed a file yet, the app retries later. Plex previews don't need this.
 
-The wait before each retry is 1, 2, 5, 15 and then 60 minutes. The default five retries take about 83 minutes in total. Two settings under **Settings → Processing options → Retry policy** change this:
+The waits before the retries are 1, 2, 5, 15 and 60 minutes, about 83 minutes in total. Change this under
+**Settings → Processing options → Retry policy**:
 
-- **Retry count** (default 5, up to 10). Retries after the fifth wait 60 minutes each.
-- **Initial retry delay** (default 30 s, range 10 to 300 s). The schedule scales with it: 60 doubles every wait, and 15 or less halves it (30 s, 1 min, 2.5 min and so on).
+| Setting | Default | What it does |
+|---|---|---|
+| **Retry count** | 5 | 0 to 10. 0 turns retries off. |
+| **Initial retry delay** | 30 s | 10 to 300 s. Scales every wait. |
 
-Each retry is its own job covering only the files still pending. A waiting one shows a **Retry n/N** badge and a countdown such as "Retry starting in 2 min".
+Retries after the fifth wait as long as the fifth. A delay of 60 s doubles every wait, and 15 s or less halves them.
+
+A retry covers only the files still waiting. The job keeps its row in the jobs list, with a **Retry n/N** badge and a
+countdown such as "Retry starting in 2 min". Hover over the countdown to see why it waits.
 
 ![The Jobs queue with four rows: Tears of Steel running at 62%, Sintel pending with Retry 2/5 and Retry starting in 4 min, Big Buck Bunny completed, and Elephants Dream pending](images/tour-retry.webp)
 
 ## Setup Health<a id="previews-readiness--the-unified-is-everything-set-up-right-panel"></a>
 
-Open **Servers** and click the red **must fix** or amber **recommended** pill next to a server's name. The [Setup Health guide](guides/previews-readiness.md) describes the checks and fixes.
+Open **Servers** and click the red **must fix** or amber **recommended** pill next to a server's name. The
+[Setup Health guide](guides/previews-readiness.md) describes the checks and fixes.
 
-Turning off Jellyfin's trickplay extraction deletes every preview this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay enabled in Jellyfin](guides/previews-readiness.md#enable-trickplay).
+> [!WARNING]
+> Turning off Jellyfin's **Enable trickplay image extraction** deletes every preview this app has written. See
+> [Trickplay enabled in Jellyfin](guides/previews-readiness.md#enable-trickplay).
 
 ## Inspector (multi-server)
 

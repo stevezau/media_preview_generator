@@ -7,7 +7,7 @@ import pytest
 from media_preview_generator.web import auth
 from media_preview_generator.web.app import socketio
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.helpers.sign_in import sign_in
+from tests.helpers.sign_in import is_signed_in, session_cookie, signed_in_browser
 
 OLD_TOKEN = "old-token-0000000000"
 NEW_TOKEN = "new-token-1111111111"
@@ -25,16 +25,6 @@ def app(flask_app, tmp_path, monkeypatch):
     return flask_app
 
 
-def _browser(app):
-    client = app.test_client()
-    sign_in(client)
-    return client
-
-
-def _signed_in(client) -> bool:
-    return client.get("/api/auth/status").get_json()["authenticated"]
-
-
 def _edit_auth_file_by_hand() -> None:
     with open(auth.AUTH_FILE, "w", encoding="utf-8") as f:
         json.dump({"token": NEW_TOKEN}, f)
@@ -49,18 +39,18 @@ CHANGES = {
 
 @pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES.keys())
 def test_another_browser_is_signed_out_when_the_token_changes(app, change):
-    owner, other = _browser(app), _browser(app)
-    assert _signed_in(other)
+    owner, other = signed_in_browser(app), signed_in_browser(app)
+    assert is_signed_in(other)
 
     change(owner)
 
-    assert not _signed_in(other)
+    assert not is_signed_in(other)
     assert other.get("/api/jobs").status_code == 401
 
 
 @pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES.keys())
 def test_open_live_updates_are_closed_when_the_token_changes(app, change):
-    owner, other = _browser(app), _browser(app)
+    owner, other = signed_in_browser(app), signed_in_browser(app)
     sockets = {
         namespace: socketio.test_client(app, namespace=namespace, flask_test_client=other)
         for namespace in ("/jobs", "/logs")
@@ -68,36 +58,36 @@ def test_open_live_updates_are_closed_when_the_token_changes(app, change):
     assert all(sock.is_connected(namespace) for namespace, sock in sockets.items())
 
     change(owner)
-    _signed_in(other)  # a change made outside the app is noticed by the next request
+    is_signed_in(other)  # a change made outside the app is noticed by the next request
 
     assert not any(sock.is_connected(namespace) for namespace, sock in sockets.items())
 
 
-def test_the_setup_wizard_stays_signed_in_after_setting_its_token(app):
-    wizard, other = _browser(app), _browser(app)
-    with wizard.session_transaction() as sess:
-        sess["csrf_token"] = "the-wizard-page-holds-this"
+@pytest.mark.parametrize("change", [CHANGES["set"], CHANGES["regenerate"]], ids=["set", "regenerate"])
+def test_the_session_that_changed_the_token_stays_ended_when_the_old_token_returns(app, change):
+    """A token put back in auth.json, from a backup say, would otherwise let a copy of that browser's cookie back in."""
+    owner = signed_in_browser(app)
+    copied = signed_in_browser(app, session_cookie(owner))
+    assert is_signed_in(copied)
 
-    answer = wizard.post("/api/setup/set-token", json={"token": NEW_TOKEN, "confirm_token": NEW_TOKEN})
+    assert change(owner).status_code == 200
+    with open(auth.AUTH_FILE, "w", encoding="utf-8") as f:
+        json.dump({"token": OLD_TOKEN}, f)
 
-    assert answer.status_code == 200
-    assert _signed_in(wizard)
-    assert not _signed_in(other)
-    with wizard.session_transaction() as sess:
-        assert sess["csrf_token"] == "the-wizard-page-holds-this"
+    assert not is_signed_in(copied)
 
 
 def test_setting_a_token_does_not_sign_in_a_caller_that_only_sent_the_header(app):
     script = app.test_client()
 
     answer = script.post(
-        "/api/setup/set-token",
+        "/api/token/set",
         json={"token": NEW_TOKEN, "confirm_token": NEW_TOKEN},
         headers={"X-Auth-Token": OLD_TOKEN},
     )
 
     assert answer.status_code == 200
-    assert not _signed_in(script)
+    assert not is_signed_in(script)
 
 
 def test_a_session_from_before_the_update_signs_in_again(app):
@@ -105,4 +95,4 @@ def test_a_session_from_before_the_update_signs_in_again(app):
     with client.session_transaction() as sess:
         sess["authenticated"] = True
 
-    assert not _signed_in(client)
+    assert not is_signed_in(client)

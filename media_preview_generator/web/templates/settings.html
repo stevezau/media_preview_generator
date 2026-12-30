@@ -235,7 +235,7 @@
                             <div>
                                 <strong>At <span id="thumbnailIntervalNoticeValue">10</span> seconds, some files may take longer to process.</strong>
                                 <p class="mb-1 mt-1">
-                                    Videos store complete pictures, called snapshots, at intervals. If a file's snapshots are closer together than your interval, this app reuses them, which is fast. If they are further apart, it decodes the whole video to make a thumbnail for each slot, which is slower for that file. This app picks the right way for each file.
+                                    Videos store complete pictures, called snapshots, at intervals. If a file's snapshots are closer together than your interval, this app reuses them, which is fast. If they are further apart, it has to decode much more of the video to make a thumbnail for each slot, which is slower for that file. This app picks the right way for each file.
                                 </p>
                                 <p class="mb-0">
                                     Streaming rips often have snapshots 4 to 9 seconds apart, so they are the files that slow down. TV episodes and Blu-ray rips usually have them every 1 to 2 seconds and stay fast at any interval.
@@ -637,7 +637,9 @@
                         <dt><i class="bi bi-circle-fill text-secondary me-2" aria-hidden="true"></i>Nothing found</dt>
                         <dd>No source answered, the answers didn&#39;t clear that bar, or every answer failed the sanity
                             checks: an intro running to the file&#39;s end, one starting after 35% of the file without a
-                            second proof, credits before the last 25%. Nothing is written for that type; the other type is still sent, and you can add or
+                            second proof, one longer than 5&nbsp;minutes, credits before the last 25%, or movie credits that start more
+                            than 15&nbsp;minutes before the end (a tenth of the length on a film over 2½&nbsp;hours), unless you set a longer
+                            search window. Nothing is written for that type; the other type is still sent, and you can add or
                             adjust one in the Inspector.</dd>
                     </dl>
 

@@ -14,6 +14,7 @@ from ..config import Config
 from ..job_kinds import JOB_KIND_PREVIEWS, PRIORITY_NORMAL, ItemOutcome, KindHandlers, normalize_outcome
 from ..processing.failures import ProcessingResult
 from ..processing.ffmpeg_exits import CodecNotSupportedError
+from ..processing.file_waits import FileMustWait
 from ..web import jobs
 from .routing import Requirement
 
@@ -82,6 +83,10 @@ class FileState:
     cpu_fallback_counted: bool = False
     # It was held and released, so a worker it still needs takes it first. Not checkpointed.
     released: bool = False
+    # What it waits for while it is held, and what is left of it once it goes on. Not checkpointed, and dropped when
+    # the job is cancelled or parked, as when a worker is stopped part way: a resumed job runs the file from the start,
+    # which finds the previews already made unless the job remakes them all.
+    wait: FileMustWait | None = None
 
 
 # What ``JobTracker.file_state`` answers for a file no worker has given back. Shared, so never written to.
@@ -168,8 +173,9 @@ class JobTracker:
         # directly. Files are added (``queue_item``) and taken (``take_queued``) under ``_counts_lock``, because
         # ``cancel`` clears it from a web thread under that lock.
         self.item_queue: deque = deque()
-        # Files waiting to be tried again (``ItemOutcome.retry_in_s``) as ``(monotonic due time, item)``: unfinished,
-        # and outside both queues so no worker is offered one early. Guarded by ``_counts_lock``.
+        # Files waiting to be tried again (``ItemOutcome.retry_in_s``), or for Plex or another job, which can end sooner
+        # (``FileState.wait``), as ``(monotonic due time, item)``: unfinished, and outside both queues so no worker is
+        # offered one early. Guarded by ``_counts_lock``.
         self.held: list[tuple[float, Any]] = []
         # Path -> what is remembered about a file a worker gave back, until it is recorded. Written under the
         # dispatcher's ``_trackers_lock``.
@@ -223,8 +229,8 @@ class JobTracker:
         # Files a GPU worker finished on the CPU because its GPU failed (guarded by _counts_lock); the job summary's
         # "N files ran on the CPU because the GPU failed" line. Not an outcome: those files keep their own outcome.
         self.cpu_fallback_files = 0
-        # Files fully decoded because their snapshot frames were further apart than the thumbnail interval (guarded by
-        # _counts_lock), and the interval they ran with; the job summary's "needed a full decode" note.
+        # Files that needed a slow decode because their snapshot frames were further apart than the thumbnail interval
+        # (guarded by _counts_lock), and the interval they ran with; the job summary's "much slower to process" note.
         self.slow_path_files = 0
         self.slow_path_interval = 0
         # Per-server aggregate (one entry per server_id) so the Job
@@ -489,7 +495,9 @@ class JobTracker:
         held = len(self.held)
         if held and not (self.item_queue or self.check_queue or self.active_processing or self.active_checks):
             files = "file" if held == 1 else "files"
-            return f"{held} {files} waiting to be tried again · {completed}/{self.total_items} completed"
+            waits = [self.file_state(item.canonical_path).wait for _at, item in list(self.held)]
+            why = sorted({f"for {wait.waits_for}" if wait is not None else "to be tried again" for wait in waits})
+            return f"{held} {files} waiting {' and '.join(why)} · {completed}/{self.total_items} completed"
         # A file waiting for a GPU has been checked already, so a job whose files all wait is past "Checking".
         if self.generation_started or self.required_gpu_waiting[0]:
             if self.node_wait:
@@ -595,23 +603,34 @@ class JobTracker:
             return True
 
     def release_held(self, now: float) -> None:
-        """Put the held files that are due first in line for the checking stage, which takes no worker.
+        """Put the held files that are due, or whose wait is over, first in line for the checking stage, which takes
+        no worker.
 
         The file's detection is stored by now, so the check usually only has to publish; it hands the file to a worker
-        when one is needed, first in line there too (``FileState.released``). Caller holds the dispatcher's
-        ``_trackers_lock``.
+        when one is needed, first in line there too (``FileState.released``). A file that was part done goes straight
+        to a worker. Caller holds the dispatcher's ``_trackers_lock``.
 
         Args:
             now: ``time.monotonic()``.
         """
         with self._counts_lock:
-            due = [item for at, item in self.held if at <= now]
+            due: list[tuple[float, ProcessableItem]] = []
+            waiting: list[tuple[float, ProcessableItem]] = []
+            for at, item in self.held:
+                wait = self.file_state(item.canonical_path).wait
+                over = at <= now or (wait is not None and wait.ready())
+                (due if over else waiting).append((at, item))
             if not due:
                 return
-            self.held = [(at, item) for at, item in self.held if at > now]
-            for item in due:
-                self.file_record(item.canonical_path).released = True
-            self.check_queue.extendleft(reversed(due))
+            self.held = waiting
+            for _at, item in reversed(due):
+                record = self.file_record(item.canonical_path)
+                record.released = True
+                if record.wait is not None and record.wait.resume is not None:
+                    self.item_queue.appendleft(item)
+                else:
+                    record.wait = None
+                    self.check_queue.appendleft(item)
 
     def take_check(self) -> Any:
         """Take the next file to check, or None: ``cancel`` can empty the queue after the caller looked at it."""

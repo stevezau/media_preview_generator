@@ -6,12 +6,13 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, function_source, needs_bash, run_bash
+from tests.nodes.macos_sh import BASH_TIMEOUT_S, MACOS, function_source, needs_bash, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 TEXT = INSTALLER.read_text(encoding="utf-8")
@@ -415,3 +416,91 @@ def test_recovery_removes_a_login_item_that_had_no_previous(tmp_path):
     install = _recovery(tmp_path, previous_agent=None)
     assert not (install / "agent.plist").exists()
     assert "recovery_stopped=false" in (tmp_path / "out").read_text()
+
+
+def test_the_port_is_settled_from_the_installed_node_before_it_is_used():
+    read = TEXT.index('old_port="$(worker_node_port)"')
+    assert read < TEXT.index('port="$(default_port "$old_port"') < TEXT.index('health="http://127.0.0.1:$port')
+
+
+def _lock(tmp_path: Path, lock: Path) -> object:
+    return run_bash(f'set -euo pipefail\nsource ./_common.sh\none_at_a_time "{lock}"\necho went on; echo $$')
+
+
+def test_a_second_install_stops_while_one_runs(tmp_path):
+    lock = tmp_path / "install.lock"
+    running = tmp_path / "install-worker.sh"
+    running.write_text(f'echo $$ >"{lock}"\necho ready\nread -r _\n')
+    with subprocess.Popen(["bash", str(running)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as first:
+        assert first.stdout.readline() == "ready\n"
+        result = _lock(tmp_path, lock)
+        assert lock.read_text() == f"{first.pid}\n"
+        first.communicate("\n")
+
+    assert result.returncode == 1
+    assert "Another install or removal of this node is running." in result.stderr
+    assert "went on" not in result.stdout
+
+
+@pytest.mark.parametrize("left", [None, "", "not a pid", "999999999", "another program"])
+def test_a_lock_nobody_holds_is_taken_over(tmp_path, left):
+    lock = tmp_path / "install.lock"
+    if left is not None:
+        lock.write_text(str(os.getpid()) if left == "another program" else left)
+
+    result = _lock(tmp_path, lock)
+
+    assert result.returncode == 0, result.stderr
+    said, own = result.stdout.splitlines()
+    assert said == "went on"
+    held = lock if left is None else tmp_path / "install.lock.1"
+    assert held.read_text() == f"{own}\n"
+    assert not list(tmp_path.glob("*.new*"))
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["free", "stale"])
+def test_of_installers_started_at_once_only_one_goes_on(tmp_path, stale):
+    lock = tmp_path / "install.lock"
+    if stale:
+        lock.write_text("999999999\n")
+    installer = tmp_path / "install-worker.sh"
+    # A slow ps lets every one of them see the same stale lock before any has taken it over.
+    installer.write_text(
+        'source ./_common.sh\nps() { command ps "$@"; local _status=$?; sleep 0.5; return "$_status"; }\n'
+        f'one_at_a_time "{lock}"\necho went on\nread -r _\n'
+    )
+    bash = "/bin/bash" if sys.platform == "darwin" else "bash"
+    runs = [
+        subprocess.Popen(
+            [bash, str(installer)],
+            cwd=MACOS,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(6)
+    ]
+    try:
+        # Every one has said what it does before any is let end: an ended one's lock is rightly free.
+        said = [run.stdout.readline() for run in runs]
+    finally:
+        errors = [run.communicate("\n", timeout=BASH_TIMEOUT_S)[1] for run in runs]
+
+    assert sorted(said) == [""] * 5 + ["went on\n"]
+    assert sum("Another install or removal of this node is running." in error for error in errors) == 5
+
+
+def test_a_lock_that_cant_be_written_stops_the_install(tmp_path):
+    result = _lock(tmp_path, tmp_path / "missing" / "install.lock")
+
+    assert result.returncode == 1
+    assert "Couldn't write" in result.stderr
+    assert "went on" not in result.stdout
+
+
+def test_the_lock_is_held_before_an_interrupted_update_is_put_back():
+    held = TEXT.index('one_at_a_time "$install_dir/install.lock"')
+    assert TEXT.index("trap finish EXIT") < held < TEXT.index('if [[ -f "$marker" ]]; then')
+    removal = (MACOS / "uninstall-worker.sh").read_text(encoding="utf-8")
+    assert removal.index("one_at_a_time") < removal.index('bootout_agent "$label"')

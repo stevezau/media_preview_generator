@@ -13,6 +13,9 @@ retry after it fails) were added to the fixture without changing any older entry
 Apple's tonemap_videotoolbox Dolby Vision Profile 5 cell came later too, added the same way. Apple has no other
 Profile 5 path.
 
+Then the runs that decode more than keyframes gained ``-skip_frame:v noref``, except Dolby Vision Profile 5's: 46
+entries took those two arguments and nothing else.
+
 ``no_vaapi_dv5`` in a key is ``dv5_software_decode``, which only the software libplacebo retry sets.
 """
 
@@ -28,12 +31,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.processing import ffmpeg_runner
+from media_preview_generator.processing.chapters import ChapterFrameArgs
 from media_preview_generator.processing.filter_chain import (
     DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
+    FRAMES_IN_ORDER_FILTER,
 )
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "ffmpeg_runner_golden_args.json"
@@ -142,7 +147,9 @@ def _cases() -> dict[str, dict]:
 CASES = _cases()
 
 
-def _argv(case: dict, *, quality: int = 4) -> dict:
+def _argv(
+    case: dict, *, quality: int = 4, frame_args: ChapterFrameArgs | None = None, packet_filter: str | None = None
+) -> dict:
     config = SimpleNamespace(
         ffmpeg_path="/usr/bin/ffmpeg",
         thumbnail_quality=quality,
@@ -165,6 +172,7 @@ def _argv(case: dict, *, quality: int = 4) -> dict:
         fps_filter="fps=fps=0.1:round=up:start_time=0",
         hdr10_zscale_chain="ZSCALE_CHAIN",
         keyframes_low_delay=case["low_delay"],
+        frame_args=frame_args,
     )
     proc = MagicMock(returncode=0, pid=4242)
     proc.poll.return_value = 0
@@ -182,6 +190,7 @@ def _argv(case: dict, *, quality: int = 4) -> dict:
             init_vulkan=case["init_vulkan"],
             dv5_software_decode=case["no_dv5"],
             path_kind_override=case["kind_override"],
+            packet_filter=packet_filter,
         )
     env = popen.call_args.kwargs["env"]
     return {
@@ -258,6 +267,29 @@ def test_low_delay_rides_only_on_keyframe_only_runs(gpu: str | None, device: str
     assert args[at : at + 4] == ["-skip_frame:v", "nokey", "-flags:v", "+low_delay"]
     assert at < args.index("-i")
     assert args[: at + 2] + args[at + 4 :] == golden
+
+
+@pytest.mark.parametrize(("gpu", "device"), DEVICES)
+@pytest.mark.parametrize("kind", ["sdr", "hdr10_zscale"])
+def test_a_packet_filter_changes_only_what_reaches_the_decoder(gpu: str | None, device: str | None, kind: str) -> None:
+    """The filter goes in front of the input, and the frames are put in order before ``fps`` picks from them."""
+    golden = _golden()[f"{gpu}|{device}|{kind}|vulkan=False|skip=False|no_vaapi_dv5=False"]["args"]
+    args = _argv(_case(gpu, device, kind, use_skip=False), packet_filter="PACKETS")["args"]
+
+    at = args.index("-bsf:V:0")
+    assert args[at : at + 3] == ["-bsf:V:0", "PACKETS", "-i"]
+    del args[at : at + 2]
+    vf = args.index("-vf") + 1
+    assert args[vf] == f"{FRAMES_IN_ORDER_FILTER},{golden[vf]}"
+    args[vf] = golden[vf]
+    assert args == golden
+
+
+def test_a_chapter_image_is_made_from_every_frame(tmp_path: Path) -> None:
+    """It shows the frame at the chapter's own time, which can be one the preview runs skip."""
+    frame = ChapterFrameArgs(1500, str(tmp_path / "chapter1.jpg"))
+
+    assert "-skip_frame:v" not in _argv(_case(None, None, "sdr", use_skip=False), frame_args=frame)["args"]
 
 
 def test_low_delay_is_left_off_when_no_keyframe_only_run_happens() -> None:

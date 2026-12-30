@@ -5,12 +5,16 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import expect
 
-from ._helpers import _resume, connect_plex_by_hand, wait_until
+from ._helpers import _resume, connect_plex_by_hand, expect_wizard_step, wait_until
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
     mock_plex_libraries,
+    mock_servers_list,
+    mock_setup_state,
+    mock_setup_status,
     mock_validate_plex_config_folder,
+    mock_wizard,
 )
 
 pytestmark = pytest.mark.e2e
@@ -22,12 +26,13 @@ def test_resume_restores_vendor_paths_and_updates_only_that_server(wizard_page, 
     wizard_page.goto(app_url_wizard + "/setup")
     expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Home " + vendor.title())
     expect(wizard_page.locator("#step3PlexConfigSection")).to_be_hidden()
-    expect(wizard_page.locator("#setupProgressCurrent")).to_have_text("Step 2 of 4 · Paths")
+    expect(wizard_page.locator("#setupProgressCurrent")).to_have_text("Step 2 of 4 · Files")
     expect(wizard_page.locator(".pm-local")).to_have_value("/media")
     expect(wizard_page.locator(".ep-value")).to_have_value("/media/trailers")
     wizard_page.locator("#step3Next").click()
     expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
     assert updates[0]["path_mappings"][0]["local_prefix"] == "/media"
+    assert [(lib["id"], lib["enabled"]) for lib in updates[0]["libraries"]] == [("1", True)]
     assert saves[-1]["data"]["chosenEjServerId"] == "saved-server"
     assert "selectedServer" not in saves[-1]["data"]
     assert "token" not in str(saves).lower()
@@ -35,6 +40,16 @@ def test_resume_restores_vendor_paths_and_updates_only_that_server(wizard_page, 
     expect(wizard_page.locator('[data-step="4"].setup-step')).to_be_visible()
     wizard_page.locator("#step4Back").click()
     expect(wizard_page.locator(".pm-local")).to_have_value("/media")
+
+
+def test_a_saved_last_step_resumes_on_hardware(wizard_page, app_url_wizard):
+    mock_wizard(wizard_page)
+    mock_setup_status(wizard_page, plex_authenticated=True)
+    mock_setup_state(wizard_page, current_step=5, state={"chosenVendor": "plex"})
+
+    wizard_page.goto(app_url_wizard + "/setup")
+
+    expect_wizard_step(wizard_page, 4)
 
 
 def test_missing_resume_server_stays_at_safe_vendor_picker(wizard_page, app_url_wizard):
@@ -116,10 +131,11 @@ def test_failed_emby_paths_do_not_disable_new_plex_paths(wizard_page, app_url_wi
 
     wizard_page.route("**/api/servers/saved-server", server)
     saved_settings = capture_settings_save(wizard_page)
+    mock_servers_list(wizard_page, [{"id": "plex-1", "type": "plex", "name": "Home Plex", "libraries": []}])
     mock_plex_libraries(wizard_page)
     mock_validate_plex_config_folder(wizard_page, valid=True)
     wizard_page.goto(app_url_wizard + "/setup")
-    expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Couldn't load this server")
+    expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Couldn't load the saved paths")
     expect(wizard_page.locator("#step3Next")).to_be_disabled()
     wizard_page.locator("#step3Back").click()
     connect_plex_by_hand(wizard_page)

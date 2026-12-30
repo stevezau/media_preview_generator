@@ -1,7 +1,7 @@
 """Private, atomic continuations for jobs parked outside worker availability.
 
-Only unfinished work and aggregate accounting are saved. Clients, registries,
-worker objects and cached Plex bundle metadata never cross this boundary.
+Only unfinished work and aggregate accounting are saved. Clients, registries
+and worker objects never cross this boundary.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def item_descriptor(item: ProcessableItem) -> dict[str, Any]:
 
 
 def checkpoint_items(snapshot: dict) -> list[ProcessableItem]:
-    """Validate and reconstruct unfinished work, without stale bundle metadata."""
+    """Validate and reconstruct unfinished work."""
     raw_items = snapshot.get("items")
     if not isinstance(raw_items, list):
         raise ValueError("Checkpoint items must be a list")

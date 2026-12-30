@@ -10,11 +10,12 @@ accepts the webhook secret before asking here, so another sender's old token can
 import os
 from collections.abc import Callable
 from functools import wraps
+from typing import Any
 
 from flask import abort, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from limits import RateLimitItem, parse
+from limits import parse
 from loguru import logger
 
 # Routes add their own limits with ``limiter.limit``. Dashboard APIs have none since they poll frequently.
@@ -43,11 +44,16 @@ def _connection_peer() -> str:
     return before_proxy_headers.get("REMOTE_ADDR") or get_remote_address()
 
 
-def _allowances(scope: str, per_client: str) -> list[tuple[RateLimitItem, str, str]]:
-    """``(limit, scope, address)`` of each count this request's wrong credential goes into; none with limits off."""
+def _allowances(scope: str, per_client: str) -> list[tuple[Any, ...]]:
+    """``(limit, scope, *address)`` of each count this request's wrong credential goes into; none with limits off.
+
+    A client's own count is kept under its connection as well: somebody who writes another client's address in
+    ``X-Forwarded-For`` would otherwise use up that client's allowance and keep it from signing in.
+    """
     if not (limiter.enabled and limiter.initialized):
         return []
-    return [(parse(per_client), scope, get_remote_address()), (_FAILED_PER_PEER, "failed-peer", _connection_peer())]
+    peer = _connection_peer()
+    return [(parse(per_client), scope, peer, get_remote_address()), (_FAILED_PER_PEER, "failed-peer", peer)]
 
 
 def _refuse_if_used_up(scope: str, per_client: str) -> None:

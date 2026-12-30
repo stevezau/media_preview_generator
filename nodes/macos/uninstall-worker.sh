@@ -26,7 +26,6 @@ readonly label="dev.mediapreviewgenerator.workernode"
 readonly support="$HOME/Library/Application Support/MediaPreviewGenerator"
 readonly install_dir="$support/WorkerNode"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
-readonly database_agent="$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -38,6 +37,8 @@ done
 require_mac "This removes the macOS worker node." "worker node" \
     "Run this as the macOS user who runs the node, without sudo."
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
+
+[[ ! -d "$install_dir" ]] || one_at_a_time "$install_dir/install.lock"
 
 # install-worker.sh --allow-firewall adds the environment's python by its real file; the login item names that python.
 old_python="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"

@@ -323,10 +323,7 @@ class TestLogHistoryAPI:
                 f.write(_json.dumps(e) + "\n")
 
     def test_log_history_requires_auth(self, client):
-        # @setup_or_auth_required returns 401 (Unauthorized) — not 403 — when
-        # setup is complete and no token is supplied. Pin to the actual code so
-        # we don't silently accept a regression flipping to 403 (Forbidden) which
-        # implies a different auth model (token present but insufficient).
+        # @api_token_required answers 401 (no token), not 403 (a token that isn't enough).
         resp = client.get("/api/logs/history")
         assert resp.status_code == 401
 
@@ -880,3 +877,27 @@ class TestFolderBrowse:
         body = resp.get_json()
         assert body["error"] == "Folder not found"
         assert body["entries"] == []
+
+
+class TestStarCardAnswered:
+    """POST /api/system/star-card/answered"""
+
+    def test_stores_the_answer(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        response = client.post("/api/system/star-card/answered", headers=_api_headers())
+
+        assert response.status_code == 200
+        assert response.get_json() == {"ok": True}
+        assert get_settings_manager().get("star_card_answered") is True
+
+    @pytest.mark.parametrize("setup_complete", [True, False])
+    def test_needs_sign_in(self, client, setup_complete):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        get_settings_manager().set("setup_complete", setup_complete)
+
+        response = client.post("/api/system/star-card/answered")
+
+        assert response.status_code == 401
+        assert get_settings_manager().get("star_card_answered") is None

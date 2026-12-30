@@ -34,7 +34,8 @@ TOP_SHIFTS = 40
 VALUE_SHIFTS = (-2, -1, 0, 1, 2)
 GAP_PTS = int(MAX_GAP_S / POINT_S)
 _MATCHES_PER_CHUNK = 1 << 18
-_POPCOUNT8 = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+# How finely :func:`_near_any` cuts up the 32-bit values: enough ranges that most hold none of an episode's 7,000 or so.
+_RANGE_BITS = 18
 
 
 class Hit(NamedTuple):
@@ -70,8 +71,15 @@ class IntroCandidate(NamedTuple):
     members: tuple[Hit, ...]
 
 
-def popcount32(x: np.ndarray) -> np.ndarray:
-    return _POPCOUNT8[x.view(np.uint8).reshape(-1, 4)].sum(axis=1)
+def _near_any(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Which positions of ``a`` can hold a value within ``VALUE_SHIFTS`` of one of ``b``: those in a range of values
+    ``b`` has one in or right beside. Most of an episode's values are in no such range, and marking the ranges costs far
+    less than looking each value up."""
+    values, drop = b.astype(np.int64), 32 - _RANGE_BITS
+    has_any = np.zeros((1 << _RANGE_BITS) + 1, dtype=bool)  # one more, for a value past the last range
+    has_any[np.maximum(values + VALUE_SHIFTS[0], 0) >> drop] = True
+    has_any[(values + VALUE_SHIFTS[-1]) >> drop] = True
+    return np.flatnonzero(has_any[a.astype(np.int64) >> drop])
 
 
 def _top_shifts(a: np.ndarray, b: np.ndarray) -> list[int]:
@@ -86,32 +94,31 @@ def _top_shifts(a: np.ndarray, b: np.ndarray) -> list[int]:
     if len(a) == 0 or len(b) == 0:
         return []
     order = np.argsort(b)
-    sorted_b = b[order].astype(np.int64)
-    a64 = a.astype(np.int64)
-    lefts = [np.searchsorted(sorted_b, a64 + d, side="left") for d in VALUE_SHIFTS]
-    matches = [
-        np.searchsorted(sorted_b, a64 + d, side="right") - left for d, left in zip(VALUE_SHIFTS, lefts, strict=True)
-    ]
-    matches_up_to = np.cumsum(np.sum(matches, axis=0))
+    near = _near_any(a, b)
+    # Where the values from a[i] - 2 to a[i] + 3 start in the sorted ``b``: they are whole numbers, so each one's
+    # matches end where the next one's start.
+    values = np.arange(VALUE_SHIFTS[0], VALUE_SHIFTS[-1] + 2)
+    starts = np.searchsorted(b[order].astype(np.int64), a[near].astype(np.int64)[:, None] + values)
+    matches = np.diff(starts, axis=1).ravel()
+    found = np.flatnonzero(matches)  # each an (i, d) with matches, in the reference's order
+    matches, first_match = matches[found], starts[:, :-1].ravel()[found]
+    scanned = near[found // len(VALUE_SHIFTS)] * len(VALUE_SHIFTS) + found % len(VALUE_SHIFTS)
+    matches_up_to = np.cumsum(matches)
     width = len(b) + 1
     # Shift s = j - i lies in (-len(a), len(b)); it is counted at index s + len(a).
     counts = np.zeros(len(a) + len(b), dtype=np.int64)
     first_seen = np.full(len(a) + len(b), np.iinfo(np.int64).max, dtype=np.int64)
     lo = 0
-    while lo < len(a):
+    while lo < len(scanned):
         before = int(matches_up_to[lo - 1]) if lo else 0
         hi = max(lo + 1, int(np.searchsorted(matches_up_to, before + _MATCHES_PER_CHUNK, side="right")))
-        for d_index in range(len(VALUE_SHIFTS)):
-            per_i = matches[d_index][lo:hi]
-            total = int(per_i.sum())
-            if total == 0:
-                continue
-            i = np.repeat(np.arange(lo, hi, dtype=np.int64), per_i)
-            within = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(per_i) - per_i, per_i)
-            j = order[np.repeat(lefts[d_index][lo:hi], per_i) + within].astype(np.int64)
-            slot = j - i + len(a)
-            counts += np.bincount(slot, minlength=len(counts))
-            np.minimum.at(first_seen, slot, (i * len(VALUE_SHIFTS) + d_index) * width + j)
+        per_scanned = matches[lo:hi]
+        at = np.repeat(scanned[lo:hi], per_scanned)
+        within = np.arange(len(at)) - np.repeat(np.cumsum(per_scanned) - per_scanned, per_scanned)
+        j = order[np.repeat(first_match[lo:hi], per_scanned) + within]
+        slot = j - at // len(VALUE_SHIFTS) + len(a)
+        counts += np.bincount(slot, minlength=len(counts))
+        np.minimum.at(first_seen, slot, at * width + j)
         lo = hi
     seen = np.flatnonzero(counts)
     ranked = seen[np.lexsort((first_seen[seen], -counts[seen]))]
@@ -138,8 +145,8 @@ def pair_runs(a: np.ndarray, b: np.ndarray, min_run_s: float = MIN_RUN_S) -> lis
         n = min(len(a) - a0, len(b) - b0)
         if n <= 0:
             continue
-        idx = np.flatnonzero(popcount32(a[a0 : a0 + n] ^ b[b0 : b0 + n]) <= MAX_BIT_DIFF)
-        if len(idx) < 2:
+        idx = np.flatnonzero(np.bitwise_count(a[a0 : a0 + n] ^ b[b0 : b0 + n]) <= MAX_BIT_DIFF)
+        if len(idx) < 2 or (len(idx) - 1) * GAP_PTS < min_pts:  # too few points to reach over a run
             continue
         breaks = np.flatnonzero(np.diff(idx) > GAP_PTS)
         starts = np.concatenate(([idx[0]], idx[breaks + 1]))

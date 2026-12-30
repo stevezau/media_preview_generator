@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -10,6 +11,7 @@ import pytest
 
 from media_preview_generator.processing import chapters, multi_server
 from media_preview_generator.processing.ffmpeg_exits import CancellationError
+from media_preview_generator.processing.file_waits import FileMustWait
 from media_preview_generator.processing.plex_refresh import PlexRefreshQueue
 from media_preview_generator.processing.publish_results import (
     MultiServerResult,
@@ -19,6 +21,7 @@ from media_preview_generator.processing.publish_results import (
 )
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
 from tests.helpers.chapters import _registry
+from tests.helpers.waiting import wait_for
 
 
 @pytest.mark.parametrize("result", [True, False, "offline"])
@@ -283,3 +286,201 @@ def test_check_phase_cannot_accept_ready_images_with_analyze_pending(
         wait.assert_not_called()
     else:
         wait.assert_called_once_with("plex", chapter_plan.canonical_path, timeout=0)
+
+
+def _plex_queue(plan, monkeypatch, publisher, previews):
+    """A real refresh queue whose Analyze of the plan's file runs until ``release`` is set."""
+    queue = PlexRefreshQueue(idle_seconds=0.01)
+    started, release = Event(), Event()
+
+    def analyze(path, item_id):
+        started.set()
+        assert release.wait(5)
+        return True
+
+    plan.server.refresh_preview_metadata = analyze
+
+    def preview(*_args, **_kwargs):
+        assert queue.enqueue(plan.server, plan.canonical_path, "1")
+        assert started.wait(2)
+        return MultiServerResult(plan.canonical_path, MultiServerStatus.PUBLISHED, [publisher])
+
+    previews.side_effect = preview
+    monkeypatch.setattr(multi_server, "wait_for_plex_refresh", MagicMock(wraps=queue.wait))
+    monkeypatch.setattr(multi_server, "is_plex_refresh_queued", queue.is_queued)
+    monkeypatch.setattr(multi_server, "wait_for_plex_turn", queue.wait_for_turn)
+    return queue, release
+
+
+_CALLBACKS = {"cancel_check": lambda: False, "progress_callback": None}
+
+
+def test_the_worker_is_free_while_plex_analyses_and_the_rest_finishes_the_same_result(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
+    queue, release = _plex_queue(chapter_plan, monkeypatch, publisher, previews)
+    try:
+        with pytest.raises(FileMustWait, match="waiting for Plex") as caught:
+            multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config, may_wait=True)
+        wait = caught.value
+        assert wait.limit_s == 300
+        assert not wait.ready()
+        assert wait.result.publishers == [publisher]
+        chapter_extraction[0].assert_not_called()
+
+        release.set()
+        assert queue.wait("plex", chapter_plan.canonical_path, required=True, timeout=2)
+        assert wait.ready()
+        with pytest.raises(CancellationError):
+            wait.resume(cancel_check=lambda: True, progress_callback=None)
+        chapter_extraction[1].assert_not_called()
+        progress = MagicMock()
+        result = wait.resume(cancel_check=lambda: False, progress_callback=progress)
+    finally:
+        release.set()
+        queue.close()
+
+    assert previews.call_count == 1, "the preview half runs once"
+    assert result is wait.result
+    assert (result.status, result.message) == (MultiServerStatus.PUBLISHED, "Previews and chapter thumbnails ready")
+    assert publisher.artifacts["chapters"]["status"] == "ready"
+    chapter_extraction[1].assert_called_once()
+    assert progress.called, "the worker that goes on shows the progress"
+
+
+@pytest.mark.parametrize(("ahead", "expected"), [(10, "freed at once"), (9, "freed once Plex took one more")])
+def test_the_worker_waits_here_while_plex_has_many_files_to_analyse_first(ahead, expected):
+    """Previews made faster than Plex analyses them would otherwise pile up until none gets its chapters in time."""
+    queue = PlexRefreshQueue(idle_seconds=0.01)
+    turns = [Event() for _ in range(11)]
+    server = SimpleNamespace(id="plex", name="Plex")
+    server.refresh_preview_metadata = lambda path, _item_id: turns[int(path)].wait(5)
+    try:
+        for number in range(11):  # one being analysed, nine waiting, then the file asked about
+            assert queue.enqueue(server, str(number), str(number))
+            if number == 0:
+                wait_for(lambda: not queue._pending)
+        with ThreadPoolExecutor(1) as pool:
+            waited = pool.submit(queue.wait_for_turn, "plex", "10", ahead=ahead, timeout=60)
+            if ahead == 9:
+                with pytest.raises(TimeoutError):
+                    waited.result(timeout=0.5)
+                turns[0].set()
+            waited.result(timeout=10)
+        assert queue.is_queued("plex", "10"), expected
+        queue.wait_for_turn("plex", "10", ahead=0, timeout=0.05)
+        assert queue.is_queued("plex", "10"), "freed at the limit, with files still ahead"
+        with pytest.raises(CancellationError):
+            queue.wait_for_turn("plex", "10", ahead=0, timeout=5, cancel_check=lambda: True)
+    finally:
+        for turn in turns:
+            turn.set()
+        queue.close()
+
+
+def test_a_file_far_back_in_plexs_line_keeps_its_worker_first(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
+    queue, release = _plex_queue(chapter_plan, monkeypatch, publisher, previews)
+    turn = MagicMock()
+    monkeypatch.setattr(multi_server, "wait_for_plex_turn", turn)
+    try:
+        with pytest.raises(FileMustWait):
+            multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config, may_wait=True)
+    finally:
+        release.set()
+        queue.close()
+
+    turn.assert_called_once()
+    assert turn.call_args.args == ("plex", chapter_plan.canonical_path)
+    assert turn.call_args.kwargs["ahead"] == 10
+    assert 25 < turn.call_args.kwargs["timeout"] <= 30
+
+
+def test_a_preview_that_was_already_there_is_not_kept_aside_for_plex(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
+    """Its Analyze is a catch-up behind the new previews', so the chapters are left to a retry."""
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch, status=PublisherStatus.SKIPPED_OUTPUT_EXISTS)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
+    queue, release = _plex_queue(chapter_plan, monkeypatch, publisher, previews)
+    try:
+        multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config, may_wait=True)
+    finally:
+        release.set()
+        queue.close()
+
+    assert publisher.artifacts["chapters"]["status"] == "waiting"
+    chapter_extraction[1].assert_not_called()
+
+
+def test_a_file_plex_never_got_to_ends_with_its_chapters_still_to_make(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
+    """Once the limit is up the job must end; a retry adds the chapter thumbnails."""
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
+    queue, release = _plex_queue(chapter_plan, monkeypatch, publisher, previews)
+    try:
+        with pytest.raises(FileMustWait) as caught:
+            multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config, may_wait=True)
+        result = caught.value.resume(**_CALLBACKS)
+    finally:
+        release.set()
+        queue.close()
+
+    assert multi_server.wait_for_plex_refresh.call_args.kwargs["timeout"] == 0.0
+    assert publisher.status is PublisherStatus.PUBLISHED_PENDING_CHAPTERS
+    assert result.message == "Previews ready; chapter thumbnails incomplete"
+    chapter_extraction[1].assert_not_called()
+
+
+@pytest.mark.parametrize("may_wait", [False, True])
+def test_a_video_without_chapters_never_waits_for_plex(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch, may_wait
+):
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch)
+    none = replace(
+        chapter_plan,
+        target=replace(chapter_plan.target, chapters=()),
+        outcome=chapters.ChapterOutcome("none", message="No chapters"),
+    )
+    prepare = MagicMock(return_value=none)
+    monkeypatch.setattr(chapters, "prepare_chapters", prepare)
+    queue, release = _plex_queue(chapter_plan, monkeypatch, publisher, previews)
+    try:
+        result = multi_server.process_canonical_path(
+            chapter_plan.canonical_path, registry, chapter_config, may_wait=may_wait
+        )
+    finally:
+        release.set()
+        queue.close()
+
+    multi_server.wait_for_plex_refresh.assert_not_called()
+    assert prepare.call_count == 1
+    assert publisher.status is PublisherStatus.PUBLISHED
+    assert publisher.artifacts["chapters"]["status"] == "none"
+    assert result.status is MultiServerStatus.PUBLISHED
+
+
+def test_a_video_replaced_meanwhile_is_not_taken_for_one_without_chapters(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch)
+    none = replace(chapter_plan, outcome=chapters.ChapterOutcome("none", message="No chapters"))
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: none)
+    monkeypatch.setattr(multi_server, "wait_for_plex_refresh", lambda *_a, **_kw: True)
+
+    def preview(*_args, **_kwargs):
+        Path(chapter_plan.canonical_path).write_bytes(b"another video, with chapters")
+        return MultiServerResult(chapter_plan.canonical_path, MultiServerStatus.PUBLISHED, [publisher])
+
+    previews.side_effect = preview
+    multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config)
+
+    assert publisher.artifacts["chapters"]["status"] == "failed"
+    assert publisher.artifacts["chapters"]["retryable"]

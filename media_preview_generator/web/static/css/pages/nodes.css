@@ -165,6 +165,11 @@ details.nd-note ul { margin: 8px 0; padding-left: 22px; display: grid; gap: 4px;
 .np-words { min-width: 0; overflow-wrap: anywhere; }
 .np-title { font-size: 14px; font-weight: 600; }
 .np-retry { justify-self: start; }
+.np-status.np-first { order: -1; }
+/* The update window can open over a node's dialog. */
+#nodeUpdateModal { z-index: 1065; }
+.np-other > summary { font-size: 13px; color: var(--muted); }
+.np-other[open] > summary { margin-bottom: 12px; }
 .nd-by-address { padding: 0; font-size: 13px; text-align: left; }
 
 @media (max-width: 700px) {

@@ -6,8 +6,7 @@ dismiss it permanently (persisted in ``settings.json`` via
 ``settings_manager.dismissed_notifications``) without being unsuppressed
 when the warning body evolves between releases.
 
-``_SOURCES`` lists where the cards come from. ``GET /api/system/notifications`` answers without signing in only until
-setup is complete (``auth.setup_or_auth_required``).
+``_SOURCES`` lists where the cards come from.
 
 Session-only dismissals live in ``_SESSION_DISMISSED`` (process memory,
 cleared on restart); permanent dismissals live in ``settings.json``.
@@ -577,8 +576,7 @@ def _not_showing_by_plex_server() -> dict[str, int]:
 def _build_library_health_not_showing_notification() -> dict[str, Any] | None:
     """Previews made on disk that Plex hasn't flagged, so it doesn't show them; links to Review & fix.
 
-    Hidden while Library Health is already asking Plex to re-read them. The body names no libraries or files: until
-    setup is complete, the bell answers without signing in.
+    Hidden while Library Health is already asking Plex to re-read them.
     """
     from urllib.parse import quote
 
@@ -761,7 +759,7 @@ def _build_node_notifications() -> list[dict[str, Any]]:
     """
     from markupsafe import escape
 
-    from ..nodes.registry import get_registry
+    from ..nodes.registry import UPDATE_UPDATING, get_registry
     from ..nodes.settings import node_users
 
     views = get_registry().views()
@@ -773,6 +771,8 @@ def _build_node_notifications() -> list[dict[str, Any]]:
         for other in NODE_CARD_KINDS:
             if other != kind:
                 undismiss_session(node_notification_id(view.id, other))
+        if view.cause == UPDATE_UPDATING:
+            continue  # It is being seen to: "needs an update" would ask for what is already happening.
         users = node_users(view.id, groups, servers, switched_on_only=True)
         if not view.plex_db_unconfirmed:
             undismiss_session(node_notification_id(view.id, NODE_UNCONFIRMED))

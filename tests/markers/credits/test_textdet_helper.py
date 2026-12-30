@@ -39,6 +39,199 @@ from tests.markers.fakes import infos_in, warnings_in
 NO_VULKAN = VulkanProbeResult(device=None, is_software=False)
 
 
+class TestOpenVino:
+    """An Intel GPU that runs through its GuC firmware is read with OpenVINO, and with WebGPU once that fails."""
+
+    ASK = {"gpu": "INTEL", "gpu_device_path": "/dev/dri/renderD128"}
+    KEY = "/dev/dri/renderD128"
+    # The helper that ran the accuracy check holds what compiling left behind, so another is started to serve.
+    CHECKED, SERVES = (KEY, "openvino", True), (KEY, "openvino", False)
+    WEBGPU = (KEY, "webgpu", True)
+
+    def test_an_intel_gpu_is_read_with_openvino(self, envs, loguru_caplog):
+        env = envs(openvino=True)
+        for _ in range(2):
+            assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.pool.read_text(PLANES, **self.ASK) == [["0 boxes read on openvino"], ["9 boxes read on openvino"]]
+        assert env.backends() == [self.CHECKED, self.SERVES]
+        assert env.procs[0].wait(timeout=10) == -signal.SIGKILL
+        assert env.specs[0].pci_bus_id == "0000:00:02.0"
+        assert env.pool.backend_of("INTEL", self.KEY) == "openvino"
+        assert env.pool.device_status() == [{"key": self.KEY, "backend": "openvino", "reason": ""}]
+        assert f"Credit text detection on {self.KEY}: GPU with OpenVINO (median 9.0 ms" in loguru_caplog.text
+
+    @pytest.mark.parametrize(
+        ("gpu", "path", "guc", "installed"),
+        [
+            ("INTEL", "/dev/dri/renderD128", False, "1.9.0"),
+            ("INTEL", "/dev/dri/renderD128", True, None),
+            ("AMD", "/dev/dri/renderD128", True, "1.9.0"),
+            ("NVIDIA", "cuda:0", True, "1.9.0"),
+        ],
+        ids=["intel-without-guc", "not-installed", "amd", "nvidia"],
+    )
+    def test_everything_else_is_read_with_webgpu(self, envs, monkeypatch, gpu, path, guc, installed):
+        env = envs(openvino=guc)
+        monkeypatch.setattr(th, "_package_version", lambda name: installed)
+        assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=path) == ANSWER
+        assert env.backends() == [(path, "webgpu", True)]
+
+    @pytest.mark.parametrize(
+        ("mode", "starts", "why"),
+        [
+            ("selftest-cpu", [CHECKED], "the GPU got 3 of 31 test pictures wrong"),
+            ("session-failed", [CHECKED], "session failed"),
+            ("bad-ready", [CHECKED], "hello"),
+            (["ok", "session-failed"], [CHECKED, SERVES], "session failed"),
+            ("crash-on-request", [CHECKED, SERVES], "the helper exited (9)"),
+            ("error-reply", [CHECKED, SERVES], "boom"),
+        ],
+    )
+    def test_openvino_failing_moves_the_gpu_to_webgpu_and_the_request_with_it(
+        self, envs, loguru_caplog, mode, starts, why
+    ):
+        env = envs(openvino=True, modes={"openvino": mode})
+        reported: list[str] = []
+        for _ in range(2):
+            assert env.pool.detect_boxes(PLANES, **self.ASK, on_cpu=reported.append) == ANSWER
+        # WebGPU passes an accuracy check of its own, and OpenVINO isn't tried again.
+        assert env.backends() == [*starts, self.WEBGPU]
+        assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
+        assert reported == []  # no file was read on the CPU
+        assert warnings_in(loguru_caplog) == []
+        [line] = [text for text in infos_in(loguru_caplog) if "OpenVINO can't be used" in text]
+        assert line.startswith(f"Credits on {self.KEY}: OpenVINO can't be used on this GPU, so WebGPU reads them: ")
+        assert why in line
+        [details] = _bug_report_details(loguru_caplog)
+        assert details["engine"] == "openvino" and why in details["error"]
+        assert "openvino_ep" in details
+        assert bool(details["selftest"]) is (mode == "selftest-cpu")  # what the check got wrong, as for WebGPU
+
+    def test_a_helper_this_machine_couldnt_start_leaves_the_gpu_on_openvino(self, envs, clock, monkeypatch):
+        env = envs(openvino=True)
+        make, full = th.tempfile.TemporaryFile, [OSError(28, "No space left on device")]
+
+        def once_full(*args, **kwargs):
+            if full:
+                raise full.pop()
+            return make(*args, **kwargs)
+
+        monkeypatch.setattr(th.tempfile, "TemporaryFile", once_full)
+        reported: list[str] = []
+        assert env.pool.detect_boxes(PLANES, **self.ASK, on_cpu=reported.append) == ANSWER
+        assert reported == [
+            f"Credits read on the CPU: the GPU {th.NOT_SPAWNED} while starting up. It's tried again shortly."
+        ]
+        clock.advance(th.GPU_RETRY_BASE_S + 1)
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.backends() == [("cpu", "cpu", False), self.CHECKED, self.SERVES]
+        assert env.pool.backend_of("INTEL", self.KEY) == "openvino"
+
+    def test_both_failing_is_the_gpu_failing(self, envs, clock, loguru_caplog):
+        env = envs(openvino=True, modes={"openvino": "crash-on-request", "webgpu": ["crash-on-request", "ok"]})
+        reported: list[str] = []
+        assert env.pool.detect_boxes(PLANES, **self.ASK, on_cpu=reported.append) == ANSWER
+        assert [backend for _, backend, _ in env.backends()] == ["openvino", "openvino", "webgpu", "cpu"]
+        assert len(reported) == 1 and "It's tried again shortly" in reported[0]
+        assert len(warnings_in(loguru_caplog)) == 1
+        clock.advance(th.GPU_RETRY_BASE_S + 1)
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
+
+    def test_one_that_left_on_its_idle_timer_starts_again_with_openvino(self, envs):
+        env = envs(openvino=True, idle_exit_s=0.3)
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.procs[1].wait(timeout=10) == th.IDLE_EXIT_CODE
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.backends() == [self.CHECKED, self.SERVES, self.SERVES]
+
+    def test_one_that_comes_up_after_another_failed_doesnt_spare_webgpu_its_accuracy_check(self, envs, loguru_caplog):
+        env = envs(openvino=True)
+        spec = th.HelperSpec(self.KEY, "openvino", "0000:00:02.0", False, {})
+        with env.pool._guard:
+            env.pool._state(self.KEY).openvino_off = True  # another failed while this one was starting
+        ready = {"backend": "openvino", "selftest": None, "reason": ""}
+        assert env.pool._accept_gpu_helper(self.KEY, ready, "INTEL", spec) is True
+        assert "GPU with OpenVINO" not in loguru_caplog.text
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.backends() == [self.WEBGPU]
+
+    @pytest.mark.parametrize(
+        ("verdict", "off", "backend", "selftest"),
+        [
+            (None, False, "openvino", True),
+            ("openvino", False, "openvino", False),
+            (None, True, "webgpu", True),
+            ("webgpu", True, "webgpu", False),
+            ("cpu", True, "webgpu", True),  # another failed the check just before this one starts
+        ],
+    )
+    def test_only_the_engine_that_passed_skips_the_accuracy_check(self, envs, verdict, off, backend, selftest):
+        env = envs(openvino=True)
+        with env.pool._guard:
+            state = env.pool._state(self.KEY)
+            state.verdict, state.openvino_off = verdict, off
+        spec = env.pool._gpu_spec(self.KEY, self.KEY, "INTEL", self.KEY)
+        assert (spec.backend, spec.selftest) == (backend, selftest)
+
+    def test_a_helper_that_comes_up_after_the_check_failed_doesnt_serve(self, envs):
+        env = envs(openvino=True)
+        with env.pool._guard:
+            env.pool._state(self.KEY).verdict = "cpu"
+        spec = th.HelperSpec(self.KEY, "webgpu", "0000:00:02.0", False, {})
+        ready = {"backend": "webgpu", "selftest": None, "reason": ""}
+        assert env.pool._accept_gpu_helper(self.KEY, ready, "INTEL", spec) is False
+        assert env.pool.backend_of("INTEL", self.KEY) == "cpu"
+
+    def test_openvino_helpers_started_while_one_was_failing_serve_no_more(self, envs):
+        env = envs(openvino=True)
+        with env.pool._guard:
+            state = env.pool._state(self.KEY)
+            failed, busy, idle = (state.slots.add() for _ in range(3))
+            state.on_openvino |= {failed, busy, idle}
+            state.slots.give_back(idle)
+        assert env.pool._leave_openvino(self.KEY, failed, th.HelperError("it exited 9")) is True
+        assert state.outdated == {busy}
+        assert idle not in state.slots.keys
+
+    def test_one_more_that_cant_start_leaves_the_others_on_openvino(self, envs, release):
+        env = envs(openvino=True, modes={"openvino": ["ok", "held", "session-failed"]})
+        release()
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        release.hold_again()
+        state = env.pool._gpus[self.KEY]
+        busy = Concurrent(lambda: env.pool.read_text(PLANES, **self.ASK))
+        wait_for(lambda: not state.slots.idle)
+        second = Concurrent(lambda: env.pool.read_text(PLANES, **self.ASK))
+        wait_for(lambda: state.sharing_logged)
+        release()
+        on_openvino = [["0 boxes read on openvino"], ["9 boxes read on openvino"]]
+        assert busy.join() == ([on_openvino], [])
+        assert second.join() == ([on_openvino], [])
+        assert env.backends() == [self.CHECKED, self.SERVES, self.SERVES]
+
+    def test_the_other_workers_requests_move_too_when_one_helper_crashes(self, envs, release):
+        env = envs(openvino=True, modes={"openvino": ["ok", "held", "crash-on-request"]})
+        release()
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        release.hold_again()
+        state = env.pool._gpus[self.KEY]
+        busy = Concurrent(lambda: env.pool.read_text(PLANES, **self.ASK))
+        wait_for(lambda: not state.slots.idle)
+        crashed = Concurrent(lambda: env.pool.read_text(PLANES, **self.ASK))
+        wait_for(lambda: state.openvino_off)
+        release()
+        # What the busy OpenVINO helper answers after the crash isn't used either.
+        on_webgpu = ["0 boxes read on webgpu"], ["9 boxes read on webgpu"]
+        assert busy.join() == ([[*on_webgpu]], [])
+        assert crashed.join() == ([[*on_webgpu]], [])
+        assert env.backends()[:4] == [self.CHECKED, self.SERVES, self.SERVES, self.WEBGPU]
+        assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
+        assert state.on_openvino == set()
+        with env.pool._guard:
+            assert state.may_start_another()  # OpenVINO's crash doesn't limit WebGPU to fewer helpers
+
+
 class TestRouting:
     def test_a_cpu_worker_uses_the_cpu_helper(self, envs):
         env = envs()
@@ -60,7 +253,7 @@ class TestRouting:
         assert started["MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"] == "1"
         assert env.pool.backend_of("NVIDIA", "cuda:0") == "webgpu"
         assert (
-            "Credit text detection on cuda:0: GPU (median 9.0 ms per frame, CPU 18.0 ms; GPU/CPU 0.5 per round), "
+            "Credit text detection on cuda:0: GPU with WebGPU (median 9.0 ms per frame, CPU 18.0 ms; GPU/CPU 0.5 per round), "
             "pinned to 0000:02:00.0" in loguru_caplog.text
         )
 
@@ -421,24 +614,19 @@ class TestCpuFallbackOnTheWorkerRow:
         assert len(reported) == 1
         assert len(env.gpu_starts()) == 1
 
-    def test_a_slow_vulkan_probe_does_not_hold_the_devices_lock(self, envs):
+    def test_a_slow_vulkan_probe_does_not_hold_up_the_devices_other_workers(self, envs):
         env = envs()
-        held: list[bool] = []
+        answered: list = []
 
         def probe():
-            free = threading.Event()
-
-            def take():
-                with env.pool._locks.hold("/dev/dri/renderD128"):
-                    free.set()
-
-            threading.Thread(target=take, daemon=True).start()
-            held.append(not free.wait(2))
+            env.pool._vulkan_info = lambda: HARDWARE  # the other worker's own probe answers at once
+            other = Concurrent(lambda: env.pool.detect_boxes(PLANES, **INTEL))
+            answered.append(other.join())
             return HARDWARE
 
         env.pool._vulkan_info = probe
-        env.pool.detect_boxes(PLANES, gpu="INTEL", gpu_device_path="/dev/dri/renderD128")
-        assert held == [False]
+        env.pool.detect_boxes(PLANES, **INTEL)
+        assert answered == [([ANSWER], [])]
 
     def test_a_request_read_on_the_gpu_or_by_a_cpu_worker_reports_nothing(self, envs):
         env = envs()
@@ -548,12 +736,250 @@ class TestFallback:
         assert not [r for r in loguru_caplog.records if r.levelname == "WARNING"]
 
 
-def test_requests_for_one_device_never_overlap(envs):
-    env = envs()
-    request = lambda: env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")  # noqa: E731
-    results, errors = run_concurrently(request, threads=4, each=15)
-    assert errors == [] and results == [ANSWER] * 60
-    assert env.backends() == [("cuda:0", "webgpu", True)]
+NVIDIA = {"gpu": "NVIDIA", "gpu_device_path": "cuda:0"}
+INTEL = {"gpu": "INTEL", "gpu_device_path": "/dev/dri/renderD128"}
+
+
+class TestOneHelperPerGpuWorker:
+    """Workers of one GPU that read at the same time each get a helper of their own; where another has no room, they
+    take turns with the ones there are."""
+
+    SHARES = "take turns with 1 text reader:"
+
+    @staticmethod
+    def _busy(env, release, *, device=NVIDIA, told=None):
+        """A GPU whose first helper has answered before, and is now held on a request; returns that request."""
+        release()
+        assert env.pool.detect_boxes(PLANES, **device) == ANSWER
+        release.hold_again()
+        request = Concurrent(
+            lambda: env.pool.detect_boxes(PLANES, **device, on_cpu=None if told is None else told.append)
+        )
+        wait_for(lambda: not env.pool._gpus[device["gpu_device_path"]].slots.idle)
+        return request
+
+    @pytest.mark.parametrize("device", [NVIDIA, INTEL], ids=["nvidia", "intel"])
+    def test_each_worker_reading_at_the_same_time_gets_its_own(self, envs, device):
+        env = envs(modes={"webgpu": "slow"})
+        results = run_concurrently(lambda: env.pool.detect_boxes(PLANES, **device), threads=3, each=5)
+        assert results == ([ANSWER] * 15, [])
+        key = device["gpu_device_path"]
+        # Only the first checks the GPU's accuracy. All are pinned to that GPU.
+        assert env.backends() == [(key, "webgpu", True), (key, "webgpu", False), (key, "webgpu", False)]
+        assert {s.pci_bus_id for s in env.specs} == {WORKER_PCI[key]}
+        assert len(set(env.pool._gpus[key].slots.keys)) == 3
+
+    def test_workers_taking_turns_use_one(self, envs):
+        env = envs()
+        for _ in range(6):
+            assert env.pool.detect_boxes(PLANES, **NVIDIA) == ANSWER
+        assert len(env.gpu_starts()) == 1
+
+    def test_there_are_never_more_than_requests_at_once(self, envs):
+        env = envs()
+        results, errors = run_concurrently(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=4, each=15)
+        assert errors == [] and results == [ANSWER] * 60
+        assert 1 <= len(env.gpu_starts()) <= 4
+        assert [s.selftest for s in env.specs].count(True) == 1
+
+    def test_the_next_starts_only_after_the_last_answered(self, envs, release):
+        # A helper's memory use shows once it has answered: started together, all would find the same memory free.
+        env = envs(modes={"webgpu": ["held", "held"]})
+        first = self._busy(env, release)
+        others = Concurrent(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=3)
+        wait_for(lambda: len(env.gpu_starts()) == 2)
+        time.sleep(0.3)  # the other two have asked by now
+        assert len(env.gpu_starts()) == 2
+        release()
+        assert (first.join(), others.join()) == (([ANSWER], []), ([ANSWER] * 3, []))
+
+    @pytest.mark.parametrize(
+        ("mode", "verdict"), [("selftest-cpu", "cpu"), ("crash-on-request", "cpu"), ("ok", "webgpu")]
+    )
+    def test_no_second_one_starts_before_the_firsts_first_answer(self, envs, monkeypatch, mode, verdict, clock):
+        # selftest-cpu gives the GPU its CPU verdict, and crash-on-request a wait: both hold for the workers waiting.
+        env = envs(modes={"webgpu": mode})
+        checking, finish = threading.Event(), threading.Event()
+        real_start = th._start
+
+        def slow_start(spec, **kwargs):
+            if spec.backend == "webgpu":
+                checking.set()
+                finish.wait(20)
+            return real_start(spec, **kwargs)
+
+        monkeypatch.setattr(th, "_start", slow_start)
+        requests = Concurrent(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=3)
+        assert checking.wait(20)
+        time.sleep(0.3)  # the other two are asking for this GPU by now
+        assert len(env.pool._gpus["cuda:0"].slots.keys) == 1
+        finish.set()
+        assert requests.join() == ([ANSWER] * 3, [])
+        assert env.backends()[0] == ("cuda:0", "webgpu", True)
+        assert env.pool.backend_of("NVIDIA", "cuda:0") == verdict
+        if verdict == "cpu":
+            assert len(env.gpu_starts()) == 1
+
+    @pytest.mark.parametrize("mode", ["bad-ready", "session-failed", "hang-start"])
+    def test_one_that_cant_start_shares_the_others_and_the_gpu_isnt_blamed(
+        self, envs, release, loguru_caplog, mode, clock
+    ):
+        env = envs(modes={"webgpu": ["held", mode, "ok"]}, start_timeout_s=2.0)
+        told: list[str] = []
+        first = self._busy(env, release, told=told)
+        second = Concurrent(lambda: env.pool.detect_boxes(PLANES, **NVIDIA, on_cpu=told.append))
+        wait_for(lambda: self.SHARES in loguru_caplog.text)
+        release()
+        assert (first.join(), second.join()) == (([ANSWER], []), ([ANSWER], []))
+        assert (told, env.cpu_starts(), warnings_in(loguru_caplog)) == ([], [], [])
+        assert env.pool.backend_of("NVIDIA", "cuda:0") == "webgpu"
+
+    def test_another_is_tried_again_only_after_a_while_and_said_once(self, envs, release, clock, loguru_caplog):
+        env = envs(modes={"webgpu": ["held", "bad-ready"]})
+        first = self._busy(env, release)
+        second = Concurrent(lambda: env.pool.detect_boxes(PLANES, **NVIDIA))
+        wait_for(lambda: self.SHARES in loguru_caplog.text)
+        release()
+        assert (first.join(), second.join()) == (([ANSWER], []), ([ANSWER], []))
+        run_concurrently(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=3, each=5)
+        assert len(env.gpu_starts()) == 2
+        for _ in range(2):  # in steps, so that the one there is stays in use and isn't due its idle exit
+            clock.advance(th.EXTRA_HELPER_RETRY_S / 2)
+            assert env.pool.detect_boxes(PLANES, **NVIDIA) == ANSWER
+        first = self._busy(env, release)
+        second = Concurrent(lambda: env.pool.detect_boxes(PLANES, **NVIDIA))
+        wait_for(lambda: len(env.gpu_starts()) == 3)
+        release()
+        assert (first.join(), second.join()) == (([ANSWER], []), ([ANSWER], []))
+        said = [r for r in loguru_caplog.records if "take turns" in r.getMessage() and r.levelname == "INFO"]
+        assert len(said) == 1
+
+    @pytest.mark.parametrize("device", [NVIDIA, INTEL], ids=["nvidia", "intel"])
+    @pytest.mark.parametrize(("reason", "helpers"), [("900 MB of memory is free", 1), (None, 2)], ids=["none", "room"])
+    def test_a_gpu_without_room_gets_no_more(self, envs, release, monkeypatch, loguru_caplog, reason, helpers, device):
+        env = envs(modes={"webgpu": "held"})
+        asked: list = []
+        monkeypatch.setattr(th, "no_room_reason", lambda gpu, pci, running: asked.append((gpu, pci, running)) or reason)
+        first = self._busy(env, release, device=device)
+        assert asked == []  # never for the first one, which has to start whatever is free
+        second = Concurrent(lambda: env.pool.detect_boxes(PLANES, **device))
+        wait_for(lambda: len(env.gpu_starts()) == 2 or f"{self.SHARES} {reason}" in loguru_caplog.text)
+        release()
+        assert (first.join(), second.join()) == (([ANSWER], []), ([ANSWER], []))
+        assert len(env.gpu_starts()) == helpers
+        assert asked == [(device["gpu"], WORKER_PCI[device["gpu_device_path"]], 1)]
+
+    @pytest.mark.parametrize("why", ["no-room", "bad-ready"])
+    def test_ones_that_left_on_their_idle_timer_dont_count(self, envs, monkeypatch, loguru_caplog, why):
+        # With none running, the next is the GPU's first again: it starts whatever memory is free, and one that can't
+        # start is the GPU failing. Counted, each idle key would be tried in turn before the request got to the CPU.
+        env = envs(modes={"webgpu": ["slow", "slow", "bad-ready" if why == "bad-ready" else "ok"]}, idle_exit_s=1.0)
+        run_concurrently(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=2, each=4)
+        assert len(env.procs) == 2
+        for proc in env.procs:
+            assert proc.wait(timeout=10) == th.IDLE_EXIT_CODE
+        monkeypatch.setattr(th, "no_room_reason", lambda gpu, pci, running: "none")
+        told: list[str] = []
+        assert env.pool.detect_boxes(PLANES, **NVIDIA, on_cpu=told.append) == ANSWER
+        assert len(env.gpu_starts()) == 3
+        assert len(told) == len(warnings_in(loguru_caplog)) == (1 if why == "bad-ready" else 0)
+        assert "take turns" not in loguru_caplog.text
+
+    def test_no_room_beside_ones_that_have_left_since_isnt_the_gpu_failing(self, envs, monkeypatch, loguru_caplog):
+        env = envs()
+        others = iter([1, 0, 0])  # one beside it when it asks for room, none when it is told there is none, nor after
+        monkeypatch.setattr(env.pool, "_gpu_others", lambda device: next(others))
+        monkeypatch.setattr(th, "no_room_reason", lambda gpu, pci, running: "none")
+        told: list[str] = []
+        assert env.pool.detect_boxes(PLANES, **NVIDIA, on_cpu=told.append) == ANSWER
+        assert (told, warnings_in(loguru_caplog), len(env.gpu_starts())) == ([], [], 1)
+
+    def test_after_a_failed_request_what_the_others_answer_isnt_used(self, envs, release, clock):
+        # A GPU that hung can keep giving the helpers left wrong results without an error (issue #403).
+        env = envs(modes={"webgpu": ["held", "crash-on-request", "ok"]})
+        told: list[str] = []
+        first = self._busy(env, release, told=told)
+        assert env.pool.detect_boxes(PLANES, **NVIDIA, on_cpu=told.append) == ANSWER
+        assert len(told) == 1 and "crashed" in told[0]
+        release()
+        assert first.join() == ([ANSWER], [])
+        assert len(told) == 2  # its GPU answer was dropped, and the GPU is being waited for: read on the CPU
+        assert env.procs[0].wait(timeout=10) is not None
+        clock.advance(th.GPU_RETRY_BASE_S)
+        assert env.pool.detect_boxes(PLANES, **NVIDIA, on_cpu=told.append) == ANSWER
+        assert len(told) == 2 and len(env.gpu_starts()) == 3
+        assert env.pool.backend_of("NVIDIA", "cuda:0") == "webgpu"
+
+    def test_a_failed_request_stops_the_idle_ones_and_leaves_one_fewer(self, envs, monkeypatch, clock):
+        env = envs(modes={"webgpu": ["slow", "slow", "slow"]})
+        run_concurrently(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=2, each=4)
+        assert len(env.procs) == 2
+        state = env.pool._gpus["cuda:0"]
+        next_up = env.pool._helpers[state.slots.idle[-1]]
+
+        def fail(planes, *, read):
+            raise th.HelperError("no answer in 60 s", plain="didn't answer")
+
+        monkeypatch.setattr(next_up, "request", fail)
+        monkeypatch.setattr(th, "EXIT_CODE_WAIT_S", 0.1)
+        # Stopping one on a hung driver can take seconds: the GPU has to be known as failing by then.
+        failing_when_stopped: list[bool] = []
+        stop = env.pool._stop_helpers
+        monkeypatch.setattr(
+            env.pool,
+            "_stop_helpers",
+            lambda helpers: (failing_when_stopped.append(state.on_cpu_now()) if helpers else None, stop(helpers)),
+        )
+        assert env.pool.detect_boxes(PLANES, **NVIDIA) == ANSWER
+        assert state.slots.keys == [] and failing_when_stopped == [True]
+        assert all(proc.wait(timeout=10) is not None for proc in env.procs[:2])
+
+        # A GPU too small for two would otherwise fail again as soon as the second is back.
+        clock.advance(th.GPU_RETRY_BASE_S)
+        run_concurrently(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=2, each=3)
+        assert len(env.gpu_starts()) == 3
+
+    def test_workers_try_a_failing_gpu_one_at_a_time(self, envs, clock):
+        env = envs(modes={"webgpu": ["ok", "crash-on-request"]})
+        assert env.pool.detect_boxes(PLANES, **NVIDIA) == ANSWER
+        env.pool._gpus["cuda:0"].failures = 1
+        env.pool._helpers["cuda:0"].proc.kill()
+        env.pool._helpers["cuda:0"].proc.wait(10)
+        env.pool._drop("cuda:0")
+        requests = Concurrent(lambda: env.pool.detect_boxes(PLANES, **NVIDIA), threads=4)
+        assert requests.join() == ([ANSWER] * 4, [])
+        assert len(env.gpu_starts()) == 2  # the first, and one that found the GPU still failing
+
+    def test_failures_at_the_same_moment_count_as_one(self, envs, clock, loguru_caplog):
+        env = envs()
+        assert env.pool.detect_boxes(PLANES, **NVIDIA) == ANSWER
+        for _ in range(3):
+            env.pool._gpu_failed("cuda:0", th.HelperError("no answer in 60 s", plain="didn't answer"))
+        assert env.pool._gpus["cuda:0"].retry_at == clock() + th.GPU_RETRY_BASE_S
+        assert len(warnings_in(loguru_caplog)) == 1
+
+    def test_a_cancelled_job_stops_waiting_for_one(self, envs, release, clock, loguru_caplog):
+        env = envs(modes={"webgpu": ["held", "bad-ready"]})
+        cancelled = threading.Event()
+        first = self._busy(env, release)
+        second = Concurrent(lambda: env.pool.detect_boxes(PLANES, **NVIDIA, cancel_check=cancelled.is_set))
+        wait_for(lambda: self.SHARES in loguru_caplog.text)  # it waits for the first one's helper now
+        cancelled.set()
+        results, errors = second.join()
+        assert results == [] and [type(e) for e in errors] == [th.TextDetCancelledError]
+        release()
+        assert first.join() == ([ANSWER], [])
+
+    def test_closing_the_pool_wakes_a_waiting_worker(self, envs, release, monkeypatch, loguru_caplog):
+        monkeypatch.setattr(th, "CLOSE_GRACE_S", 0.2)
+        env = envs(modes={"webgpu": ["held", "bad-ready"]})
+        first = self._busy(env, release)
+        second = Concurrent(lambda: env.pool.detect_boxes(PLANES, **NVIDIA))
+        wait_for(lambda: self.SHARES in loguru_caplog.text)
+        env.pool.close_all()
+        for request in (first, second):
+            results, errors = request.join()
+            assert results == [] and [type(e) for e in errors] == [th.TextDetShuttingDownError]
 
 
 def test_close_all_kills_a_helper_that_hangs_at_exit(envs, monkeypatch):
@@ -637,40 +1063,6 @@ class TestCommand:
         assert command[3:5] == ["--backend", "cpu"]
         assert "--pci-bus-id" not in command
         assert command[-1] == "--no-selftest"
-
-
-@pytest.mark.parametrize("mode", ["selftest-cpu", "crash-on-request"])
-def test_a_second_worker_on_one_device_never_acts_on_a_stale_gpu_verdict(envs, monkeypatch, mode):
-    """Two workers per GPU is the normal setting; the second must not overtake the first's self-test."""
-    env = envs(modes={"webgpu": mode})
-    started = threading.Event()
-    release = threading.Event()
-    real_start = th._start
-
-    def slow_start(spec, **kwargs):
-        if spec.backend == "webgpu":
-            started.set()
-            release.wait(20)
-        return real_start(spec, **kwargs)
-
-    monkeypatch.setattr(th, "_start", slow_start)
-
-    def detect():
-        return env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
-
-    first = Concurrent(detect)
-    assert started.wait(20)
-    second = Concurrent(detect)
-    time.sleep(0.3)  # the second worker is now asking for this device while the first is still starting its helper
-    release.set()
-    assert [first.join(), second.join()] == [([ANSWER], []), ([ANSWER], [])]
-    gpu_starts = [spec for spec in env.specs if spec.backend == "webgpu"]
-    assert env.specs[0] is gpu_starts[0] and gpu_starts[0].selftest is True
-    # selftest-cpu: the first's self-test gave the device its CPU verdict. crash-on-request: the first's self-test
-    # passed and its request then failed, so the second asks inside the back-off that failure started. Either way the
-    # second is read on the CPU rather than starting a second GPU helper.
-    assert gpu_starts == [env.specs[0]]
-    assert env.pool.backend_of("NVIDIA", "cuda:0") == "cpu"
 
 
 def test_a_helper_that_goes_idle_on_every_request_is_not_restarted_forever(envs):

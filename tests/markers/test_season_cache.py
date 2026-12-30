@@ -13,10 +13,11 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.jobs.worker import is_job_thread_for, job_thread
-from media_preview_generator.marker_types import FileIdentity, Source
+from media_preview_generator.marker_types import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.audio import season, season_files, season_members
 from media_preview_generator.markers.pipeline_setup import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.season_cache import SeasonCache
+from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.media.ffprobe import Chapter, MediaProbe, ProbeStalledError
 from tests.markers.audio.helpers import Audio
@@ -503,10 +504,17 @@ class TestSeasonReadsSurviveAServersAnswer:
 
     def test_a_siblings_chapters_end_the_seasons_intro_chapter_lengths(self, cached):
         e1, e2 = cached.paths[:2]
-        self._chapter_reads(cached, e1)
+        own = cached.ctx.store.get_file(e1)
+        chapter = Candidate(MarkerType.INTRO, 30_000, 60_000, Source.CHAPTERS)
+        cached.ctx.store.replace_evidence(own.id, Source.CHAPTERS, [chapter], version=CHAPTER_RULES_VERSION)
+        assert self._chapter_reads(cached, e1) == len(cached.paths)
+        assert self._chapter_reads(cached, e1) == 0
         sibling = cached.ctx.store.get_file(e2)
         cached.ctx.store.replace_evidence(sibling.id, Source.CHAPTERS, [], version=sibling.id)
         assert self._chapter_reads(cached, e1) == len(cached.paths)
+
+    def test_an_episode_without_an_intro_chapter_reads_no_siblings(self, cached):
+        assert self._chapter_reads(cached, cached.paths[0]) == 1
 
     def test_a_siblings_server_answer_keeps_the_seasons_signatures(self, cached):
         e1, e2 = cached.paths[:2]

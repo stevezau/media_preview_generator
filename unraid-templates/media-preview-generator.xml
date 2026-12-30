@@ -11,14 +11,14 @@
     <Support>https://github.com/stevezau/media_preview_generator/issues</Support>
     <Project>https://github.com/stevezau/media_preview_generator</Project>
     <Overview>
-Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin, plus chapter thumbnails, volume levelling and subtitle sync for Plex.
+Media Preview Generator takes the slowest jobs off Plex, Emby and Jellyfin and runs them on your spare GPUs and CPUs: preview thumbnails and Skip Intro and Skip Credits markers for all three, plus loudness analysis, voice activity for subtitle sync and chapter thumbnails for Plex.
 It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows), or the CPU.
 
 If you installed the old plex_generate_vid_previews image, switch this container's repository to stevezzau/media_preview_generator. The old image is no longer updated.
 
 Open http://[IP]:8080 after the container starts. The setup wizard connects your servers. This template seeds a Plex connection below. Add Emby and Jellyfin servers in the web UI.
 
-To use a GPU in another machine, run this image there with MODE=node and add it under Settings > Nodes.
+To use a GPU in another machine, open Settings > Nodes in the web UI, click Add node, and run the command it gives you on that machine.
 
 Network: if your Plex container uses a custom network (such as br1 or macvlan), set Network Type to the same network so this container can reach Plex.
 
@@ -67,7 +67,7 @@ What changed in each version: https://github.com/stevezau/media_preview_generato
     <Config Name="CPU Threads" Target="CPU_THREADS" Default="1" Mode="" Description="Number of CPU workers (default 1). Copied into Settings on first start. Change CPU and GPU workers later under Settings > Workers." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
 
     <!-- Web Authentication -->
-    <Config Name="Access Token Override" Target="WEB_AUTH_TOKEN" Default="" Mode="" Description="Optional. Sets the access token. If empty, the token from the setup wizard is used, or one is generated if you skip it." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+    <Config Name="Access Token Override" Target="WEB_AUTH_TOKEN" Default="" Mode="" Description="Optional. Sets the access token. If empty, you choose one the first time you open the app." Type="Variable" Display="advanced" Required="false" Mask="false"/>
     <Config Name="Web Port" Target="WEB_PORT" Default="8080" Mode="" Description="Port the web server listens on inside the container. Leave it at 8080. Change it only when the container uses host networking or its own IP." Type="Variable" Display="advanced" Required="false" Mask="false">8080</Config>
 
     <!-- User/Group -->

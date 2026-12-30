@@ -24,12 +24,14 @@ from media_preview_generator.markers.decide_chapters import chapter_over_story
 from media_preview_generator.markers.pipeline_context import DetectorAnswer, LocalDetectorSpec
 from media_preview_generator.markers.pipeline_facts import answer_counts_as_current
 from media_preview_generator.markers.settings import load_global
+from media_preview_generator.media import ffprobe as ffprobe_module
+from media_preview_generator.media.ffprobe import ProbeError
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import season_spec
 from tests.markers.conftest import api_headers as _api_headers
 from tests.markers.fakes import editor_server, ready_publisher
 from tests.markers.pipeline_helpers import DUR, _ctx, _registry, _run, detector_answer, store_file
-from tests.markers.store_seeds import lock_marker
+from tests.markers.store_seeds import OLDER_CREDITS_VERSION, lock_marker
 
 T = MarkerType
 STEP = 1_000
@@ -164,12 +166,12 @@ def test_a_stored_version_is_older_only_when_the_code_part_is(key, difference, o
 def test_count_files_with_older_answers(store, tmp_path):
     from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
 
-    _file(store, str(tmp_path / "a.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1)
+    _file(store, str(tmp_path / "a.mkv"), Source.CREDITS_TEXT, OLDER_CREDITS_VERSION)
     _file(store, str(tmp_path / "b.mkv"), Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1)
     _file(store, str(tmp_path / "c.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION)
     # A larger window part alone is not older.
     _file(store, str(tmp_path / "d.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION + 600 * STEP)
-    gone = _file(store, str(tmp_path / "e.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1)
+    gone = _file(store, str(tmp_path / "e.mkv"), Source.CREDITS_TEXT, OLDER_CREDITS_VERSION)
     store.mark_missing(gone)
 
     assert versions.count_files_with_older_answers(store.db_path) == 2
@@ -208,11 +210,11 @@ def test_the_settings_line_counts_what_a_redo_reads(app, store, media_root, monk
     from media_preview_generator.web.settings_manager import get_settings_manager
 
     folder = media_root / "tv" / "Show"
-    _file(store, str(folder / "a.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1)
+    _file(store, str(folder / "a.mkv"), Source.CREDITS_TEXT, OLDER_CREDITS_VERSION)
     _file(store, str(folder / "b.mkv"), Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1)
     elsewhere = media_root / "removed library"
     elsewhere.mkdir()
-    _file(store, str(elsewhere / "c.mkv"), Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1)
+    _file(store, str(elsewhere / "c.mkv"), Source.CREDITS_TEXT, OLDER_CREDITS_VERSION)
     monkeypatch.setenv("CONFIG_DIR", os.path.dirname(store.db_path))
     get_settings_manager().set("markers", markers)
     get_settings_manager().set("media_servers", [{**editor_server("jf-1", "jellyfin", media_root), **server}])
@@ -227,30 +229,34 @@ CREDITS_NOW = detector_due.CREDITS_TEXT_VERSION
 @pytest.mark.parametrize(
     ("version", "found", "steps", "redone"),
     [
-        (CREDITS_NOW - 1, (ROLL,), None, False),
-        (CREDITS_NOW - 1, (), None, True),
-        (CREDITS_NOW - 1, (chapter_over_story(1_290_000, DUR),), None, True),
-        (CREDITS_NOW - 1, (ROLL,), {Step.SCENE}, True),
-        (CREDITS_NOW - 1, (ROLL,), {Step.LARGER_FRAMES}, False),
-        (CREDITS_NOW - 2, (ROLL,), None, True),
-        (CREDITS_NOW - 2, (ROLL,), set(), True),
+        (18, (ROLL,), None, True),
+        (18, (), None, True),
+        (18, (chapter_over_story(1_290_000, DUR),), None, True),
+        (18, (ROLL,), {Step.SCENE}, True),
+        (17, (ROLL,), None, True),
+        (17, (ROLL,), set(), True),
+        (19, (ROLL,), None, False),
+        (19, (ROLL,), {Step.SCENE}, False),
+        (19, (), set(), False),
         (CREDITS_NOW, (), {Step.SCENE}, False),
-        (CREDITS_NOW - 1 + 600 * STEP, (), None, True),
+        (18 + 600 * STEP, (), None, True),
     ],
     ids=[
         "found-credits",
         "found-nothing",
         "chapter-on-story",
         "checked-a-scene",
-        "another-step",
-        "two-versions-behind",
-        "two-versions-behind-with-steps",
+        "before-an-unnamed-version",
+        "before-an-unnamed-version-with-steps",
+        "19-found-credits",
+        "19-checked-a-scene",
+        "19-found-nothing",
         "current",
         "a-window-of-the-users",
     ],
 )
 def test_a_redo_reads_exactly_the_files_the_page_counts(store, episode, version, found, steps, redone):
-    """Credits version 19 changed only how names over a picture are read."""
+    """Version 19 changed how names over a picture and HEVC videos are read, and 20 changed nothing."""
     rec = _stored(store, episode, version)
     store.replace_detector_answer(
         rec.id,
@@ -274,6 +280,85 @@ def test_a_redo_reads_exactly_the_files_the_page_counts(store, episode, version,
     assert _pending(_ctx_for(store, episode, spec=spec, force=True), store.get_file(episode)) is (
         version != CREDITS_NOW
     )
+
+
+@pytest.fixture
+def codec_of(monkeypatch):
+    """What ffprobe says every file's codec is; a ``ProbeError`` is raised. Returns the commands it was run with."""
+
+    def answer(codec):
+        commands = []
+
+        def ffprobe(cmd, *_args, **_kwargs):
+            commands.append(cmd)
+            if isinstance(codec, Exception):
+                raise codec
+            return {"streams": [{"codec_name": codec}] if codec else [], "packets": []}
+
+        monkeypatch.setattr(ffprobe_module, "_ffprobe_json", ffprobe)
+        return commands
+
+    return answer
+
+
+def _credits_spec() -> LocalDetectorSpec:
+    return dataclasses.replace(
+        _text_spec(),
+        version=CREDITS_NOW,
+        version_of=lambda _rec, _ctx: CREDITS_NOW,
+        changes=detector_due.CREDITS_TEXT_CHANGES,
+    )
+
+
+@pytest.mark.parametrize(
+    ("codec", "read"), [("hevc", True), ("h264", False), (None, False), (ProbeError("no"), True)],
+    ids=["hevc", "h264", "no-video", "unreadable"],
+)  # fmt: skip
+def test_a_redo_reads_an_hevc_file_and_keeps_another_codecs_answer(store, episode, codec_of, codec, read):
+    rec = _stored(store, episode, 18)
+    before = store.evidence_rows(rec.id)
+    commands = codec_of(codec)
+    spec = _credits_spec()
+
+    assert versions.count_files_with_older_answers(store.db_path) == 1
+    _run(_ctx_for(store, episode, spec=spec, redo_older=True), episode, {"plex-1": ready_publisher()}, stage="process")
+
+    assert [(cmd[0], cmd[-1]) for cmd in commands] == [("ffprobe", rec.canonical_path)]
+    assert spec.detect.called is read
+    assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == CREDITS_NOW
+    assert versions.count_files_with_older_answers(store.db_path) == 0
+    if not read:
+        assert store.evidence_rows(rec.id) == before
+
+
+@pytest.mark.parametrize(
+    ("version", "options", "read"),
+    [
+        (18, {}, False),
+        (18, {"force": True, "redo_older": True}, True),
+        (17, {"redo_older": True}, True),
+        (19, {"redo_older": True}, False),
+    ],
+    ids=["no-redo", "re-detect", "read-whatever-the-codec", "nothing-to-redo"],
+)
+def test_the_codec_is_looked_at_only_when_it_decides(store, episode, codec_of, version, options, read):
+    _stored(store, episode, version)
+    commands, spec = codec_of("h264"), _credits_spec()
+
+    _run(_ctx_for(store, episode, spec=spec, **options), episode, {"plex-1": ready_publisher()}, stage="process")
+
+    assert commands == []
+    assert spec.detect.called is read
+
+
+def test_an_answer_for_another_window_is_read_whatever_the_codec(store, episode, codec_of):
+    _stored(store, episode, 18 + 600 * STEP)
+    codec_of("h264")
+    spec = _credits_spec()
+
+    _run(_ctx_for(store, episode, spec=spec, redo_older=True), episode, {"plex-1": ready_publisher()}, stage="process")
+
+    spec.detect.assert_called_once()
 
 
 def test_a_season_answer_from_the_season_before_found_something(store, episode, tmp_path, monkeypatch):

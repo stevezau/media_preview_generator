@@ -190,21 +190,3 @@ class TestExternalAuthReenableInternal:
         monkeypatch.setenv("AUTH_METHOD", "internal")
         response = client.get("/api/jobs")
         assert response.status_code == 401
-
-
-class TestTokenInfoIncludesAuthMethod:
-    """Test that get_token_info() includes auth_method field."""
-
-    def test_token_info_internal(self, mock_auth_config, monkeypatch):
-        monkeypatch.setenv("AUTH_METHOD", "internal")
-        from media_preview_generator.web.auth import get_token_info
-
-        info = get_token_info()
-        assert info["auth_method"] == "internal"
-
-    def test_token_info_external(self, mock_auth_config, monkeypatch):
-        monkeypatch.setenv("AUTH_METHOD", "external")
-        from media_preview_generator.web.auth import get_token_info
-
-        info = get_token_info()
-        assert info["auth_method"] == "external"

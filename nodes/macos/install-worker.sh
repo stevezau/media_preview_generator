@@ -40,16 +40,16 @@ usage() {
 Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode and
 start it now and at every login of this user. Settings → Nodes → Add node in the app writes the command for you.
 
-To update the node, use the new version's installer: New command on the node's Settings tab in the app writes the
-command. For a node added by address, download the installer's files again. The node keeps its settings.
+To update the node, click Update on its card in the app. The app either updates the node or gives the command to
+run here. The node keeps its settings, and its port unless --port names another.
 
 --commit is for an app that runs a dev build: the full commit it was built from. Add node writes it for you.
 --app and --code make the node connect to the app. A first install without them prints the node's address and key to
 type into the app. --name is the name the app shows. --allow-firewall lets other machines reach the node when the macOS firewall
 is on (asks for your password once). The node gets a menu bar icon, ~/Applications/Media Preview Node.app;
---no-icon leaves it out.
+--no-icon leaves it out. The node uses port 9494, or the next free one, and an update keeps its port; --port sets another.
 
-Usage: ./install-worker.sh --version X.Y.Z [--commit SHA] [--app URL --code CODE] [--name NAME] [--port 9494]
+Usage: ./install-worker.sh --version X.Y.Z [--commit SHA] [--app URL --code CODE] [--name NAME] [--port NUMBER]
                            [--allow-firewall] [--no-icon]
 EOF
 }
@@ -115,7 +115,7 @@ version_at_least() {
 
 version=""
 commit=""
-port=9494
+port=""
 allow_firewall=false
 with_icon=true
 app_url=""
@@ -161,15 +161,10 @@ check_version
 macos="$(sw_vers -productVersion)"
 (( ${macos%%.*} >= prebuilt_macos )) || echo "This Mac has macOS $macos. Before macOS $prebuilt_macos the install has to" \
     "compile OpenCV: it takes much longer and needs Xcode's command line tools (xcode-select --install)."
-require_port "$port"
-port="$((10#$port))"
-
-# plist_value <key path> <plist or JSON file>: nothing when the file or the key isn't there.
-plist_value() {
-    local _value
-    _value="$(plutil -extract "$1" raw -o - "$2" 2>/dev/null)" || return 0
-    printf '%s' "$_value"
-}
+if [[ -n "$port" ]]; then
+    require_port "$port"
+    port="$((10#$port))"
+fi
 
 # check_link_options: --app and --code as the node takes them. Neither message repeats the code.
 check_link_options() {
@@ -356,6 +351,7 @@ finish() {
     exit "$_code"
 }
 trap finish EXIT
+one_at_a_time "$install_dir/install.lock"
 
 # An update that stopped halfway left the marker: the node may be stopped, and the login item may be the new one.
 # Put back the last working environment and its login item. If this run then fails before it stops the node, finish
@@ -379,12 +375,8 @@ fi
 rm -rf "$install_dir/wheels"
 
 # The running node, if any: its python (ProgramArguments: caffeinate -i <python> ...) and port.
-old_python=""
-old_port=""
-if [[ -f "$agent" ]]; then
-    old_python="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
-    old_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$agent" 2>/dev/null || true)"
-fi
+old_python="$(plist_value ProgramArguments.2 "$agent")"
+old_port="$(worker_node_port)"
 
 # keep_link_settings: what this run wasn't given stays as the login item has it.
 keep_link_settings() {
@@ -397,11 +389,13 @@ keep_link_settings
 old_real_python="$(real_python "$old_python" || true)"
 listed_before=false
 firewall_lists "$old_real_python" && listed_before=true
-health="http://127.0.0.1:$port/v1/health"
 # Checked again once the old node is stopped; this only saves a long build when another program has the port.
-if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
+if [[ -z "$port" ]]; then
+    port="$(default_port "$old_port" "$(database_node_port)")"
+elif [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi
+health="http://127.0.0.1:$port/v1/health"
 
 if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
     fail "launchd runs the node ($label), but its login item $agent can't be read. Run uninstall-worker.sh, then this again."
@@ -561,7 +555,8 @@ $(plist_env_entry PATH "$ffmpeg_dir:$env_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 $(plist_env_entry PYTHONNOUSERSITE 1)
 $(plist_env_entry CONFIG_DIR "$config_dir")
 $(plist_env_entry NODE_TEMP_DIR "$temp_dir")
-$(plist_env_entry NODE_PORT "$port")"
+$(plist_env_entry NODE_PORT "$port")
+$(plist_env_entry NODE_INSTALLER macos)"
 [[ -z "$app_url" ]] || extra+="
 $(plist_env_entry APP_URL "$app_url")"
 [[ -z "${code:-$kept_code}" ]] || extra+="

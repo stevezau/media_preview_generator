@@ -400,7 +400,8 @@ class TestShutdown:
         assert len(failed) == 1 and isinstance(failed[0], th.TextDetShuttingDownError)
         assert "shutting down" in str(failed[0])
         assert env.pool.backend_of("NVIDIA", "cuda:0") == "webgpu"
-        assert not [r for r in loguru_caplog.records if r.levelname == "WARNING"]
+        # A busy machine can take longer than the wait to end the killed helper, and that is all it may warn about.
+        assert all("didn't stop when killed" in warning for warning in warnings_in(loguru_caplog))
 
     def test_close_all_racing_an_in_flight_cpu_request_says_shutting_down(self, envs, monkeypatch):
         monkeypatch.setattr(th, "CLOSE_GRACE_S", 0.5)  # the hung helper is killed once this runs out

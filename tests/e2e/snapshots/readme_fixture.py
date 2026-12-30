@@ -19,10 +19,14 @@ the README claim that the tool supports all three.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from media_preview_generator.utils import VIDEO_EXTENSIONS
+from tests.e2e._inspector_fixtures import ITEM_LIMITS, decision, evidence_row, marker, preview_row, server_row
 
 APP_HOST = "192.168.1.10"
 APP_PORT = 8080
@@ -151,6 +155,13 @@ FAKE_WORKER_GROUPS: list[dict[str, Any]] = [
         ],
     },
 ]
+
+
+def tears_of_steel() -> Path | None:
+    """Tears of Steel in the open films library (``OPENFILMS_DIR``), or ``None`` when it isn't there."""
+    library = os.environ.get("OPENFILMS_DIR")
+    files = sorted(Path(library).glob("Movies/Tears of Steel (2012)/*")) if library else []
+    return next((file for file in files if file.suffix.lower() in VIDEO_EXTENSIONS), None)
 
 
 def _base_settings() -> dict[str, Any]:
@@ -335,6 +346,103 @@ def seed_jobs(config_dir: str | Path) -> dict[str, Any]:
         storage.close()
 
 
+# The Inspector shot (markers.webp). Intro markers exist for TV episodes only, so the fake library files Tears of
+# Steel as one. The times match its title card (1:02) and its end credits, which a last scene follows.
+EPISODE_PATH = "/media/tv/Tears of Steel (2012)/Season 01/Tears of Steel (2012) - S01E01.mp4"
+EPISODE_MS = 734_000
+EPISODE_BIF = "/plex/Media/localhost/3/f1c2a9e0d4b7.bundle/Contents/Indexes/index-sd.bif"
+EPISODE_INTERVAL_MS = 2_000
+INTRO_MS = (62_000, 72_000)
+CREDITS_MS = (588_000, 710_000)
+
+
+def inspector_episode() -> tuple[dict, dict]:
+    """``GET /api/inspector/file`` and ``GET /api/markers/item`` for one checked episode with an intro and credits."""
+    now = datetime.now(UTC)
+    checked = _iso(now - timedelta(hours=2))
+    preview = preview_row(
+        "plex-home",
+        "Home Plex",
+        "plex",
+        path=EPISODE_BIF,
+        exists=True,
+        frame_count=EPISODE_MS // EPISODE_INTERVAL_MS,
+        interval_ms=EPISODE_INTERVAL_MS,
+        file_size=3_900_000,
+        created_at=checked,
+    )
+    sheets = "/media/tv/Tears of Steel (2012)/Season 01/Tears of Steel (2012) - S01E01.trickplay/320 - 10x10"
+    jellyfin_preview = preview_row(
+        "jellyfin-home",
+        "Home Jellyfin",
+        "jellyfin",
+        path=sheets,
+        sheets_dir=sheets,
+        exists=True,
+        frame_count=EPISODE_MS // 10_000,
+        interval_ms=10_000,
+        tile_width=10,
+        tile_height=10,
+    )
+    file = {
+        "canonical_path": EPISODE_PATH,
+        "exists": True,
+        "in_library": True,
+        "known": True,
+        "title": "Tears of Steel (2012) · S01E01",
+        "kind": "episode",
+        "quality": "1080p",
+        "duration_ms": EPISODE_MS,
+        "previews": [preview, jellyfin_preview],
+        "preview": dict(preview),
+        "versions": [],
+        "loudness": [],
+        "voice": [],
+        "job": None,
+    }
+    shown = [
+        {"type": "intro", "start_ms": INTRO_MS[0], "end_ms": INTRO_MS[1], "ours": True, "stale": False},
+        {"type": "credits", "start_ms": CREDITS_MS[0], "end_ms": CREDITS_MS[1], "ours": True, "stale": False},
+    ]
+
+    def evidence(source: str, mtype: str | None, start: int | None, end: int | None, **over: Any) -> dict:
+        return evidence_row(source, mtype, start, end, fetched_at=checked, **over)
+
+    item = {
+        "known": True,
+        "canonical_path": EPISODE_PATH,
+        "duration_ms": EPISODE_MS,
+        "is_movie": False,
+        **ITEM_LIMITS,
+        "decisions": {
+            "intro": decision("decided", marker("intro", *INTRO_MS, ["season_audio"])),
+            "credits": decision("decided", marker("credits", *CREDITS_MS, ["chapters", "credits_text"])),
+            "recap": decision("disabled", reason="detection off"),
+            "preview": decision("disabled", reason="detection off"),
+        },
+        "evidence": [
+            evidence("season_audio", "intro", *INTRO_MS, label="7/8"),
+            evidence("chapters", "credits", *CREDITS_MS, label="Credits"),
+            evidence("credits_text", "credits", CREDITS_MS[0] + 2_000, CREDITS_MS[1]),
+            evidence("introdb", None, None, None, detail="IntroDB has no entry for this episode"),
+            evidence("skipdb", None, None, None, detail="SkipDB has no entry for this episode"),
+        ],
+        "servers": [
+            server_row(
+                server["id"],
+                server["name"],
+                server["type"],
+                current=[dict(span) for span in shown],
+                plan="up_to_date",
+                publish_status="written",
+            )
+            for server in FAKE_SERVERS
+            if server["type"] in ("plex", "jellyfin")
+        ],
+    }
+    return file, item
+
+
 __all__ = [
     "APP_HOST",
     "APP_PORT",
@@ -346,6 +454,9 @@ __all__ = [
     "FAKE_GPU_WORKERS",
     "FAKE_CPU_THREADS",
     "FAKE_WORKER_GROUPS",
+    "EPISODE_PATH",
+    "EPISODE_INTERVAL_MS",
+    "inspector_episode",
     "write_settings",
     "seed_jobs",
 ]

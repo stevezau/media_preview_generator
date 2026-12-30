@@ -610,9 +610,9 @@
         if (sub) {
             sub.textContent = index === 0
                 ? 'Choose a server type'
-                : index === 1
-                    ? (ADD_CONNECT_SUBTITLES[vendor] || '')
-                    : (failed ? 'Fix the connection and try again' : 'Review the details, then save');
+                : index === 2
+                    ? 'Review the details, then save'
+                    : (failed ? 'Fix the connection and try again' : (ADD_CONNECT_SUBTITLES[vendor] || ''));
         }
         const rail = document.getElementById('addServerProgress');
         if (rail) {
@@ -668,6 +668,7 @@
         clearFieldErrors();
         clearFormError();
         clearFormError('#saveFormError');
+        showTestFailed(false);
         setSecretShown(document.getElementById('authApiKeyShow'), false);
     }
 
@@ -680,6 +681,8 @@
         if (vendorLabel) {
             vendorLabel.textContent = serverTypeName(vendor);
         }
+        $('#serverName').placeholder = `Uses ${serverTypeName(vendor)}'s own name when empty`;
+        showTestFailed(false);
         showStep('step-connect');
         configureAuthForType(vendor);
     }
@@ -767,9 +770,15 @@
         });
 
         $('#serverUrl').addEventListener('input', syncVerifySslRow);
-        $('#step-connect-test').addEventListener('click', (ev) => whileBusy(ev.currentTarget, testConnection));
-        $('#step-result-back').addEventListener('click', () => showStep('step-connect'));
-        $('#step-result-save').addEventListener('click', saveServer);
+        $('#step-connect-test').addEventListener('click', async (ev) => {
+            const connected = await whileBusy(ev.currentTarget, testConnection);
+            if (connected === false) showTestFailed(true);
+        });
+        // What was tested is not what the form holds any more.
+        $('#step-connect').addEventListener('input', () => saveAnywayButton()?.classList.add('d-none'));
+        $('#step-result-back').addEventListener('click', () => { showTestFailed(false); showStep('step-connect'); });
+        $('#step-result-save').addEventListener('click', () => saveServer($('#step-result-save'), '#saveFormError'));
+        saveAnywayButton()?.addEventListener('click', () => saveServer(saveAnywayButton(), '#connectFormError'));
         $('#quickConnectStart').addEventListener('click', startQuickConnect);
         $('#plexOAuthStart').addEventListener('click', startPlexOAuth);
         // Browse button of the connection form's Plex config folder. /setup has its own field and browse button.
@@ -788,6 +797,7 @@
             onSuccess: async (token) => {
                 btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Looking for servers…';
                 wizard.plexToken = token;
+                showTestFailed(false);
                 // The token entered last wins: this sign-in replaces one pasted earlier.
                 $('#plexToken').value = '';
                 const r = await api('GET', '/api/plex/servers', undefined, { headers: { 'X-Plex-Token': token }, signInOn401: false });
@@ -838,7 +848,7 @@
                            data-name="${escapeHtml(s.name || '')}"
                            data-machine-id="${escapeHtml(s.machine_id || '')}">
                     <div class="flex-grow-1">
-                        <strong>${escapeHtml(s.name || 'Unnamed Plex')}</strong>
+                        <strong>${escapeHtml(s.name || window.MPGShared.UNNAMED_PLEX)}</strong>
                         ${ownedBadge}${localBadge}${sslBadge}
                         <br>
                         <small class="text-muted">${escapeHtml(s.uri || s.host || '')}</small>
@@ -934,31 +944,37 @@
             onApproved: ({ access_token, user_id }) => {
                 wizard.accessToken = access_token;
                 wizard.userId = user_id;
+                showTestFailed(false);
             },
         });
         whileBusy($('#quickConnectStart'), () => wizard.quickConnect.started);
     }
 
+    // Only the Servers page has it: a server that is off can be saved there and used later. Setup needs one that answers.
+    const saveAnywayButton = () => document.getElementById('step-connect-save');
+
+    function showTestFailed(failed) {
+        if (!failed) wizard._lastTestPayload = null;
+        $('#step-connect-test-label').textContent = failed ? 'Test again' : 'Test connection';
+        saveAnywayButton()?.classList.toggle('d-none', !failed);
+    }
+
+    // True or false: whether the server answered. Undefined when the form isn't ready to be tested.
     async function testConnection() {
         clearFieldErrors('#step-connect');
         clearFormError();
         wizard.url = $('#serverUrl').value.trim();
         wizard.name = $('#serverName').value.trim();
-        let firstBad = null;
-        if (!wizard.url) { markFieldInvalid($('#serverUrl')); firstBad = $('#serverUrl'); }
-        if (!wizard.name) {
-            markFieldInvalid($('#serverName'));
-            if (!firstBad) firstBad = $('#serverName');
-        }
-        if (firstBad) { firstBad.focus(); return; }
+        if (!wizard.url) { markFieldInvalid($('#serverUrl')); return undefined; }
 
         // Build auth based on method.
         const auth = await buildAuth();
-        if (!auth) return;  // helper already surfaced an inline error
+        if (!auth) return undefined;  // helper already surfaced an inline error
 
+        const typeName = serverTypeName(wizard.type);
         const payload = {
             type: wizard.type,
-            name: wizard.name,
+            name: wizard.name || typeName,
             url: wizard.url,
             auth,
             verify_ssl: $('#serverVerifySsl').checked,
@@ -971,23 +987,23 @@
         }
 
         const r = await api('POST', '/api/servers/test-connection', payload);
-        const result = $('#connectResult');
-        const connected = !!(r.ok && r.data && r.data.ok);
-        if (connected) {
-            result.className = 'sm-res';
-            result.innerHTML = connectResultSuccessHtml(payload, r.data);
-        } else {
-            result.className = 'sm-res';
-            result.innerHTML = connectResultFailureHtml(payload, reasonOf(r) || 'Connection failed');
-        }
+        // Back, then another server type, while it was being tested.
+        if (wizard.type !== payload.type) return undefined;
         wizard._lastTestPayload = payload;
+        if (!(r.ok && r.data && r.data.ok)) {
+            showFormError(reasonOf(r) || `Couldn't connect to ${typeName}.`);
+            updateAddHeader('step-connect', { failed: true });
+            return false;
+        }
+        payload.name = wizard.name || r.data.server_name || typeName;
+        $('#connectResult').innerHTML = connectResultHtml(payload, r.data);
         $('#step-result-save').disabled = false;
         clearFormError('#saveFormError');
         showStep('step-result');
-        updateAddHeader('step-result', { failed: !connected });
+        return true;
     }
 
-    function connectResultSuccessHtml(payload, data) {
+    function connectResultHtml(payload, data) {
         const signIn = {
             token: 'Plex token',
             api_key: 'API key',
@@ -995,29 +1011,19 @@
             quick_connect: 'Quick Connect',
         }[(payload.auth || {}).method] || 'Credentials';
         const folder = (payload.output || {}).plex_config_folder;
+        const next = document.getElementById('addServerModal')
+            ? 'Saving enables the server and opens its Setup Health check.'
+            : 'Next, this app checks that it can open your files.';
         return `
             <div class="sm-res-banner ok" id="connectResultMsg"><i class="bi bi-check-circle-fill"></i>
-                <div class="sm-res-msg"><b>Connected to <strong>${escapeHtml(data.server_name || wizard.name)}</strong>${data.version ? ' (v' + escapeHtml(data.version) + ')' : ''}.</b>
-                    <div class="sm-hint">Saving enables the server and opens its Setup Health check.</div></div></div>
+                <div class="sm-res-msg"><b>Connected to <strong>${escapeHtml(data.server_name || payload.name)}</strong>${data.version ? ' (v' + escapeHtml(data.version) + ')' : ''}.</b>
+                    <div class="sm-hint">${next}</div></div></div>
             <dl class="sm-res-dl">
                 <dt>Display name</dt><dd>${escapeHtml(payload.name)}</dd>
                 <dt>Server URL</dt><dd><code>${escapeHtml(payload.url)}</code></dd>
                 <dt>Signed in with</dt><dd>${escapeHtml(signIn)}</dd>
                 ${folder ? `<dt>Config folder</dt><dd><code>${escapeHtml(folder)}</code></dd>` : ''}
             </dl>`;
-    }
-
-    function connectResultFailureHtml(payload, message) {
-        const port = PORT_HINTS[payload.type] || '';
-        return `
-            <div class="sm-res-banner bad" id="connectResultMsg"><i class="bi bi-x-octagon-fill"></i>
-                <div class="sm-res-msg"><b>Couldn't connect</b><div class="sm-hint">${escapeHtml(message)}</div></div></div>
-            <div class="sm-card"><div class="sm-card-b sm-res-tips">
-                <b>Check these first</b>
-                <span class="sm-hint">Use a URL this container can reach. <code>localhost</code> means the container itself.</span>
-                <span class="sm-hint">The default port is ${escapeHtml(port)}.</span>
-                <span class="sm-hint">For a self-signed HTTPS certificate, turn off Verify SSL certificate and test again.</span>
-            </div></div>`;
     }
 
     const SIGN_IN_FAILED = "Couldn't sign in. Check the username and password, and that this container can reach the URL.";
@@ -1083,17 +1089,13 @@
             : api('POST', '/api/servers', payload);
     }
 
-    async function saveServer() {
+    // Saves the server as it was tested. `saveBtn` is the button pressed, `errorRegion` where a refusal shows.
+    async function saveServer(saveBtn, errorRegion) {
         const payload = wizard._lastTestPayload;
-        if (!payload) {
-            showToast('Test the connection first', 'Click Test connection before saving.', 'warning');
-            return;
-        }
-        clearFormError('#saveFormError');
+        clearFormError(errorRegion);
         // Modal only exists on /servers; /setup inlines the form.
         const addModalEl = document.getElementById('addServerModal');
         const opening = modalOpening(addModalEl);
-        const saveBtn = $('#step-result-save');
         const r = await whileBusy(saveBtn, () => (addModalEl ? api('POST', '/api/servers', payload) : createOrUpdate(payload)));
         if (r.ok) {
             // Saved: stays disabled while the dialog fades out, until the next test or reset.
@@ -1110,7 +1112,7 @@
             }
         } else {
             const msg = reasonOf(r) || `HTTP ${r.status}`;
-            showFormError(`Couldn't save the server: ${msg}`, '#saveFormError');
+            showFormError(`Couldn't save the server: ${msg}`, errorRegion);
         }
     }
 
@@ -1908,14 +1910,16 @@
     }
 
     // Fills `input` with a folder chosen in the picker. The input event marks the Edit dialog as changed, as typing does.
-    function browseInto(input) {
+    // `check` replaces the usual check of the folder.
+    function browseInto(input, check = _validateLocalPathInput) {
         window.openFolderPicker((input.value || '').trim() || '/', (picked) => {
             input.value = picked;
             input.dispatchEvent(new Event('input', { bubbles: true }));
-            _validateLocalPathInput(input);
+            check(input);
         });
     }
 
+    // Resolves to the app's answer about the folder, or null without one.
     async function _validateLocalPathInput(input) {
         // Checking now replaces a check still waiting for typing to stop.
         clearTimeout(_validateTimers.get(input));
@@ -1924,7 +1928,7 @@
         const success = input.parentElement.querySelector('.valid-feedback');
         if (!path) {
             input.classList.remove('is-invalid', 'is-valid');
-            return;
+            return null;
         }
         // The Plex config folder field gets the deeper structural check so
         // the success message can confidently say "this is a real Plex config
@@ -1950,7 +1954,7 @@
               ? '/api/settings/validate-jellyfin-config-folder'
               : '/api/settings/validate-local-path';
         const { status, data } = await api('POST', endpoint, { path });
-        if (input.value.trim() !== path) return;
+        if (input.value.trim() !== path) return null;
         if (!status || !data) {
             // Nothing was said about the path.
             input.classList.remove('is-valid', 'is-invalid');
@@ -1966,7 +1970,7 @@
             input.classList.remove('is-invalid');
             input.classList.add('is-valid');
             if (success && useStructuralCheck && data.detail) {
-                success.textContent = `Looks like a ${data.detail}`;
+                success.textContent = data.detail;
             } else if (success && isPlexCfg) {
                 success.textContent = 'Valid Plex config folder';
             } else if (success && isJellyfinCfg) {
@@ -1975,6 +1979,7 @@
                 success.textContent = 'Path exists';
             }
         }
+        return data;
     }
 
     function readPathMappingsFromForm() {
@@ -2661,11 +2666,16 @@
         set_scheduled_trickplay: (args) => ['scheduled-trickplay', { enabled: !!args.enabled }],
     };
 
-    async function _dispatchCheckAction(serverId, action) {
+    // Sends one action. `more` are other apply_flag actions to send in the same request.
+    async function _dispatchCheckAction(serverId, action, ...more) {
         if (!Object.hasOwn(CHECK_ACTION_REQUESTS, action.action)) {
             return { ok: false, error: `Unknown action: ${action.action}`, status: 0 };
         }
         const [path, body] = CHECK_ACTION_REQUESTS[action.action](action.args || {}, action);
+        for (const { set, confirm } of more.map((other) => CHECK_ACTION_REQUESTS.apply_flag(other.args || {}, other)[1])) {
+            body.set.push(...set);
+            if (confirm) body.confirm = { ...body.confirm, ...confirm };
+        }
         const r = await api('POST', `/api/servers/${encodeURIComponent(serverId)}/${path}`, body);
         return { ok: r.ok && !!(r.data && r.data.ok), error: r.data && r.data.error, status: r.status };
     }
@@ -2794,13 +2804,44 @@
         return plan;
     }
 
+    // The plan's items, those that go out as one request together: every option of one library. The server saves them
+    // at once, so none is changed without the others. Jellyfin with "save beside the media" on but its previews still
+    // off deletes the previews it finds beside a video.
+    function _fixRequests(plan) {
+        const requests = [];
+        const byLibrary = new Map();
+        for (const item of plan) {
+            const { action, args } = item.fixAction;
+            const library = action === 'apply_flag' ? ((args || {}).library_ids || []).join() : '';
+            if (byLibrary.has(library)) {
+                byLibrary.get(library).push(item);
+                continue;
+            }
+            requests.push([item]);
+            if (library) byLibrary.set(library, requests.at(-1));
+        }
+        return requests;
+    }
+
+    // Applies the changes of a fix plan, a refused one included, and says how each went. One request at a time:
+    // installing a Jellyfin plugin restarts the server, and changes sent meanwhile would fail.
+    async function _applyFixPlan(serverId, plan) {
+        const outcomes = [];
+        for (const items of _fixRequests(plan)) {
+            let answer;
+            try {
+                answer = await _dispatchCheckAction(serverId, ...items.map((item) => item.fixAction));
+            } catch (exc) {
+                answer = { ok: false, error: (exc && exc.message) || 'no reason given' };
+            }
+            const error = answer.ok ? '' : answer.error || `HTTP ${answer.status}`;
+            outcomes.push(...items.map((item) => ({ item, ok: answer.ok, error })));
+        }
+        return outcomes;
+    }
+
     // Open the bulk fix-plan modal. Preview lists every change about to
-    // happen (label + current → recommended). On Apply: dispatches each
-    // item through _dispatchCheckAction sequentially, then re-probes.
-    //
-    // Sequential not parallel — installing a Jellyfin plugin restarts
-    // the server, so subsequent calls have to wait. Parallel would
-    // race the restart and half the calls would 502.
+    // happen (label + current → recommended). On Apply: makes them, then re-probes.
     async function _runFixPlanWithPreview(serverId, serverType, plan, label) {
         if (!plan.length) return;
         const modalEl = document.getElementById('readinessFixPlanModal');
@@ -2853,16 +2894,7 @@
             newApplyBtn.disabled = true;
             if (cancelBtn) cancelBtn.disabled = true;
             newApplyBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Applying…';
-            const outcomes = [];
-            for (let i = 0; i < plan.length; i++) {
-                const item = plan[i];
-                try {
-                    const res = await _dispatchCheckAction(serverId, item.fixAction);
-                    outcomes.push({ item, ok: !!res.ok, error: res.error });
-                } catch (exc) {
-                    outcomes.push({ item, ok: false, error: (exc && exc.message) || '' });
-                }
-            }
+            const outcomes = await _applyFixPlan(serverId, plan);
             const okCount = outcomes.filter((o) => o.ok).length;
             const failCount = outcomes.length - okCount;
             if (resultsEl) {
@@ -2875,7 +2907,7 @@
                     html += '<ul class="mb-0 ps-3">';
                     for (const o of outcomes) {
                         if (o.ok) continue;
-                        html += `<li>${escapeHtml(o.item.check.label || o.item.check.id || '')}: ${escapeHtml(o.error || 'no reason given')}</li>`;
+                        html += `<li>${escapeHtml(o.item.check.label || o.item.check.id || '')}: ${escapeHtml(o.error)}</li>`;
                     }
                     html += '</ul>';
                 }
@@ -3114,4 +3146,8 @@
     window.MPGShared.pickVendor = pickVendorAndAdvance;
     window.MPGShared.resetServerWizard = resetWizard;
     window.MPGShared.activateSection = activateSection;
+    window.MPGShared.loadReadiness = loadReadiness;
+    window.MPGShared.fixDirection = _fixDirection;
+    window.MPGShared.buildFixPlan = _buildFixPlan;
+    window.MPGShared.applyFixPlan = _applyFixPlan;
 })();

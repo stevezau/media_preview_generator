@@ -6,6 +6,7 @@ installers is declared readonly here before the helpers run.
 
 from __future__ import annotations
 
+import os
 import plistlib
 import re
 import socket
@@ -228,3 +229,49 @@ def test_allow_through_firewall_warns_when_a_silent_add_leaves_no_entry(tmp_path
         "Add it by hand in System Settings → Network → Firewall → Options: click + and choose that file.",
         "Other machines may not reach the node until then.",
     ]
+
+
+@pytest.mark.parametrize("set_", [True, False], ids=["asked", "not-asked"])
+def test_fail_also_writes_its_message_to_the_failure_file_when_asked(tmp_path, set_):
+    env = {**os.environ, "MPG_FAILURE_FILE": str(tmp_path / "failure") if set_ else ""}
+    result = run_bash('set -euo pipefail\nsource ./_common.sh\nfail "No disk" "space."', env=env)
+    assert (result.returncode, result.stderr) == (1, "No disk space.\n")
+    assert (tmp_path / "failure").exists() == set_
+    if set_:
+        assert (tmp_path / "failure").read_text() == "No disk space.\n"
+
+
+def test_a_failure_file_that_cant_be_written_changes_nothing(tmp_path):
+    env = {**os.environ, "MPG_FAILURE_FILE": str(tmp_path / "missing" / "failure")}
+    result = run_bash('set -euo pipefail\nsource ./_common.sh\nfail "No disk space."', env=env)
+    assert (result.returncode, result.stderr) == (1, "No disk space.\n")
+
+
+@pytest.mark.parametrize(
+    ("installed", "other", "first_free", "chosen"),
+    [
+        ("", "", 9494, "9494"),
+        ("", "", 9496, "9496"),
+        ("9500", "", 9494, "9500"),
+        ("9500", "", 9600, "9500"),
+        ("Could not extract value", "", 9495, "9495"),
+        # The Mac's other node is stopped, so nothing listens on its port.
+        ("", "9494", 9494, "9495"),
+        ("", "9496", 9496, "9497"),
+    ],
+)
+def test_default_port_keeps_the_nodes_port_or_takes_the_first_free_one(installed, other, first_free, chosen):
+    # 9500 busy is the node itself: it still runs while the installer picks.
+    result = _run(
+        f'source ./_common.sh\nport_busy() {{ (( $1 < {first_free} )); }}\ndefault_port "{installed}" "{other}"',
+    )
+    assert (result.returncode, result.stdout) == (0, f"{chosen}\n")
+
+
+def test_default_port_says_when_every_port_it_tries_is_taken():
+    result = _run(
+        'set -euo pipefail\nsource ./_common.sh\nport_busy() { true; }\nport="$(default_port "" "")"\necho reached'
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "Pass --port" in result.stderr

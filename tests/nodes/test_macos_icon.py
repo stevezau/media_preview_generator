@@ -147,9 +147,10 @@ def test_an_older_icon_never_replaces_a_newer_one(tmp_path, installed, new, kept
     ],
 )
 def test_each_uninstaller_asks_after_the_other_node(script, variable, other):
+    common = (MACOS / "_common.sh").read_text(encoding="utf-8")
     text = (MACOS / script).read_text(encoding="utf-8")
 
-    assert f'readonly {variable}="$HOME/Library/LaunchAgents/{other}"\n' in text
+    assert f'readonly {variable}="${{HOME:-}}/Library/LaunchAgents/{other}"\n' in common
     assert f'\nremove_icon_unless "${variable}"\n' in text
 
 

@@ -142,10 +142,10 @@ class TestAnotherNodeProtocol:
     """A node that refuses this app's node protocol: which of the two needs the update."""
 
     @staticmethod
-    def _refused(protocols, *, version="9.10.0", roles=(protocol.ROLE_WORKER,)):
+    def _refused(protocols, *, version="9.10.0", roles=(protocol.ROLE_WORKER,), update=None):
         nodes = Nodes()
         block = {"id": "uid-1", "name": "nuc", "version": version, "protocols": protocols, "roles": list(roles)}
-        return nodes, nodes.check(NodeProtocolError("another protocol", node=block))
+        return nodes, nodes.check(NodeProtocolError("another protocol", node=block, update=update))
 
     def test_a_worker_node_on_a_newer_protocol_says_to_update_this_app(self):
         nodes, view = self._refused([protocol.NODE_PROTOCOL + 1])
@@ -164,6 +164,25 @@ class TestAnotherNodeProtocol:
             f"Update the node to {APP_VERSION}."
         )
         assert nodes.registry.capacity("n1").reason == "node needs an update"
+
+    def test_an_older_node_that_can_update_itself_is_asked_to(self):
+        idle = {"state": "", "version": "", "message": ""}
+        nodes, view = self._refused([protocol.NODE_PROTOCOL - 1], version="9.9.8", update=idle)
+        details = nodes.registry.details("n1")
+        assert details.info["update"] == idle and details.info["node"]["version"] == "9.9.8"
+        assert (view.state, reg.update_refusal(details, "nuc", "a" * 40)) == (reg.STATE_UPDATE_NEEDED, "")
+
+    def test_an_older_node_says_that_it_is_updating(self):
+        running = {"state": "installing", "version": APP_VERSION, "message": ""}
+        _nodes, view = self._refused([protocol.NODE_PROTOCOL - 1], version="9.9.8", update=running)
+        assert (view.cause, view.reason) == (reg.UPDATE_UPDATING, f"nuc is updating to {APP_VERSION}.")
+
+    @pytest.mark.parametrize("update", [None, "x", {"state": "something new"}])
+    def test_an_older_node_without_a_usable_block_cant_update_itself(self, update):
+        nodes, _view = self._refused([protocol.NODE_PROTOCOL - 1], version="9.9.8", update=update)
+        details = nodes.registry.details("n1")
+        assert "update" not in details.info
+        assert "can't update itself" in reg.update_refusal(details, "nuc", "a" * 40)
 
     @pytest.mark.parametrize(
         ("step", "cause", "update"),

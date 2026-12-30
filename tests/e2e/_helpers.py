@@ -22,15 +22,17 @@ from media_preview_generator.jobs.sources import source_label
 from ._mocks import (
     _fulfill_json,
     capture_settings_save,
+    mock_check_files,
     mock_dashboard_defaults,
+    mock_emby_password_auth,
     mock_media_servers_status,
     mock_server_connection_probe,
     mock_server_previews_readiness,
     mock_servers_list,
+    mock_servers_test_connection,
     mock_settings_backups,
     mock_settings_get,
     mock_setup_status,
-    mock_setup_token_info,
     mock_system_status,
     mock_worker_groups,
 )
@@ -635,7 +637,7 @@ def _resume(page: Page, vendor: str, *, missing: bool = False) -> tuple[list, li
     mock_settings_get(page)
     mock_setup_status(page, complete=False)
     mock_system_status(page)
-    mock_setup_token_info(page)
+    mock_check_files(page)
     state = {"step": 3, "data": {"chosenVendor": vendor, "chosenEjServerId": "saved-server"}}
     saves, updates = [], []
 
@@ -657,6 +659,7 @@ def _resume(page: Page, vendor: str, *, missing: bool = False) -> tuple[list, li
                 "id": "saved-server",
                 "name": "Home " + vendor.title(),
                 "type": vendor,
+                "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/server"], "enabled": True}],
                 "path_mappings": [{"remote_prefix": "/server", "local_prefix": "/media"}],
                 "exclude_paths": [{"value": "/media/trailers", "type": "path"}],
             },
@@ -778,6 +781,27 @@ def connect_plex_by_hand(page: Page) -> None:
     expect(page.locator("#step1Next")).to_be_enabled()
 
 
+def fill_emby_connection(page: Page, app_url: str) -> None:
+    """Open the wizard, pick Emby and fill its URL, username and password."""
+    page.goto(f"{app_url}/setup")
+    page.locator('.wizard-vendor-btn[data-vendor="emby"]').click()
+    page.locator("#serverUrl").fill("http://emby.local:8096")
+    page.locator("#authUsername").fill("admin")
+    page.locator("#authPassword").fill("hunter2")
+
+
+def add_emby_server(page: Page, app_url: str) -> None:
+    """Add an Emby server on step 1 and arrive on step 3. Needs ``mock_wizard`` and ``capture_servers_save``."""
+    mock_emby_password_auth(page)
+    mock_servers_test_connection(page, server_name="Test Emby")
+    fill_emby_connection(page, app_url)
+    page.locator("#serverName").fill("Test Emby")
+    page.locator("#step-connect-test").click()
+    expect(page.locator("#connectResult")).to_contain_text("Connected")
+    page.locator("#step-result-save").click()
+    expect_wizard_step(page, 3)
+
+
 def drive_wizard_to(page: Page, app_url: str, step: int) -> None:
     """Open the wizard and walk the Plex path to ``step`` (1 to 5). Needs the mocks of ``mock_wizard``.
 
@@ -798,7 +822,6 @@ def drive_wizard_to(page: Page, app_url: str, step: int) -> None:
         page.locator("#step3Next").click()
         expect_wizard_step(page, 4)
     if step >= 5:
-        expect(page.locator("#gpuDetecting")).to_be_hidden()
         page.locator("#step4Next").click()
         expect_wizard_step(page, 5)
 

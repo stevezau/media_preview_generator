@@ -6,7 +6,9 @@ redirect_from:
   - /plex-preview-thumbnails-slow/
 ---
 
-Try Plex's own settings first. If they are not enough, run Media Preview Generator in Docker and let your GPU make the previews.
+Plex makes preview thumbnails on the CPU, so a large library can take days. Try [Plex's own settings](#speed-it-up-with-plexs-own-settings) first.
+
+If that is not enough, run Media Preview Generator in Docker and [let your GPU make the previews](#use-a-gpu).
 
 ![Plex's web player mid-scrub, showing a preview thumbnail this app made](images/player-plex.webp)
 
@@ -14,53 +16,100 @@ Try Plex's own settings first. If they are not enough, run Media Preview Generat
 
 ## Speed it up with Plex's own settings
 
-Plex makes preview thumbnails inside Plex Media Server, on the CPU. It documents no GPU option and calls the job CPU-intensive ([Plex Support](https://support.plex.tv/articles/201697383-why-is-plex-using-my-cpu/)). It grabs a frame every 2 seconds by default, during its scheduled maintenance. Plex warns that a large library can take "hours or even days" ([Plex Support](https://support.plex.tv/articles/202197528-video-preview-thumbnails/)).
+Plex makes preview thumbnails inside Plex Media Server. It documents no GPU option and calls the job CPU-intensive ([Plex Support](https://support.plex.tv/articles/201697383-why-is-plex-using-my-cpu/)).
 
-1. Limit it to the libraries that need it. Preview generation can be turned off per library, in the advanced settings when you create or edit the library. Home videos and rarely watched libraries may not need previews.
-2. Keep key-frame-only extraction on. `GenerateBIFKeyframesOnly` "greatly speeds up processing and reduces CPU usage" and is on by default. Check that nobody turned it off.
-3. Raise the frame interval. `GenerateBIFFrameInterval` sets the seconds between thumbnails. Going from 2 to 5 or 10 means far fewer frames and coarser scrubbing.
+Once you turn them on, it takes a frame every 2 seconds, during scheduled maintenance and optionally as media is added. Plex warns that a large library can take "hours or even days" ([Plex Support](https://support.plex.tv/articles/202197528-video-preview-thumbnails/)).
+
+1. Turn previews off for libraries that don't need them, such as home videos. The setting is in the advanced settings when you create or edit a library.
+2. Check that key-frame-only extraction (`GenerateBIFKeyframesOnly`) is still on. It is on by default and "greatly speeds up processing and reduces CPU usage".
+3. Raise the frame interval (`GenerateBIFFrameInterval`, in seconds) from 2 to 5 or 10. You get fewer thumbnails and coarser scrubbing.
 4. Don't turn on "as a scheduled task and when media is added" right before a big import.
 
-Steps 2 and 3 are hidden settings, in `Preferences.xml` on Linux, the registry on Windows and a `.plist` file on macOS. Restart Plex after changing them. Plex documents them in [Advanced, Hidden Server Settings](https://support.plex.tv/articles/201105343-advanced-hidden-server-settings/), last modified 8 December 2022, so a current release may differ.
+The settings in steps 2 and 3 are hidden. Restart Plex after changing them.
+
+| Plex runs on | Where hidden settings are |
+|---|---|
+| Linux | `Preferences.xml` |
+| Windows | The registry |
+| macOS | A `.plist` file |
+
+Plex documents them in [Advanced, Hidden Server Settings](https://support.plex.tv/articles/201105343-advanced-hidden-server-settings/).
 
 ## Use a GPU
 
-Media Preview Generator decodes each video with FFmpeg on the GPU and writes the BIF file into the Plex config folder, where Plex picks it up. A new import gets its previews without waiting for Plex's maintenance window. It defaults to one frame every 10 seconds, so compare speeds at the same interval ([comparison](comparison.md)).
+Media Preview Generator decodes each video with FFmpeg on the GPU and writes the BIF file into the Plex config folder. Plex picks it up there.
 
-Pass the GPU through to the container:
+A new import gets its previews without waiting for Plex's maintenance window. This app makes one thumbnail every 10 seconds by default, so compare speeds at the same interval ([comparison](comparison.md)).
 
-- NVIDIA: `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES=all`.
-- Intel or AMD: `--device /dev/dri`.
+Add your GPU to the `docker run` command. For NVIDIA:
 
-[Getting started](getting-started.md#gpu-acceleration) has the `docker run` and Compose files, Unraid, Windows and macOS. A GPU in another machine joins as a [worker node](remote-nodes.md). You can also run the whole app there, if it can reach Plex and has the Plex config folder mounted read-write.
+```bash
+  --gpus all \
+  -e NVIDIA_VISIBLE_DEVICES=all \
+  -e NVIDIA_DRIVER_CAPABILITIES=all \
+```
+
+For Intel or AMD:
+
+```bash
+  --device /dev/dri:/dev/dri \
+```
+
+[Getting started](getting-started.md#gpu-acceleration) has the `docker run` and Compose files, Unraid, Windows and macOS. A GPU in another machine can join as a [worker node](remote-nodes.md).
+
+You can also run the whole app on that machine. It must reach Plex and have the Plex config folder mounted read-write.
 
 ### What Plex needs
 
 - The Plex config folder (the one with `Cache`, `Media` and `Metadata`) mounted read-write at `/plex`. The [**Plex config folder** check](guides/previews-readiness.md#plex-config-folder) tells you if it is wrong.
-- The media, visible to the container. Read-only is fine for Plex.
-- [Path mappings](reference.md#path-mappings) if Plex and the container see the media at different paths.
-- **Settings → Library → Generate video preview thumbnails** in Plex set to **Never**, so Plex doesn't repeat the work.
+- Your media, visible to the container. Read-only is enough for Plex.
+- [Path mappings](reference.md#path-mappings), if Plex and the container see the media at different paths.
+- In Plex, set **Settings → Library → Generate video preview thumbnails** to **Never**, so Plex doesn't repeat the work.
 
-Then open `http://YOUR_IP:8080`, sign in with the access token saved in `auth.json` in your app config folder (or your own, set with `WEB_AUTH_TOKEN`), and sign in to Plex in the setup wizard.
+Then finish the setup:
+
+1. Open `http://YOUR_IP:8080`.
+2. Choose an access token.
+3. Sign in to Plex in the setup wizard. Its last step makes the previews of one video, so you see that it works.
 
 ### Check the GPU is used
 
-1. **Settings → Workers** lists every GPU the container found, and **Settings → Processing options → GPU device tuning** shows each with its name and type. If yours is missing, the container can't see it. Check the `--device` or `--gpus` flag, then the [troubleshooting table](guides.md#troubleshooting).
-2. Start a job and watch the **Workers** panel on the Dashboard. A yellow **On CPU** badge means no GPU could do that file, so the CPU did. The job log says why ([CPU fallback](guides.md#automatic-gpu--cpu-fallback)).
-3. On the host, `nvidia-smi` lists the processes using an NVIDIA GPU, and `intel_gpu_top` (from `intel-gpu-tools`) shows Intel video engine load.
+1. Open **Settings → Processing options → GPU device tuning** and find your GPU. If it is missing, the container can't see it: check the `--device` or `--gpus` flag, then the [troubleshooting table](guides.md#troubleshooting).
+2. Start a job and watch the **Workers** panel on the Dashboard. A yellow **On CPU** badge means the CPU did that file, and the job log says why ([CPU fallback](guides.md#automatic-gpu--cpu-fallback)).
+3. On the host, check that the GPU is busy.
 
-Before a full library, use **Process a file or folder** on the Dashboard to process one movie or episode. Open its **Job details** to see each server's result (**Open logs and files** shows the saved result or error for each file), then scrub the same video in Plex. For a separate GPU machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.
+For NVIDIA, this lists the processes using the GPU:
+
+```bash
+nvidia-smi
+```
+
+For Intel, this shows the video engine load. It comes with `intel-gpu-tools`:
+
+```bash
+intel_gpu_top
+```
+
+Test one video before a full library:
+
+1. On the Dashboard, use **Process a file or folder** on one movie or episode.
+2. Open the job and click **Open logs and files** to see each file's result or error.
+3. Scrub the same video in Plex.
+
+If the GPU is in a separate machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.
 
 ### Tuning
 
-- Start with one worker in the GPU's group, then raise it while watching load ([Worker configuration](getting-started.md#worker-configuration)).
-- **FFmpeg threads per worker** (default 2, 0 = no cap) limits each GPU worker's CPU threads. Lower it if the CPU is the bottleneck.
-- **Settings → Processing options → Thumbnail interval** defaults to 10 seconds (1 to 60). Plex's default is 2 seconds.
-- On unRAID, mergerfs or JBOD shares, set **Processing order → Random** when you start a full scan or create a schedule, so workers read from different disks ([FAQ](faq.md#why-is-generation-slow-on-my-unraid-or-mergerfs-array)).
+- Start with one worker in the GPU's group, then add more while you watch the load ([Worker configuration](getting-started.md#worker-configuration)).
+- **FFmpeg threads per worker** limits each GPU worker's CPU threads (default 2, 0 = no cap). Lower it if the CPU is the bottleneck.
+- **Settings → Processing options → Thumbnail interval** can be 1 to 60 seconds. It defaults to 10, and Plex's default is 2.
+- On Unraid, mergerfs or JBOD shares, set **Processing order** to **Random** for a full scan or schedule, so workers read from different disks ([FAQ](faq.md#why-is-generation-slow-on-my-unraid-or-mergerfs-array)).
 - An upgrade keeps the previews you have unless you [choose to redo them](faq.md#after-an-upgrade-will-files-be-redone).
 
 ### Limits
 
-- It runs only in Docker and is used through its web UI. There is no command line ([Getting started](getting-started.md#prerequisites)).
-- File and folder jobs and path-based webhooks can make previews before Plex scans a file, including while Plex is offline. Plex shows the preview once it has scanned the file ([generation without waiting for Plex](multi-server.md#plex-generation-without-waiting-for-plex)).
-- GPU acceleration applies to previews. Optional [chapter thumbnails](guides.md#plex-chapter-thumbnails) use the CPU, are off by default and support Plex 1.43.4 or newer.
+- It runs only in Docker and you use it through its web page. There is no command line ([Getting started](getting-started.md#prerequisites)).
+- A file, folder or file-path webhook job can make previews before Plex has scanned the file, even while Plex is offline. Plex shows them once it has scanned it ([generation without waiting for Plex](multi-server.md#plex-generation-without-waiting-for-plex)).
+- Previews and Intro & Credits can use the GPU.
+- [Chapter thumbnails](guides.md#plex-chapter-thumbnails) are optional and off by default. They use the CPU and need Plex 1.43.4 or newer.
+- Videos in a Plex Photo library [get previews too](faq.md#can-i-make-previews-for-videos-in-a-plex-photo-library) once you switch that library on.

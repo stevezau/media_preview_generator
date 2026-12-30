@@ -23,10 +23,13 @@ def _no_boxes(planes):
     return [()] * len(planes)
 
 
-def _rows(path, *, ffmpeg: str | None = None, start_s=0.0, keyframes_only=True, detect_boxes=_no_boxes, **options):
+def _rows(
+    path, *, ffmpeg: str | None = None, start_s=0.0, keyframes_only=True, detect_boxes=_no_boxes, gpu=None,
+    gpu_device_path=None, **options,
+):  # fmt: skip
     return frames.decode_rows(
         str(path), ffmpeg=ffmpeg or shutil.which("ffmpeg"), start_s=start_s, length_s=None, start_time_s=0.0, fps=None,
-        keyframes_only=keyframes_only, gpu=None, gpu_device_path=None, detect_boxes=detect_boxes, **options,
+        keyframes_only=keyframes_only, gpu=gpu, gpu_device_path=gpu_device_path, detect_boxes=detect_boxes, **options,
     )  # fmt: skip
 
 
@@ -136,13 +139,16 @@ def test_an_hevc_keyframe_command_still_decodes_keyframes_only():
     assert "select" not in again[again.index("-vf") + 1]
 
 
-def test_it_is_read_again_once(tmp_path):
+@pytest.mark.parametrize(("gpu", "device"), [(None, None), ("NVIDIA", "cuda:0"), ("INTEL", "/dev/dri/renderD128")])
+def test_it_is_read_again_once_on_the_same_device(tmp_path, gpu, device):
     fake, log = _refusing_ffmpeg(tmp_path)
 
-    with pytest.raises(frames.SideDataTwiceError, match="stores its 3D layout or rotation twice"):
-        _rows("/m/a.mkv", ffmpeg=fake)
+    with pytest.raises(frames.SideDataTwiceError, match=r"^a\.mkv stores its 3D layout or rotation twice$"):
+        _rows("/m/a.mkv", ffmpeg=fake, gpu=gpu, gpu_device_path=device)
 
-    assert [DROP_SEI in command for command in log.read_text().splitlines()] == [False, True]
+    commands = log.read_text().splitlines()
+    assert [DROP_SEI in command for command in commands] == [False, True]
+    assert ["-hwaccel" in command for command in commands] == [gpu is not None] * 2
 
 
 def test_it_is_not_read_again_after_a_frame_was_read(tmp_path):

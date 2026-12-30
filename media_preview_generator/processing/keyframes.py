@@ -38,7 +38,7 @@ KEYFRAME_DUPLICATE_TOLERANCE = 0.06
 #
 # Sampling can miss a sparse stretch that a full scan would have caught; that
 # residual is what the post-extract duplicate check exists for (it re-runs the
-# file without ``-skip_frame`` when the output is duplicate-heavy), so a miss
+# file past the keyframes when the output is duplicate-heavy), so a miss
 # costs one wasted fast pass rather than a wrong BIF.
 KEYFRAME_PROBE_WINDOWS = 12
 
@@ -133,7 +133,8 @@ def expected_frame_count(media_info, interval: float) -> float | None:
 
 
 def fast_pass_came_up_short(written: int, expected_frames: float | None) -> bool:
-    """Whether a keyframe-only pass that exited 0 wrote too few thumbnails to publish (issue #445).
+    """Whether a quick decode (keyframes only, or with packets left out) that exited 0 wrote too few thumbnails to
+    publish (issue #445).
 
     Short means under ``PUBLISH_MIN_FRAME_RATIO`` of the expected count *and* more than two thumbnails missing: a
     complete fast pass can end a thumbnail or two early (its last keyframe sits before the end), which on a short clip

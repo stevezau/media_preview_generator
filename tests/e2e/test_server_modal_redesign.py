@@ -779,6 +779,35 @@ class TestEditModalShowsWhatIsTrue:
         expect(row).not_to_contain_text("Apply recommended")
         expect(authed_page.locator("#editReadinessFixControls")).to_be_hidden()
 
+    def test_the_fix_plan_sends_the_changes_to_one_library_together(self, authed_page: Page, app_url: str) -> None:
+        def flag(name: str, library_id: str, **confirm: str) -> dict:
+            args = {"flag": name, "value": True, "library_ids": [library_id]}
+            action = {"action": "apply_flag", "args": args, "confirm": confirm}
+            return _row(f"{name}-{library_id}", actions={"enable": action})
+
+        sent: list[dict] = []
+
+        def apply(route: Route) -> None:
+            sent.append(route.request.post_data_json)
+            _fulfill_json(route, {"ok": True} if len(sent) > 1 else {"ok": False, "error": "nope"})
+
+        _mock_api(authed_page, [_server("emby")])
+        _answer_readiness(
+            authed_page, _readiness_of(flag("a", "1"), flag("a", "2"), flag("b", "1", kind="type", phrase="YES"))
+        )
+        authed_page.route("**/health-check/apply", apply)
+        _open_edit(authed_page, app_url, "emby-1")
+        _tab(authed_page, "health")
+
+        authed_page.locator("#editReadinessFixAllBtn").click()
+        authed_page.locator("#readinessFixPlanApplyBtn").click()
+
+        results = authed_page.locator("#readinessFixPlanResults")
+        expect(results).to_contain_text("1/3 applied")
+        expect(results.locator("li")).to_have_text(["a-1: nope", "b-1: nope"])
+        changes = [{"flag": name, "value": True, "library_ids": [library]} for name, library in ("a1", "b1", "a2")]
+        assert sent == [{"set": changes[:2], "confirm": {"b": "YES"}}, {"set": changes[2:]}]
+
     def test_the_fix_plan_reads_cancel_again_after_an_earlier_apply(self, authed_page: Page, app_url: str) -> None:
         _mock_api(authed_page, [_server("emby")])
         _answer_readiness(authed_page, _readiness_of(_row("a")))
@@ -1454,12 +1483,69 @@ class TestAddFlow:
         authed_page.locator("#serverName").fill("Home Emby")
         authed_page.locator("#authApiKey").fill("key")
         authed_page.locator("#step-connect-test").click()
-        result = authed_page.locator("#connectResult")
-        expect(result).to_contain_text("Couldn't connect", timeout=5000)
-        expect(result).to_contain_text("Connection refused at the URL")
+        error = authed_page.locator("#connectFormError")
+        expect(error).to_contain_text("Connection refused at the URL")
         expect(authed_page.locator("#serverModalSubtitle")).to_have_text("Fix the connection and try again")
-        authed_page.locator("#step-result-back").click()
         expect(authed_page.locator("#step-connect")).to_be_visible()
+        expect(authed_page.locator("#step-connect-test")).to_contain_text("Test again")
+        expect(authed_page.locator("#step-connect-save")).to_be_visible()
+
+        authed_page.route(
+            "**/api/servers/test-connection",
+            lambda route: _fulfill_json(route, {"ok": True, "message": "Connected", "server_name": "Loft Emby"}),
+        )
+        authed_page.locator("#step-connect-test").click()
+
+        expect(authed_page.locator("#connectResult")).to_contain_text("Connected to Loft Emby")
+        expect(error).to_be_hidden()
+
+    def test_save_anyway_saves_the_server_that_did_not_answer(self, authed_page: Page, app_url: str) -> None:
+        captured = _mock_api(authed_page, [_server("plex")])
+        authed_page.route(
+            "**/api/servers/test-connection",
+            lambda route: _fulfill_json(route, {"ok": False, "message": "Connection refused"}),
+        )
+        open_add_server(authed_page, app_url)
+        authed_page.locator('.server-type-btn[data-type="emby"]').click()
+        authed_page.locator('label[for="auth-key"]').click()
+        authed_page.locator("#serverUrl").fill("http://emby.lan:8096")
+        authed_page.locator("#authApiKey").fill("key")
+        expect(authed_page.locator("#step-connect-save")).to_be_hidden()
+        authed_page.locator("#step-connect-test").click()
+
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/servers")):
+            authed_page.locator("#step-connect-save").click()
+
+        assert captured["posts"] == [
+            {
+                "type": "emby",
+                "name": "Emby",
+                "url": "http://emby.lan:8096",
+                "auth": {"method": "api_key", "api_key": "key"},
+                "verify_ssl": True,
+            }
+        ]
+
+    def test_save_anyway_goes_when_another_server_type_is_picked(self, authed_page: Page, app_url: str) -> None:
+        """It saves the server that was tested, which is not the one the form is about any more."""
+        _mock_api(authed_page, [_server("plex")])
+        authed_page.route(
+            "**/api/servers/test-connection",
+            lambda route: _fulfill_json(route, {"ok": False, "message": "Connection refused"}),
+        )
+        open_add_server(authed_page, app_url)
+        authed_page.locator('.server-type-btn[data-type="emby"]').click()
+        authed_page.locator('label[for="auth-key"]').click()
+        authed_page.locator("#serverUrl").fill("http://emby.lan:8096")
+        authed_page.locator("#authApiKey").fill("key")
+        authed_page.locator("#step-connect-test").click()
+        expect(authed_page.locator("#step-connect-save")).to_be_visible()
+
+        authed_page.locator("#step-connect-back").click()
+        authed_page.locator('.server-type-btn[data-type="jellyfin"]').click()
+
+        expect(authed_page.locator("#step-connect-save")).to_be_hidden()
+        expect(authed_page.locator("#step-connect-test")).to_contain_text("Test connection")
 
     def test_a_refused_test_and_sign_in_show_the_apps_own_reason(self, authed_page: Page, app_url: str) -> None:
         _mock_api(authed_page, [_server("emby")])
@@ -1480,7 +1566,7 @@ class TestAddFlow:
         authed_page.locator('label[for="auth-key"]').click()
         authed_page.locator("#authApiKey").fill("k")
         authed_page.locator("#step-connect-test").click()
-        expect(authed_page.locator("#connectResult")).to_contain_text("Authentication required")
+        expect(authed_page.locator("#connectFormError")).to_contain_text("Authentication required")
 
     def test_phone_add_flow_fits_the_screen_when_viewport_is_390(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)

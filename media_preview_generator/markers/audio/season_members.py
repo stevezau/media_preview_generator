@@ -260,9 +260,9 @@ def season_cant_say(ctx: PipelineContext, rec: FileRecord, compared: int, needed
 def season_intro_chapter_limit(ctx: PipelineContext, canonical_path: str) -> int | None:
     """The season step for chapters: the intro-chapter limit for this episode.
 
-    Members of this episode's group the store never saw, or saw with older chapter rules, are probed and stored, so the
-    first episode checked sees its whole group whichever it is. A member changed on disk since its record counts as
-    having no intro chapter until its own run reads it again.
+    For an episode with an intro chapter, members of its group the store never saw, or saw with older chapter rules,
+    are probed and stored, so the first one checked sees its whole group whichever it is. A member changed on disk
+    since its record counts as having no intro chapter until its own run reads it again.
 
     Args:
         ctx: The job's context.
@@ -276,11 +276,10 @@ def season_intro_chapter_limit(ctx: PipelineContext, canonical_path: str) -> int
     if view.unreadable:
         rec = current_record(ctx, canonical_path)
         return ctx.store.get_intro_chapter_limit(rec.id)[1] if rec is not None else None
-    episodes = view.group().episodes
-    lengths = {path: _member_intro_chapter_ms(ctx, view, path) for path in episodes}
-    if lengths[canonical_path] is None:
-        return None
-    return intro_chapter_limit_ms([ms for path, ms in lengths.items() if path != canonical_path and ms is not None])
+    if _member_intro_chapter_ms(ctx, view, canonical_path) is None:
+        return None  # whatever the others have, so they aren't read
+    lengths = [_member_intro_chapter_ms(ctx, view, path) for path in view.group().episodes if path != canonical_path]
+    return intro_chapter_limit_ms([ms for ms in lengths if ms is not None])
 
 
 def enabled_evidence(ctx: PipelineContext, rec: FileRecord) -> list[Candidate]:

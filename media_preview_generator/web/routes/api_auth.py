@@ -1,15 +1,17 @@
 """Sign-in and access token API routes."""
 
-from flask import Response, jsonify, session
+from flask import Response, jsonify
 
 from ..auth import (
     TokenNotSavedError,
     api_token_required,
+    end_session,
     get_auth_method,
     is_authenticated,
     mask_token,
     regenerate_token,
     start_signed_in_session,
+    token_typed_twice,
     validate_token,
 )
 from . import api
@@ -45,7 +47,7 @@ def api_login():
 @api.route("/auth/logout", methods=["POST"])
 def api_logout():
     """API logout endpoint."""
-    session.clear()
+    end_session()
     return jsonify({"success": True})
 
 
@@ -72,7 +74,7 @@ def _token_env_controlled_response() -> tuple[Response, int] | None:
 def api_regenerate_token():
     """Replace the access token and answer with the new one, the only time it is shown.
 
-    The session is cleared, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token, 500
+    The session ends, so every open tab has to sign in with it. 409 when ``WEB_AUTH_TOKEN`` sets the token, 500
     when the new one can't be saved (the old one stays, and so does the session).
     """
     refused = _token_env_controlled_response()
@@ -82,7 +84,7 @@ def api_regenerate_token():
         new_token = regenerate_token()
     except TokenNotSavedError as e:
         return api_error(str(e), 500, success=False)
-    session.clear()
+    end_session()
     response = jsonify({"success": True, "token": new_token})
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -95,12 +97,12 @@ def api_set_token():
 
     Requires the existing valid token in ``X-Auth-Token`` (enforced by
     ``@api_token_required``) so a passive observer can't take over the app
-    by hitting this endpoint. Body shape mirrors the setup endpoint:
+    by hitting this endpoint. Body:
     ``{token, confirm_token}``. Validates length >=8 and rejects when
     ``WEB_AUTH_TOKEN`` env var is set (env always wins; tell the user to
     remove it first).
 
-    On success the session is cleared so all open browser tabs land on the
+    On success the session ends, so all open browser tabs land on the
     login page and have to re-enter the new token — same behaviour as
     /api/token/regenerate.
     """
@@ -111,21 +113,15 @@ def api_set_token():
         return refused
 
     data = read_json_object()
-    new_token = data.get("token") or ""
-    confirm_token = data.get("confirm_token") or ""
-
-    if not new_token:
+    if not data.get("token"):
         return jsonify({"success": False, "error": "Access token is required."}), 400
-    # Compared without the spaces around them, which the saved token loses. Anything but text is left as it is,
-    # for set_auth_token to refuse.
-    if isinstance(new_token, str) and isinstance(confirm_token, str):
-        new_token, confirm_token = new_token.strip(), confirm_token.strip()
-    if new_token != confirm_token:
+    new_token = token_typed_twice(data["token"], data.get("confirm_token"))
+    if new_token is None:
         return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
     result = set_auth_token(new_token)
     if not result.get("success"):
         return jsonify(result), 400
 
-    session.clear()
+    end_session()
     return jsonify({"success": True, "token": mask_token(new_token)})

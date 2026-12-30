@@ -11,12 +11,16 @@ import os
 import re
 import threading
 from collections import Counter
+from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.marker_types import Source
+from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.pipeline_setup import SEASON_CACHE_TTL_S
 from media_preview_generator.markers.season_cache import SeasonCache
+from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSION
 from tests.markers.audio.helpers import INTRO, N_POINTS, Audio, noise
 from tests.markers.audio.season_helpers import season_context
 from tests.markers.fakes import ready_publisher
@@ -123,3 +127,60 @@ def test_a_decided_file_costs_a_bounded_number_of_reads(season, steady_season, s
     assert per_file["queries"] <= MAX_QUERIES_PER_FILE[season], reads.statements.most_common(15)
     assert per_file["stats"] <= MAX_STATS_PER_FILE[season]
     assert per_file.get("listings", 0) <= MAX_LISTINGS_PER_FILE[season]
+
+
+class TestDecidedOncePerChange:
+    """Deciding a file from its stored answers is most of the work of checking one that is done."""
+
+    @pytest.fixture
+    def check(self, steady_season, store, monkeypatch):
+        """Check an undecided file, calling ``during(turn)`` as each source's turn ends; returns, for each time the
+        run could decide again, whether it did."""
+        ctx, paths, publishers = steady_season
+        monkeypatch.setattr(pipeline._FileRun, "_not_needed", lambda run, source: False)  # every source has its turn
+
+        def run(during=lambda turn: None):
+            decide = MagicMock(wraps=pipeline.decide_from_stored)
+            monkeypatch.setattr(pipeline, "decide_from_stored", decide)
+            real, decided = pipeline._FileRun._decide, []
+
+            def spied(file_run):
+                if decided:
+                    during(len(decided))
+                before = decide.call_count
+                real(file_run)
+                decided.append(decide.call_count > before)
+
+            monkeypatch.setattr(pipeline._FileRun, "_decide", spied)
+            _check(ctx, paths[0], publishers)
+            assert decide.call_count == decided.count(True) + 1  # settling the file always decides
+            return decided
+
+        return run
+
+    def test_a_file_with_nothing_new_is_decided_once(self, check):
+        decided = check()
+        assert len(decided) >= 3  # before the first turn, and after each
+        assert decided == [True] + [False] * (len(decided) - 1)
+
+    @pytest.mark.parametrize("by", ["this-run", "another-thread"])
+    def test_an_answer_stored_during_a_turn_is_decided_on_after_it(self, check, steady_season, store, by):
+        sibling = store.get_file(steady_season[1][1])
+
+        def stores_on_the_first_turn(turn):
+            if turn != 1:
+                return
+            write = threading.Thread(
+                target=store.replace_evidence,
+                args=(sibling.id, Source.CHAPTERS, []),
+                kwargs={"version": CHAPTER_RULES_VERSION},
+            )
+            if by == "this-run":
+                write.run()
+            else:
+                write.start()
+                write.join()
+
+        decided = check(stores_on_the_first_turn)
+        assert decided[:2] == [True, True]
+        assert not any(decided[2:])

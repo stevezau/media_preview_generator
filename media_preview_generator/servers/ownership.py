@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import os
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from typing import Any
 
-from ..path_mapping import apply_path_mappings, apply_webhook_prefixes, folder_form, library_local_folders
+from ..path_mapping import folder_form, local_folders, translated_paths
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
 
 
@@ -62,13 +63,8 @@ def webhook_path_candidates(path: str, configs: list[ServerConfig]) -> list[str]
     Returns:
         Distinct candidates, the raw path first, then per server its webhook-prefix and path-mapping translations.
     """
-    candidates: list[str] = [path]
-    for cfg in configs:
-        for translate in (apply_webhook_prefixes, apply_path_mappings):
-            for translated in translate(path, cfg.path_mappings or []):
-                if translated not in candidates:
-                    candidates.append(translated)
-    return candidates
+    translated = [local for cfg in configs for local in translated_paths(path, cfg.path_mappings or [])]
+    return list(dict.fromkeys([path, *translated]))
 
 
 def server_owns_path(
@@ -108,24 +104,13 @@ def _normalize_file(canonical_path: str) -> str:
     return folder_form(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
 
 
-def _local_folders(server: ServerConfig, library: Library) -> Iterator[str]:
-    """A library's folders on this machine, through the server's path mappings."""
-    for remote_path in library.remote_paths:
-        # An empty/whitespace remote path would normalise to "/" and
-        # match every absolute file path; reject those explicitly.
-        if (remote_path or "").strip():
-            for local_candidate in library_local_folders(remote_path, server.path_mappings):
-                if (local_candidate or "").strip():
-                    yield local_candidate
-
-
 # Per library, in match order: its folders in `folder_form`, each with the match it stands for.
 LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
 
 def _folder_matches(server: ServerConfig, library: Library) -> Iterator[tuple[str, OwnershipMatch]]:
     """``(normalised folder, match)`` for each of a library's folders on this machine."""
-    for folder in _local_folders(server, library):
+    for folder in local_folders(library.remote_paths, server.path_mappings):
         yield folder_form(folder), OwnershipMatch(server.id, library.id, library.name, folder)
 
 
@@ -206,7 +191,11 @@ def paths_in_libraries(paths: Iterable[str], server: ServerConfig) -> set[str]:
     """
     if not server.enabled:
         return set()
-    folders = tuple(folder_form(folder) for library in server.libraries for folder in _local_folders(server, library))
+    folders = tuple(
+        folder_form(folder)
+        for library in server.libraries
+        for folder in local_folders(library.remote_paths, server.path_mappings)
+    )
     return {path for path in paths if _normalize_file(path).startswith(folders)}
 
 
@@ -244,3 +233,25 @@ def find_owning_servers(
 def _enabled_libraries(server: ServerConfig) -> list[Library]:
     """Return libraries for which the user has opted in, preserving order."""
     return [lib for lib in server.libraries if lib.enabled]
+
+
+def left_alone(
+    folders: Mapping[str, Iterable[str]], off: Collection[str], mappings: list[dict[str, Any]] | None
+) -> set[str]:
+    """The libraries whose preview settings on the server aren't this app's business: it makes no previews there.
+
+    One that shares a folder with a library whose previews are on isn't left alone: the server may go by its settings
+    for the same videos. Folders are compared where this app sees them: a server can hold one disk under two paths.
+
+    Args:
+        folders: Every library's folders on the server, by library id.
+        off: The libraries whose previews are off in this app.
+        mappings: The server's ``path_mappings``.
+    """
+    seen = {lib_id: [folder_form(f) for f in local_folders(paths, mappings)] for lib_id, paths in folders.items()}
+    in_use = [folder for lib_id, own in seen.items() if lib_id not in off for folder in own]
+    return {
+        lib_id
+        for lib_id in off
+        if not any(own.startswith(on) or on.startswith(own) for own in seen.get(lib_id, ()) for on in in_use)
+    }

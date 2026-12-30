@@ -20,7 +20,7 @@ from loguru import logger
 from ...gpu.cache import ensure_gpu_cache, gpu_check_error, gpu_check_unfinished, rescan_gpu_cache
 from ...logging_config import LEVEL_ORDER, get_app_log_path
 from .. import release_notes, system_info
-from ..auth import api_token_required, setup_or_auth_required
+from ..auth import api_token_required
 from ..jobs import get_job_manager
 from ..notifications import (
     RESULTS_VERSIONS_ID,
@@ -40,14 +40,14 @@ from ._helpers import read_json_object
 
 
 @api.route("/system/timezone")
-@setup_or_auth_required
+@api_token_required
 def get_timezone():
     """Return container timezone info and warn if misconfigured."""
     return jsonify(get_timezone_info())
 
 
 @api.route("/system/notifications")
-@setup_or_auth_required
+@api_token_required
 def list_notifications():
     """Return active system notifications for the bell-icon dropdown.
 
@@ -74,7 +74,7 @@ def list_notifications():
 
 
 @api.route("/system/notifications/<notification_id>/dismiss", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def dismiss_notification_session(notification_id: str):
     """Dismiss a notification for the current process session only.
 
@@ -112,7 +112,7 @@ def dismiss_notification_session(notification_id: str):
 
 
 @api.route("/system/notifications/<notification_id>/dismiss-permanent", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def dismiss_notification_permanent(notification_id: str):
     """Dismiss a notification permanently (persist to ``settings.json``).
 
@@ -156,7 +156,7 @@ def dismiss_notification_permanent(notification_id: str):
 
 
 @api.route("/system/notifications/reset-dismissed", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def reset_dismissed_notifications():
     """Clear all permanently-dismissed notifications.
 
@@ -179,8 +179,21 @@ def reset_dismissed_notifications():
     return jsonify({"ok": True})
 
 
+@api.route("/system/star-card/answered", methods=["POST"])
+@api_token_required
+def answer_star_card():
+    """Hide the Dashboard's GitHub star card for good, in every browser.
+
+    Kept apart from ``dismissed_notifications``, so resetting dismissed notifications doesn't bring it back.
+    """
+    from ..settings_manager import get_settings_manager
+
+    get_settings_manager().set("star_card_answered", True)
+    return jsonify({"ok": True})
+
+
 @api.route("/system/rescan-gpus", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def rescan_gpus():
     """Force GPU re-detection and return updated list."""
     try:
@@ -207,7 +220,7 @@ def rescan_gpus():
 
 
 @api.route("/system/status")
-@setup_or_auth_required
+@api_token_required
 def get_system_status():
     """Get system status including GPU info.
 
@@ -241,13 +254,12 @@ def get_system_status():
 
 
 @api.route("/system/config-health")
-@setup_or_auth_required
+@api_token_required
 def get_config_health():
     """Report config-dir writability for the UI banner.
 
     Kept intentionally cheap (no GPU detection) so every page can poll it to
     render the "config folder isn't writable" banner.
-    Available during setup too, since a read-only /config blocks the wizard.
     """
     from ..config_health import (
         DISMISSED_WARNINGS_SETTING,
@@ -271,7 +283,7 @@ def get_config_health():
 
 
 @api.route("/system/config-health/dismiss", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def dismiss_config_health_warning():
     """Permanently dismiss one non-fatal config-health advisory.
 
@@ -283,9 +295,7 @@ def dismiss_config_health_warning():
     from ..settings_manager import get_settings_manager
 
     kind = read_json_object().get("kind")
-    # isinstance first: ``x in frozenset`` raises TypeError on an unhashable
-    # body value (``{"kind": ["network_fs"]}``), and this route is reachable
-    # unauthenticated before setup — a 500 there is a bad-input bug, not a 400.
+    # isinstance first: ``x in frozenset`` raises TypeError on an unhashable body value (``{"kind": ["network_fs"]}``).
     if not isinstance(kind, str) or kind not in DISMISSIBLE_WARNING_KINDS:
         return jsonify({"error": f"'{kind}' is not a dismissible advisory"}), 400
 
@@ -364,7 +374,7 @@ def _probe_media_server_entry(entry: dict) -> dict:
 
 
 @api.route("/system/media-servers")
-@setup_or_auth_required
+@api_token_required
 def get_media_servers_status() -> Any:
     """Per-server reachability summary for the dashboard.
 
@@ -463,7 +473,7 @@ def get_config():
 
 
 @api.route("/system/version")
-@setup_or_auth_required
+@api_token_required
 def get_version_info():
     """Get installed version and latest available version.
 
@@ -568,7 +578,7 @@ def _iter_history(wanted: Callable[[dict], bool], limit: int) -> Iterator[dict]:
 
 
 @api.route("/logs/history")
-@setup_or_auth_required
+@api_token_required
 def get_log_history() -> Any:
     """Return log entries from app.log and its rotated files, newest page first.
 
@@ -750,7 +760,7 @@ def _version_to_mark_seen(current: str) -> str | None:
 
 
 @api.route("/system/whats-new")
-@setup_or_auth_required
+@api_token_required
 def get_whats_new():
     """Return changelog entries the user hasn't seen yet.
 
@@ -802,7 +812,7 @@ def get_whats_new():
 
 
 @api.route("/system/whats-new/dismiss", methods=["POST"])
-@setup_or_auth_required
+@api_token_required
 def dismiss_whats_new() -> Any:
     """Mark the running build's changelog as seen (:func:`_version_to_mark_seen`).
 

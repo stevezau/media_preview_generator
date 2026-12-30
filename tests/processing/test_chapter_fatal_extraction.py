@@ -5,10 +5,10 @@ from unittest.mock import MagicMock
 
 import pytest
 from PIL import Image
-from pymediainfo import MediaInfo
 
 from media_preview_generator.output.plex_hash import calculate_plex_hash, get_source_fingerprint
 from media_preview_generator.processing import chapters
+from media_preview_generator.processing.media_details import MediaInfo
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterTarget
 
 CORRUPTION = "[matroska,webm @ 0x1234] 0x00 at pos 3843235529 invalid as first byte of an EBML number"

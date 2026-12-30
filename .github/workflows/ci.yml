@@ -738,6 +738,25 @@ jobs:
           ref: ${{ needs.context.outputs.head_sha }}
           persist-credentials: false
 
+      - name: Resolve the version to bake into the image
+        id: pkgver
+        # .dockerignore excludes .git/, so setuptools-scm inside the build
+        # has no history to describe from. Tag builds were already handed
+        # the tag via SETUPTOOLS_SCM_PRETEND_VERSION; dev builds were handed
+        # nothing and shipped whatever setuptools-scm guessed without git —
+        # :dev images self-reported a stale version (e.g. 3.7.6.dev142 long
+        # after 4.4.x), which the About page and the update check both show.
+        # Compute it out here, where the full history IS checked out, before
+        # the Docker Hub login, so no installed package runs beside it.
+        run: |
+          if [[ "${{ needs.context.outputs.is_tag }}" == "true" ]]; then
+            echo "version=${{ needs.context.outputs.head_branch }}" >> "$GITHUB_OUTPUT"
+          else
+            python3 -m venv "$RUNNER_TEMP/scm"
+            "$RUNNER_TEMP/scm/bin/pip" install --quiet --only-binary=:all: --require-hashes -r docker/build-requirements.txt
+            echo "version=$("$RUNNER_TEMP/scm/bin/python" -m setuptools_scm)" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Docker Buildx
         uses: ./.github/actions/setup-buildx
 
@@ -750,23 +769,6 @@ jobs:
       - name: Resolve image name
         id: image
         run: echo "name=${{ env.DOCKER_IMAGE }}" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve the version to bake into the image
-        id: pkgver
-        # .dockerignore excludes .git/, so setuptools-scm inside the build
-        # has no history to describe from. Tag builds were already handed
-        # the tag via SETUPTOOLS_SCM_PRETEND_VERSION; dev builds were handed
-        # nothing and shipped whatever setuptools-scm guessed without git —
-        # :dev images self-reported a stale version (e.g. 3.7.6.dev142 long
-        # after 4.4.x), which the About page and the update check both show.
-        # Compute it out here, where the full history IS checked out.
-        run: |
-          if [[ "${{ needs.context.outputs.is_tag }}" == "true" ]]; then
-            echo "version=${{ needs.context.outputs.head_branch }}" >> "$GITHUB_OUTPUT"
-          else
-            python3 -m pip install --quiet "setuptools-scm>=8"
-            echo "version=$(python3 -m setuptools_scm)" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Show resolved version
         run: echo "Baking version ${{ steps.pkgver.outputs.version }} into ${{ matrix.platform }} image"
@@ -921,7 +923,7 @@ jobs:
           echo "short=$short" >> "$GITHUB_OUTPUT"
 
       - name: Update canonical Docker Hub description
-        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        uses: peter-evans/dockerhub-description@19aa72802ae6730a0c3106ae5a7927a91d2177d4 # v5.0.1
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}

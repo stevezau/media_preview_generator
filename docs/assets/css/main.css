@@ -1097,6 +1097,62 @@ figcaption {
   white-space: nowrap;
 }
 
+/* In the docs a first column can hold a sentence and the text column is narrow, so cells wrap and a desktop reader sees
+   every column. On a phone, tables of up to four columns become cards (.decision-table); a wider one scrolls sideways. */
+.prose .table-scroll table {
+  min-width: 32rem;
+}
+
+.prose .table-scroll td:first-child {
+  min-width: 7rem;
+  white-space: normal;
+}
+
+.prose .table-scroll thead th {
+  white-space: normal;
+}
+
+/* `anywhere` lets a column shrink until it splits `/media` into letters. */
+.prose .table-scroll code {
+  overflow-wrap: break-word;
+}
+
+@media (min-width: 62rem) {
+  .prose .table-scroll table {
+    min-width: 0;
+  }
+}
+
+/* The landing page's job table: all five columns fit a phone, so none hides behind a sideways scroll. */
+.table-scroll--jobs .job-note {
+  display: block;
+  color: var(--muted);
+  font-size: 0.85em;
+  font-weight: 400;
+}
+
+@media (max-width: 640px) {
+  .table-scroll--jobs table {
+    min-width: 0;
+  }
+
+  .table-scroll--jobs tr > * {
+    padding: 0.7rem 0.3rem;
+    font-size: 0.8rem;
+  }
+
+  .table-scroll--jobs thead th {
+    font-size: 0.72rem;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
+  .table-scroll--jobs tr > :first-child {
+    padding-left: 0.8rem;
+    white-space: normal;
+  }
+}
+
 /* ---------------------------------------------------------------- code -- */
 
 .codeblock {
@@ -1586,7 +1642,7 @@ figcaption {
   .prose table.decision-table,
   .prose table.decision-table tbody,
   .prose table.decision-table tr,
-  .prose table.decision-table td { display: block; width: 100%; }
+  .prose table.decision-table td { display: block; width: 100%; min-width: 0; }
   .prose table.decision-table tr {
     margin-bottom: 0.75rem;
     padding: 0.65rem 0.75rem;
@@ -1726,6 +1782,17 @@ figcaption {
   padding: 0;
   color: var(--text-soft);
   white-space: pre;
+}
+
+/* site.js puts a page's code blocks in a .codeblock box: the box has the frame and the gap below. */
+.prose .codeblock {
+  margin: 0 0 1.3rem;
+}
+
+.prose .codeblock pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 }
 
 /* Long reference tables are the main reason this site needs a wide column. */

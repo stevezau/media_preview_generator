@@ -172,6 +172,7 @@ def test_plex_chapter_thumbnails_after_a_failed_file(media, mock_config, source_
         object.__setattr__(plan, "source_fingerprint", None)
         object.__setattr__(plan, "server", registry.get("plex"))
         object.__setattr__(plan, "target", None)
+        object.__setattr__(plan, "outcome", chapters.ChapterOutcome("queued", total=1))
         result = process_canonical_path(str(media), registry, mock_config)
 
     assert publish.called is chapters_made

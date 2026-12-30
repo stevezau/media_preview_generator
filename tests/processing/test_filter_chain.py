@@ -19,6 +19,7 @@ from media_preview_generator.processing.filter_chain import (
     DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
     build_dv5_vf,
+    build_hdr10_zscale_chain,
 )
 from tests.helpers.ffprobe_through_run import ffprobe_through_run  # noqa: F401 - a fixture
 from tests.helpers.scripted_ffmpeg import (
@@ -52,7 +53,8 @@ class TestHdrVersusSdrFilterChain:
         "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
     )
     SDR_VF = f"{FPS},setparams=color_trc=bt709,{SCALE}"
-    HDR_VF = f"{FPS},{TONEMAP},{SCALE}"
+    # The software tone map works on the thumbnail-sized frame; zscale refuses an odd width or height on 4:2:0.
+    HDR_VF = f"{FPS},{SCALE}:force_divisible_by=2,{TONEMAP}"
     DV5_VF = build_dv5_vf(path_kind=DV5_PATH_LIBPLACEBO, tonemap_algorithm="hable", fps_value=0.2, base_scale=SCALE)
 
     @staticmethod
@@ -145,6 +147,52 @@ class TestSdrTransferTag:
         vf = build_dv5_vf(path_kind=kind, tonemap_algorithm="hable", fps_value=0.2, base_scale=CPU_SCALE)
 
         assert "color_trc=bt709" not in vf
+
+
+class TestSoftwareToneMapOrder:
+    """Where the CPU scales (CPU workers, Apple GPUs), HDR frames are shrunk before the tone map, not after it."""
+
+    FPS = "fps=fps=0.2:round=up:start_time=0"
+
+    @pytest.mark.parametrize(("gpu", "device"), [(None, None), ("APPLE", None)], ids=["cpu", "apple"])
+    def test_hdr_is_shrunk_to_even_dimensions_before_zscale(self, tmp_path, mock_config, gpu, device):
+        vf = generate(mock_config, str(tmp_path), gpu=gpu, device=device, hdr_format="SMPTE ST 2086").vf
+
+        assert vf.startswith(f"{self.FPS},{CPU_SCALE}:force_divisible_by=2,zscale=t=linear"), vf
+        assert vf.endswith("format=yuv420p"), vf
+        assert vf.count("scale=w=") == 1
+
+    @needs_ffmpeg
+    def test_a_letterboxed_hdr_frame_gets_through_zscale(self, tmp_path):
+        """768x320 fits the box as 320x133, a height zscale refuses on 4:2:0 frames."""
+        from PIL import Image
+
+        ffmpeg = shutil.which("ffmpeg")
+        filters = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=30)
+        if " zscale " not in filters.stdout:
+            pytest.skip("this ffmpeg has no zscale")
+        settings = SimpleNamespace(
+            gpu=None,
+            turn=None,
+            fps_filter="null",
+            base_scale=CPU_SCALE,
+            hdr10_zscale_chain=build_hdr10_zscale_chain("hable"),
+        )
+        out = tmp_path / "frame.jpg"
+        source = (
+            "testsrc2=size=768x320:rate=1:duration=1,format=yuv420p10le,"
+            "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=tv"
+        )
+        vf = ffmpeg_runner._assemble_vf(settings, False, "hdr10_zscale")
+
+        subprocess.run(
+            [ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", source, "-vf", vf, "-frames:v", "1", str(out)],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+
+        assert Image.open(out).size == (320, 134)
 
 
 class TestGpuScaleOptimisation:

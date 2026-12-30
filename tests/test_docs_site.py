@@ -446,6 +446,16 @@ class TestGithubMarkdownParity:
         assert tables > 10
         assert unwrapped == {}
 
+    def test_no_line_with_a_bar_in_it_becomes_a_table(self, site: Path) -> None:
+        # kramdown draws "[one](a) | [two](b)" as a table without a header row; GitHub shows the line as it is.
+        offenders = [
+            f"{path.relative_to(site)}: {re.sub('<[^>]+>', ' ', table).split()}"
+            for path in site.rglob("*.html")
+            for table in re.findall(r"<table.*?</table>", path.read_text(encoding="utf-8"), re.DOTALL)
+            if "<th" not in table
+        ]
+        assert offenders == []
+
     def test_no_list_or_table_is_swallowed_into_a_paragraph(self, site: Path) -> None:
         # A "- item" or "| a | b |" line with no blank line before it renders as literal text in a <p>.
         offenders = []
@@ -586,7 +596,8 @@ class TestFaq:
         assert [old for old in OLD_FAQ_IDS if old not in ids] == []
 
 
-LANDING_SECTIONS = ["how-it-works", "three-servers", "hdr", "features", "works-with", "compare", "install", "faq"]
+LANDING_SECTIONS = ["jobs", "control", "how-it-works", "three-servers", "hdr", "features", "works-with", "compare",
+                    "install", "faq"]  # fmt: skip
 COMPOSE_BLOCK = re.compile(r"<span>docker-compose\.yml</span>.*?<pre><code>(.*?)</code></pre>", re.DOTALL)
 
 
@@ -596,6 +607,15 @@ class TestLanding:
         positions = [home.find(f'id="{section}"') for section in LANDING_SECTIONS]
         assert -1 not in positions, dict(zip(LANDING_SECTIONS, positions, strict=True))
         assert positions == sorted(positions)
+
+    def test_job_table_says_yes_only_for_servers_that_have_the_job(self, site: Path) -> None:
+        home = (site / "index.html").read_text(encoding="utf-8")
+        table = home.split('id="jobs"', 1)[1].split("</table>", 1)[0].split("<tbody>", 1)[1]
+        rows = [re.findall(r"<td>(.*?)</td>", row, re.DOTALL) for row in table.split("<tr>")[1:]]
+        jobs = yaml.safe_load((DOCS_DIR / "_data" / "jobs.yml").read_text(encoding="utf-8"))
+        shown = [(re.search(r">([^<]+)</a>", row[0]).group(1), *row[1:]) for row in rows]
+        other = {True: "No", False: "Yes"}
+        assert shown == [(j["name"], j["runs_on"], "Yes", *[other[j.get("plex_only", False)]] * 2) for j in jobs]
 
     def test_every_feature_card_link_is_a_built_page(self, site: Path) -> None:
         # home.html renders a card's `url` itself, so test_docs_links (Markdown links only) never sees it.
@@ -653,8 +673,12 @@ class TestLanding:
     def test_the_three_landing_figures_show_their_captures(self, site: Path) -> None:
         # test_landing_pictures_reserve_half_their_pixel_size opens every one.
         home = (site / "index.html").read_text(encoding="utf-8")
-        figures = re.findall(r'src="/images/((?:player|players|hdr)-[^"]+)"', home)
-        assert figures == ["player-plex.webp", "players-3up.webp", "hdr-before-after.webp"]
+        figures = re.findall(r'<img src="/images/((?:scrub|players|hdr)[^"]+)"', home)
+        assert figures == ["scrub.webp", "players-3up.webp", "hdr-before-after.webp"]
+
+    def test_the_moving_picture_has_a_still_for_people_who_turned_motion_off(self, site: Path) -> None:
+        home = (site / "index.html").read_text(encoding="utf-8")
+        assert '<source media="(prefers-reduced-motion: reduce)" srcset="/images/player-plex.webp">' in home
 
 
 class TestDocsContent:

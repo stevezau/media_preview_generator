@@ -72,6 +72,7 @@ from .filter_chain import (
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
+    FRAMES_IN_ORDER_FILTER,
     SDR_TRANSFER_FILTER,
 )
 from .hwaccel import hwaccel_decode_args
@@ -86,6 +87,8 @@ DIAGNOSTIC_LIMIT_LINE = "[media_preview_generator] FFmpeg exceeded the chapter d
 _CAPPED_READ_BYTES = 64 * 1024
 _CAPPED_KEPT_LINES = 256
 _CAPPED_STICKY_LINES = 12
+# Most characters of one FFmpeg argument in the log.
+_LOGGED_ARG_CHARS = 1000
 # How long a stopped FFmpeg may take to exit before it is left to a reaper thread. One blocked in the kernel on a dead
 # mount can't die until the read returns.
 _EXIT_WAIT_S = 5
@@ -516,6 +519,7 @@ class _RunSettings:
     last_command: list[str] | None
     turn: str | None
     keyframes_low_delay: bool
+    every_frame: bool
 
     @property
     def threads(self) -> int:
@@ -542,6 +546,7 @@ class _Tier:
     init_vulkan: bool
     dv5_software_decode: bool
     path_kind_override: str | None
+    packet_filter: str | None
 
 
 @dataclass(frozen=True)
@@ -772,9 +777,9 @@ def _assemble_vf(settings: _RunSettings, hw_decode_active: bool, kind: str) -> s
     """The filter chain of one run.
 
     On SDR and HDR10 / DV P7+8 the chain follows the vendor: with NVIDIA or VAAPI decode the downscale runs on the
-    GPU and only the small frame is downloaded, so the mjpeg encode (and HDR10's zscale tone mapping) works on a
-    320 wide frame instead of a 4K one. The Dolby Vision Profile 5 chains come ready made: they already hold fps,
-    their hwupload/hwmap/hwdownload and, where frames stay on the GPU, the turn.
+    GPU and only the small frame is downloaded; otherwise the CPU scales. Either way HDR10's zscale tone mapping and
+    the mjpeg encode work on a small frame instead of a 4K one. The Dolby Vision Profile 5 chains come ready made:
+    they already hold fps, their hwupload/hwmap/hwdownload and, where frames stay on the GPU, the turn.
 
     ``kind`` can differ from the file's own, so the DV-safe retry turns the HDR10 zscale chain into plain fps and
     scale and keeps the GPU scale.
@@ -793,7 +798,9 @@ def _assemble_vf(settings: _RunSettings, hw_decode_active: bool, kind: str) -> s
     head = settings.fps_filter if kind == "hdr10_zscale" else f"{settings.fps_filter},{SDR_TRANSFER_FILTER}"
     if gpu_scale is None:
         if kind == "hdr10_zscale":
-            return f"{head},{settings.hdr10_zscale_chain},{settings.base_scale}"
+            # Shrink first: tone mapping a 4K frame costs far more than a small one. zscale refuses an odd width or
+            # height on 4:2:0 frames, and a letterboxed video can fit the box as 320x133.
+            return f"{head},{settings.base_scale}:force_divisible_by=2,{settings.hdr10_zscale_chain}"
         # SDR (also covers the software Dolby Vision fallback: DV-safe fps+scale).
         return f"{head},{settings.base_scale}"
     vf = f"{head},{gpu_scale}"
@@ -832,16 +839,25 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, drop_sei_bsf: str | N
     elif tier.init_vulkan and settings.gpu is not None:
         args += ["-threads:v", "0"]
 
-    # Not for Dolby Vision Profile 5: its RPU data depends on the frames between keyframes.
-    if tier.use_skip and not tier.init_vulkan:
-        args += ["-skip_frame:v", "nokey"]
-        if settings.keyframes_low_delay:
-            args += ["-flags:v", "+low_delay"]
+    # Not for the runs that tone map Dolby Vision Profile 5: the RPU data they read depends on the frames that would be
+    # skipped.
+    if not tier.init_vulkan:
+        if tier.use_skip:
+            args += ["-skip_frame:v", "nokey"]
+            if settings.keyframes_low_delay:
+                args += ["-flags:v", "+low_delay"]
+        elif settings.frame_args is None and not settings.every_frame:
+            # The frames no other frame is predicted from (about half of an HEVC film) aren't decoded: the ones kept
+            # come out the same, and a thumbnail is at most a few frames earlier. A chapter's image is one exact frame.
+            args += ["-skip_frame:v", "noref"]
 
     vf = tier.vf_override
     if vf is None:
         vf = _assemble_vf(settings, hw_decode_active, route.kind)
 
+    if tier.packet_filter is not None:
+        args += ["-bsf:V:0", tier.packet_filter]
+        vf = f"{FRAMES_IN_ORDER_FILTER},{vf}"
     if drop_sei_bsf is not None:
         # The first video stream, the one ``side_data_twice_fix`` read the codec of. FFmpeg maps the largest one,
         # so a file with two real video streams of different codecs could be left as it was and fail again.
@@ -1096,6 +1112,11 @@ def _log_how_it_ended(
         )
 
 
+def _shortened(arg: str) -> str:
+    """An argument as the log shows it: a long film's packet filter runs to 100,000 characters."""
+    return arg if len(arg) <= _LOGGED_ARG_CHARS else f"{arg[:_LOGGED_ARG_CHARS]}… ({len(arg)} characters)"
+
+
 def _run_ffmpeg(
     settings: _RunSettings,
     state: _RunnerState,
@@ -1104,12 +1125,14 @@ def _run_ffmpeg(
     init_vulkan: bool = False,
     dv5_software_decode: bool = False,
     path_kind_override: str | None = None,
+    packet_filter: str | None = None,
 ) -> tuple[int, float, str, list[str]]:
     """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
 
     A video FFmpeg refuses for its side data (``side_data_twice_fix``) is run again at once without its SEI, and so is
-    every later run of this runner, decoding every frame: H.264's SEI also carries the recovery points that let
-    ``-skip_frame nokey`` decode an open-GOP encode's keyframes, so keyframe-only decode would keep only the first.
+    every later run of this runner, never keyframe-only: H.264's SEI also carries the recovery points that let
+    ``-skip_frame nokey`` decode an open-GOP encode's keyframes, so keyframe-only decode would keep only the first. Such
+    a run drops no packets either (``packet_filter``), which relies on those keyframes too.
     """
     drop_sei_bsf = state.drop_sei_bsf
     tier = _Tier(
@@ -1118,6 +1141,7 @@ def _run_ffmpeg(
         init_vulkan=init_vulkan,
         dv5_software_decode=dv5_software_decode,
         path_kind_override=path_kind_override,
+        packet_filter=packet_filter if drop_sei_bsf is None else None,
     )
     command = _build_command(settings, tier, drop_sei_bsf=drop_sei_bsf)
     if settings.last_command is not None:
@@ -1127,7 +1151,7 @@ def _run_ffmpeg(
     logger.info("Encoding thumbnails for {} ({})", settings.video_file, "GPU" if settings.gpu else "CPU")
     # Full argv at DEBUG only: at INFO, with retries on a large library, it would be hundreds of thousands of lines,
     # and the -i path may carry credentials in some setups.
-    logger.debug("FFmpeg command: {}", " ".join(command.args))
+    logger.debug("FFmpeg command: {}", " ".join(_shortened(arg) for arg in command.args))
 
     run = _execute(settings, command, _vulkan_environment() if command.uses_vulkan else None)
     if settings.save_stopped_run_log:
@@ -1161,6 +1185,7 @@ def _run_ffmpeg(
             init_vulkan=init_vulkan,
             dv5_software_decode=dv5_software_decode,
             path_kind_override=path_kind_override,
+            packet_filter=packet_filter,
         )
     return run.returncode, seconds, speed, run.lines
 
@@ -1190,6 +1215,7 @@ def create_ffmpeg_runner(
     last_command: list[str] | None = None,
     turn: str | None = None,
     keyframes_low_delay: bool = False,
+    every_frame: bool = False,
 ) -> Callable[..., tuple[int, float, str, list[str]]]:
     """Return a callable that runs FFmpeg for one media item.
 
@@ -1209,6 +1235,9 @@ def create_ffmpeg_runner(
     next keyframe, and in an AVI without PTS the held picture takes that keyframe's timestamp, so every thumbnail is
     one keyframe late. Keyframe-only decode has no B-frames to reorder, so releasing each picture at once is safe; a
     full decode with this flag would output B-frames out of order.
+
+    ``every_frame`` makes a run that isn't keyframe-only decode every frame, also the ones no other frame is predicted
+    from.
 
     ``active_timeout_s`` limits the time a run may take, pauses left out. ``stderr_limit_bytes`` stops a run that
     prints more than that and keeps only the end of its stderr, plus the lines that decide its verdict.
@@ -1241,5 +1270,6 @@ def create_ffmpeg_runner(
         last_command=last_command,
         turn=turn,
         keyframes_low_delay=keyframes_low_delay,
+        every_frame=every_frame,
     )
     return partial(_run_ffmpeg, settings, _RunnerState())

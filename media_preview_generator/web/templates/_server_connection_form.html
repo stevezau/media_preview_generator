@@ -5,6 +5,7 @@
    The same servers.js wizard JS binds by these IDs, so both surfaces share one
    implementation. The vendor picker (#step-type) is intentionally NOT in this
    partial — the modal supplies one, and the wizard supplies its own.
+   in_setup: set by setup.html, where a server has to answer before it is saved and trickplay is offered at the end.
    The stylesheet is linked here so /setup, which does not load the Servers page head, gets the same look. #}
 <link href="{{ url_for('static', filename='css/pages/server_modal.css') }}" rel="stylesheet">
 
@@ -60,11 +61,10 @@
             <div class="sm-hint" id="serverUrlPortHint">Default ports: <code>:32400</code> Plex &middot; <code>:8096</code> Emby &middot; <code>:8096</code> Jellyfin</div>
         </div>
         <div class="sm-fld">
-            <label class="sm-lab" for="serverName">Display name
+            <label class="sm-lab" for="serverName">Display name (optional)
                 <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The name shown for this server in this app."><i class="bi bi-info-circle"></i></button>
             </label>
-            <input type="text" id="serverName" class="form-control" placeholder="e.g. Living Room Plex, NAS Jellyfin">
-            <div class="invalid-feedback">Enter a name for this server.</div>
+            <input type="text" id="serverName" class="form-control">
         </div>
     </div>
 
@@ -144,11 +144,13 @@
         </div></div>
     </div>
 
+    {% if not in_setup %}
     <!-- Jellyfin only: trickplay has to be switched on per library; Setup Health does it after saving. -->
     <div id="auth-jellyfin-trickplay-note" class="sm-warnline d-none">
         <i class="bi bi-exclamation-triangle-fill"></i>
         <span>Jellyfin shows previews only for libraries with trickplay image extraction on. After saving, open this server's Edit screen and use the <strong>Setup Health</strong> tab to turn it on.</span>
     </div>
+    {% endif %}
 
 <div id="auth-fields-plex-config" class="sm-sec d-none">
         <div class="sm-fld">
@@ -179,9 +181,14 @@
 
     <div class="sm-actions">
         <button type="button" class="btn btn-outline-secondary" id="step-connect-back"><i class="bi bi-arrow-left me-1"></i>Back</button>
-        <button type="button" class="btn btn-primary" id="step-connect-test">
-            Test connection <i class="bi bi-arrow-right ms-1"></i>
-        </button>
+        <span class="d-flex align-items-center gap-2">
+            {% if not in_setup %}
+            <button type="button" class="btn btn-link d-none" id="step-connect-save" title="Save the server as it is, for one that is switched off now">Save anyway</button>
+            {% endif %}
+            <button type="button" class="btn btn-primary" id="step-connect-test">
+                <span id="step-connect-test-label">Test connection</span> <i class="bi bi-arrow-right ms-1"></i>
+            </button>
+        </span>
     </div>
 </div>
 
@@ -192,7 +199,7 @@
     <div class="sm-actions">
         <button type="button" class="btn btn-outline-secondary" id="step-result-back"><i class="bi bi-arrow-left me-1"></i>Edit</button>
         <button type="button" class="btn btn-primary" id="step-result-save">
-            <i class="bi bi-check-lg me-1"></i>Save server
+            <i class="bi bi-check-lg me-1"></i>{{ 'Save and continue' if in_setup else 'Save server' }}
         </button>
     </div>
 </div>

@@ -4,8 +4,9 @@ name: macOS node
 # started, called, installed as a launchd agent and removed.
 on:
   pull_request:
-    paths:
+    paths: &paths
       - "nodes/**"
+      - "docker/build-requirements.txt" # the build scripts install it
       - "!nodes/macos/install-worker.sh"
       - "!nodes/macos/uninstall-worker.sh"
       - "!nodes/macos/README-worker.md"
@@ -87,13 +88,18 @@ on:
       - "tests/markers/plex_db_publisher_helpers.py"
       - "tests/test_filesystem.py"
       - ".github/workflows/macos-node.yml"
+  # A pull request may merge without the latest dev in it, so two that clash first meet here.
+  push:
+    branches: [dev]
+    paths: *paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-node-${{ github.ref }}
+  # By event too, so a manual run on dev and the run after a merge don't cancel each other.
+  group: macos-node-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -207,7 +213,17 @@ jobs:
           xattr -r -w com.apple.quarantine "0083;00000000;Safari;" "$work/PlexDbNode-macos"
 
           firewall=/usr/libexec/ApplicationFirewall/socketfilterfw
-          NODE_KEY="$key" "$work/PlexDbNode-macos/install.sh" --port 9495 --allow-firewall | tee install.out
+          # Port 9494 is taken, as by a worker node on the same Mac: the node takes the next one and says so.
+          python3 -m http.server 9494 --bind 127.0.0.1 >/dev/null 2>&1 &
+          taken=$!
+          for _ in $(seq 1 40); do
+            curl -fsS --max-time 2 http://127.0.0.1:9494/ >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          NODE_KEY="$key" "$work/PlexDbNode-macos/install.sh" --allow-firewall | tee install.out
+          kill "$taken"
+          grep -q "change it to 9495" install.out || { echo "::error::install.sh didn't take port 9495, or didn't say so"; exit 1; }
+          echo "ok   install.sh takes the next port when 9494 is in use"
           grep -q "Key:     $key" install.out || { echo "::error::install.sh didn't print the NODE_KEY it kept"; exit 1; }
           [[ -f "$agent" ]] || { echo "::error::install.sh left no launchd agent"; exit 1; }
           launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.plexdbnode" >/dev/null
@@ -236,8 +252,8 @@ jobs:
           echo "ok   the key is in node.json only"
           nodes/macos/icon/ci_proof.sh plex-db "$RUNNER_TEMP/shots"
 
-          # Again without NODE_KEY, as an update: the key stays.
-          "$work/PlexDbNode-macos/install.sh" --port 9495 | tee reinstall.out
+          # Again without NODE_KEY, as an update: the key and the port stay, though 9494 is free now.
+          "$work/PlexDbNode-macos/install.sh" | tee reinstall.out
           grep -q "Key:     $key" reinstall.out || { echo "::error::reinstalling changed the key"; exit 1; }
           curl -fsS http://127.0.0.1:9495/v1/ping -H "Authorization: Bearer $key" | jq -e .ok >/dev/null
           echo "ok   reinstalling keeps the key"

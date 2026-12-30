@@ -7,8 +7,8 @@ runs:
   steps:
     - shell: bash
       env:
-        VERSION: "1.7.7"
-        SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+        VERSION: "1.7.12"
+        SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
       run: | # zizmor: ignore[github-env] the appended path is $RUNNER_TEMP plus a fixed name, nothing a PR controls
         archive="actionlint_${VERSION}_linux_amd64.tar.gz"
         curl -sSfL --retry 3 -o "$RUNNER_TEMP/$archive" \
