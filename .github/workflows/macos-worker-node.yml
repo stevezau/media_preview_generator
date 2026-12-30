@@ -65,8 +65,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the icon's logic
-        run: swift test --package-path nodes/macos/icon
       # The pull request's own icon: a release has the one it was released with, or none.
       - name: Build the menu bar icon
         run: |
@@ -353,7 +351,10 @@ jobs:
       - name: Uninstall the node
         if: ${{ always() && !inputs.icon_only }}
         run: nodes/macos/uninstall-worker.sh || true
-      # Run when the install above failed too, so one run shows both.
+      # These run when the install above failed too, so one run shows every failure.
+      - name: Test the icon's logic
+        if: ${{ !cancelled() }}
+        run: swift test --package-path nodes/macos/icon
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ !cancelled() && !inputs.icon_only }}
         with:

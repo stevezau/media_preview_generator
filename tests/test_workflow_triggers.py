@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import ast
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -120,6 +124,82 @@ class TestMacsAreScarce:
             if "pull_request" in _triggers(_load(path.name)) and "runs-on: macos" in path.read_text(encoding="utf-8")
         ]
         assert sorted(re.findall(r"[\w-]+\.yml", script)) == sorted(on_a_mac)
+
+
+# Answers what mac-restart.yml asks of `gh` from the test's files, and notes each run it is told to start again.
+FAKE_GH = """#!/bin/bash
+cd "$FAKE_GH_DATA"
+case "$1 $2" in
+  "pr list") cat open.json; exit ;;
+  "run rerun") echo "$3" >> started; [[ "$3" != "$REFUSED" ]]; exit ;;
+  *actions/workflows/macos-node.yml/runs*) answer=runs.json ;;
+  *actions/workflows/*) echo '{"workflow_runs": []}'; exit ;;
+  *actions/runs/*/jobs) run="${2%/jobs}"; answer="jobs-${run##*/}.json" ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+if [[ "${3:-}" == --jq ]]; then jq -r "$4" "$answer"; else cat "$answer"; fi
+"""
+NO_MAC = {"conclusion": "cancelled", "steps": []}
+FAILED_ON_A_MAC = {"conclusion": "failure", "steps": [{"name": "Install"}]}
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="needs jq")
+class TestMacRestart:
+    def _started(self, tmp_path: Path, *runs: tuple[dict, dict], refused: str = "") -> list[str]:
+        """The runs the workflow's script starts again, given each run's fields and its one job."""
+        fields = {
+            "event": "push",
+            "head_branch": "dev",
+            "head_repository": {"full_name": "owner/repo"},
+            "conclusion": "failure",
+            "run_attempt": 1,
+        }
+        listed = [{**fields, "id": n, "run_number": n, **run} for n, (run, _) in enumerate(runs, 1)]
+        (tmp_path / "runs.json").write_text(json.dumps({"workflow_runs": listed}))
+        (tmp_path / "open.json").write_text('["open-branch"]')
+        for n, (_, job) in enumerate(runs, 1):
+            (tmp_path / f"jobs-{n}.json").write_text(json.dumps({"jobs": [job]}))
+        gh = tmp_path / "gh"
+        gh.write_text(FAKE_GH)
+        gh.chmod(0o755)
+        script = _load("mac-restart.yml")["jobs"]["restart"]["steps"][0]["run"]
+        path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+        env = {"PATH": path, "FAKE_GH_DATA": str(tmp_path), "GH_REPO": "owner/repo", "REFUSED": refused}
+        subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True, text=True, timeout=30)
+        started = tmp_path / "started"
+        return started.read_text().split() if started.exists() else []
+
+    @pytest.mark.parametrize(
+        ("run", "job", "expected"),
+        [
+            ({}, NO_MAC, ["1"]),
+            ({}, FAILED_ON_A_MAC, []),
+            ({"conclusion": None}, NO_MAC, []),
+            ({"conclusion": "cancelled"}, NO_MAC, []),
+            ({"run_attempt": 5}, NO_MAC, ["1"]),
+            ({"run_attempt": 6}, NO_MAC, []),
+            ({"event": "pull_request", "head_branch": "open-branch"}, NO_MAC, ["1"]),
+            ({"event": "pull_request", "head_branch": "merged-branch"}, NO_MAC, []),
+            ({"event": "workflow_dispatch", "head_branch": "merged-branch"}, NO_MAC, []),
+        ],
+    )
+    def test_only_a_live_run_no_mac_took_starts_again(
+        self, tmp_path: Path, run: dict, job: dict, expected: list[str]
+    ) -> None:
+        assert self._started(tmp_path, (run, job)) == expected
+
+    def test_an_older_run_is_left_alone(self, tmp_path: Path) -> None:
+        # Starting it would cancel the newer one, which tests newer code.
+        assert self._started(tmp_path, ({}, NO_MAC), ({"conclusion": None}, NO_MAC)) == []
+
+    def test_a_branch_of_the_same_name_in_a_fork_hides_nothing(self, tmp_path: Path) -> None:
+        pull = {"event": "pull_request", "head_branch": "open-branch"}
+        fork = {**pull, "head_repository": {"full_name": "someone/repo"}}
+        assert sorted(self._started(tmp_path, (pull, NO_MAC), (fork, NO_MAC))) == ["1", "2"]
+
+    def test_one_refused_restart_does_not_stop_the_others(self, tmp_path: Path) -> None:
+        manual = {"event": "workflow_dispatch"}
+        assert sorted(self._started(tmp_path, ({}, NO_MAC), (manual, NO_MAC), refused="1")) == ["1", "2"]
 
 
 class TestNodeWorkflows:

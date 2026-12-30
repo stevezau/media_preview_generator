@@ -62,7 +62,8 @@ issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests
   `@claude go`, which builds. It can't push `dev`, `main` or tags or edit `.claude/`, and secrets are scrubbed from what
   it runs.
 - **Macs:** GitHub often has none free and cancels the job after about 15 minutes, so the run turns red untested.
-  [mac-restart.yml](../.github/workflows/mac-restart.yml) starts it again, up to five times.
+  [mac-restart.yml](../.github/workflows/mac-restart.yml) starts the two Mac node workflows again on `dev` and on open
+  pull requests, up to five times.
 - `tests/test_ai_workflow_policy.py` fails if a workflow gives Claude tools on a stranger's text. Every bot job reaches
   only GitHub, Anthropic and the package registries it needs.
 - Known gap: a hijacked `@claude` run could add or replace a file on an existing GitHub release. The Jellyfin plugin
