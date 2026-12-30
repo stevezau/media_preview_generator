@@ -7,7 +7,13 @@ import threading
 import pytest
 import requests
 
-from media_preview_generator.nodes.client import NodeAddress, NodeClient, NodeRequestError, NodeUpdateRunningError
+from media_preview_generator.nodes.client import (
+    NodeAddress,
+    NodeClient,
+    NodeProtocolError,
+    NodeRequestError,
+    NodeUpdateRunningError,
+)
 from tests.nodes.fake_answers import fake_answer
 
 
@@ -54,3 +60,16 @@ def test_an_update_posts_the_version_and_commit(monkeypatch):
 
     assert sent == [("POST", "http://nuc:9494/v1/update", {"version": "9.9.10", "commit": "a" * 40})]
     assert answer["update"] == {"state": "waiting"}
+
+
+def test_a_node_of_another_protocol_is_named_with_its_update(monkeypatch):
+    body = (
+        b'{"ok": false, "node": {"id": "x"}, "update": {"state": "waiting"},'
+        b' "error": {"kind": "protocol", "message": "Another protocol."}}'
+    )
+    monkeypatch.setattr(requests.Session, "request", lambda self, *a, **k: fake_answer(409, body))
+
+    with pytest.raises(NodeProtocolError) as raised:
+        NodeClient(NodeAddress("http://nuc:9494", "k")).info()
+
+    assert (raised.value.node, raised.value.update) == ({"id": "x"}, {"state": "waiting"})

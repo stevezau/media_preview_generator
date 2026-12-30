@@ -236,7 +236,9 @@ class TestUnknownSystem:
 
 @pytest.mark.e2e
 class TestPlexDatabaseNode:
-    @pytest.mark.parametrize("url,flag", [("http://pc.lan:9494", ""), ("http://pc.lan:9500", " -Port 9500")])
+    @pytest.mark.parametrize(
+        "url,flag", [("http://pc.lan:9494", ""), ("http://pc.lan:9500", " -Port 9500"), ("https://pc.example:8443", "")]
+    )
     def test_windows_downloads_and_installs_without_a_key(
         self, authed_page: Page, app_url: str, url: str, flag: str
     ) -> None:
@@ -247,12 +249,17 @@ class TestPlexDatabaseNode:
         assert f"{RELEASES}/marker-agent-v{AGENT_VERSION}/PlexDbNode-windows.zip" in command
         assert f'powershell -ExecutionPolicy Bypass -File "$node\\install.ps1"{flag}\n}}' in command
         assert "NODE_KEY" not in command and "AddFirewallRule" not in command
-        expect(window).to_contain_text("Add -AtStartup, -PlexConfigDir or -NoIcon if you installed it with them.")
+        named = "" if flag else "-Port, "
+        expect(window).to_contain_text(
+            f"Add {named}-AtStartup, -PlexConfigDir or -NoIcon if you installed it with them."
+        )
         expect(window.locator(".np-kind")).to_have_count(0)
         expect(_status(window)).to_have_text(f"Waiting for pc to come back on {AGENT_VERSION}…")
         save_evidence(window.locator(".modal-content"), "update-windows.png")
 
-    @pytest.mark.parametrize("url,flag", [("http://m.lan:9494", ""), ("http://m.lan:9500", " --port 9500")])
+    @pytest.mark.parametrize(
+        "url,flag", [("http://m.lan:9494", ""), ("http://m.lan:9500", " --port 9500"), ("https://m.example:8443", "")]
+    )
     def test_mac_downloads_and_installs_without_a_key(
         self, authed_page: Page, app_url: str, url: str, flag: str
     ) -> None:
@@ -263,6 +270,8 @@ class TestPlexDatabaseNode:
         assert command.splitlines()[-1] == f"  ./PlexDbNode-macos/install.sh --allow-firewall{flag}"
         assert f"{RELEASES}/marker-agent-v{AGENT_VERSION}/PlexDbNode-macos.tar.gz" in command
         assert "NODE_KEY" not in command
+        named = "" if flag else "--port, "
+        expect(window).to_contain_text(f"Add {named}--no-icon or --plex-config-dir if you installed it with them.")
 
 
 @pytest.mark.e2e
@@ -312,7 +321,8 @@ class TestUpdateNow:
         reason = "The download stopped. Its log is /tmp/install.log."
         api, window = _show(authed_page, app_url, _self_updating("failed", reason))
 
-        expect(_status(window)).to_have_text(f"Couldn't update Mac: {reason}")
+        expect(_status(window).locator(".np-title")).to_have_text("Couldn't update Mac")
+        expect(_status(window).locator(".sm-hint")).to_have_text(reason)
         expect(window.locator(".np-cmd-text")).to_be_visible()
         assert _command(window) == _mac_command()
         # Why it failed comes before the ways to try again.
@@ -324,12 +334,6 @@ class TestUpdateNow:
 
         expect(_status(window)).to_have_text("Waiting for the files on it to finish…")
         assert len(api.bodies("POST", "/nodes/n-mac/update")) == 1
-
-    def test_a_reason_that_is_a_sentence_already_is_shown_as_it_is(self, authed_page: Page, app_url: str) -> None:
-        reason = "Couldn't update: files were still running on this node after 30 minutes."
-        _, window = _show(authed_page, app_url, _self_updating("failed", reason))
-
-        expect(_status(window)).to_have_text(reason)
 
     def test_a_refusal_gives_way_to_the_update_that_runs_after_all(self, authed_page: Page, app_url: str) -> None:
         api, window = _show(authed_page, app_url, _self_updating())
@@ -396,7 +400,7 @@ class TestUpdateNow:
 
     def test_a_refusal_from_the_app_is_shown(self, authed_page: Page, app_url: str) -> None:
         api, window = _show(authed_page, app_url, _self_updating())
-        api.failures["update"] = (502, {"error": "Mac didn't answer."})
+        api.failures["update"] = (502, {"error": "Couldn't update Mac: Mac didn't answer."})
 
         window.get_by_role("button", name="Update now").click()
 

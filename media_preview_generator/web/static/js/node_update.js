@@ -21,12 +21,13 @@
 
     const modalEl = () => document.getElementById('nodeUpdateModal');
 
-    // The port of a Plex database node added by its address, whose installers go back to their own without it.
+    // The port of a Plex database node added by its address, whose installers go back to their own without it. An https
+    // address has a reverse proxy's port, not the node's.
     function otherPort(node) {
         if (node.connects === 'node' || !node.url) return '';
         try {
-            const { port } = new URL(node.url);
-            return port && Number(port) !== window.PlexDbNode.PORT ? port : '';
+            const { port, protocol } = new URL(node.url);
+            return protocol === 'http:' && port && Number(port) !== window.PlexDbNode.PORT ? port : '';
         } catch (_) {
             return '';
         }
@@ -64,14 +65,14 @@
             return {
                 title: 'Paste this into Terminal on that Mac, as the user Plex runs as. It may ask for your password.',
                 command: window.PlexDbNode.updates.mac(port),
-                hints: ['Add --no-icon or --plex-config-dir if you installed it with them.'],
+                hints: [`Add ${port ? '' : '--port, '}--no-icon or --plex-config-dir if you installed it with them.`],
             };
         }
         if (facts.kind === 'windows') {
             return {
                 title: 'Paste this into PowerShell on that PC, as the Windows user Plex runs as.',
                 command: window.PlexDbNode.updates.windows(port),
-                hints: ['Add -AtStartup, -PlexConfigDir or -NoIcon if you installed it with them.'],
+                hints: [`Add ${port ? '' : '-Port, '}-AtStartup, -PlexConfigDir or -NoIcon if you installed it with them.`],
             };
         }
         const tag = facts.image.slice(facts.image.lastIndexOf(':') + 1);
@@ -178,11 +179,11 @@
         const state = updateState();
         const comingBack = () => say('', 'spin', `Waiting for ${name} to come back on ${facts.version}…`);
         const doing = self && started && answers(node) ? state : '';
-        const failed = (reason) => say('bad', 'bi-exclamation-triangle-fill', reason.startsWith("Couldn't ") ? reason : `Couldn't update ${name}: ${reason}`);
+        const failed = (what, why = []) => say('bad', 'bi-exclamation-triangle-fill', what, why);
         if (isBack()) say('ok', 'bi-check-circle-fill', `${name} is up to date`);
         else if (error) failed(error);
         else if (starting) say('', 'spin', 'Starting the update…');
-        else if (self && state === 'failed') failed(node.update.message);
+        else if (self && state === 'failed') failed(`Couldn't update ${name}`, [node.update.message]);
         else if (isSlow()) say('', 'spin', `${name} isn't back on ${facts.version} yet`, ['If it stays away, run the command below on that Mac.']);
         else if (doing === 'waiting') say('', 'spin', 'Waiting for the files on it to finish…');
         else if (doing === 'downloading') say('', 'spin', `Downloading version ${node.update.version || facts.version}…`);
@@ -298,7 +299,7 @@
             mine.onRow(r.data);
             apply(r.data);
         } else {
-            mine.error = errorText(r, "The app didn't ask it");
+            mine.error = errorText(r, `Couldn't update ${mine.node.name || mine.node.id}`);
             render();
         }
         schedule();

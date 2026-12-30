@@ -27,8 +27,10 @@ from .. import protocol
 
 RAW_URL = f"https://raw.githubusercontent.com/{REPOSITORY}"
 BRANCHES = ("main", "dev")
-# What install-worker.sh needs beside it, itself first.
-FILES = ("install-worker.sh", "_common.sh", "micromamba.pins", "worker-env.lock", "uninstall-worker.sh")
+INSTALLER = "install-worker.sh"
+# The installer's folder. All its files are downloaded: a node can't know which ones a later version's installer needs.
+# The folders in it aren't, so what the installer reads beside it stays directly in this one.
+INSTALLER_FOLDER = "nodes/macos"
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
 TIMEOUT_S = (10.0, 30.0)
 # How long the files running here are waited for.
@@ -38,6 +40,8 @@ FAILURE_MAX = 500
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # check_version's pattern in install-worker.sh.
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+)?(\+[A-Za-z0-9.]+)?")
+# A file name with no folder in it.
+_FILE_NAME = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._-]+")
 # All the installer inherits: nothing of the node's own settings, which hold its key and code.
 _INHERITED = ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG")
 _PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -61,7 +65,6 @@ class SelfUpdate:
         version: This process's version.
         build: This process's commit.
         session: For tests: what asks GitHub.
-        spawn: For tests: ``subprocess.Popen``.
         clock: For tests: monotonic seconds.
         api_url: For tests: GitHub's API for this repository.
         raw_url: For tests: where this repository's files are downloaded.
@@ -76,7 +79,6 @@ class SelfUpdate:
         build: str,
         *,
         session: requests.Session | None = None,
-        spawn: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
         api_url: str = API_URL,
         raw_url: str = RAW_URL,
@@ -87,7 +89,6 @@ class SelfUpdate:
         self._version = version
         self._build = build
         self._session = session or requests.Session()
-        self._spawn = spawn or subprocess.Popen
         self._clock = clock
         self._api_url = api_url
         self._raw_url = raw_url
@@ -132,7 +133,6 @@ class SelfUpdate:
                 "state": "waiting",
                 "message": "",
                 "pid": None,
-                "started_at": time.time(),
             }
             self._save()
         logger.info("Updating this node from {} to {} (commit {})", self._version, version, commit[:7])
@@ -201,7 +201,7 @@ class SelfUpdate:
             )
         except (OSError, subprocess.SubprocessError):
             return False
-        return FILES[0] in found.stdout
+        return INSTALLER in found.stdout
 
     def _installer_said(self) -> str:
         """The installer's own reason, else where to read what happened."""
@@ -235,14 +235,14 @@ class SelfUpdate:
             self._failed(str(exc))
         except Exception:
             logger.opt(exception=True).error("The update stopped on an unexpected error")
-            self._failed("Couldn't update: an unexpected error stopped it. The node's log has the details.")
+            self._failed("An unexpected error stopped the update. The node's log has the details.")
 
     def _wait_for_tasks(self) -> None:
         deadline = self._clock() + WAIT_LIMIT_S
         while self._running():
             if self._clock() >= deadline:
                 raise _UpdateFailed(
-                    f"Couldn't update: files were still running on this node after {WAIT_LIMIT_S / 60:g} minutes. "
+                    f"Files were still running on this node after {WAIT_LIMIT_S / 60:g} minutes. "
                     "Try again when they finish."
                 )
             time.sleep(self._poll_s)
@@ -259,7 +259,7 @@ class SelfUpdate:
                 return response.status_code, bytes(body)
         except requests.RequestException as exc:
             raise _UpdateFailed(
-                "Couldn't update: this node couldn't reach GitHub. Check its internet connection and try again."
+                "This node couldn't reach GitHub. Check its internet connection and try again."
             ) from exc
 
     def _check_commit(self, commit: str) -> None:
@@ -284,12 +284,31 @@ class SelfUpdate:
             f"Commit {commit[:7]} isn't on this project's main or dev branch, so this node won't install it."
         )
 
+    def _installer_files(self, commit: str) -> list[str]:
+        """The names of the files in the installer's folder at ``commit``, without any that isn't a plain file name."""
+        body = self._download_one(f"{self._api_url}/contents/{INSTALLER_FOLDER}?ref={commit}")
+        try:
+            names = [entry["name"] for entry in json.loads(body) if entry["type"] == "file"]
+            names = [name for name in names if _FILE_NAME.fullmatch(name)]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise _UpdateFailed(
+                "Couldn't download the installer: GitHub didn't list its files. Try again later."
+            ) from exc
+        if INSTALLER not in names:
+            raise _UpdateFailed("Couldn't download the installer: it isn't in that version. Try again later.")
+        return names
+
+    def _download_one(self, url: str) -> bytes:
+        status, body = self._get(url)
+        if status != 200:
+            raise _UpdateFailed(f"Couldn't download the installer: GitHub answered HTTP {status}. Try again later.")
+        return body
+
     def _download(self, commit: str) -> None:
-        fetched = {}
-        for name in FILES:
-            status, fetched[name] = self._get(f"{self._raw_url}/{commit}/nodes/macos/{name}")
-            if status != 200:
-                raise _UpdateFailed(f"Couldn't download the installer: GitHub answered HTTP {status}. Try again later.")
+        fetched = {
+            name: self._download_one(f"{self._raw_url}/{commit}/{INSTALLER_FOLDER}/{name}")
+            for name in self._installer_files(commit)
+        }
         folder = self._path("installer")
         # Removed, never written over: an earlier installer may still be reading its own file.
         shutil.rmtree(folder, ignore_errors=True)
@@ -304,7 +323,7 @@ class SelfUpdate:
         return {**env, "PATH": _PATH, "MPG_FAILURE_FILE": self._path("failure")}
 
     def _install(self, version: str, commit: str) -> None:
-        command = ["/bin/bash", os.path.join(self._path("installer"), FILES[0]), "--version", version]
+        command = ["/bin/bash", os.path.join(self._path("installer"), INSTALLER), "--version", version]
         command += ["--commit", commit]
         if not os.path.isdir(os.path.join(os.path.expanduser("~"), _ICON_APP)):
             command.append("--no-icon")
@@ -312,7 +331,7 @@ class SelfUpdate:
             os.remove(self._path("failure"))
         with self._lock, open(self._path("install.log"), "wb") as log:
             # A session of its own: launchd kills the stopped node's process group, and the installer must outlive it.
-            self._installer = self._spawn(
+            self._installer = subprocess.Popen(
                 command,
                 env=self._environment(),
                 cwd=self._folder,

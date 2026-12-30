@@ -321,6 +321,9 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             error["message"] = message
         return answer({"error": error}, status, ok=False)
 
+    def update_block() -> dict[str, Any]:
+        return {} if state.self_update is None else {"update": state.self_update.block()}
+
     @bp.before_request
     def _guard() -> Any:
         if request.path == protocol.ROUTE_HEALTH:
@@ -341,12 +344,14 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
         else:
             state.note_asked()
         asked = request.headers.get(protocol.PROTOCOL_HEADER, "").strip()
-        if protocol.whole_number(asked) != protocol.NODE_PROTOCOL:
-            return refuse(
-                protocol.KIND_PROTOCOL,
-                409,
+        # An app of another protocol can still ask for the update that ends the difference, and follow it.
+        if protocol.whole_number(asked) != protocol.NODE_PROTOCOL and request.path != protocol.ROUTE_UPDATE:
+            message = (
                 f"This node is version {__version__} and speaks node protocol {protocol.NODE_PROTOCOL}; the app "
-                f"asked for {asked[:PROTOCOL_ECHO_MAX] or 'none'}.",
+                f"asked for {asked[:PROTOCOL_ECHO_MAX] or 'none'}."
+            )
+            return answer(
+                {"error": {"kind": protocol.KIND_PROTOCOL, "message": message}, **update_block()}, 409, ok=False
             )
         return None
 
@@ -425,9 +430,7 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             body["plex_db"] = state.plex_db.info_block()
             # The app's health check reads the role's version here (its MIN_AGENT_VERSION rule).
             body["agent"] = state.plex_db.agent_block()
-        if state.self_update is not None:
-            body["update"] = state.self_update.block()
-        return answer(body)
+        return answer({**body, **update_block()})
 
     @bp.post(protocol.ROUTE_UPDATE)
     def self_update() -> Any:
@@ -444,8 +447,8 @@ def _node_blueprint(state: NodeServerState, wrong_keys: identity.WrongKeyLimit) 
             return refuse(protocol.KIND_REQUEST, 400, str(exc))
         except UpdateRunning as exc:
             error = {"kind": protocol.KIND_FAILED, "message": str(exc)}
-            return answer({"error": error, "update": state.self_update.block()}, 409, ok=False)
-        return answer({"update": state.self_update.block()}, 202)
+            return answer({"error": error, **update_block()}, 409, ok=False)
+        return answer(update_block(), 202)
 
     @bp.post(protocol.ROUTE_GPUS_RESCAN)
     def gpus_rescan() -> Any:

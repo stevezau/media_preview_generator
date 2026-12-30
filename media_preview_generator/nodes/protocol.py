@@ -147,7 +147,9 @@ ROUTE_LOG = "/v1/log"
 # link.
 ROUTE_STATUS = "/v1/status"
 ROUTE_PAUSE = "/v1/pause"
-# A node that can update itself to the app's version (``nodes/server/self_update.py``).
+# A node that can update itself to the app's version (``nodes/server/self_update.py``). The one route behind the key
+# that answers any ``PROTOCOL_HEADER``, and a refused protocol comes with the ``update`` block: installed nodes can't be
+# changed, so this request and that block keep their form in every protocol.
 ROUTE_UPDATE = "/v1/update"
 # Set by the node on every request it runs for the app over a link.
 LINK_HEADER = "X-MPG-Node-Link"
