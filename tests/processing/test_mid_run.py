@@ -25,7 +25,7 @@ from media_preview_generator.servers import (
 )
 from media_preview_generator.servers.emby import EmbyServer
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
-from tests.helpers.ffmpeg_runs import NO_DECODER_EXIT, NO_DECODER_KEYFRAME_STDERR, NO_DECODER_STDERR
+from tests.helpers.ffmpeg_runs import NO_DECODER_EXIT, NO_DECODER_KEYFRAME_STDERR
 from tests.helpers.generate_images import generate_images_result
 from tests.helpers.multi_server import jellyfin_config_folder, plex_config_folder
 from tests.helpers.multi_server import populate_frames as _populate_frames
@@ -177,9 +177,7 @@ class TestNoFrames:
         def popen(args, **kwargs):
             keyframe_only = "nokey" in args
             runs.append(keyframe_only)
-            kwargs["stderr"].write(
-                "\n".join(NO_DECODER_KEYFRAME_STDERR if "-skip_frame:v" in args else NO_DECODER_STDERR) + "\n"
-            )
+            kwargs["stderr"].write("\n".join(NO_DECODER_KEYFRAME_STDERR) + "\n")
             kwargs["stderr"].flush()
             proc = MagicMock(pid=4242, returncode=NO_DECODER_EXIT)
             proc.poll.return_value = NO_DECODER_EXIT

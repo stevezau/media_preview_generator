@@ -1044,7 +1044,7 @@ def generate_images(
     )
     report_slow_path = slow_path_callback or (lambda: None)
 
-    # Profile 5 can't skip frames: its RPU data depends on the frames between keyframes.
+    # Profile 5 is never decoded keyframe-only: its RPU data depends on the frames between keyframes.
     use_skip = not (plan.dv5_on_gpu or plan.dv5_without_vulkan) and _keyframe_skip_is_safe(
         video_file,
         media_info,

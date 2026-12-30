@@ -52,22 +52,19 @@ def _run_real(
     gpu: str | None,
     keyframe_gap: float | None = None,
     *,
-    skipping_stderr: list[str] | None = None,
     frames: int = 0,
     dv5: bool = False,
 ) -> tuple[Outcome, list[MagicMock]]:
     """Run the real runner and cascade over a fake FFmpeg process.
 
-    ``skipping_stderr`` is what a run that skips frames (``-skip_frame:v``) prints when that differs from the ``stderr``
-    of one that doesn't; ``frames`` is how many thumbnails each run writes.
+    ``stderr`` is what each run prints and ``frames`` how many thumbnails it writes.
     """
     procs: list[MagicMock] = []
 
     def popen(args, **kwargs):
         keyframe_only = "nokey" in args
-        lines = skipping_stderr if "-skip_frame:v" in args and skipping_stderr is not None else stderr
-        if lines:
-            kwargs["stderr"].write("\n".join(lines) + "\n")
+        if stderr:
+            kwargs["stderr"].write("\n".join(stderr) + "\n")
             kwargs["stderr"].flush()
         _write_frames(str(tmp_path / "frames"), frames)
         proc = MagicMock(pid=4242, returncode=rc, keyframe_only=keyframe_only)
@@ -375,10 +372,9 @@ class TestVideoNoDeviceCanDecode:
             ffmpeg_run,
             tmp_path,
             NO_DECODER_EXIT,
-            NO_DECODER_STDERR,
+            NO_DECODER_KEYFRAME_STDERR,
             gpu=gpu,
             keyframe_gap=keyframe_gap,
-            skipping_stderr=NO_DECODER_KEYFRAME_STDERR,
         )
 
         assert [proc.keyframe_only for proc in procs] == [keyframe_gap is not None], "one FFmpeg run, no rerun"
