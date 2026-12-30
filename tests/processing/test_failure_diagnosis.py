@@ -52,20 +52,20 @@ def _run_real(
     gpu: str | None,
     keyframe_gap: float | None = None,
     *,
-    keyframe_stderr: list[str] | None = None,
+    skipping_stderr: list[str] | None = None,
     frames: int = 0,
     dv5: bool = False,
 ) -> tuple[Outcome, list[MagicMock]]:
     """Run the real runner and cascade over a fake FFmpeg process.
 
-    ``keyframe_stderr`` is what a keyframe-only (``-skip_frame:v``) run prints when that differs from a full-decode
-    run's ``stderr``; ``frames`` is how many thumbnails each run writes.
+    ``skipping_stderr`` is what a run that skips frames (``-skip_frame:v``) prints when that differs from the ``stderr``
+    of one that doesn't; ``frames`` is how many thumbnails each run writes.
     """
     procs: list[MagicMock] = []
 
     def popen(args, **kwargs):
-        keyframe_only = "-skip_frame:v" in args
-        lines = keyframe_stderr if keyframe_only and keyframe_stderr is not None else stderr
+        keyframe_only = "nokey" in args
+        lines = skipping_stderr if "-skip_frame:v" in args and skipping_stderr is not None else stderr
         if lines:
             kwargs["stderr"].write("\n".join(lines) + "\n")
             kwargs["stderr"].flush()
@@ -378,7 +378,7 @@ class TestVideoNoDeviceCanDecode:
             NO_DECODER_STDERR,
             gpu=gpu,
             keyframe_gap=keyframe_gap,
-            keyframe_stderr=NO_DECODER_KEYFRAME_STDERR,
+            skipping_stderr=NO_DECODER_KEYFRAME_STDERR,
         )
 
         assert [proc.keyframe_only for proc in procs] == [keyframe_gap is not None], "one FFmpeg run, no rerun"
@@ -397,7 +397,7 @@ class TestVideoNoDeviceCanDecode:
         assert not any("stderr lines about the video" in line for line in outcome.app_log), outcome.app_log
         assert "can't be decoded by any device" in errors[0] and "unknown or protected codec" in errors[0]
         assert str(tmp_path / "movie.mkv") in errors[0]
-        cause = VIDEO_STREAM_LINES + ([] if keyframe_gap else [NO_DECODER_STDERR[-3]])
+        cause = VIDEO_STREAM_LINES
         job_lines = [line.split("|", 1)[1].rstrip("\n") for line in outcome.job_log]
         header = f"FFmpeg's last {len(cause)} stderr lines about the video in {tmp_path / 'movie.mkv'}:"
         start = job_lines.index(header)

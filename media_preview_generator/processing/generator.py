@@ -345,14 +345,14 @@ def _keyframe_skip_is_safe(
     if max_gap is None:
         logger.info(
             "Slow path for '{}': couldn't read this file's snapshot frame layout. "
-            "Decoding every frame instead of reusing snapshot frames (slower).",
+            "Decoding the whole video instead of reusing snapshot frames (slower).",
             os.path.basename(video_file),
         )
         return False
     if max_gap > gap_limit:
         logger.info(
             "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
-            "while thumbnails are set to every {}s. Decoding every frame so each thumbnail is "
+            "while thumbnails are set to every {}s. Decoding the whole video so each thumbnail is "
             "unique (slower).",
             os.path.basename(video_file),
             max_gap,
@@ -552,7 +552,7 @@ def _decode_frames(runs: _FileRuns, *, use_skip: bool, init_vulkan: bool, report
 
 
 def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: bool) -> _Run:
-    """Run again without ``-skip_frame`` after a failed keyframe-only run, unless that would end the same way."""
+    """Decode the whole video after a failed keyframe-only run, unless that would end the same way."""
     stderr_lines = first.stderr_lines
     # Not after the decoder said it can't decode the file (on this GPU, or at all), nor after the GPU turned out to
     # have no decoder for it: full-frame decode asks the same one.
@@ -582,7 +582,7 @@ def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: boo
 def _full_decode_after_thin_fast_pass(
     runs: _FileRuns, first: _Run, *, init_vulkan: bool, report_slow_path: Callable[[], None]
 ) -> _Run:
-    """Run again without ``-skip_frame`` when a successful keyframe-only run wrote repeats or far too few frames.
+    """Decode the whole video when a successful keyframe-only run wrote repeats or far too few frames.
 
     Repeats happen on the rare file whose keyframe spacing the probe cleared but which is too sparse in the middle
     (#238). Too few frames happen with intra refresh, or any stream whose flagged keyframes are P-frames with a

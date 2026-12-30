@@ -175,9 +175,11 @@ class TestNoFrames:
         runs: list[bool] = []
 
         def popen(args, **kwargs):
-            keyframe_only = "-skip_frame:v" in args
+            keyframe_only = "nokey" in args
             runs.append(keyframe_only)
-            kwargs["stderr"].write("\n".join(NO_DECODER_KEYFRAME_STDERR if keyframe_only else NO_DECODER_STDERR) + "\n")
+            kwargs["stderr"].write(
+                "\n".join(NO_DECODER_KEYFRAME_STDERR if "-skip_frame:v" in args else NO_DECODER_STDERR) + "\n"
+            )
             kwargs["stderr"].flush()
             proc = MagicMock(pid=4242, returncode=NO_DECODER_EXIT)
             proc.poll.return_value = NO_DECODER_EXIT

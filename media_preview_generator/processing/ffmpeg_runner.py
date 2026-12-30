@@ -834,11 +834,16 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, drop_sei_bsf: str | N
     elif tier.init_vulkan and settings.gpu is not None:
         args += ["-threads:v", "0"]
 
-    # Not for Dolby Vision Profile 5: its RPU data depends on the frames between keyframes.
-    if tier.use_skip and not tier.init_vulkan:
-        args += ["-skip_frame:v", "nokey"]
-        if settings.keyframes_low_delay:
-            args += ["-flags:v", "+low_delay"]
+    # Not for Dolby Vision Profile 5: its RPU data depends on the frames that would be skipped.
+    if not tier.init_vulkan:
+        if tier.use_skip:
+            args += ["-skip_frame:v", "nokey"]
+            if settings.keyframes_low_delay:
+                args += ["-flags:v", "+low_delay"]
+        elif settings.frame_args is None:
+            # The frames no other frame is predicted from (about half of an HEVC film) aren't decoded: the ones kept
+            # come out the same, and a thumbnail is at most a few frames earlier. A chapter's image is one exact frame.
+            args += ["-skip_frame:v", "noref"]
 
     vf = tier.vf_override
     if vf is None:
@@ -1110,7 +1115,7 @@ def _run_ffmpeg(
     """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
 
     A video FFmpeg refuses for its side data (``side_data_twice_fix``) is run again at once without its SEI, and so is
-    every later run of this runner, decoding every frame: H.264's SEI also carries the recovery points that let
+    every later run of this runner, never keyframe-only: H.264's SEI also carries the recovery points that let
     ``-skip_frame nokey`` decode an open-GOP encode's keyframes, so keyframe-only decode would keep only the first.
     """
     drop_sei_bsf = state.drop_sei_bsf

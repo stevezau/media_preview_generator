@@ -109,7 +109,8 @@ class TestDvRoutingOnRealMediaInfoFields:
         if row.route == DV5:
             assert runner_kwargs["path_kind"] == "sdr"
             assert vf == SDR_VF
-            assert "-skip_frame:v" not in args
+            # Never keyframe-only. This chain doesn't read the Dolby Vision data, so noref costs it nothing.
+            assert args[args.index("-skip_frame:v") + 1] == "noref"
         else:
             assert runner_kwargs["path_kind"] == ("hdr10_zscale" if row.route == HDR else "sdr")
             assert vf == (HDR_VF if row.route == HDR else SDR_VF)

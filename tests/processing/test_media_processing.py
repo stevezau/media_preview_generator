@@ -399,8 +399,8 @@ class TestSkipFrameInitialDefaults:
 
         assert _after(args, "-skip_frame:v") == "nokey"
 
-    def test_retry_drops_skip_frame_when_first_attempt_fails(self, tmp_path, mock_config):
+    def test_retry_decodes_more_than_keyframes_when_first_attempt_fails(self, tmp_path, mock_config):
         first, retry = generate(mock_config, str(tmp_path), runs=(FfmpegRun(1), FfmpegRun())).commands
 
-        assert "-skip_frame:v" in first
-        assert "-skip_frame:v" not in retry
+        assert _after(first, "-skip_frame:v") == "nokey"
+        assert _after(retry, "-skip_frame:v") == "noref"
