@@ -12,6 +12,8 @@ from tests.helpers.sign_in import sign_in
 
 SHARED_FLASK_APP = True
 
+FORGOT_TOKEN_DOCS = "https://mediapreviewgenerator.dev/getting-started/#authentication-token"
+
 
 def _login_html(flask_app, **context) -> str:
     with flask_app.test_request_context("/login"):
@@ -42,19 +44,29 @@ class TestLoginPage:
         assert 'aria-label="Show access token"' in button
         assert 'aria-pressed="false"' in button
 
-    def test_help_is_collapsed_by_default(self, flask_app):
-        html = _login_html(flask_app)
-
-        details = re.search(r'<details[^>]*id="loginTokenHelp"[^>]*>', html).group(0)
-        assert " open" not in details
-        assert "/config/auth.json" in html
-        assert "WEB_AUTH_TOKEN" in html
-
-    @pytest.mark.parametrize("context", [{"error": "Invalid token"}, {"rate_limited": True}])
-    def test_help_opens_when_sign_in_failed_or_was_rate_limited(self, flask_app, context):
+    @pytest.mark.parametrize("context", [{}, {"page_expired": True}])
+    def test_no_forgotten_token_help_until_a_sign_in_fails(self, flask_app, context):
         html = _login_html(flask_app, **context)
 
-        assert re.search(r'<details[^>]*id="loginTokenHelp"[^>]* open', html)
+        assert FORGOT_TOKEN_DOCS not in html
+        assert "aria-describedby" not in html
+
+    @pytest.mark.parametrize("context", [{"error": "Invalid token"}, {"rate_limited": True}])
+    def test_links_to_forgotten_token_docs_when_sign_in_failed_or_was_rate_limited(self, flask_app, context):
+        html = _login_html(flask_app, **context)
+
+        alert = html[html.index('id="loginAlert"') : html.index("<form")]
+        assert f'href="{FORGOT_TOKEN_DOCS}"' in alert
+        assert re.search(r'<input[^>]*id="token"[^>]*aria-describedby="loginAlert"', html)
+
+    @pytest.mark.parametrize(
+        "context", [{}, {"error": "Invalid token"}, {"rate_limited": True}, {"page_expired": True}]
+    )
+    def test_never_shows_where_the_token_is_kept(self, flask_app, context):
+        html = _login_html(flask_app, **context)
+
+        for place in ("auth.json", "WEB_AUTH_TOKEN", "docker"):
+            assert place not in html
 
     def test_wrong_token_shows_danger_alert_and_marks_field_invalid(self, flask_app):
         html = _login_html(flask_app, error="Invalid token")

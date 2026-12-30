@@ -24,11 +24,11 @@
                 </div>
 
                 {% if rate_limited %}
-                <div class="alert alert-warning" role="alert">
+                <div class="alert alert-warning" role="alert" id="loginAlert">
                     <i class="bi bi-hourglass-split" aria-hidden="true"></i>
                     <div>
                         <div class="fw-semibold">Too many attempts.</div>
-                        <div class="small">Wait a minute, then try again.</div>
+                        <div class="small">Wait a minute, then try again. <a class="alert-link" href="https://mediapreviewgenerator.dev/getting-started/#authentication-token" target="_blank" rel="noopener noreferrer">Forgot your access token?</a></div>
                     </div>
                 </div>
                 {% elif page_expired %}
@@ -40,11 +40,11 @@
                     </div>
                 </div>
                 {% elif error %}
-                <div class="alert alert-danger" role="alert">
+                <div class="alert alert-danger" role="alert" id="loginAlert">
                     <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
                     <div>
                         <div class="fw-semibold">That access token didn&rsquo;t work.</div>
-                        <div class="small">Check the token in your config volume or in WEB_AUTH_TOKEN, then try again.</div>
+                        <div class="small"><a class="alert-link" href="https://mediapreviewgenerator.dev/getting-started/#authentication-token" target="_blank" rel="noopener noreferrer">Forgot it?</a></div>
                     </div>
                 </div>
                 {% endif %}
@@ -55,7 +55,7 @@
                     <div class="login-token-group">
                         <i class="bi bi-key" aria-hidden="true"></i>
                         <input type="password" id="token" name="token" required autofocus
-                               autocomplete="current-password" aria-describedby="loginTokenHelp"{% if error %} aria-invalid="true"{% endif %}>
+                               autocomplete="current-password"{% if error or rate_limited %} aria-describedby="loginAlert"{% endif %}{% if error %} aria-invalid="true"{% endif %}>
                         <button type="button" class="login-reveal" id="tokenReveal" aria-label="Show access token"
                                 aria-pressed="false" title="Show access token">
                             <i class="bi bi-eye" aria-hidden="true"></i>
@@ -66,23 +66,6 @@
                         <i class="bi bi-box-arrow-in-right me-2"></i>Sign in
                     </button>
                 </form>
-
-                <details class="login-help" id="loginTokenHelp"{% if error or rate_limited %} open{% endif %}>
-                    <summary>
-                        <i class="bi bi-question-circle" aria-hidden="true"></i>
-                        <span>How do I find my access token?</span>
-                        <i class="bi bi-chevron-down login-chevron" aria-hidden="true"></i>
-                    </summary>
-                    <div class="login-help-body">
-                        <ul>
-                            <li>It is the token you chose the first time you opened the app, or <code>WEB_AUTH_TOKEN</code> if the container sets it.</li>
-                            <li>To read the one you chose, run <code>docker exec &lt;container name&gt; cat /config/auth.json</code>.</li>
-                        </ul>
-                        <p>To set another one, add this to your <code>docker-compose.yml</code>, then restart the container:</p>
-                        <pre class="login-help-snippet">environment:
-  - WEB_AUTH_TOKEN=your-password</pre>
-                    </div>
-                </details>
             </div>
         </div>
     </main>
