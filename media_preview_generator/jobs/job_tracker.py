@@ -83,9 +83,9 @@ class FileState:
     cpu_fallback_counted: bool = False
     # It was held and released, so a worker it still needs takes it first. Not checkpointed.
     released: bool = False
-    # What it waits for while it is held, and what is left of it once it goes on. Not checkpointed, and dropped by a
-    # cancel, as when a worker is stopped part way: a resumed job runs the file from the start, which finds the previews
-    # already made unless the job remakes them all.
+    # What it waits for while it is held, and what is left of it once it goes on. Not checkpointed, and dropped when
+    # the job is cancelled or parked, as when a worker is stopped part way: a resumed job runs the file from the start,
+    # which finds the previews already made unless the job remakes them all.
     wait: FileMustWait | None = None
 
 

@@ -402,6 +402,23 @@ def test_a_file_far_back_in_plexs_line_keeps_its_worker_first(
     assert 25 < turn.call_args.kwargs["timeout"] <= 30
 
 
+def test_a_preview_that_was_already_there_is_not_kept_aside_for_plex(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
+    """Its Analyze is a catch-up behind the new previews', so the chapters are left to a retry."""
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch, status=PublisherStatus.SKIPPED_OUTPUT_EXISTS)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
+    queue, release = _plex_queue(chapter_plan, monkeypatch, publisher, previews)
+    try:
+        multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config, may_wait=True)
+    finally:
+        release.set()
+        queue.close()
+
+    assert publisher.artifacts["chapters"]["status"] == "waiting"
+    chapter_extraction[1].assert_not_called()
+
+
 def test_a_file_plex_never_got_to_ends_with_its_chapters_still_to_make(
     chapter_plan, chapter_config, chapter_extraction, monkeypatch
 ):
