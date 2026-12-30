@@ -21,12 +21,13 @@
 
     const modalEl = () => document.getElementById('nodeUpdateModal');
 
-    // The port of a Plex database node added by its address: the Windows installer goes back to its own without it.
+    // The port of a Plex database node added by its address, whose installers go back to their own without it. An https
+    // address has a reverse proxy's port, not the node's.
     function otherPort(node) {
         if (node.connects === 'node' || !node.url) return '';
         try {
-            const { port } = new URL(node.url);
-            return port && Number(port) !== window.PlexDbNode.PORT ? port : '';
+            const { port, protocol } = new URL(node.url);
+            return protocol === 'http:' && port && Number(port) !== window.PlexDbNode.PORT ? port : '';
         } catch (_) {
             return '';
         }
@@ -54,6 +55,7 @@
     // What to do on the node's machine: the instruction, the command ("" for none) and the lines under it.
     function steps(facts, node, choice) {
         if (!facts.kind) return {};
+        const port = otherPort(node);
         if (facts.kind === 'mac' && facts.worker) {
             const command = macCommand(facts);
             if (!command) return { blocked: NO_MAC };
@@ -62,15 +64,15 @@
         if (facts.kind === 'mac') {
             return {
                 title: 'Paste this into Terminal on that Mac, as the user Plex runs as. It may ask for your password.',
-                command: window.PlexDbNode.updates.mac(),
-                hints: ['Add --no-icon or --plex-config-dir if you installed it with them.'],
+                command: window.PlexDbNode.updates.mac(port),
+                hints: [`Add ${port ? '' : '--port, '}--no-icon or --plex-config-dir if you installed it with them.`],
             };
         }
         if (facts.kind === 'windows') {
             return {
                 title: 'Paste this into PowerShell on that PC, as the Windows user Plex runs as.',
-                command: window.PlexDbNode.updates.windows(otherPort(node)),
-                hints: ['Add -AtStartup, -PlexConfigDir or -NoIcon if you installed it with them.'],
+                command: window.PlexDbNode.updates.windows(port),
+                hints: [`Add ${port ? '' : '-Port, '}-AtStartup, -PlexConfigDir or -NoIcon if you installed it with them.`],
             };
         }
         const tag = facts.image.slice(facts.image.lastIndexOf(':') + 1);

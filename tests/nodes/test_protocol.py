@@ -10,6 +10,7 @@ import pytest
 
 from media_preview_generator import __file__ as package_file
 from media_preview_generator.nodes import protocol
+from media_preview_generator.nodes.registry import STATES_NOT_ANSWERING
 
 
 class TestRelayedJson:
@@ -59,7 +60,14 @@ def test_a_node_is_the_older_side_only_when_every_protocol_it_lists_is_older(spo
     assert protocol.only_older(spoken, 3) is older
 
 
-def test_the_update_window_knows_the_same_running_states():
-    script = Path(package_file).parent / "web/static/js/node_update.js"
-    listed = re.search(r"const RUNNING = \[(.*?)\];", script.read_text(encoding="utf-8"))
-    assert set(re.findall(r"'(\w+)'", listed.group(1))) == protocol.UPDATE_RUNNING
+@pytest.mark.parametrize(
+    ("script", "name", "states"),
+    [
+        ("node_update.js", "RUNNING", protocol.UPDATE_RUNNING),
+        ("node_command.js", "OLD_FACTS", STATES_NOT_ANSWERING),
+    ],
+)
+def test_the_page_knows_the_same_states(script, name, states):
+    text = (Path(package_file).parent / "web/static/js" / script).read_text(encoding="utf-8")
+    listed = re.search(rf"const {name} = \[(.*?)\];", text)
+    assert set(re.findall(r"'(\w+)'", listed.group(1))) == states

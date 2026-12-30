@@ -236,7 +236,9 @@ class TestUnknownSystem:
 
 @pytest.mark.e2e
 class TestPlexDatabaseNode:
-    @pytest.mark.parametrize("url,flag", [("http://pc.lan:9494", ""), ("http://pc.lan:9500", " -Port 9500")])
+    @pytest.mark.parametrize(
+        "url,flag", [("http://pc.lan:9494", ""), ("http://pc.lan:9500", " -Port 9500"), ("https://pc.example:8443", "")]
+    )
     def test_windows_downloads_and_installs_without_a_key(
         self, authed_page: Page, app_url: str, url: str, flag: str
     ) -> None:
@@ -247,20 +249,29 @@ class TestPlexDatabaseNode:
         assert f"{RELEASES}/marker-agent-v{AGENT_VERSION}/PlexDbNode-windows.zip" in command
         assert f'powershell -ExecutionPolicy Bypass -File "$node\\install.ps1"{flag}\n}}' in command
         assert "NODE_KEY" not in command and "AddFirewallRule" not in command
-        expect(window).to_contain_text("Add -AtStartup, -PlexConfigDir or -NoIcon if you installed it with them.")
+        named = "" if flag else "-Port, "
+        expect(window).to_contain_text(
+            f"Add {named}-AtStartup, -PlexConfigDir or -NoIcon if you installed it with them."
+        )
         expect(window.locator(".np-kind")).to_have_count(0)
         expect(_status(window)).to_have_text(f"Waiting for pc to come back on {AGENT_VERSION}…")
         save_evidence(window.locator(".modal-content"), "update-windows.png")
 
-    @pytest.mark.parametrize("url", ["http://m.lan:9494", "https://node.example:8443"])
-    def test_mac_downloads_and_installs_without_a_key_or_port(self, authed_page: Page, app_url: str, url: str) -> None:
+    @pytest.mark.parametrize(
+        "url,flag", [("http://m.lan:9494", ""), ("http://m.lan:9500", " --port 9500"), ("https://m.example:8443", "")]
+    )
+    def test_mac_downloads_and_installs_without_a_key(
+        self, authed_page: Page, app_url: str, url: str, flag: str
+    ) -> None:
         _, window = _show(authed_page, app_url, _old(roles=["plex_db"], connects="address", url=url))
 
         command = _command(window)
         _syntax_ok(command)
-        assert command.splitlines()[-1] == "  ./PlexDbNode-macos/install.sh --allow-firewall"
+        assert command.splitlines()[-1] == f"  ./PlexDbNode-macos/install.sh --allow-firewall{flag}"
         assert f"{RELEASES}/marker-agent-v{AGENT_VERSION}/PlexDbNode-macos.tar.gz" in command
         assert "NODE_KEY" not in command
+        named = "" if flag else "--port, "
+        expect(window).to_contain_text(f"Add {named}--no-icon or --plex-config-dir if you installed it with them.")
 
 
 @pytest.mark.e2e

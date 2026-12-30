@@ -179,8 +179,8 @@
         };
     }
 
-    // The commands without a key update a node that is installed: it keeps the one it has, and a Mac its port.
-    const updates = { windows: (port) => windowsCommand({ port }), mac: () => macCommand({}) };
+    // The commands without a key update a node that is installed: it keeps the one it has.
+    const updates = { windows: (port) => windowsCommand({ port }), mac: (port) => macCommand({ port }) };
 
     window.PlexDbNode = { IMAGE, VERSION, PORT, updates, create, plexServers, serversFor, firstChoice, addressBeside, usesNode, useFor };
 })();

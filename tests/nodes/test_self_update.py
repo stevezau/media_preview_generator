@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -231,6 +232,29 @@ def test_every_file_beside_the_installer_is_there_for_it(make, github, home):
     }
 
 
+@pytest.mark.parametrize("name", ["../node.json", "a/b", "..", ".", "", "/etc/passwd"])
+def test_a_name_that_isnt_a_plain_file_name_is_left_out(make, github, home, name):
+    github.folder[1].append({"name": name, "type": "file"})
+    _installed(make, home)
+    assert {path.name for path in (make.folder / "installer").iterdir()} == set(FILES)
+
+
+def test_what_the_installer_reads_beside_it_is_directly_in_its_folder():
+    """Only the folder's own files are downloaded, and a node that is already installed can't learn to fetch more."""
+    folder = Path(__file__).parents[2] / self_update.INSTALLER_FOLDER
+    scripts = (folder / name for name in (self_update.INSTALLER, "_common.sh"))
+    read = {found for script in scripts for found in re.findall(r"\$\{?here\}?/([^\s\"';)]+)", script.read_text())}
+    assert read >= {"_common.sh", "worker-env.lock", "micromamba.pins"}
+    assert [name for name in read if "/" in name or not (folder / name).is_file()] == []
+
+
+def test_every_file_of_the_installers_folder_has_a_name_it_downloads():
+    folder = Path(__file__).parents[2] / self_update.INSTALLER_FOLDER
+    names = [path.name for path in folder.iterdir() if path.is_file()]
+    assert self_update.INSTALLER in names
+    assert [name for name in [*names, ".gitignore"] if not self_update._FILE_NAME.fullmatch(name)] == []
+
+
 @pytest.mark.parametrize(
     "folder",
     [
@@ -238,10 +262,9 @@ def test_every_file_beside_the_installer_is_there_for_it(make, github, home):
         (200, {"message": "a file, not a folder"}),
         (200, ["install-worker.sh"]),
         (200, [{"name": "_common.sh", "type": "file"}]),
-        (200, [{"name": "install-worker.sh", "type": "file"}, {"name": "../node.json", "type": "file"}]),
-        (200, [{"name": "install-worker.sh", "type": "file"}, {"name": "..", "type": "file"}]),
+        (200, [{"name": 5, "type": "file"}]),
     ],
-    ids=["missing", "not-a-list", "not-entries", "no-installer", "outside-the-folder", "parent"],
+    ids=["missing", "not-a-list", "not-entries", "no-installer", "not-a-name"],
 )
 def test_a_folder_list_that_cant_be_used_runs_nothing(make, github, home, folder):
     github.folder = folder

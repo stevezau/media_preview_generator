@@ -29,6 +29,7 @@ RAW_URL = f"https://raw.githubusercontent.com/{REPOSITORY}"
 BRANCHES = ("main", "dev")
 INSTALLER = "install-worker.sh"
 # The installer's folder. All its files are downloaded: a node can't know which ones a later version's installer needs.
+# The folders in it aren't, so what the installer reads beside it stays directly in this one.
 INSTALLER_FOLDER = "nodes/macos"
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
 TIMEOUT_S = (10.0, 30.0)
@@ -40,7 +41,7 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 # check_version's pattern in install-worker.sh.
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+)?(\+[A-Za-z0-9.]+)?")
 # A file name with no folder in it.
-_FILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+_FILE_NAME = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._-]+")
 # All the installer inherits: nothing of the node's own settings, which hold its key and code.
 _INHERITED = ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG")
 _PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -284,14 +285,17 @@ class SelfUpdate:
         )
 
     def _installer_files(self, commit: str) -> list[str]:
-        """The names of the files in the installer's folder at ``commit``."""
+        """The names of the files in the installer's folder at ``commit``, without any that isn't a plain file name."""
         body = self._download_one(f"{self._api_url}/contents/{INSTALLER_FOLDER}?ref={commit}")
         try:
-            names = [str(entry["name"]) for entry in json.loads(body) if entry["type"] == "file"]
+            names = [entry["name"] for entry in json.loads(body) if entry["type"] == "file"]
+            names = [name for name in names if _FILE_NAME.fullmatch(name)]
         except (ValueError, KeyError, TypeError) as exc:
-            raise _UpdateFailed("Couldn't download the installer: GitHub didn't list its files.") from exc
-        if INSTALLER not in names or not all(_FILE_NAME.fullmatch(name) for name in names):
-            raise _UpdateFailed("Couldn't download the installer: GitHub's list of its files isn't usable.")
+            raise _UpdateFailed(
+                "Couldn't download the installer: GitHub didn't list its files. Try again later."
+            ) from exc
+        if INSTALLER not in names:
+            raise _UpdateFailed("Couldn't download the installer: it isn't in that version. Try again later.")
         return names
 
     def _download_one(self, url: str) -> bytes:
