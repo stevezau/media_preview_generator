@@ -365,7 +365,7 @@ class TextDetector:
 
         Args:
             session: From :func:`cpu_session` or :func:`gpu_session`.
-            backend: ``cpu`` or ``webgpu`` (for logs and the helper's ready line).
+            backend: ``openvino``, ``webgpu`` or ``cpu`` (for logs and the helper's ready line).
         """
         self._session = session
         self._input = session.get_inputs()[0].name

@@ -8,7 +8,9 @@ never given up on, as previews keep trying the GPU on later files.
 
 An Intel GPU that runs its work through its GuC firmware is read with OpenVINO, which takes about half the time WebGPU
 does there. One failure of OpenVINO (it isn't there, it fails the self-test, it crashes) moves that GPU to WebGPU for
-the rest of the process, and the request that met it is asked again there. Every other GPU is read with WebGPU.
+the rest of the process, and the request that met it is asked again there. One exception: a helper that can't start
+beside others that work may only be short of memory, so the workers share those, as with WebGPU. Every other GPU is read
+with WebGPU. An Intel GPU without Vulkan is read on the CPU, because WebGPU has to be there to fall back on.
 
 Why processes: the Vulkan loader reads its environment once per process and NVIDIA needs overrides that hide other
 GPUs (a host can have an NVIDIA and an Intel GPU); a driver crash or hang can't take the web app down; the WebGPU plugin
@@ -1257,6 +1259,7 @@ class TextDetectorPool:
                 # Only helpers that run count as the GPU's others: one may have left on its idle timer.
                 for gone in [key for key in state.slots.idle if not self._runs(key)]:
                     state.slots.drop(gone)
+                    state.on_openvino.discard(gone)
                 key = state.slots.take()
                 if key is None and state.may_start_another():
                     key = state.starting = state.slots.add()

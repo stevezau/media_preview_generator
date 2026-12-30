@@ -117,6 +117,32 @@ class TestOpenVino:
         assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
         assert env.backends() == [(self.KEY, "openvino", True), (self.KEY, "openvino", False)]
 
+    def test_one_that_comes_up_after_another_failed_doesnt_spare_webgpu_its_accuracy_check(self, envs):
+        env = envs(openvino=True)
+        spec = th.HelperSpec(self.KEY, "openvino", "0000:00:02.0", False, {})
+        with env.pool._guard:
+            env.pool._state(self.KEY).openvino_off = True  # another failed while this one was starting
+        ready = {"backend": "openvino", "selftest": None, "reason": ""}
+        assert env.pool._accept_gpu_helper(self.KEY, ready, "INTEL", spec) is True
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.backends() == [(self.KEY, "webgpu", True)]
+
+    def test_one_more_that_cant_start_leaves_the_others_on_openvino(self, envs, release):
+        env = envs(openvino=True, modes={"openvino": ["held", "session-failed"]})
+        release()
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        release.hold_again()
+        state = env.pool._gpus[self.KEY]
+        busy = Concurrent(lambda: env.pool.read_text(PLANES, **self.ASK))
+        wait_for(lambda: not state.slots.idle)
+        second = Concurrent(lambda: env.pool.read_text(PLANES, **self.ASK))
+        wait_for(lambda: state.sharing_logged)
+        release()
+        on_openvino = [["0 boxes read on openvino"], ["9 boxes read on openvino"]]
+        assert busy.join() == ([on_openvino], [])
+        assert second.join() == ([on_openvino], [])
+        assert env.backends() == [(self.KEY, "openvino", True), (self.KEY, "openvino", False)]
+
     def test_the_other_workers_requests_move_too_when_one_helper_crashes(self, envs, release):
         env = envs(openvino=True, modes={"openvino": ["held", "crash-on-request"]})
         release()
