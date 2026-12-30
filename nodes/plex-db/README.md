@@ -251,7 +251,7 @@ Every loudness and voice route except `file_checks` sends `machine_identifier` a
 | `401` | No key or a wrong one. |
 | `409` | A refusal: network filesystem, unknown schema, missing marker tag, Plex busy, unknown protocol, `wrong_node`. |
 | `413` | A body over 512 KB. |
-| `429` | `rate_limited`, with `Retry-After`, after too many wrong keys from one address. |
+| `429` | `rate_limited`, with `Retry-After`, after too many wrong keys from one address. The right key still gets in when it has 32 characters or more. |
 
 `agent.capabilities` can list `chapters_v1`, `loudness_v1`, `library_health_v1`, `remove_own_markers`, `voice_v1` and
 `library_health_photo_v1`.
