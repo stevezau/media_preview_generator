@@ -237,6 +237,9 @@ class CheckMixin(DispatcherState):
                     cancel_check=tracker.is_cancelled,
                     server_id_filter=per_item_pin,
                     regenerate=jobs_worker.resolve_per_item_regenerate(tracker.config, item),
+                    # A file another job has just made is found done here, and the one it replaced still needs its
+                    # leftovers removed.
+                    deleted_paths=tracker.config.webhook_deleted_paths or None,
                     check_only=True,
                 )
 
@@ -246,6 +249,9 @@ class CheckMixin(DispatcherState):
                     )
                 elif not tracker.done_event.is_set():
                     tracker.record_check_result(item, result)
+                    if tracker.file_state(item.canonical_path).released:
+                        with self._trackers_lock:
+                            tracker.forget_file(item.canonical_path)
             except Exception as exc:
                 # ANYTHING the check stage raises — the cheap probe itself, an
                 # unexpected/malformed result (e.g. no .status), or recording —
@@ -265,9 +271,10 @@ class CheckMixin(DispatcherState):
                 return
 
     def _queue_for_generation(
-        self, tracker: JobTracker, item: "ProcessableItem", probe_path: str, *, probe: bool = True, front: bool = False
+        self, tracker: JobTracker, item: "ProcessableItem", probe_path: str, *, probe: bool = True
     ) -> None:
-        """Queue a checked preview file for the processing workers, unless its job was cancelled or finished meanwhile.
+        """Queue a checked file for the processing workers, unless its job was cancelled or finished meanwhile. One that
+        was held (``FileState.released``) goes first in line.
 
         The job's routing rules check the file first (``jobs.routing.file_requirement``). That reads the file, so it
         runs here on the checking thread: the dispatch loop does no file I/O. A matched file is queued with its
@@ -282,24 +289,30 @@ class CheckMixin(DispatcherState):
             probe_path: Where the file is: the check's path, which a sibling mount the file moved to can change.
             probe: Ask the routing rules. False after a check that raised: the file may be on a stalled mount, and
                 its worker reads it anyway.
-            front: Put it first in line; only with ``probe`` off.
         """
         can_route = probe and self._routing_can_matter(tracker.kind)
         requirement = file_requirement(probe_path, tracker.config) if can_route else None
         # Guard: never re-queue into a job cancel() already drained.
         if tracker.is_cancelled() or tracker.done_event.is_set():
             return
-        if requirement is None:
-            tracker.queue_item(item, front=front)
+        front = tracker.file_state(item.canonical_path).released
+        if requirement is None and not front:
+            tracker.queue_item(item)
             return
-        # The counts lock is taken after _trackers_lock, as in take_queued.
-        with self._trackers_lock, tracker._counts_lock:
-            if tracker.cancelled or tracker.done_event.is_set():
+        with self._trackers_lock:  # the queue's front only moves under it (``take_queued``)
+            if requirement is None:
+                tracker.queue_item(item, front=True)
                 return
-            tracker.requirements[item.canonical_path] = requirement
-            if requirement.needs:
-                tracker.needed[item.canonical_path] = requirement
-            tracker.item_queue.append(item)
+            with tracker._counts_lock:  # taken after _trackers_lock, as in take_queued
+                if tracker.cancelled or tracker.done_event.is_set():
+                    return
+                tracker.requirements[item.canonical_path] = requirement
+                if requirement.needs:
+                    tracker.needed[item.canonical_path] = requirement
+                if front:
+                    tracker.item_queue.appendleft(item)
+                else:
+                    tracker.item_queue.append(item)
         logger.info(
             "{} is {}, so it waits for a GPU worker{}.",
             getattr(item, "title", "") or item.canonical_path,
@@ -348,9 +361,7 @@ class CheckMixin(DispatcherState):
                 outcome = None
             if outcome is None:
                 # No routing rules (``probe``): they are written for previews, and read the file.
-                with self._trackers_lock:  # the queue's front only moves under it (``take_queued``)
-                    released = tracker.file_state(item.canonical_path).released
-                    self._queue_for_generation(tracker, item, item.canonical_path, probe=False, front=released)
+                self._queue_for_generation(tracker, item, item.canonical_path, probe=False)
                 return
             if tracker.record_custom_check_result(item, outcome):
                 with self._trackers_lock:

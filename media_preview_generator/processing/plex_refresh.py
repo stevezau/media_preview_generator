@@ -171,6 +171,35 @@ class PlexRefreshQueue:
                     return False
                 self._condition.wait(min(remaining, 0.2))
 
+    def wait_for_turn(
+        self,
+        server_id: str,
+        canonical_path: str,
+        *,
+        ahead: int,
+        timeout: float,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> None:
+        """Wait until at most ``ahead`` other files go to Plex before this one, ``timeout`` seconds at the longest.
+
+        Raises:
+            CancellationError: Cancelled meanwhile.
+        """
+        from .ffmpeg_exits import CancellationError
+
+        key = (server_id, canonical_path)
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel_check and cancel_check():
+                raise CancellationError("Cancelled while waiting for Plex to analyse earlier files")
+            with self._condition:
+                remaining = deadline - time.monotonic()
+                if self._closed or remaining <= 0 or key not in self._pending:
+                    return
+                if list(self._pending).index(key) + len(self._inflight) <= ahead:
+                    return
+                self._condition.wait(min(remaining, 0.2))
+
     def _send_waiting(self, server_ids: set[str]) -> None:
         """Let ``on_drained`` refill the empty queue; a failure there must not end the worker."""
         if self._on_drained is None:
@@ -290,6 +319,18 @@ def queued_plex_refresh_paths(server_id: str) -> set[str]:
 def free_plex_refresh_slots() -> int:
     """How many more files the notification queue has room for."""
     return _queue.free_slots()
+
+
+def wait_for_plex_turn(
+    server_id: str,
+    canonical_path: str,
+    *,
+    ahead: int,
+    timeout: float,
+    cancel_check: Callable[[], bool] | None = None,
+) -> None:
+    """:meth:`PlexRefreshQueue.wait_for_turn` on the app's queue."""
+    _queue.wait_for_turn(server_id, canonical_path, ahead=ahead, timeout=timeout, cancel_check=cancel_check)
 
 
 def wait_for_plex_refresh(

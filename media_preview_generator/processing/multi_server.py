@@ -26,12 +26,14 @@ can decide how to surface partial failures.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
 import requests
+from loguru import logger
 
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
 from ..rating_key import bare_rating_key
@@ -39,7 +41,8 @@ from ..servers.base import MediaServer, ServerConfig, ServerType, chapter_thumbn
 from ..servers.ownership import find_library_matches, only_in_photo_libraries
 from . import chapters
 from .ffmpeg_exits import CancellationError
-from .plex_refresh import wait_for_plex_refresh
+from .file_waits import FileMustWait
+from .plex_refresh import is_plex_refresh_queued, wait_for_plex_refresh, wait_for_plex_turn
 from .preview_publish import (
     is_bulk_scan,
     pin_includes,
@@ -69,6 +72,12 @@ if TYPE_CHECKING:
 
 # A server with one of these has the preview, so its chapter thumbnails can be made.
 _PREVIEW_ON_DISK = PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}
+# How long a file is kept aside for Plex's Analyze. Past it the job ends and a retry adds the chapter thumbnails.
+PLEX_ANALYSE_LIMIT_S = 300.0
+# How many files may be ahead of it then: at up to 30 s each, Plex gets to it within the limit. With more, the worker
+# waits here for up to ``PLEX_INLINE_WAIT_S``, or previews made faster than Plex analyses them would run into the limit.
+FILES_AHEAD_AT_PLEX = 10
+PLEX_INLINE_WAIT_S = 30.0
 # Chapter outcomes that leave work to do.
 _UNFINISHED = frozenset({"waiting", "pending", "failed"})
 
@@ -294,18 +303,29 @@ def _publish_server_chapters(
     return published
 
 
+def _has_no_chapters(path: str, item_plans: list[tuple[int | None, ChapterPlan]]) -> bool:
+    """Whether planning found that the video itself has no chapters, so Plex's Analyze won't bring any."""
+    now = _regular_file_fingerprint(path)
+    return now is not None and all(
+        plan.outcome.status == "none" and same_source(now, plan.source_fingerprint) for _item_id, plan in item_plans
+    )
+
+
 def _make_server_chapters(
     job: _ChapterJob,
     publisher: PublisherResult,
     path: str,
     item_plans: list[tuple[int | None, ChapterPlan]],
     *,
+    plex_wait_s: float,
     phase_callback,
     pause_check,
     ffmpeg_threads_override: int | None,
 ) -> tuple[chapters.ChapterOutcome, bool]:
     """Wait for Plex's Analyze of the file, then publish its chapters: (outcome, whether any changed)."""
 
+    if _has_no_chapters(path, item_plans):
+        return _combined_outcome([plan.outcome for _item_id, plan in item_plans]), False
     if phase_callback:
         phase_callback(f"Chapter thumbnails for {publisher.server_name}…")
     job.report_preparing()
@@ -316,7 +336,7 @@ def _make_server_chapters(
             required=publisher.plex_refresh_requested,
             # A catch-up Analyze for a skipped preview queues behind the others; the file's chapters retry
             # later instead of holding this worker.
-            timeout=30.0 if publisher.status is PublisherStatus.PUBLISHED else 0.0,
+            timeout=plex_wait_s if publisher.status is PublisherStatus.PUBLISHED else 0.0,
             cancel_check=job.cancel_check,
         )
     except CancellationError:
@@ -389,6 +409,115 @@ def _regular_file_fingerprint(path: str) -> SourceFingerprint | None:
         return None
 
 
+def _free_the_worker_while_plex_analyses(
+    job: _ChapterJob, result: MultiServerResult, plans: _Plans, planning_failures: dict[str, ChapterOutcome]
+) -> None:
+    """Hand the file back when its chapter thumbnails have to wait for a Plex server's Analyze of it.
+
+    Raises:
+        CancellationError: The job was cancelled while Plex had many files to analyse first.
+        FileMustWait: Its ``resume`` makes the chapter thumbnails and returns the whole file's result.
+    """
+    path = result.canonical_path
+    waiting = [
+        publisher
+        for publisher in result.publishers
+        if publisher.status is PublisherStatus.PUBLISHED
+        and publisher.server_id in plans
+        and is_plex_refresh_queued(publisher.server_id, path)
+        and not _has_no_chapters(path, plans[publisher.server_id])
+    ]
+    if not waiting:
+        return
+    deadline = time.monotonic() + PLEX_INLINE_WAIT_S
+    for publisher in waiting:
+        wait_for_plex_turn(
+            publisher.server_id,
+            path,
+            ahead=FILES_AHEAD_AT_PLEX,
+            timeout=deadline - time.monotonic(),
+            cancel_check=job.cancel_check,
+        )
+
+    def resume(*, cancel_check, progress_callback, **callbacks) -> MultiServerResult:
+        resumed = replace(job, cancel_check=cancel_check, progress_callback=progress_callback)
+        return _finish_chapters(resumed, result, plans, planning_failures, plex_wait_s=0.0, **callbacks)
+
+    logger.info(
+        "{}: the preview is ready. Its chapter thumbnails follow once {} has analysed the file; the worker takes "
+        "other files meanwhile.",
+        path,
+        " and ".join(publisher.server_name for publisher in waiting),
+    )
+    raise FileMustWait(
+        "Plex",
+        lambda: not any(is_plex_refresh_queued(publisher.server_id, path) for publisher in waiting),
+        PLEX_ANALYSE_LIMIT_S,
+        resume=resume,
+        result=result,
+    )
+
+
+def _finish_chapters(
+    job: _ChapterJob,
+    result: MultiServerResult,
+    plans: _Plans,
+    planning_failures: dict[str, ChapterOutcome],
+    *,
+    plex_wait_s: float,
+    check_only: bool = False,
+    phase_callback=None,
+    pause_check=None,
+    ffmpeg_threads_override: int | None = None,
+) -> MultiServerResult:
+    """Make the file's chapter thumbnails and put their outcome on ``result``, which is returned.
+
+    Args:
+        job: The dispatch.
+        result: The file's preview outcome.
+        plans: Each chapter server's plans.
+        planning_failures: The outcome of each server that couldn't be planned.
+        plex_wait_s: How long to wait here for a Plex server that still has to analyse the file.
+        check_only: Report what planning found and publish nothing.
+        phase_callback: Told what the worker is doing.
+        pause_check: Whether the job is paused.
+        ffmpeg_threads_override: FFmpeg's thread count.
+
+    Raises:
+        CancellationError: The job was cancelled.
+    """
+    changed = False
+    incomplete = False
+    for publisher in result.publishers:
+        item_plans = plans.get(publisher.server_id)
+        if item_plans is None and publisher.server_id not in planning_failures:
+            continue
+        if publisher.status not in _PREVIEW_ON_DISK:
+            continue
+        publisher_changed = False
+        if item_plans is None:
+            outcome = planning_failures[publisher.server_id]
+        elif check_only:
+            outcome = _combined_outcome([_planned_outcome(plan) for _item_id, plan in item_plans])
+        else:
+            outcome, publisher_changed = _make_server_chapters(
+                job,
+                publisher,
+                result.canonical_path,
+                item_plans,
+                plex_wait_s=plex_wait_s,
+                phase_callback=phase_callback,
+                pause_check=pause_check,
+                ffmpeg_threads_override=ffmpeg_threads_override,
+            )
+            changed = changed or publisher_changed
+        incomplete = _record_chapters(publisher, outcome, publisher_changed) or incomplete
+    # A file failed for a server with no preview stays failed; the chapter outcome is on Plex's own row.
+    if result.status is not MultiServerStatus.FAILED:
+        _rewrite_for_chapters(result, changed=changed, incomplete=incomplete)
+    return result
+
+
 def process_canonical_path(
     canonical_path: str,
     registry: ServerRegistry,
@@ -408,12 +537,19 @@ def process_canonical_path(
     deleted_paths: list[str] | None = None,
     source: str | None = None,
     check_only: bool = False,
+    may_wait: bool = False,
 ) -> MultiServerResult:
     """Publish scrubber previews and independently complete enabled Plex chapters.
 
     Chapter planning never makes an indexed Plex item a prerequisite for
     BIF generation. Checking is read-only for chapters; a chapter-only job
     retains the existing worker permit without extracting interval frames.
+
+    ``may_wait`` is for a caller that can keep the file aside: without it, the calls below wait here instead.
+
+    Raises:
+        FileMustWait: With ``may_wait``, another job is making this file's previews, or Plex has to analyse the file
+            before its chapter thumbnails can be added.
     """
     options = dict(
         item_id_by_server=item_id_by_server,
@@ -429,6 +565,7 @@ def process_canonical_path(
         deleted_paths=deleted_paths,
         source=source,
         check_only=check_only,
+        may_wait=may_wait,
     )
     chapter_servers = _chapter_servers(canonical_path, registry, server_id_filter)
     if not chapter_servers:
@@ -475,32 +612,16 @@ def process_canonical_path(
     if cancel_check and cancel_check():
         raise CancellationError("Chapter processing cancelled")
 
-    changed = False
-    incomplete = False
-    for publisher in result.publishers:
-        item_plans = plans.get(publisher.server_id)
-        if item_plans is None and publisher.server_id not in planning_failures:
-            continue
-        if publisher.status not in _PREVIEW_ON_DISK:
-            continue
-        publisher_changed = False
-        if item_plans is None:
-            outcome = planning_failures[publisher.server_id]
-        elif check_only:
-            outcome = _combined_outcome([_planned_outcome(plan) for _item_id, plan in item_plans])
-        else:
-            outcome, publisher_changed = _make_server_chapters(
-                job,
-                publisher,
-                result.canonical_path,
-                item_plans,
-                phase_callback=phase_callback,
-                pause_check=pause_check,
-                ffmpeg_threads_override=ffmpeg_threads_override,
-            )
-            changed = changed or publisher_changed
-        incomplete = _record_chapters(publisher, outcome, publisher_changed) or incomplete
-    # A file failed for a server with no preview stays failed; the chapter outcome is on Plex's own row.
-    if result.status is not MultiServerStatus.FAILED:
-        _rewrite_for_chapters(result, changed=changed, incomplete=incomplete)
-    return result
+    if may_wait and not check_only:
+        _free_the_worker_while_plex_analyses(job, result, plans, planning_failures)
+    return _finish_chapters(
+        job,
+        result,
+        plans,
+        planning_failures,
+        plex_wait_s=PLEX_INLINE_WAIT_S,
+        check_only=check_only,
+        phase_callback=phase_callback,
+        pause_check=pause_check,
+        ffmpeg_threads_override=ffmpeg_threads_override,
+    )
