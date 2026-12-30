@@ -76,6 +76,11 @@ Inside `media_preview_generator/`, start here:
 - **A busy file waits inside its job.** An Intro & Credits file that Plex's busy database refused, or that another job
   kept running, is held by its job (`JobTracker.held`) and queued again 3 minutes later (`ItemOutcome.retry_in_s`), up
   to 3 times. It goes back to the checking stage, holds no worker while it waits, and only its last run is counted.
+  A preview file is held in the same list (`FileMustWait`) but goes on as soon as what it waits for is done. One whose
+  chapter thumbnails need Plex to analyse it first then goes straight to a worker, after 5 minutes at the latest. One
+  that another job is making is checked again, after 10 minutes at the latest. While more than 10 files are ahead of it
+  at Plex, a file keeps its worker for up to 30 seconds first, which slows a big scan down to Plex's pace. A CPU rerun
+  waits on its worker.
 - **Atomic writes.** A preview is built beside its target and renamed over it, so a crash leaves the old one.
 - **Skip what is current.** The `.meta` note beside an Emby or Jellyfin preview records the source file's identity. Plex's
   path comes from the file's hash, so a changed file lands at a new path.
