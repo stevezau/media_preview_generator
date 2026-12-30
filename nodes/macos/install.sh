@@ -23,7 +23,6 @@ readonly support="$HOME/Library/Application Support/MediaPreviewGenerator"
 readonly install_dir="$support/PlexDbNode"
 readonly node_dir="$support/node"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
-readonly worker_agent="$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.workernode.plist"
 here="$(cd "$(dirname "$0")" && pwd)"
 readonly here
 [[ -f "$here/_common.sh" ]] || { echo "Couldn't find _common.sh next to $0. Unpack the whole download." >&2; exit 1; }
@@ -72,11 +71,10 @@ if [[ -n "$plex_config_dir" ]]; then
     plex_config_dir="$(cd "$plex_config_dir" && pwd)"
 fi
 
-# The node's current port, when it is installed: arguments are <program> --port <port> ...
-old_port=""
-[[ ! -f "$agent" ]] || old_port="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
+# The node's current port, when it is installed.
+old_port="$(database_node_port)"
 if [[ -z "$port" ]]; then
-    port="$(default_port "$old_port" "$(plist_value EnvironmentVariables.NODE_PORT "$worker_agent")")"
+    port="$(default_port "$old_port" "$(worker_node_port)")"
 elif [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi

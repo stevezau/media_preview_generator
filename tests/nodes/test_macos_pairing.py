@@ -155,7 +155,7 @@ def _picked_port(mac: Path, installer: Path, installed_port: str = "", stubs: st
     script = f"""set -euo pipefail
 source ./_common.sh
 {stubs}
-port=""; old_port="{installed_port}"; worker_agent="$HOME/none"
+port=""; old_port="{installed_port}"
 {lines}
 echo "$port"
 """
@@ -163,6 +163,12 @@ echo "$port"
     result = run_bash(script, env=env)
     assert result.returncode == 0, result.stderr
     return int(result.stdout)
+
+
+def test_the_command_from_add_node_runs_beside_a_plex_database_node(mac, port_9494_taken):
+    result = _install(mac, "--app", APP, "--code", CODE)
+    assert "is in use" not in result.stderr
+    assert (mac / "downloads").exists(), result.stderr
 
 
 def test_the_worker_node_installs_beside_a_plex_database_node(mac, port_9494_taken):

@@ -22,7 +22,6 @@ readonly install_dir="$support/PlexDbNode"
 readonly node_dir="$support/node"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
 readonly exe="$install_dir/PlexDbNode"
-readonly worker_agent="$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.workernode.plist"
 
 remove_data=false
 remove_undo_record=false

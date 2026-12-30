@@ -52,7 +52,7 @@ This app uses NVIDIA, Intel and AMD GPUs on Linux and NVIDIA on Windows. A Mac w
 
 ### HDR and Dolby Vision
 
-This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, another GPU with a hardware Vulkan driver, or a worker node on a Mac with Apple silicon ([HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md)).
+This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs [one of these GPUs](hdr-dolby-vision-thumbnails.md).
 
 - Plex users report washed-out HDR and green Dolby Vision. [P3][p3]
 - Jellyfin follows its transcoding tone mapping setting. With it off, Dolby Vision can look green. [J4][j4]

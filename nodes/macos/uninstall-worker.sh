@@ -26,7 +26,6 @@ readonly label="dev.mediapreviewgenerator.workernode"
 readonly support="$HOME/Library/Application Support/MediaPreviewGenerator"
 readonly install_dir="$support/WorkerNode"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
-readonly database_agent="$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in

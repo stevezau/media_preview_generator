@@ -375,12 +375,8 @@ fi
 rm -rf "$install_dir/wheels"
 
 # The running node, if any: its python (ProgramArguments: caffeinate -i <python> ...) and port.
-old_python=""
-old_port=""
-if [[ -f "$agent" ]]; then
-    old_python="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
-    old_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$agent" 2>/dev/null || true)"
-fi
+old_python="$(plist_value ProgramArguments.2 "$agent")"
+old_port="$(worker_node_port)"
 
 # keep_link_settings: what this run wasn't given stays as the login item has it.
 keep_link_settings() {
@@ -395,8 +391,7 @@ listed_before=false
 firewall_lists "$old_real_python" && listed_before=true
 # Checked again once the old node is stopped; this only saves a long build when another program has the port.
 if [[ -z "$port" ]]; then
-    port="$(default_port "$old_port" "$(plist_value ProgramArguments.2 \
-        "$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist")")"
+    port="$(default_port "$old_port" "$(database_node_port)")"
 elif [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi
