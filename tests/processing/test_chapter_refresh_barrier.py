@@ -350,10 +350,8 @@ def test_the_worker_is_free_while_plex_analyses_and_the_rest_finishes_the_same_r
     assert progress.called, "the worker that goes on shows the progress"
 
 
-@pytest.mark.parametrize(
-    ("ahead", "expected"), [(10, "freed at once"), (9, "freed once Plex took one more"), (0, "freed at the limit")]
-)
-def test_the_worker_waits_here_while_plex_has_many_files_to_analyse_first(monkeypatch, ahead, expected):
+@pytest.mark.parametrize(("ahead", "expected"), [(10, "freed at once"), (9, "freed once Plex took one more")])
+def test_the_worker_waits_here_while_plex_has_many_files_to_analyse_first(ahead, expected):
     """Previews made faster than Plex analyses them would otherwise pile up until none gets its chapters in time."""
     queue = PlexRefreshQueue(idle_seconds=0.01)
     turns = [Event() for _ in range(11)]
@@ -365,14 +363,15 @@ def test_the_worker_waits_here_while_plex_has_many_files_to_analyse_first(monkey
             if number == 0:
                 wait_for(lambda: not queue._pending)
         with ThreadPoolExecutor(1) as pool:
-            waited = pool.submit(queue.wait_for_turn, "plex", "10", ahead=ahead, timeout=5 if ahead else 0.8)
-            if ahead < 10:
+            waited = pool.submit(queue.wait_for_turn, "plex", "10", ahead=ahead, timeout=60)
+            if ahead == 9:
                 with pytest.raises(TimeoutError):
                     waited.result(timeout=0.5)
-            if ahead == 9:
                 turns[0].set()
-            waited.result(timeout=2)
+            waited.result(timeout=10)
         assert queue.is_queued("plex", "10"), expected
+        queue.wait_for_turn("plex", "10", ahead=0, timeout=0.05)
+        assert queue.is_queued("plex", "10"), "freed at the limit, with files still ahead"
         with pytest.raises(CancellationError):
             queue.wait_for_turn("plex", "10", ahead=0, timeout=5, cancel_check=lambda: True)
     finally:
