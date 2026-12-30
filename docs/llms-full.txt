@@ -2738,7 +2738,8 @@ A worker node you added by address can call the app instead. It keeps its name, 
 3. On Docker, add the `APP_URL` and `NODE_CODE` it shows to the container's environment variables, then recreate the
    container. On a Mac, run the installer command it shows.
 
-For a node that already calls the app, **Reconnect this node** on the same tab makes a new command.
+For a node that already calls the app, **Reconnect this node** on the same tab makes a new command. Use it for a node
+that lost its settings or moved to another machine.
 
 ### When the app's address changes
 

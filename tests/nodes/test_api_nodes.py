@@ -2041,7 +2041,7 @@ class TestSelfUpdate:
         resp = client.post(f"/api/nodes/{node_id}/update")
 
         assert resp.status_code == 502
-        assert resp.get_json()["error"] == "Couldn't ask nuc: Paused. Resume it on the Nodes page."
+        assert resp.get_json()["error"] == "Couldn't update nuc: Paused. Resume it on the Nodes page."
         assert fake.updates == []
 
     def test_a_node_that_stopped_answering_is_502(self, client, nodes):

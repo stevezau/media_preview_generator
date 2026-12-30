@@ -19,6 +19,7 @@ from socketserver import TCPServer
 
 import pytest
 
+from media_preview_generator import __file__ as package_file
 from media_preview_generator.nodes.server import self_update
 from tests.helpers.waiting import wait_for
 from tests.nodes.macos_sh import needs_bash
@@ -246,6 +247,10 @@ def test_what_the_installer_reads_beside_it_is_directly_in_its_folder():
     read = {found for script in scripts for found in re.findall(r"\$\{?here\}?/([^\s\"';)]+)", script.read_text())}
     assert read >= {"_common.sh", "worker-env.lock", "micromamba.pins"}
     assert [name for name in read if "/" in name or not (folder / name).is_file()] == []
+    # The command the app shows for a Mac names the files it downloads.
+    script = (Path(package_file).parent / "web/static/js/node_command.js").read_text(encoding="utf-8")
+    pasted = re.search(r"const MAC_FILES = '\{(.*?)\}';", script)
+    assert read <= set(pasted.group(1).split(","))
 
 
 def test_every_file_of_the_installers_folder_has_a_name_it_downloads():

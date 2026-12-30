@@ -337,9 +337,9 @@ class TestUpdateNow:
 
     def test_a_refusal_gives_way_to_the_update_that_runs_after_all(self, authed_page: Page, app_url: str) -> None:
         api, window = _show(authed_page, app_url, _self_updating())
-        api.failures["update"] = (409, {"error": "Mac didn't start the update: This node is already updating."})
+        api.failures["update"] = (409, {"error": "Couldn't update Mac: This node is already updating."})
         window.get_by_role("button", name="Update now").click()
-        expect(_status(window)).to_contain_text("Mac didn't start the update: This node is already updating.")
+        expect(_status(window)).to_have_text("Couldn't update Mac: This node is already updating.")
 
         api.nodes[0]["update"] = {"state": "downloading", "version": APP_VERSION, "message": ""}
 
@@ -400,12 +400,11 @@ class TestUpdateNow:
 
     def test_a_refusal_from_the_app_is_shown(self, authed_page: Page, app_url: str) -> None:
         api, window = _show(authed_page, app_url, _self_updating())
-        api.failures["update"] = (502, {"error": "Mac didn't answer."})
+        api.failures["update"] = (502, {"error": "Couldn't update Mac: Mac didn't answer."})
 
         window.get_by_role("button", name="Update now").click()
 
-        expect(_status(window).locator(".np-title")).to_have_text("Couldn't update Mac")
-        expect(_status(window).locator(".sm-hint")).to_have_text("Mac didn't answer.")
+        expect(_status(window)).to_have_text("Couldn't update Mac: Mac didn't answer.")
         expect(window.get_by_role("button", name="Try again")).to_be_visible()
 
     def test_reopening_it_while_the_node_updates_shows_it_running(self, authed_page: Page, app_url: str) -> None:
