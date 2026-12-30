@@ -1994,7 +1994,7 @@ function _renderCpuFallbackLine(count) {
         + `${files} on the CPU because the GPU failed</div>`;
 }
 
-// Job-details note for files fully decoded because their built-in snapshot frames sit further apart than the
+// Job-details note for files that needed a slow decode because their built-in snapshot frames sit further apart than the
 // thumbnail interval (progress.slow_path_files / slow_path_interval, JobTracker). Nothing when none did.
 function _renderSlowPathNote(job) {
     const progress = (job && job.progress) || {};

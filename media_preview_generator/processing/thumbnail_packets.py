@@ -15,6 +15,7 @@ import bisect
 import json
 import math
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, BinaryIO
 
@@ -50,7 +51,8 @@ _MAX_THUMBNAILS = 50_000
 # this many find the one kind of real file that mixes clean starts with others, about 7% of its keyframes, 99 times in
 # 100.
 _CHECKED_KEYFRAMES = 60
-_CHECK_TIMEOUT_S = 60
+# A busy disk takes up to 12 s. On a share slower than this the whole video is decoded.
+_CHECK_TIMEOUT_S = 30
 # The units of a frame looked at to find its picture: its headers and messages come first.
 _MAX_UNITS = 64
 
@@ -120,7 +122,7 @@ def _video_index(video_file: str) -> matroska.VideoIndex | None:
         # Whatever is wrong with the index, the full decode doesn't need it.
         logger.debug("thumbnail-packets: no index for '{}': {}: {}", video_file, type(exc).__name__, exc)
         return None
-    return index if index and index.times_ms else None
+    return index
 
 
 def _needed_stretches(keyframes: list[int], fps_value: float, duration_ms: int, held_ms: int) -> list[tuple[int, int]]:
@@ -170,9 +172,13 @@ def _starts_afresh(video_file: str, index: matroska.VideoIndex, entries: list[in
     """
     checked = min(_CHECKED_KEYFRAMES, len(entries))
     sample = [entries[len(entries) * i // checked] for i in range(checked)]
+    deadline = time.monotonic() + _CHECK_TIMEOUT_S
     try:
         with open(video_file, "rb") as source:
             for entry in sample:
+                if time.monotonic() > deadline:
+                    logger.debug("thumbnail-packets: checking '{}' took over {} s", video_file, _CHECK_TIMEOUT_S)
+                    return False
                 frame = None if index.track.encoded else matroska.find_keyframe(source, index, entry)
                 if frame is None or not _is_clean_start(source, *frame, index.track):
                     logger.debug(

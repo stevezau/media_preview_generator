@@ -80,8 +80,8 @@ class MultiServerResult:
     publishers: list[PublisherResult] = field(default_factory=list)
     frame_count: int = 0
     message: str = ""
-    # The thumbnail interval (seconds) when this file's snapshot frames were too far apart for the fast path and it was
-    # fully decoded (slower); None when it took the fast path or no frames were extracted.
+    # The thumbnail interval (seconds) when this file's snapshot frames were too far apart for the fast path and it
+    # needed a slow decode; None when it took the fast path or no frames were extracted.
     slow_path_interval: int | None = None
     # Seconds into the file where its video really ends, when it stops well before the runtime it states; None
     # otherwise.

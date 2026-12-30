@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import io
+import itertools
 import random
 import re
 import subprocess
@@ -124,6 +125,7 @@ def test_a_packet_without_a_decode_time_is_kept():
         ("[hevc @ 0x5581] Could not find ref with POC 41", True),
         ("[h264 @ 0x5581] reference picture missing during reorder", True),
         ("[h264 @ 0x5581] Missing reference picture, default is 65562", True),
+        ("[hevc @ 0x5581] Duplicate POC in a sequence: 97.", True),
         ("[hevc @ 0x5581] Error constructing the frame RPS.", True),
         ("[h264 @ 0x5581] mmco: unref short failure", True),
         ("[h264 @ 0x5581] co located POCs unavailable", True),
@@ -213,7 +215,7 @@ def test_the_thumbnails_are_those_of_a_full_decode(clip, kind, interval, mock_co
 
     assert plans[0] is not None and plans[0].share < 0.9
     assert "Re-running" not in loguru_caplog.text and "Retrying" not in loguru_caplog.text
-    assert f"Decoding about {plans[0].share:.0%} of the video, the part the thumbnails need" in loguru_caplog.text
+    assert f"Decoding about {plans[0].share:.0%} of the video so each thumbnail is unique" in loguru_caplog.text
     assert quick == whole
     assert len(set(whole.values())) == len(whole) >= CLIP_S // interval
 
@@ -262,7 +264,7 @@ def test_a_new_picture_with_the_number_of_a_held_one_is_noticed(clip, mock_confi
     with loguru_caplog.at_level("INFO"):
         quick = _thumbnails(video, tmp_path / "quick", mock_config)
 
-    assert "with a full decode: the quick decode skipped frames some thumbnails need" in loguru_caplog.text
+    assert "with a full decode: the partial decode skipped frames some thumbnails need" in loguru_caplog.text
     assert quick == whole
 
 
@@ -471,6 +473,21 @@ def test_a_file_that_cant_be_checked_is_not_trusted(tmp_path):
     with patch.object(thumbnail_packets.matroska, "find_keyframe", return_value=None):
         assert thumbnail_packets._starts_afresh(str(video), index, [1]) is False
     assert thumbnail_packets._starts_afresh(str(video), index, [1]) is False
+
+
+def test_a_slow_share_doesnt_hold_the_file_up(tmp_path):
+    """Each keyframe takes 7 s here. After 30 s the whole video is decoded instead."""
+    video = tmp_path / "m.mkv"
+    video.write_bytes(b"\x82")
+    clock = itertools.count(0, 7)
+
+    with (
+        patch.object(thumbnail_packets, "time", SimpleNamespace(monotonic=lambda: next(clock))),
+        patch.object(thumbnail_packets.matroska, "find_keyframe", return_value=(0, 1)) as find,
+    ):
+        assert thumbnail_packets._starts_afresh(str(video), _index(100), list(range(100))) is False
+
+    assert find.call_count == 4
 
 
 @pytest.mark.parametrize(

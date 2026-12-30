@@ -370,7 +370,7 @@ def _plan_decode(
             os.path.basename(video_file),
             max_gap,
             interval,
-            f"about {packets.share:.0%} of the video, the part the thumbnails need," if packets else "the whole video",
+            f"about {packets.share:.0%} of the video" if packets else "the whole video",
         )
         report_slow_path()
         return _DecodePlan(packet_filter=packets.packet_filter if packets else None)
@@ -623,9 +623,9 @@ def _full_decode_after_missed_packets(runs: _FileRuns, first: _Run, *, init_vulk
     logger.info(
         "Re-running '{}' with a full decode: {}.",
         os.path.basename(runs.video_file),
-        f"the quick decode made only {written} thumbnail(s)"
+        f"the partial decode made only {written} thumbnail(s)"
         if came_up_short
-        else "the quick decode skipped frames some thumbnails need",
+        else "the partial decode skipped frames some thumbnails need",
     )
     return runs.decode_in_full(init_vulkan=init_vulkan)
 
@@ -997,7 +997,7 @@ def generate_images(
         cancel_check: Optional callable returning ``True`` when the job is cancelled.
         pause_check: Optional callable returning ``True`` while FFmpeg should be suspended.
         slow_path_callback: Optional callable invoked when this file's snapshot frames are too far apart for the
-            interval, so it is fully decoded (decided up front, or after the fast pass produced duplicate thumbnails).
+            interval, so more than those is decoded (decided up front, or after the fast pass produced duplicates).
             Not for a file whose layout couldn't be read: the interval isn't why that one is slow.
         cut_short_callback: Optional callable invoked with the second where the video really ends when the file stops
             well before the runtime it states (an interrupted download or copy).

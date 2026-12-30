@@ -229,8 +229,8 @@ class JobTracker:
         # Files a GPU worker finished on the CPU because its GPU failed (guarded by _counts_lock); the job summary's
         # "N files ran on the CPU because the GPU failed" line. Not an outcome: those files keep their own outcome.
         self.cpu_fallback_files = 0
-        # Files fully decoded because their snapshot frames were further apart than the thumbnail interval (guarded by
-        # _counts_lock), and the interval they ran with; the job summary's "needed a full decode" note.
+        # Files that needed a slow decode because their snapshot frames were further apart than the thumbnail interval
+        # (guarded by _counts_lock), and the interval they ran with; the job summary's "much slower to process" note.
         self.slow_path_files = 0
         self.slow_path_interval = 0
         # Per-server aggregate (one entry per server_id) so the Job
