@@ -1,5 +1,6 @@
 """Sign out on a busy app: one of the Dashboard's requests is answered after the sign-out."""
 
+import re
 from threading import Event
 
 import pytest
@@ -28,10 +29,12 @@ def test_a_late_answer_does_not_sign_the_browser_back_in(page: Page, served_app,
         sign_in(page, served_app, signed_in_client, url)
         page.on("response", lambda answer: late_answer_sent.set() if "/api/worker-groups" in answer.url else None)
         page.on("response", lambda answer: signed_out.set() if answer.url.endswith("/logout") else None)
+        # Other requests refused after the sign-out can send the page to /login themselves, cutting the sign-out short.
+        page.route(re.compile(r"/api/(?!worker-groups)"), lambda route: route.abort())
         page.goto(url, wait_until="commit")
         assert asked.wait(WAIT_S)
         page.evaluate("() => document.getElementById('navLogoutBtn').form.submit()")
-        page.wait_for_url("**/login")
+        expect(page).to_have_url(f"{url}/login", timeout=30_000)
         expect(page.locator("#token")).to_be_visible()
 
         page.reload()
