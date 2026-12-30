@@ -17,6 +17,9 @@ from ._mocks import _fulfill_json
 APP_VERSION = "5.2.0"
 
 
+APP_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
 CHANGED_ELSEWHERE = "This node was changed in another tab. Reload the page, then make your change again."
 
 
@@ -144,6 +147,8 @@ class NodesApi:
         self.suggest_answer: dict = {"path_mappings": [], "media_setup": {"servers": 1, "libraries": 1}}
         # Make "list", "probe", "health" or "pairing" answer with this status and body instead.
         self.failures: dict[str, tuple[int, dict]] = {}
+        # The app's build, as the list says it.
+        self.app_fields: dict = {"app_commit": APP_COMMIT, "app_released": True}
         # Check again: how many list reads after it still say the nodes are being checked; the next shows what changed.
         self.check_reads = 0
         self.after_check: dict[str, dict] = {}
@@ -168,6 +173,7 @@ class NodesApi:
             "nodes": [{**node, "checking": checking} for node in self.nodes],
             "this_app": self.this_app,
             "app_version": APP_VERSION,
+            **self.app_fields,
         }
 
     def _find(self, node_id: str) -> dict:
@@ -235,6 +241,9 @@ class NodesApi:
         if action == "check":
             self._checking = self.check_reads + 1
             return _fulfill_json(route, {**node, "checking": True}, 202)
+        if action == "update":
+            node["update"] = {"state": "waiting", "version": APP_VERSION, "message": ""}
+            return _fulfill_json(route, node, 202)
         if action == "rescan-gpus":
             if self.rescan_answer:
                 status, answer = self.rescan_answer

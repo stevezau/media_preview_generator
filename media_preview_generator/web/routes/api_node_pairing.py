@@ -29,7 +29,6 @@ PAIR_BODY_MAX = 16 * 1024
 TEXT_MAX = {"node_uid": 100, "process": wire.PROCESS_MAX_LEN, "name": 500, "version": 64, "build": 100}
 ROLES_MAX = 8
 ROLE_MAX = 40
-COMMIT_LEN = 40
 
 
 def _own_id(variable: str, default: int) -> int:
@@ -49,15 +48,13 @@ def create_pairing():
         return jsonify({"error": "This node was removed in another tab."}), 404
     offer = pairing.get_pairings().offer(node_id or None)
     version = app_version()
-    commit = protocol.build_sha()
     body = {
         "id": offer.id,
         "code": offer.code,
         "expires_at": offer.expires_at,
         "version": version,
         "released": is_release(version),
-        # GitHub finds a build's files by its full commit only.
-        "commit": commit if len(commit) == COMMIT_LEN else "",
+        "commit": protocol.full_build_sha(),
         "puid": _own_id("PUID", os.getuid()),
         "pgid": _own_id("PGID", os.getgid()),
     }

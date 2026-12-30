@@ -220,6 +220,10 @@ class NodeTaskDeletedError(NodeError):
     """The node refused a start whose task id this app had already deleted (409 ``task_deleted``): nothing ran."""
 
 
+class NodeUpdateRunningError(NodeError):
+    """The node is already updating itself (409 ``failed``): nothing new was started."""
+
+
 class NodeVersionError(NodeError):
     """The node took the task but runs another version or build than this app: it was replaced since its last health
     check, which would hold it. The task runs there until it is deleted, and other code may give another result."""
@@ -640,6 +644,8 @@ class NodeClient:
             raise NodeProtocolError(message, node=node if isinstance(node, dict) else None)
         if response.status_code == 409 and kind == protocol.KIND_TASK_DELETED:
             raise NodeTaskDeletedError(message)
+        if response.status_code == 409 and kind == protocol.KIND_FAILED:
+            raise NodeUpdateRunningError(message)
         if response.status_code == 400 and kind == protocol.KIND_FAILED:
             raise NodeCantStartError(message)
         if response.status_code == 400:
@@ -655,6 +661,15 @@ class NodeClient:
     def rescan_gpus(self) -> dict:
         """``POST /v1/gpus/rescan``: run GPU detection again and answer with the fresh list."""
         return self._call("POST", protocol.ROUTE_GPUS_RESCAN, json={}, read_timeout=GPU_RESCAN_TIMEOUT_S)
+
+    def update(self, version: str, commit: str) -> dict:
+        """``POST /v1/update``: install ``version``, built from ``commit``, in the background.
+
+        Raises:
+            NodeUpdateRunningError: It is already updating.
+            NodeRequestError: It can't update itself.
+        """
+        return self._call("POST", protocol.ROUTE_UPDATE, json={"version": version, "commit": commit})
 
     def access_check(self, mappings: list[protocol.PathMapping], files: list[dict]) -> dict:
         """``POST /v1/access-check`` for up to a few dozen ``{"path", "size", "mtime_ns"}`` files."""

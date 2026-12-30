@@ -1300,7 +1300,7 @@ Each entry in `warnings` has a `code`:
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version` and `this_app` (this app's `gpus`, `cpu`, `workers` and `running`). |
+| GET | `/api/nodes` | Every `NODE_ROW`, plus `app_version`, `app_commit`, `app_released` and `this_app` (this app's `gpus`, `cpu`, `workers` and `running`). `app_released` is `false` when the app runs a dev build. |
 | POST | `/api/nodes/probe` | `{"url", "key"}`. Reports what answers there and saves nothing. |
 | POST | `/api/nodes` | Add a node (the [`nodes`](#nodes) fields). `201` with its row. |
 | PUT | `/api/nodes/{id}` | Change `name`, `url`, `key`, `enabled` or `path_mappings`. |
@@ -1309,6 +1309,7 @@ Each entry in `warnings` has a `code`:
 | GET | `/api/nodes/pairing/{id}` | What became of a code. |
 | POST | `/api/nodes/check` | Check every enabled node in the background. `202`; rows show `checking` until done. |
 | POST | `/api/nodes/{id}/check` | Check one node the same way. |
+| POST | `/api/nodes/{id}/update` | Ask a node to update itself to this app's version. No body. `202` with its row. |
 | POST | `/api/nodes/{id}/rescan-gpus` | Detect its GPUs again. Returns the row. `502` if it can't be asked. |
 | POST | `/api/nodes/{id}/test-access` | Ask the node to find files from each enabled library. |
 | GET | `/api/nodes/{id}/suggested-mappings` | Suggested `path_mappings`, one per library folder. |
@@ -1327,6 +1328,14 @@ An unknown `id` is `404`.
   new address.
 - `DELETE` also removes a worker group that has no other device. It gets `409` with `used_by` while a Plex server uses
   the node, and returns `warning` when the workers couldn't be refreshed.
+
+#### Update a node from the API
+
+Only a node whose row has an `update` can update itself. `POST /api/nodes/{id}/update` gets `409` for any other node,
+for one that needs no update or is already updating, when the app is the older side, or when this app's build isn't
+published. It gets `502` if the node can't be asked.
+
+`app_commit` in `GET /api/nodes` is 40 hex digits, or empty when the app doesn't know its full commit.
 
 #### Node pairing, access test and log
 
@@ -1352,12 +1361,15 @@ A `NODE_ROW` never holds the key.
 | `last_called` | When it last called, in seconds since the epoch, or `null`. |
 | `enabled` | `false` for a paused node. |
 | `state`, `reason`, `busy`, `last_seen`, `checking` | Its current status. |
+| `cause` | Why an offline node is offline, or why a node needs an update (`app_behind`, `updating`). Empty otherwise. |
+| `update` | `{"state", "version", "message"}`, or `null` for a node that can't update itself. |
 | `used_by` | `{"groups", "servers"}`. A group's `only_node` is `true` when all its devices are on this node. |
 | `to_fix` | `{"must_fix", "recommended"}`. |
 | `workers` | A `{"device", "count"}` for each GPU with workers and for the CPU (`device` is `null`). |
 | `running` | The files its workers hold, each `{"title", "kind", "percent", "device", "on_cpu"}`. |
 
-`on_cpu` is `true` while a GPU worker does its file on the CPU, because its GPU couldn't.
+`on_cpu` is `true` while a GPU worker does its file on the CPU, because its GPU couldn't. The `state` in `update` is
+empty, `waiting`, `downloading`, `installing` or `failed`.
 
 #### Endpoints a worker node calls
 

@@ -40,8 +40,8 @@ usage() {
 Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode and
 start it now and at every login of this user. Settings → Nodes → Add node in the app writes the command for you.
 
-To update the node, use the new version's installer: New command on the node's Settings tab in the app writes the
-command. For a node added by address, download the installer's files again. The node keeps its settings.
+To update the node, click Update on its card in the app. The app either updates the node or gives the command to
+run here. The node keeps its settings, and its port unless --port names another.
 
 --commit is for an app that runs a dev build: the full commit it was built from. Add node writes it for you.
 --app and --code make the node connect to the app. A first install without them prints the node's address and key to
@@ -358,6 +358,7 @@ finish() {
     exit "$_code"
 }
 trap finish EXIT
+one_at_a_time "$install_dir/install.lock"
 
 # An update that stopped halfway left the marker: the node may be stopped, and the login item may be the new one.
 # Put back the last working environment and its login item. If this run then fails before it stops the node, finish
@@ -564,7 +565,8 @@ $(plist_env_entry PATH "$ffmpeg_dir:$env_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 $(plist_env_entry PYTHONNOUSERSITE 1)
 $(plist_env_entry CONFIG_DIR "$config_dir")
 $(plist_env_entry NODE_TEMP_DIR "$temp_dir")
-$(plist_env_entry NODE_PORT "$port")"
+$(plist_env_entry NODE_PORT "$port")
+$(plist_env_entry NODE_INSTALLER macos)"
 [[ -z "$app_url" ]] || extra+="
 $(plist_env_entry APP_URL "$app_url")"
 [[ -z "${code:-$kept_code}" ]] || extra+="

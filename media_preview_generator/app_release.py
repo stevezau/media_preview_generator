@@ -1,9 +1,12 @@
-"""Which versions are the app's own releases. Standard library only: ``scripts/refresh_release_notes.py`` runs without
-the app's packages."""
+"""Where the app is published and which versions are its own releases. Standard library only:
+``scripts/refresh_release_notes.py`` runs without the app's packages."""
 
 from __future__ import annotations
 
 import re
+
+REPOSITORY = "stevezau/media_preview_generator"
+API_URL = f"https://api.github.com/repos/{REPOSITORY}"
 
 # App releases are bare version tags; plugin and node releases have their own prefixes.
 _APP_TAG = re.compile(r"^v?\d+\.\d+\.\d+$")

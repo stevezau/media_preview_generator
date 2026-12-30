@@ -759,7 +759,7 @@ def _build_node_notifications() -> list[dict[str, Any]]:
     """
     from markupsafe import escape
 
-    from ..nodes.registry import get_registry
+    from ..nodes.registry import UPDATE_UPDATING, get_registry
     from ..nodes.settings import node_users
 
     views = get_registry().views()
@@ -771,6 +771,8 @@ def _build_node_notifications() -> list[dict[str, Any]]:
         for other in NODE_CARD_KINDS:
             if other != kind:
                 undismiss_session(node_notification_id(view.id, other))
+        if view.cause == UPDATE_UPDATING:
+            continue  # It is being seen to: "needs an update" would ask for what is already happening.
         users = node_users(view.id, groups, servers, switched_on_only=True)
         if not view.plex_db_unconfirmed:
             undismiss_session(node_notification_id(view.id, NODE_UNCONFIRMED))

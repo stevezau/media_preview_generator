@@ -54,8 +54,8 @@ use the GPU.
 
 ### Keep worker nodes up to date
 
-Whenever you update the app, update every worker node to the same version. Until then it shows **Update needed** and gets
-no work. See [Updating a node](guides.md#updating-a-node).
+A worker node must run the same version as the app. After you update the app,
+[update each node](guides.md#updating-a-node).
 
 ## Set up a Plex database node
 

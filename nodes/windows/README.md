@@ -122,12 +122,14 @@ The folder is `%LOCALAPPDATA%\MediaPreviewGenerator\node`. It holds the key and 
 
 ## Update
 
+When the node is too old, **Update** on its card in the app gives you the command
+([Updating a node](https://mediapreviewgenerator.dev/guides/#updating-a-node)). To update at any time:
+
 1. Download the newest release and unzip it.
 2. Run `install.ps1` again as the same user, with the options you installed with (`-Port`, `-PlexConfigDir`,
    `-AtStartup`, `-NoIcon`).
 
-The key and the undo record stay. The node's version doesn't have to match the app's, and the app shows **Update
-needed** when the node is too old.
+The key and the undo record stay. The node's version doesn't have to match the app's.
 
 ## Uninstall
 

@@ -69,19 +69,15 @@ The installer prints an address and a key. Then [finish in the app](#finish-in-t
 ### HDR files fail on a Mac
 
 If HDR10 files fail with "Filter not found", or Dolby Vision Profile 5 files fail with a message about
-`tonemap_videotoolbox`, the node's FFmpeg needs replacing. [Update the node](#update), even to the same version.
+`tonemap_videotoolbox`, the node's FFmpeg needs replacing.
+[Update the node by hand](#update-a-mac-node-by-hand), even to the same version.
 
 ## Update
 
-Update the node whenever you update the app. Every version needs its own installer. The node keeps its name, media
-folders and worker groups, and stops for a short time while it installs.
+After you update the app, click **Update** on the node's card. See
+[Updating a node](https://mediapreviewgenerator.dev/guides/#updating-a-node).
 
-### Update a Mac node that calls the app
-
-1. Open the node's **Settings** tab in the app and click **New command**.
-2. Run the command on this Mac. Add `--no-icon` to the end if you installed with it.
-
-### Update a Mac node added by address
+### Update a Mac node by hand
 
 Run these, with the new version in place of both `X.Y.Z`:
 

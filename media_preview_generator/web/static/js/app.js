@@ -2839,11 +2839,11 @@ function updateWorkerStatuses(workers) {
 // One name and colour per node state for every page that shows one (Nodes, Workers, the dashboard): red gets no
 // work (its Setup Health has a Must fix), amber still works in part, grey isn't checked yet or is switched off.
 // ``short`` is the "0 now" chip's text, the same words the server gives a member with no workers; ``causes`` the
-// ones for an offline node that answered (restarting, asking to wait), which has nothing to fix, and for a worker
-// node ahead of this app, where this app is the one to update.
+// ones for an offline node that answered (restarting, asking to wait), which has nothing to fix, for a worker node
+// ahead of this app, where this app is the one to update, and for a node that is updating.
 window.NODE_STATES = Object.freeze({
     ready: { tone: 'ok', label: 'Ready', short: '' },
-    update_needed: { tone: 'bad', label: 'Update needed', short: 'node needs an update', causes: { app_behind: 'app needs an update' } },
+    update_needed: { tone: 'bad', label: 'Update needed', short: 'node needs an update', causes: { app_behind: 'app needs an update', updating: 'node updating' } },
     access_problem: { tone: 'bad', label: 'Access problem', short: 'fix media access first' },
     gpu_lost: { tone: 'warn', label: 'GPU lost', short: 'GPU lost' },
     no_ffmpeg: { tone: 'bad', label: 'FFmpeg missing', short: 'FFmpeg missing on node' },

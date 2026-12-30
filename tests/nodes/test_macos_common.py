@@ -6,6 +6,7 @@ installers is declared readonly here before the helpers run.
 
 from __future__ import annotations
 
+import os
 import plistlib
 import re
 import socket
@@ -228,6 +229,22 @@ def test_allow_through_firewall_warns_when_a_silent_add_leaves_no_entry(tmp_path
         "Add it by hand in System Settings → Network → Firewall → Options: click + and choose that file.",
         "Other machines may not reach the node until then.",
     ]
+
+
+@pytest.mark.parametrize("set_", [True, False], ids=["asked", "not-asked"])
+def test_fail_also_writes_its_message_to_the_failure_file_when_asked(tmp_path, set_):
+    env = {**os.environ, "MPG_FAILURE_FILE": str(tmp_path / "failure") if set_ else ""}
+    result = run_bash('set -euo pipefail\nsource ./_common.sh\nfail "No disk" "space."', env=env)
+    assert (result.returncode, result.stderr) == (1, "No disk space.\n")
+    assert (tmp_path / "failure").exists() == set_
+    if set_:
+        assert (tmp_path / "failure").read_text() == "No disk space.\n"
+
+
+def test_a_failure_file_that_cant_be_written_changes_nothing(tmp_path):
+    env = {**os.environ, "MPG_FAILURE_FILE": str(tmp_path / "missing" / "failure")}
+    result = run_bash('set -euo pipefail\nsource ./_common.sh\nfail "No disk space."', env=env)
+    assert (result.returncode, result.stderr) == (1, "No disk space.\n")
 
 
 @pytest.mark.parametrize(

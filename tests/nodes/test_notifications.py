@@ -467,3 +467,8 @@ def test_a_switched_off_group_or_server_still_counts_as_using_the_node_for_used_
         "servers": [{"id": "p1", "name": "Home"}],
     }
     assert node_users("abc123", groups, servers, switched_on_only=True) == {"groups": [], "servers": []}
+
+
+def test_a_node_that_is_updating_raises_no_needs_an_update_card():
+    reason = "nuc is updating to 9.9.9."
+    assert _cards(_update_needed(reg.UPDATE_UPDATING, reason)) == []
