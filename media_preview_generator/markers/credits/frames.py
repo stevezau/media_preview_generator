@@ -190,10 +190,11 @@ def gpu_failure_lines(exc: BaseException) -> tuple[str, ...]:
 class SideDataTwiceError(FrameDecodeError):
     """ffmpeg refused the video for its side data before a frame was read (``side_data_twice_fix``), on any device.
 
-    ``drop_sei_bsf`` is what :func:`decode_command` takes to read it: see :func:`reading_side_data_once`."""
+    ``drop_sei_bsf`` is what :func:`decode_command` takes to read it: see :func:`reading_side_data_once`. A node's error
+    comes back with the message only (``nodes.remote_ops``): that node has already read the file both ways."""
 
-    def __init__(self, name: str, drop_sei_bsf: str) -> None:
-        super().__init__(f"{name} stores its 3D layout or rotation twice")
+    def __init__(self, message: str, drop_sei_bsf: str | None = None) -> None:
+        super().__init__(message)
         self.drop_sei_bsf = drop_sei_bsf
 
 
@@ -963,7 +964,7 @@ def run_decode(
         lines = stderr.decode("utf-8", "replace").splitlines()
         drop_sei_bsf = side_data_twice_fix(returncode, lines)
         if drop_sei_bsf is not None and not boxes:  # ``detect_boxes`` may keep what it was given
-            raise SideDataTwiceError(name, drop_sei_bsf)
+            raise SideDataTwiceError(f"{name} stores its 3D layout or rotation twice", drop_sei_bsf)
         lines = [line for line in lines if not SAYS_NOTHING_RE.search(line)]
         logger.debug("ffmpeg exited {} decoding {}; its last lines: {}", returncode, name, "\n".join(lines[-8:]))
         unstarted = setpriv_could_not_start(returncode, lines)
