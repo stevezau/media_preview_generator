@@ -260,6 +260,8 @@ class _FileRun:
         # checks their credits sections, ``credits.detector_due.server_credits_sections_ms``); their own turn reports
         # this read.
         self.servers_read = False
+        # What the store held when ``decisions`` were made (:meth:`_decide`).
+        self.decided_at: tuple[int, int] | None = None
 
     def run(self) -> ItemOutcome | None:
         """Run the stage.
@@ -477,7 +479,7 @@ class _FileRun:
         # forced run asks every source and runs every detector once, so no stale answer is left behind. A server never
         # asked for this file is still read once everything is decided: its own markers can shorten decided credits.
         # Once we publish to a server its markers are never read again, but for Jellyfin's when the file is redone.
-        self.decisions = decide_from_stored(ctx, self.rec, self.types, self.intro_limit)
+        self._decide()
         to_read = {
             spec.source
             for spec in ctx.local_detectors
@@ -522,14 +524,23 @@ class _FileRun:
                 ran = bool(pending)
                 if ran:
                     ctx.run_memo(path).clear()  # what the detectors' hooks read before they ran is out of date now
+                    self.decided_at = None  # and so is what was decided from it, stored answer or none
                     # Its Reading/result lines already said this: a later stage's "already decided" render of the
                     # same source (``log_source`` below) doesn't repeat it.
                     self.notes.logged_sources.add((source, ""))
             mark_refreshed(ctx, path, source)
             if not ctx.force:
-                self.decisions = decide_from_stored(ctx, self.rec, self.types, self.intro_limit)
+                self._decide()
             self._log_turn(source, ran=ran, read_deferred=read_deferred)
         return _Turns.TAKEN
+
+    def _decide(self) -> None:
+        """Decide from what is stored, unless nothing was stored since this run last did: most sources' answers are
+        saved ones, and deciding is most of the work of checking a file that is done."""
+        stored = self.ctx.store.reads_as_of()
+        if self.decided_at != stored:
+            self.decisions = decide_from_stored(self.ctx, self.rec, self.types, self.intro_limit)
+            self.decided_at = stored
 
     def _not_needed(self, source: Source) -> bool:
         """Whether a source's turn passes unasked because stored answers already decide everything."""

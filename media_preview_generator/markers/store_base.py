@@ -368,12 +368,17 @@ class StoreBase:
         finally:
             self._local.memo = None
 
+    def reads_as_of(self) -> tuple[int, int]:
+        """What this thread's reads are as of: the same value twice means nothing a cached read returns was written in
+        between, by any thread."""
+        return self.data_generation, getattr(self._local, "writes", 0)
+
     def _current_memo(self) -> dict | None:
         """This thread's read memo, emptied first when anything it read from may have changed since."""
         memo = getattr(self._local, "memo", None)
         if memo is None:
             return None
-        tag = (self.data_generation, getattr(self._local, "writes", 0))
+        tag = self.reads_as_of()
         if self._local.memo_tag != tag:
             memo.clear()
             self._local.memo_tag = tag

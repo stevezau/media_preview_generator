@@ -192,6 +192,21 @@ def test_hard_seasons_equal_the_reference(seed):
                 assert [tuple(r) for r in m.pair_runs(fps[x], fps[y])] == ref.runs(fps[x], fps[y], MIN_PTS)
 
 
+@pytest.mark.parametrize(
+    ("ours", "theirs"),
+    [
+        pytest.param(ours, ours + d, id=f"{ours:#x}{d:+d}")
+        for ours in (0, 1, 2, 2**14 - 1, 2**14, 2**31 - 1, 2**31, 5 * 2**14, 2**32 - 3, 2**32 - 2, 2**32 - 1)
+        for d in range(-3, 4)
+        if 0 <= ours + d < 2**32
+    ],
+)
+def test_values_are_alike_up_to_2_apart_anywhere_in_their_range(ours, theirs):
+    # The ends of the 32-bit range, and values either side of the borders the look-up cuts it at.
+    a, b = np.array([ours], dtype=np.uint32), np.array([theirs], dtype=np.uint32)
+    assert m._top_shifts(a, b) == ([0] if abs(ours - theirs) <= 2 else [])
+
+
 def test_long_shared_silences_are_matched_in_bounded_memory():
     # Chromaprint gives silence one constant value (0x256df977 for algorithm 1), so two long silent openings pair
     # every silent point of one with every silent point of the other: 1500 each is 2.25 million value matches.

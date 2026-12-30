@@ -12,7 +12,7 @@ import numpy as np
 from ..decide_model import MAX_INTRO_MS
 from ..decide_sources import MIN_SEASON_OPENINGS
 from . import POINT_S, matcher, season_files, title_text
-from .matcher import GAP_PTS, MAX_BIT_DIFF, IntroSegment, Run, popcount32
+from .matcher import GAP_PTS, MAX_BIT_DIFF, IntroSegment, Run
 from .season_files import season_and_episode
 from .season_matching import FILE_START_S, MIN_SHORT_OPENING_S, mostly_silence, opens_like_a_logo
 
@@ -99,7 +99,7 @@ def _runs_from_heads(own: np.ndarray, own_head: np.ndarray, other: np.ndarray, l
         if max(run.a_end_s - len(own_head) * POINT_S, run.b_end_s - OPENING_HEAD_S) > -PIECE_END_TOLERANCE_S:
             a, b = (own[round(run.a_start_s / POINT_S) :], other[round(run.b_start_s / POINT_S) :])
             n = min(len(a), len(b), longest)
-            alike = np.flatnonzero(popcount32(a[:n] ^ b[:n]) <= MAX_BIT_DIFF)
+            alike = np.flatnonzero(np.bitwise_count(a[:n] ^ b[:n]) <= MAX_BIT_DIFF)
             breaks = np.flatnonzero(np.diff(alike) > GAP_PTS)
             last = int(alike[breaks[0]] if len(breaks) else alike[-1])
             if last >= longest - GAP_PTS:

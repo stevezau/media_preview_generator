@@ -350,6 +350,27 @@ class TestStoredAnswers:
         out, _ = _run(ctx, media, _pubs(), stage="process")  # asked again next run
         assert detector.call_count == 2 and out.outcome_key == FileOutcome.PUBLISHED.value
 
+    def test_a_file_is_decided_again_after_a_detector_that_stored_nothing(self, store, media, monkeypatch):
+        """What the run had read of the season is read again then, and the decision was made from it."""
+        detector = MagicMock(side_effect=DetectorUnavailableError("Season 02 can't be read"))
+        decide_stored = MagicMock(wraps=pipeline.decide_from_stored)
+        monkeypatch.setattr(pipeline, "decide_from_stored", decide_stored)
+        real, seen = pipeline._FileRun._decide, []
+
+        def spied(run):
+            stored, before = store.reads_as_of(), decide_stored.call_count
+            real(run)
+            seen.append((detector.called, stored, decide_stored.call_count > before))
+
+        monkeypatch.setattr(pipeline._FileRun, "_decide", spied)
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=(_spec(detector),), settings_raw=INTRO_ONLY)
+        _run(ctx, media, _pubs(), stage="process")
+        (_, stored_before, _), (_, stored_after, decided_after) = next(
+            pair for pair in zip(seen, seen[1:], strict=False) if not pair[0][0] and pair[1][0]
+        )
+        assert stored_before == stored_after  # nothing was stored in between
+        assert decided_after
+
     def test_a_failed_read_beside_a_written_type_keeps_the_file_written(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         audio = _spec(MagicMock(side_effect=DetectorUnavailableError("fingerprint failed", this_file=True)))
