@@ -1063,13 +1063,23 @@ def test_integration_probe_unsafe_disables_skip_frame(tmp_path, loguru_caplog):
     run.has_duplicates.assert_not_called()
 
 
-def test_integration_a_video_with_few_frames_a_second_is_decoded_in_full(tmp_path):
-    """The frames nothing depends on can be seconds in a row there, so without them thumbnails would repeat."""
-    probe = "0.000000,0.000000,K_\n60.000000,60.000000,K_\n"
-    slideshow = run_with_fake_ffmpeg(tmp_path, video_path="/test/slides.mkv", probe_stdout=probe, frame_rate="1.000")
-    unknown = run_with_fake_ffmpeg(tmp_path, video_path="/test/film.mkv", probe_stdout=probe, frame_rate=None)
+@pytest.mark.parametrize(
+    ("frame_rate", "frame_rate_mode", "skipped"),
+    [("23.976", "CFR", "noref"), ("10.000", None, "noref"), ("1.000", "CFR", None), ("29.970", "VFR", None)]
+    + [(None, None, None)],
+)
+def test_integration_only_a_steady_frame_rate_leaves_frames_out(tmp_path, frame_rate, frame_rate_mode, skipped):
+    """In a slideshow or a screen recording a frame nothing depends on can stay for seconds: without it thumbnails
+    would repeat."""
+    run = run_with_fake_ffmpeg(
+        tmp_path,
+        video_path="/test/slides.mkv",
+        probe_stdout="0.000000,0.000000,K_\n60.000000,60.000000,K_\n",
+        frame_rate=frame_rate,
+        frame_rate_mode=frame_rate_mode,
+    )
 
-    assert [_skipped_frames(run.ffmpeg_argvs[0]) for run in (slideshow, unknown)] == [None, "noref"]
+    assert _skipped_frames(run.ffmpeg_argvs[0]) == skipped
 
 
 def test_integration_probe_inconclusive_disables_skip_frame(tmp_path, loguru_caplog):

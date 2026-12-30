@@ -102,12 +102,13 @@ def run_with_fake_ffmpeg(
     video_format: str | None = None,
     container: str | None = None,
     frame_rate: str | None = "23.976",
+    frame_rate_mode: str | None = "CFR",
     slow_path_callback: Callable[[], None] | None = None,
 ) -> FakeRun:
     """Run ``generate_images`` with only the subprocess and filesystem boundary faked.
 
-    ``video_format``, ``container`` and ``frame_rate`` are what MediaInfo reports; the rest is as for
-    :func:`_wire_integration_mocks`.
+    ``video_format``, ``container``, ``frame_rate`` and ``frame_rate_mode`` are what MediaInfo reports; the rest is as
+    for :func:`_wire_integration_mocks`.
     """
     with (
         patch("media_preview_generator.processing.media_details.MediaInfo") as mock_mediainfo,
@@ -138,7 +139,7 @@ def run_with_fake_ffmpeg(
             image_count=image_count,
         )
         info = mock_mediainfo.parse.return_value
-        info.video_tracks[0].frame_rate = frame_rate
+        info.video_tracks[0].frame_rate, info.video_tracks[0].frame_rate_mode = frame_rate, frame_rate_mode
         if video_format is not None:
             info.video_tracks[0].format, info.video_tracks[0].codec_id = video_format, None
         if container is not None:

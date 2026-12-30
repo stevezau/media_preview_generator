@@ -351,18 +351,21 @@ def is_avi_container(media_info: MediaInfo) -> bool:
     return any(track.format == "AVI" for track in getattr(media_info, "general_tracks", ()))
 
 
-def shows_few_frames(media_info: MediaInfo) -> bool:
-    """Whether the video is known to show under 10 frames a second, like a slideshow or a lecture capture.
+def has_steady_frame_rate(media_info: MediaInfo) -> bool:
+    """Whether the video is known to show at least 10 frames a second throughout, as films and episodes do.
 
-    The frames no other frame is predicted from can then be seconds of video in a row, so leaving them out would repeat
-    thumbnails.
+    In a slideshow or screen recording, a frame no other frame is predicted from can stay on screen for seconds, so
+    leaving it out would repeat the thumbnail before it.
 
     Args:
         media_info: The file's ``MediaInfo.parse`` result.
     """
+    tracks = media_info.video_tracks
+    if not tracks or tracks[0].frame_rate_mode == "VFR":
+        return False
     try:
-        return float(media_info.video_tracks[0].frame_rate) < 10
-    except (IndexError, TypeError, ValueError):
+        return float(tracks[0].frame_rate) >= 10
+    except (TypeError, ValueError):
         return False
 
 

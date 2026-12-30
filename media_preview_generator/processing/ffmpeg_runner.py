@@ -835,7 +835,8 @@ def _build_command(settings: _RunSettings, tier: _Tier, *, drop_sei_bsf: str | N
     elif tier.init_vulkan and settings.gpu is not None:
         args += ["-threads:v", "0"]
 
-    # Not for Dolby Vision Profile 5: its RPU data depends on the frames that would be skipped.
+    # Not for the runs that tone map Dolby Vision Profile 5: the RPU data they read depends on the frames that would be
+    # skipped.
     if not tier.init_vulkan:
         if tier.use_skip:
             args += ["-skip_frame:v", "nokey"]

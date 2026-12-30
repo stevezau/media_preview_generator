@@ -13,7 +13,7 @@ from tests.helpers.ffmpeg_runs import EXPECTED, FFMPEG_SIGNALLED, IO_ERROR, RAW_
 
 GENERATOR = "media_preview_generator.processing.generator"
 RPU_LINE = "[hevc @ 0x55a5] Multiple Dolby Vision RPUs found in one AU."
-REMUX = "filter_units=remove_types=62-63"
+ZSCALE_LINE = "[Parsed_zscale_1 @ 0x55a5] code 3074: no path between colorspaces"
 
 
 def _errors(outcome) -> list[str]:
@@ -35,20 +35,18 @@ def test_the_rerun_warning_says_what_the_fast_pass_did(ffmpeg_run):
 
 
 def test_a_file_that_fails_on_the_cpu_is_one_error_that_names_no_gpu(ffmpeg_run):
-    outcome = ffmpeg_run([(1, 0, RPU_LINE), (1, 0), (1, 0)], keyframe_gap=1.0)
+    outcome = ffmpeg_run([(1, 0, ZSCALE_LINE), (1, 0, ZSCALE_LINE)])
 
-    assert outcome.tiers == ["primary", "primary", "dv-safe"]
+    assert outcome.tiers == ["primary", "dv-safe"]
     (error,) = _errors(outcome)
     assert "produced no preview frames" in error
-    assert "Dolby Vision RPU parsing error" in error
+    assert "zscale colorspace conversion error" in error
     assert "GPU" not in error
     assert not any("failed on the CPU too" in line or "both failed" in line for line in outcome.warnings)
-    # No Dolby Vision file, so nothing to remove.
-    assert REMUX not in error
 
 
 def test_a_disk_that_stopped_the_last_run_is_reported_as_tried_again(ffmpeg_run):
-    outcome = ffmpeg_run([(1, 0, RPU_LINE), (1, 0), (-9, 0, generator.STALL_WATCHDOG_LINE)], keyframe_gap=1.0)
+    outcome = ffmpeg_run([(1, 0, ZSCALE_LINE), (-9, 0, generator.STALL_WATCHDOG_LINE)])
 
     (error,) = _errors(outcome)
     assert "tried again in a later job" in error
@@ -83,35 +81,22 @@ def test_a_cancel_that_came_with_the_end_of_ffmpeg_is_no_failure(ffmpeg_run):
         assert get_failures() == []
 
 
-@pytest.mark.parametrize("dolby_vision", [True, False], ids=["dolby-vision-with-hdr10-base", "plain-hdr10"])
-def test_the_remux_advice_is_only_for_dolby_vision_over_a_base_layer(ffmpeg_run, dolby_vision):
-    with (
-        patch.object(generator, "track_dynamic_range", return_value="hdr"),
-        patch.object(generator, "is_dolby_vision", return_value=dolby_vision),
-    ):
-        outcome = ffmpeg_run([(1, 0, RPU_LINE), (1, 0), (1, 0)], keyframe_gap=1.0)
-
-    (error,) = _errors(outcome)
-    assert (REMUX in error) is dolby_vision
-    assert "remove_dovi" not in error
-
-
 @pytest.mark.parametrize("gpu", ["NVIDIA", None])
-def test_what_skipping_frames_makes_ffmpeg_print_is_no_reason_for_a_preview_in_the_wrong_colors(ffmpeg_run, gpu):
-    """The first run already decodes the whole video, without the frames no other one needs: FFmpeg then prints the
-    line about every Dolby Vision video, and this one failed for another reason."""
-    with (
-        patch.object(generator, "track_dynamic_range", return_value="hdr"),
-        patch.object(generator, "is_dolby_vision", return_value=True),
-    ):
-        outcome = ffmpeg_run([(RAW_SIGSEGV, 0, RPU_LINE)], gpu=gpu, keyframe_gap=60.0)
+@pytest.mark.parametrize(
+    ("keyframe_gap", "runs"), [(1.0, 2), (60.0, 1)], ids=["keyframes-then-full-decode", "full-decode-only"]
+)
+def test_a_line_every_dolby_vision_film_prints_is_no_reason_for_a_preview_in_the_wrong_colors(
+    ffmpeg_run, gpu, keyframe_gap, runs
+):
+    """A run that skips frames prints it about healthy films too, so these failed for another reason."""
+    with patch.object(generator, "track_dynamic_range", return_value="hdr"):
+        outcome = ffmpeg_run([(RAW_SIGSEGV, 0, RPU_LINE)] * runs, gpu=gpu, keyframe_gap=keyframe_gap)
 
-    assert outcome.tiers == ["primary"]
+    assert outcome.tiers == ["primary"] * runs
     if gpu:
         assert isinstance(outcome.result, CodecNotSupportedError), "another GPU or the CPU makes it, in its colors"
     else:
-        (error,) = _errors(outcome)
-        assert REMUX not in error
+        assert len(_errors(outcome)) == 1
 
 
 def test_dolby_vision_on_an_sdr_curve_is_said_and_processed_as_sdr(ffmpeg_run):
