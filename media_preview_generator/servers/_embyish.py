@@ -961,7 +961,7 @@ class EmbyApiClient(MediaServer):
                     library_id=library_id,
                     title=title,
                     remote_path=version_path,
-                    added_at=parse_added_at(raw.get("DateCreated"), naive_is_utc=True),
+                    added_at=parse_added_at(raw.get("DateCreated")),
                     media_type=media_type,
                     series_id=metadata_id(raw.get("SeriesId")),
                     season_number=metadata_integer(raw.get("ParentIndexNumber")),

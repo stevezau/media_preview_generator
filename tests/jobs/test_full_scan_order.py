@@ -54,15 +54,14 @@ def test_full_scan_submits_requested_order(monkeypatch: pytest.MonkeyPatch, sort
         shuffle.assert_not_called()
     assert [item.canonical_path for item in items] == expected_paths
     assert len(query_calls) == 4
+    if server_type is ServerType.PLEX:
+        order = {"newest": "addedAt:desc,id:asc", "oldest": "addedAt:asc,id:asc"}.get(sort_by)
+        asked = {"type": "4" if kind == "episode" else "1"} | ({"sort": order} if order else {})
+        pages = [("1", 0), ("1", 2), ("2", 0), ("2", 2)]
+        assert query_calls == [{"section": section, "start": start, **asked} for section, start in pages]
+        return
     for query in query_calls:
-        if server_type is ServerType.PLEX:
-            expected_query = {"section": query["section"], "start": query["start"], "type": "1"}
-            if vendor == "plex_episode":
-                expected_query["type"] = "4"
-            if sort_by in ("newest", "oldest"):
-                expected_query["sort"] = "addedAt:desc,id:asc" if sort_by == "newest" else "addedAt:asc,id:asc"
-            assert query == expected_query
-        elif sort_by in ("newest", "oldest"):
+        if sort_by in ("newest", "oldest"):
             assert query["SortBy"] == "DateCreated"
             assert query["SortOrder"] == ("Descending" if sort_by == "newest" else "Ascending")
         else:

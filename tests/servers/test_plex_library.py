@@ -217,7 +217,8 @@ def _listing_wrapper(mock_config, metadata_type: str, videos: list[str], *, key:
 
     def query(_key, *, headers):
         start, size = int(headers["X-Plex-Container-Start"]), int(headers["X-Plex-Container-Size"])
-        return ElementTree.fromstring(f"<MediaContainer>{''.join(videos[start : start + size])}</MediaContainer>")
+        page = "".join(videos[start : start + size])
+        return ElementTree.fromstring(f'<MediaContainer totalSize="{len(videos)}">{page}</MediaContainer>')
 
     plex = MagicMock()
     plex.library.sections.return_value = [section]
@@ -273,6 +274,7 @@ class TestListItems:
             ('parentIndex="0" index="3"', "Test Show S00E03"),
             ('parentIndex="2024" index="112"', "Test Show S2024E112"),
             ('parentIndex="33"', "Test Show Pilot"),
+            ('parentIndex="-1" index="soon"', "Test Show Pilot"),
             ("", "Test Show Pilot"),
         ],
     )
@@ -347,12 +349,29 @@ class TestListItemsPaging:
         # No includeGuids: it doubles the time Plex takes, and a scan reads no ids.
         assert _asked(plex) == [(f"/library/sections/2/all?type={type_id}{sort}", start) for start in ("0", "2", "4")]
 
-    def test_asks_for_one_more_page_when_the_last_page_is_full(self, mock_config, monkeypatch):
+    @pytest.mark.parametrize(
+        ("pages", "total", "starts"),
+        [
+            (["ab", "cd"], ' totalSize="4"', ["0", "2"]),
+            (["ab", "cd", ""], "", ["0", "2", "4"]),
+            (["a", "bc", "d"], ' totalSize="4"', ["0", "1", "3"]),
+            (["ab", ""], ' totalSize="9"', ["0", "2"]),
+        ],
+        ids=["full-last-page", "no-total", "short-first-page", "total-never-reached"],
+    )
+    def test_the_listing_ends_at_the_servers_total(self, mock_config, monkeypatch, pages, total, starts):
         monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)
-        wrapper, plex = self._wrapper(mock_config, "episode", "abcd")
+        wrapper, plex = self._wrapper(mock_config, "episode", "")
+        listed = [
+            "".join(_video(f'ratingKey="{name}" title="{name}"', f"/data/{name}.mkv") for name in page)
+            for page in pages
+        ]
+        plex.query.side_effect = [
+            ElementTree.fromstring(f"<MediaContainer{total}>{page}</MediaContainer>") for page in listed
+        ]
 
-        assert len(list(wrapper.list_items("2"))) == 4
-        assert [start for _key, start in _asked(plex)] == ["0", "2", "4"]
+        assert [i.remote_path for i in wrapper.list_items("2")] == [f"/data/{n}.mkv" for n in "".join(pages)]
+        assert [start for _key, start in _asked(plex)] == starts
 
     def test_hands_on_items_before_fetching_the_next_page(self, mock_config, monkeypatch):
         monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)

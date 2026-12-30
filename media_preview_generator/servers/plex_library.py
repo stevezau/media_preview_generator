@@ -69,7 +69,7 @@ def library_videos_key(section_key: str | int, kind: str, *, sort: str = "") -> 
     Args:
         section_key: The library section's key.
         kind: The section's ``METADATA_TYPE``, one of ``PLEX_VIDEO_TYPE_IDS``.
-        sort: Plex sort, e.g. ``addedAt:desc``; empty for the library's own order.
+        sort: Plex sort, e.g. ``addedAt:desc``; empty for Plex's own order, which holds from page to page.
     """
     if kind == PHOTO_LIBRARY_KIND:
         return photo_videos_key(section_key, sort=sort or "addedAt:asc")
@@ -151,7 +151,11 @@ def listing_row(item: Any, kind: str) -> ListingRow:
 
 
 def _whole_number(value: str | None) -> int | None:
-    return int(value) if value and value.isdecimal() else None
+    try:
+        number = int(value or "")
+    except ValueError:
+        return None
+    return number if number >= 0 else None
 
 
 def _listed_items(video: ET.Element, kind: str, library_id: str) -> Iterator[MediaItem]:
@@ -164,8 +168,8 @@ def _listed_items(video: ET.Element, kind: str, library_id: str) -> Iterator[Med
     season, episode = _whole_number(video.get("parentIndex")), _whole_number(video.get("index"))
     original_title = None
     if kind == "episode":
-        named = title if season is None or episode is None else f"S{season:02d}E{episode:02d}"
-        title = f"{video.get('grandparentTitle') or ''} {named}".strip()
+        code = "" if season is None or episode is None else f"S{season:02d}E{episode:02d}"
+        title = plex_client.episode_title(video.get("grandparentTitle") or "", title, code)
     elif kind == "movie":
         original_title = different_title(video.get("originalTitle"), title)
     try:
@@ -271,7 +275,7 @@ class PlexLibrary(PlexConnection):
         """The raw ``<Video>`` elements of a listing, asked for a page at a time.
 
         Args:
-            key: The request path. It needs a sort that ends in a unique field, or pages can overlap.
+            key: The request path. If it has a sort, that must end in a unique field, or pages can overlap.
             cancel_check: Ends the wait for another try once it returns True.
 
         Raises:
@@ -288,9 +292,10 @@ class PlexLibrary(PlexConnection):
             )
             videos = page.findall("Video")
             yield from videos
-            if len(videos) < _LIST_ITEMS_PAGE_SIZE:
-                return
             start += len(videos)
+            total = _whole_number(page.get("totalSize"))
+            if not videos or (len(videos) < _LIST_ITEMS_PAGE_SIZE if total is None else start >= total):
+                return
 
     def list_items(
         self, library_id: str, *, sort_by: str | None = None, cancel_check: Callable[[], bool] | None = None

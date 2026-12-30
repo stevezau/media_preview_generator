@@ -303,11 +303,21 @@ def plex_server(
     return plex
 
 
+def episode_title(show: str, title: str, season_episode: str) -> str:
+    """How an episode is named to the user: ``Show S01E02``, or ``Show Title`` for one Plex has no number for."""
+    if not show:
+        return f"{title} {season_episode}".strip()
+    return f"{show} {season_episode or title}".strip()
+
+
 def build_episode_title(item: Any) -> str:
     """Build display title for episode media items."""
-    show_title = getattr(item, "grandparentTitle", "") or getattr(item, "title", "Unknown")
     season_episode = str(getattr(item, "seasonEpisode", "")).upper()
-    return f"{show_title} {season_episode}".strip()
+    return episode_title(
+        getattr(item, "grandparentTitle", "") or "",
+        getattr(item, "title", "") or "Unknown",
+        "" if "NONE" in season_episode else season_episode,  # plexapi writes a missing number as "None"
+    )
 
 
 def extract_item_locations(item: Any) -> list[str]:

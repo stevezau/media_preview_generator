@@ -121,7 +121,7 @@ def _rows_added_since(client: EmbyApiClient, params: dict[str, Any], cutoff: dat
     for raw in client.iter_items(params):
         if not isinstance(raw, dict):
             continue
-        added_at = parse_added_at(raw.get("DateCreated"), naive_is_utc=True)
+        added_at = parse_added_at(raw.get("DateCreated"))
         if added_at is None:
             logger.debug(
                 "Recently added scan left out {!r}: its added date {!r} can't be read.",

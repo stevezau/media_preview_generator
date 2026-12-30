@@ -143,15 +143,11 @@ def test_inclusive_calendar_range_uses_historical_dst_offset(new_york_timezone: 
 
 
 def test_vendor_naive_date_interpretation_and_invalid_dates(new_york_timezone: None) -> None:
-    naive = datetime(2024, 3, 10, 1, 30)
-    assert parse_added_at(naive, naive_is_utc=False) == datetime(2024, 3, 10, 6, 30, tzinfo=UTC)
-    assert parse_added_at(naive.isoformat(), naive_is_utc=True) == datetime(2024, 3, 10, 1, 30, tzinfo=UTC)
-    assert parse_added_at("2024-03-10T01:30:00+09:00", naive_is_utc=True) == datetime(2024, 3, 9, 16, 30, tzinfo=UTC)
-    assert parse_added_at("2024-03-10T01:30:00.1234567Z", naive_is_utc=True) == datetime(
-        2024, 3, 10, 1, 30, 0, 123456, tzinfo=UTC
-    )
+    assert parse_added_at("2024-03-10T01:30:00") == datetime(2024, 3, 10, 1, 30, tzinfo=UTC)
+    assert parse_added_at("2024-03-10T01:30:00+09:00") == datetime(2024, 3, 9, 16, 30, tzinfo=UTC)
+    assert parse_added_at("2024-03-10T01:30:00.1234567Z") == datetime(2024, 3, 10, 1, 30, 0, 123456, tzinfo=UTC)
     for invalid in (None, "bad", False, 123):
-        assert parse_added_at(invalid, naive_is_utc=True) is None
+        assert parse_added_at(invalid) is None
 
 
 def test_latest_distinct_seasons_per_show_preserves_versions_and_excludes_specials() -> None:
