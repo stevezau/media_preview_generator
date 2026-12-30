@@ -75,5 +75,8 @@ reviews someone else's, without running its code. `python .claude/hooks/review_p
 needs. Run them before opening a pull request: the required `ai-review` checks run the same ones. After changing a pull
 request's base, push a commit or reopen it. [.claude/README.md](.claude/README.md) says what is enforced.
 
+Merge `dev` into your branch only for a conflict, or when `dev` changed code yours relies on: each push reruns every
+check. `dev` runs them again after each merge, before the `:dev` image ships.
+
 To stop a mistake from coming back, use the first of these that can hold it: a lint rule or CI check, a test, a hook, a
 skill, a line in this file.

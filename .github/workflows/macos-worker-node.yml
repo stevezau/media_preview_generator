@@ -10,7 +10,7 @@ on:
   schedule:
     - cron: "17 5 * * 1"
   pull_request:
-    paths:
+    paths: &paths
       - "nodes/macos/install-worker.sh"
       - "nodes/macos/uninstall-worker.sh"
       - "nodes/macos/_common.sh"
@@ -28,6 +28,10 @@ on:
       - "tests/nodes/test_macos_*.py"
       - "tests/nodes/macos_sh.py"
       - ".github/workflows/macos-worker-node.yml"
+  # A pull request may merge without the latest dev in it, so two that clash first meet here.
+  push:
+    branches: [dev]
+    paths: *paths
   workflow_dispatch:
     inputs:
       icon_only:
