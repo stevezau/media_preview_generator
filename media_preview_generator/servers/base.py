@@ -812,8 +812,10 @@ class MediaServer(ABC):
         Args:
             targets: List of ``{flag, value, library_ids}`` rows. Omitting
                 ``library_ids`` (or passing ``None``) means "every library
-                this vendor supports for that flag"; server-wide flags
-                (e.g. Plex prefs) ignore ``library_ids`` entirely.
+                this vendor supports for that flag", on Emby and Jellyfin
+                without the ones Setup Health leaves alone because their
+                previews are off in this app; server-wide flags (e.g. Plex
+                prefs) ignore ``library_ids`` entirely.
 
         Returns:
             Same ``{"<library_id>:<flag>": "ok"|"error: ..."}`` shape as

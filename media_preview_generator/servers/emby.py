@@ -606,7 +606,7 @@ class EmbyServer(EmbyishHealthClient):
                     "phrase": "",
                     "body": (
                         "Stops Emby making its own chapter images during "
-                        "library scans, in libraries with Previews on here. Existing previews are kept."
+                        "library scans, in libraries with Previews on in this app. Existing previews are kept."
                     ),
                 },
             },
@@ -618,7 +618,7 @@ class EmbyServer(EmbyishHealthClient):
                     "phrase": "",
                     "body": (
                         "Lets Emby make its own chapter images during library scans again, in "
-                        "libraries with Previews on here. That is duplicate CPU work and loses no data. "
+                        "libraries with Previews on in this app. That is duplicate CPU work and loses no data. "
                         "Only turn it on if you plan to stop using this app for Emby previews."
                     ),
                 },

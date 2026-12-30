@@ -157,6 +157,8 @@ disk, and Jellyfin finds them again with its daily **Generate Trickplay Images**
 
 Per library on Jellyfin and Emby, server-wide on Plex.
 
+### Libraries with Previews off  <a id="previews-off"></a>
+
 On Jellyfin and Emby, a library with **Previews** off on the **Libraries** tab isn't checked or changed, unless it shares a
 folder with one that has it on.
 

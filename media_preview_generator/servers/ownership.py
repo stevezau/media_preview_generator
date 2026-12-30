@@ -25,7 +25,7 @@ import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from ..path_mapping import folder_form, library_local_folders, translated_paths
+from ..path_mapping import folder_form, local_folders, translated_paths
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
 
 
@@ -103,24 +103,13 @@ def _normalize_file(canonical_path: str) -> str:
     return folder_form(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
 
 
-def _local_folders(server: ServerConfig, library: Library) -> Iterator[str]:
-    """A library's folders on this machine, through the server's path mappings."""
-    for remote_path in library.remote_paths:
-        # An empty/whitespace remote path would normalise to "/" and
-        # match every absolute file path; reject those explicitly.
-        if (remote_path or "").strip():
-            for local_candidate in library_local_folders(remote_path, server.path_mappings):
-                if (local_candidate or "").strip():
-                    yield local_candidate
-
-
 # Per library, in match order: its folders in `folder_form`, each with the match it stands for.
 LibraryIndex = list[list[tuple[str, OwnershipMatch]]]
 
 
 def _folder_matches(server: ServerConfig, library: Library) -> Iterator[tuple[str, OwnershipMatch]]:
     """``(normalised folder, match)`` for each of a library's folders on this machine."""
-    for folder in _local_folders(server, library):
+    for folder in local_folders(library.remote_paths, server.path_mappings):
         yield folder_form(folder), OwnershipMatch(server.id, library.id, library.name, folder)
 
 
@@ -201,7 +190,11 @@ def paths_in_libraries(paths: Iterable[str], server: ServerConfig) -> set[str]:
     """
     if not server.enabled:
         return set()
-    folders = tuple(folder_form(folder) for library in server.libraries for folder in _local_folders(server, library))
+    folders = tuple(
+        folder_form(folder)
+        for library in server.libraries
+        for folder in local_folders(library.remote_paths, server.path_mappings)
+    )
     return {path for path in paths if _normalize_file(path).startswith(folders)}
 
 

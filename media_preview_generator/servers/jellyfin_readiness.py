@@ -975,7 +975,7 @@ class JellyfinReadiness(JellyfinPlugin, JellyfinTrickplayTasks):
             )
             enable_body = (
                 "Lets Jellyfin make its own previews during library scans again, in libraries with Previews "
-                "on here. That is duplicate CPU work and loses no data. Only turn it on if you want Jellyfin "
+                "on in this app. That is duplicate CPU work and loses no data. Only turn it on if you want Jellyfin "
                 "to take over previews and plan to stop using this app for those libraries."
             )
         elif plugin_installed is not None:
@@ -989,7 +989,7 @@ class JellyfinReadiness(JellyfinPlugin, JellyfinTrickplayTasks):
                 "first.</p>"
             )
             enable_body = (
-                "Turns Jellyfin's scan-time trickplay extraction on for libraries with Previews on here. "
+                "Turns Jellyfin's scan-time trickplay extraction on for libraries with Previews on in this app. "
                 "Without the Media Preview Bridge plugin, this is how a library scan picks up the previews of new "
                 "videos."
             )
@@ -1018,7 +1018,7 @@ class JellyfinReadiness(JellyfinPlugin, JellyfinTrickplayTasks):
                     "phrase": "",
                     "body": (
                         "Stops Jellyfin making its own trickplay previews during library scans, in "
-                        "libraries with Previews on here. Existing previews are kept."
+                        "libraries with Previews on in this app. Existing previews are kept."
                     ),
                 },
             }

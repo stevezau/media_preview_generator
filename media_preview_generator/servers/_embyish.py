@@ -29,7 +29,7 @@ from loguru import logger
 
 from ..config.limits import DEFAULT_SERVER_TIMEOUT
 from ..markers.external_ids import ORDER_UNKNOWN, is_season_folder
-from ..path_mapping import library_local_folders, normalize_path
+from ..path_mapping import local_folders, normalize_path
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
 from ..search.rank import filter_and_rank
@@ -408,19 +408,16 @@ class EmbyApiClient(MediaServer):
         """
         off = {lib.id for lib in self._config.libraries if not lib.enabled}
 
-        def local_folders(raw: dict) -> list[str]:
-            mappings = self._config.path_mappings or []
-            locations = [str(location) for location in raw.get("Locations") or [] if location]
-            return [
-                normalise_server_path(f) for location in locations for f in library_local_folders(location, mappings)
-            ]
+        def seen_here(raw: dict) -> list[str]:
+            locations = [str(location or "") for location in raw.get("Locations") or []]
+            return [normalise_server_path(folder) for folder in local_folders(locations, self._config.path_mappings)]
 
-        on_folders = [folder for lib_id, raw in folders if lib_id not in off for folder in local_folders(raw)]
+        on_folders = [folder for lib_id, raw in folders if lib_id not in off for folder in seen_here(raw)]
         return [
             (lib_id, raw)
             for lib_id, raw in folders
             if lib_id not in off
-            or any(is_inside(own, on) or is_inside(on, own) for own in local_folders(raw) for on in on_folders)
+            or any(is_inside(own, on) or is_inside(on, own) for own in seen_here(raw) for on in on_folders)
         ]
 
     def _update_video_library_options(
