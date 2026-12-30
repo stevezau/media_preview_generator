@@ -2033,6 +2033,17 @@ class TestSelfUpdate:
         assert resp.status_code == status
         assert str(error) in resp.get_json()["error"]
 
+    @pytest.mark.parametrize("version", ["9.9.8", APP_VERSION])
+    def test_a_paused_node_is_502_saying_so(self, client, nodes, version):
+        node_id, fake = self._node(client, nodes, version=version)
+        assert client.put(f"/api/nodes/{node_id}", json={"enabled": False}).status_code == 200
+
+        resp = client.post(f"/api/nodes/{node_id}/update")
+
+        assert resp.status_code == 502
+        assert resp.get_json()["error"] == "Couldn't ask nuc: Paused. Resume it on the Nodes page."
+        assert fake.updates == []
+
     def test_a_node_that_stopped_answering_is_502(self, client, nodes):
         node_id, fake = self._node(client, nodes)
         fake.info_answer = NodeUnreachableError("nuc didn't answer")

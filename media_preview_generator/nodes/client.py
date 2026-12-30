@@ -188,15 +188,23 @@ class NodeProtocolError(NodeError):
         message: What went wrong.
         node: The ``node`` block of a node that refused this app's protocol (it names the node's version); None when
             whatever answered isn't a node of this app (an older Plex helper answers without one).
+        update: That refusal's ``update`` block, from a node that can update itself.
         web_page: What answered sent a web page (HTML), not a node's JSON.
         app_instance: What answered is this app's web side (``protocol.APP_INSTANCE_HEADER``): its instance id.
     """
 
     def __init__(
-        self, message: str, *, node: dict | None = None, web_page: bool = False, app_instance: str = ""
+        self,
+        message: str,
+        *,
+        node: dict | None = None,
+        update: object = None,
+        web_page: bool = False,
+        app_instance: str = "",
     ) -> None:
         super().__init__(message)
         self.node = node
+        self.update = update
         self.web_page = web_page
         self.app_instance = app_instance
 
@@ -641,7 +649,7 @@ class NodeClient:
             raise NodeProtocolError(f"{self._address.name} doesn't know {path} (an older Plex database node?)")
         if response.status_code == 409 and kind == protocol.KIND_PROTOCOL:
             node = body.get("node")
-            raise NodeProtocolError(message, node=node if isinstance(node, dict) else None)
+            raise NodeProtocolError(message, node=node if isinstance(node, dict) else None, update=body.get("update"))
         if response.status_code == 409 and kind == protocol.KIND_TASK_DELETED:
             raise NodeTaskDeletedError(message)
         if response.status_code == 409 and kind == protocol.KIND_FAILED:

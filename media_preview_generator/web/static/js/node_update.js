@@ -21,7 +21,7 @@
 
     const modalEl = () => document.getElementById('nodeUpdateModal');
 
-    // The port of a Plex database node added by its address, whose installers go back to their own without it.
+    // The port of a Plex database node added by its address: the Windows installer goes back to its own without it.
     function otherPort(node) {
         if (node.connects === 'node' || !node.url) return '';
         try {
@@ -54,7 +54,6 @@
     // What to do on the node's machine: the instruction, the command ("" for none) and the lines under it.
     function steps(facts, node, choice) {
         if (!facts.kind) return {};
-        const port = otherPort(node);
         if (facts.kind === 'mac' && facts.worker) {
             const command = macCommand(facts);
             if (!command) return { blocked: NO_MAC };
@@ -63,14 +62,14 @@
         if (facts.kind === 'mac') {
             return {
                 title: 'Paste this into Terminal on that Mac, as the user Plex runs as. It may ask for your password.',
-                command: window.PlexDbNode.updates.mac(port),
+                command: window.PlexDbNode.updates.mac(),
                 hints: ['Add --no-icon or --plex-config-dir if you installed it with them.'],
             };
         }
         if (facts.kind === 'windows') {
             return {
                 title: 'Paste this into PowerShell on that PC, as the Windows user Plex runs as.',
-                command: window.PlexDbNode.updates.windows(port),
+                command: window.PlexDbNode.updates.windows(otherPort(node)),
                 hints: ['Add -AtStartup, -PlexConfigDir or -NoIcon if you installed it with them.'],
             };
         }
@@ -178,7 +177,7 @@
         const state = updateState();
         const comingBack = () => say('', 'spin', `Waiting for ${name} to come back on ${facts.version}…`);
         const doing = self && started && answers(node) ? state : '';
-        const failed = (reason) => say('bad', 'bi-exclamation-triangle-fill', reason.startsWith("Couldn't ") ? reason : `Couldn't update ${name}: ${reason}`);
+        const failed = (reason) => say('bad', 'bi-exclamation-triangle-fill', `Couldn't update ${name}`, [reason]);
         if (isBack()) say('ok', 'bi-check-circle-fill', `${name} is up to date`);
         else if (error) failed(error);
         else if (starting) say('', 'spin', 'Starting the update…');

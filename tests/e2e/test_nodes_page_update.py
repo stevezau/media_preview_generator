@@ -252,15 +252,13 @@ class TestPlexDatabaseNode:
         expect(_status(window)).to_have_text(f"Waiting for pc to come back on {AGENT_VERSION}…")
         save_evidence(window.locator(".modal-content"), "update-windows.png")
 
-    @pytest.mark.parametrize("url,flag", [("http://m.lan:9494", ""), ("http://m.lan:9500", " --port 9500")])
-    def test_mac_downloads_and_installs_without_a_key(
-        self, authed_page: Page, app_url: str, url: str, flag: str
-    ) -> None:
+    @pytest.mark.parametrize("url", ["http://m.lan:9494", "https://node.example:8443"])
+    def test_mac_downloads_and_installs_without_a_key_or_port(self, authed_page: Page, app_url: str, url: str) -> None:
         _, window = _show(authed_page, app_url, _old(roles=["plex_db"], connects="address", url=url))
 
         command = _command(window)
         _syntax_ok(command)
-        assert command.splitlines()[-1] == f"  ./PlexDbNode-macos/install.sh --allow-firewall{flag}"
+        assert command.splitlines()[-1] == "  ./PlexDbNode-macos/install.sh --allow-firewall"
         assert f"{RELEASES}/marker-agent-v{AGENT_VERSION}/PlexDbNode-macos.tar.gz" in command
         assert "NODE_KEY" not in command
 
@@ -312,7 +310,8 @@ class TestUpdateNow:
         reason = "The download stopped. Its log is /tmp/install.log."
         api, window = _show(authed_page, app_url, _self_updating("failed", reason))
 
-        expect(_status(window)).to_have_text(f"Couldn't update Mac: {reason}")
+        expect(_status(window).locator(".np-title")).to_have_text("Couldn't update Mac")
+        expect(_status(window).locator(".sm-hint")).to_have_text(reason)
         expect(window.locator(".np-cmd-text")).to_be_visible()
         assert _command(window) == _mac_command()
         # Why it failed comes before the ways to try again.
@@ -325,17 +324,11 @@ class TestUpdateNow:
         expect(_status(window)).to_have_text("Waiting for the files on it to finish…")
         assert len(api.bodies("POST", "/nodes/n-mac/update")) == 1
 
-    def test_a_reason_that_is_a_sentence_already_is_shown_as_it_is(self, authed_page: Page, app_url: str) -> None:
-        reason = "Couldn't update: files were still running on this node after 30 minutes."
-        _, window = _show(authed_page, app_url, _self_updating("failed", reason))
-
-        expect(_status(window)).to_have_text(reason)
-
     def test_a_refusal_gives_way_to_the_update_that_runs_after_all(self, authed_page: Page, app_url: str) -> None:
         api, window = _show(authed_page, app_url, _self_updating())
-        api.failures["update"] = (409, {"error": "Couldn't update Mac: This node is already updating."})
+        api.failures["update"] = (409, {"error": "Mac didn't start the update: This node is already updating."})
         window.get_by_role("button", name="Update now").click()
-        expect(_status(window)).to_have_text("Couldn't update Mac: This node is already updating.")
+        expect(_status(window)).to_contain_text("Mac didn't start the update: This node is already updating.")
 
         api.nodes[0]["update"] = {"state": "downloading", "version": APP_VERSION, "message": ""}
 
@@ -400,7 +393,8 @@ class TestUpdateNow:
 
         window.get_by_role("button", name="Update now").click()
 
-        expect(_status(window)).to_have_text("Couldn't update Mac: Mac didn't answer.")
+        expect(_status(window).locator(".np-title")).to_have_text("Couldn't update Mac")
+        expect(_status(window).locator(".sm-hint")).to_have_text("Mac didn't answer.")
         expect(window.get_by_role("button", name="Try again")).to_be_visible()
 
     def test_reopening_it_while_the_node_updates_shows_it_running(self, authed_page: Page, app_url: str) -> None:

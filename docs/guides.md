@@ -704,8 +704,7 @@ A worker node you added by address can call the app instead. It keeps its name, 
 3. On Docker, add the `APP_URL` and `NODE_CODE` it shows to the container's environment variables, then recreate the
    container. On a Mac, run the installer command it shows.
 
-For a node that already calls the app, **Reconnect this node** on the same tab makes a new command. Use it for a node
-that lost its settings or moved to another machine.
+For a node that already calls the app, **Reconnect this node** on the same tab makes a new command.
 
 ### When the app's address changes
 
@@ -750,10 +749,11 @@ Watchtower can update the node if it and the app use a tag that moves, such as `
 
 #### Update a worker node on a Mac
 
-Click **Update now**. The node finishes the files it is working on, installs the app's version and comes back.
+Click **Update now**. The node finishes the files it is working on, installs the app's version from GitHub and comes
+back. If files are still running after 30 minutes, the update stops. Click **Try again** when they finish.
 
 When the window has no **Update now**, paste the command it shows into Terminal on that Mac. A node added by address
-always needs the command. A node that calls the app needs the command once, to get the button.
+always needs the command. A node that calls the app needs it once, and updates from the window after that.
 
 Add `--no-icon` to the end of the command if you installed the node with it.
 
@@ -761,8 +761,8 @@ Add `--no-icon` to the end of the command if you installed the node with it.
 
 Its version doesn't have to match the app's. Its card shows **Update needed** when it is too old.
 
-On Docker, follow the steps for how you installed it. On Windows or a Mac, run the command the window shows on that
-machine. Keep a Docker node's `/config`, which holds the loudness undo record.
+On Docker, choose how you installed it and follow the steps the window shows. Keep the node's `/config`, which holds the
+loudness undo record. On Windows or a Mac, run the command the window shows on that machine.
 
 ### Removing a node
 

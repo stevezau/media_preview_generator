@@ -974,6 +974,25 @@ class TestUpdateRoute:
         assert client.post("/v1/update", json=UPDATE).status_code == 401
         assert update.started == []
 
+    @pytest.mark.parametrize("asked", [str(protocol.NODE_PROTOCOL + 1), ""])
+    def test_an_app_of_another_protocol_can_ask_and_follow_it(self, make_app, asked):
+        update = FakeUpdate()
+        client = self._client(make_app, update)
+        headers = {**HEADERS, protocol.PROTOCOL_HEADER: asked}
+
+        assert client.post("/v1/update", headers=headers, json=UPDATE).status_code == 202
+        assert update.started == [("9.9.10", COMMIT)]
+
+        refused = client.get("/v1/info", headers=headers)
+        assert refused.status_code == 409
+        assert refused.get_json()["error"]["kind"] == protocol.KIND_PROTOCOL
+        assert refused.get_json()["update"] == {"state": "waiting", "version": "9.9.10", "message": ""}
+
+    def test_a_node_that_cant_update_itself_refuses_another_protocol_without_the_block(self, make_app):
+        headers = {**HEADERS, protocol.PROTOCOL_HEADER: str(protocol.NODE_PROTOCOL + 1)}
+        refused = make_app().test_client().get("/v1/info", headers=headers)
+        assert refused.status_code == 409 and "update" not in refused.get_json()
+
     def test_a_running_update_is_409_with_its_block(self, make_app):
         from media_preview_generator.nodes.server.self_update import UpdateRunning
 

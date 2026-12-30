@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
+from media_preview_generator import __file__ as package_file
 from media_preview_generator.nodes import protocol
 
 
@@ -54,3 +57,9 @@ def test_finite_number_refuses_everything_that_isnt_one(value):
 def test_a_node_is_the_older_side_only_when_every_protocol_it_lists_is_older(spoken, older):
     """Anything else has moved past this app: "update the node" again would send the user in a circle."""
     assert protocol.only_older(spoken, 3) is older
+
+
+def test_the_update_window_knows_the_same_running_states():
+    script = Path(package_file).parent / "web/static/js/node_update.js"
+    listed = re.search(r"const RUNNING = \[(.*?)\];", script.read_text(encoding="utf-8"))
+    assert set(re.findall(r"'(\w+)'", listed.group(1))) == protocol.UPDATE_RUNNING

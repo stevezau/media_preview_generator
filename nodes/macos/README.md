@@ -90,7 +90,7 @@ The folder is `~/Library/Application Support/MediaPreviewGenerator/node`. It hol
 
 ## Update
 
-When the node is too old, **Update** on its card in the app gives you the command
+When the node is too old, **Update** on its card in the app shows the command
 ([Updating a node](https://mediapreviewgenerator.dev/guides/#updating-a-node)). To update at any time:
 
 1. Download the newest release and unpack it.

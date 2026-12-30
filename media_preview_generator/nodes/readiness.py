@@ -47,6 +47,7 @@ from .registry import (
     STATE_OFFLINE,
     STATE_TEMP_PROBLEM,
     STATE_UPDATE_NEEDED,
+    STATES_NOT_ANSWERING,
     UPDATE_APP_BEHIND,
     NodeDetails,
     NodeView,
@@ -648,7 +649,7 @@ def node_readiness(
     """
     view = details.view
     sections = [_section("node_connection", "Connection", _connection(details, app_version, app_build, node_uid))]
-    usable = view.state not in (STATE_DISABLED, STATE_OFFLINE, STATE_CONNECTING, STATE_KEY_REFUSED, STATE_DUPLICATE)
+    usable = view.state not in STATES_NOT_ANSWERING
     worker = protocol.ROLE_WORKER in view.roles or not view.roles
     if usable and worker:
         sections.append(_section("node_media_access", "Media access", _media_access(details)))

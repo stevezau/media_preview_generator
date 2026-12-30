@@ -35,9 +35,8 @@ from ...nodes.link.hub import get_links
 from ...nodes.mappings import library_roots, run_test_access, suggested_mappings_for
 from ...nodes.readiness import cached_file_checks, node_readiness, to_fix
 from ...nodes.registry import (
-    STATE_CONNECTING,
-    STATE_OFFLINE,
     STATE_UPDATE_NEEDED,
+    STATES_NOT_ANSWERING,
     NodeDetails,
     app_version,
     client_for,
@@ -621,7 +620,7 @@ def self_update_node(node_id: str):
     name = record.get("name") or "The node"
     registry = get_registry()
     details = registry.details(node_id)
-    if details is None or details.info is None or details.view.state in (STATE_OFFLINE, STATE_CONNECTING):
+    if details is None or details.info is None or details.view.state in STATES_NOT_ANSWERING:
         reason = details.view.reason if details else ""
         return jsonify({"error": f"Couldn't ask {name}: {reason or 'it has not answered yet'}"}), 502
     commit = protocol.full_build_sha()
@@ -632,7 +631,7 @@ def self_update_node(node_id: str):
     try:
         answer = client_for(record).update(version, commit)
     except (NodeUpdateRunningError, NodeRequestError) as exc:
-        return jsonify({"error": f"Couldn't update {name}: {exc}"}), 409
+        return jsonify({"error": f"{name} didn't start the update: {exc}"}), 409
     except NodeError as exc:
         return jsonify({"error": f"Couldn't ask {name}: {exc}"}), 502
     logger.info("Asked {} to update from {} to {}", name, details.view.version, version)

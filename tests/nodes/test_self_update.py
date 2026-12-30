@@ -29,7 +29,7 @@ COMMIT = "0123456789abcdef" * 2 + "01234567"
 VERSION = "5.8.2.dev48+gabc.d20261230"
 OLD_VERSION = "5.8.1"
 OLD_COMMIT = "f" * 40
-FILES = ("install-worker.sh", "_common.sh", "micromamba.pins", "worker-env.lock", "uninstall-worker.sh")
+FILES = ("_common.sh", "install-worker.sh", "worker-env.lock", "a-later-installers.file")
 
 # Records its environment and arguments, then does what the files in HOME tell it to. The arguments come last: the tests
 # wait for them, and then read the rest.
@@ -51,6 +51,10 @@ class GitHub(ThreadingHTTPServer):
         self.compare: dict[str, tuple[int, str]] = {"main": (200, "ahead"), "dev": (200, "ahead")}
         self.files: dict[str, tuple[int, bytes]] = {name: (200, f"# {name}\n".encode()) for name in FILES}
         self.files["install-worker.sh"] = (200, INSTALLER.encode())
+        self.folder: tuple[int, object] = (
+            200,
+            [*({"name": name, "type": "file"} for name in FILES), {"name": "icon", "type": "dir"}],
+        )
         self.asked: list[str] = []
 
     def server_bind(self) -> None:
@@ -83,6 +87,10 @@ class _Handler(BaseHTTPRequestHandler):
             branch = path.rsplit("...", 1)[1]
             status, verdict = self.server.compare[branch]
             self._send(status, json.dumps({"status": verdict}).encode())
+            return
+        if path == "/api/contents/nodes/macos":
+            status, listing = self.server.folder
+            self._send(status, json.dumps(listing).encode())
             return
         name = path.rsplit("/", 1)[1]
         status, body = self.server.files.get(name, (404, b""))
@@ -210,11 +218,39 @@ def test_a_commit_on_main_or_dev_is_installed(make, github, home, main, dev, ask
     github.compare = {"main": main, "dev": dev}
     _installed(make, home)
 
-    compares = [path for path in github.asked if path.startswith("/api/")]
-    assert compares == [f"/api/compare/{COMMIT}...{branch}?per_page=1&page=2" for branch in asked]
-    downloads = [path for path in github.asked if path.startswith("/raw/")]
-    assert downloads == [f"/raw/{COMMIT}/nodes/macos/{name}" for name in self_update.FILES]
-    assert sorted(self_update.FILES) == sorted(FILES)
+    compares = [f"/api/compare/{COMMIT}...{branch}?per_page=1&page=2" for branch in asked]
+    downloads = [f"/raw/{COMMIT}/nodes/macos/{name}" for name in FILES]
+    assert github.asked == [*compares, f"/api/contents/nodes/macos?ref={COMMIT}", *downloads]
+
+
+def test_every_file_beside_the_installer_is_there_for_it(make, github, home):
+    _installed(make, home)
+    installer = make.folder / "installer"
+    assert {path.name: path.read_bytes() for path in installer.iterdir()} == {
+        name: body for name, (_status, body) in github.files.items()
+    }
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        (404, {"message": "Not Found"}),
+        (200, {"message": "a file, not a folder"}),
+        (200, ["install-worker.sh"]),
+        (200, [{"name": "_common.sh", "type": "file"}]),
+        (200, [{"name": "install-worker.sh", "type": "file"}, {"name": "../node.json", "type": "file"}]),
+        (200, [{"name": "install-worker.sh", "type": "file"}, {"name": "..", "type": "file"}]),
+    ],
+    ids=["missing", "not-a-list", "not-entries", "no-installer", "outside-the-folder", "parent"],
+)
+def test_a_folder_list_that_cant_be_used_runs_nothing(make, github, home, folder):
+    github.folder = folder
+    update = make()
+    update.start(VERSION, COMMIT)
+
+    assert _state(update, "failed")["message"].startswith("Couldn't download the installer: ")
+    assert not [path for path in github.asked if path.startswith("/raw/")]
+    assert not (home / "args.txt").exists()
 
 
 @pytest.mark.parametrize(
@@ -334,12 +370,18 @@ def test_the_update_folder_is_private(make, home):
 
 
 def test_it_waits_for_the_files_running_here(make, github, home):
-    busy = [1]
+    busy, counted = [1], []
     (home / "hold").write_text("")
-    update = make(running=lambda: busy[0])
+
+    def running() -> int:
+        counted.append(busy[0])
+        return busy[0]
+
+    update = make(running=running)
     update.start(VERSION, COMMIT)
 
-    assert _state(update, "waiting") == {"state": "waiting", "version": VERSION, "message": ""}
+    wait_for(lambda: len(counted) >= 3)
+    assert update.block() == {"state": "waiting", "version": VERSION, "message": ""}
     assert not github.asked
     busy[0] = 0
     _state(update, "installing")
@@ -380,7 +422,7 @@ def test_an_unexpected_error_is_said_without_its_class(make, loguru_caplog):
     update.start(VERSION, COMMIT)
 
     assert _state(update, "failed")["message"] == (
-        "Couldn't update: an unexpected error stopped it. The node's log has the details."
+        "An unexpected error stopped the update. The node's log has the details."
     )
     assert "boom" in loguru_caplog.text
 
@@ -475,7 +517,7 @@ def test_a_restart_while_the_installer_runs_reads_as_installing_until_it_stops(m
     _installed(make, home)
 
     # The restored old node: the installer is still running, and isn't its child.
-    old = make(spawn=None)
+    old = make()
     assert old.block() == {"state": "installing", "version": VERSION, "message": ""}
     with pytest.raises(self_update.UpdateRunning):
         old.start(VERSION, COMMIT)
@@ -500,7 +542,7 @@ def _end_installer(make, home: Path) -> None:
 
 def _write(folder: Path, **fields: object) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    record = {"version": VERSION, "commit": COMMIT, "message": "", "pid": None, "started_at": 0, **fields}
+    record = {"version": VERSION, "commit": COMMIT, "message": "", "pid": None, **fields}
     (folder / "update.json").write_text(json.dumps(record))
 
 

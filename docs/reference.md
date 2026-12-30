@@ -1331,9 +1331,14 @@ An unknown `id` is `404`.
 
 #### Update a node from the API
 
-Only a node whose row has an `update` can update itself. `POST /api/nodes/{id}/update` gets `409` for any other node,
-for one that needs no update or is already updating, when the app is the older side, or when this app's build isn't
-published. It gets `502` if the node can't be asked.
+Only a node whose row has an `update` can update itself. `POST /api/nodes/{id}/update` gets `409` when:
+
+- the node's row has no `update`
+- the node needs no update, or is already updating
+- the app is older than the node
+- the app's build isn't published
+
+It gets `502` when the node isn't answering or is paused.
 
 `app_commit` in `GET /api/nodes` is 40 hex digits, or empty when the app doesn't know its full commit.
 

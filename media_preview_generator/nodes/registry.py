@@ -53,6 +53,8 @@ STATE_TEMP_PROBLEM = "temp_problem"
 STATE_DISABLED = "disabled"
 # The machine is already added as another node (the same node id answers at both addresses).
 STATE_DUPLICATE = "duplicate"
+# In these the node didn't just answer as itself, so what is kept about it is an old answer (or another machine's).
+STATES_NOT_ANSWERING = frozenset({STATE_CONNECTING, STATE_OFFLINE, STATE_KEY_REFUSED, STATE_DISABLED, STATE_DUPLICATE})
 
 # Why an offline node gets no work (``NodeView.cause``): only "didn't answer" and "not a node" are about its address.
 OFFLINE_UNREACHABLE = "unreachable"
@@ -1675,8 +1677,7 @@ class NodeRegistry:
                 )
             except NodeProtocolError as exc:
                 if exc.node is not None:
-                    block = _node_answer({"node": exc.node}).get("node", {})
-                    return self._other_protocol(name, block)
+                    return self._other_protocol(name, _node_answer({"node": exc.node, "update": exc.update}))
                 if linked:
                     return _unreadable_answer(name, linked=True)
                 return self._probe_legacy(record)
@@ -1726,19 +1727,21 @@ class NodeRegistry:
             cause=OFFLINE_UNREACHABLE,
         )
 
-    def _other_protocol(self, name: str, block: dict) -> _Outcome:
+    def _other_protocol(self, name: str, refusal: dict) -> _Outcome:
         """A node that refused this app's node protocol: one of the two needs an update (it is a node: no ping)."""
+        block = refusal.get("node", {})
         version = str(block.get("version") or "")
         roles = tuple(r for r in (block.get("roles") or []) if r in protocol.ROLES)
         reason, cause = other_protocol(name, block, self._app_version())
-        return _Outcome(
+        outcome = _Outcome(
             STATE_UPDATE_NEEDED,
             reason,
-            info={"node": dict(block)},
+            info={**refusal, "node": dict(block)},
             version=version,
             roles=roles,
             cause=cause,
         )
+        return _while_updating(outcome, name)
 
     def _read_info(self, record: dict, info: dict) -> _Outcome:
         return _while_updating(self._judge_info(record, info), str(record.get("name") or "The node"))
