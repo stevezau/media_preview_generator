@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from unittest.mock import MagicMock
+from xml.etree import ElementTree
 
 import pytest
 import requests
@@ -273,9 +274,9 @@ class TestWhatTheJobHears:
     def test_a_plex_listing_that_fails_is_reported(self, failing, monkeypatch):
         config = _config(ServerType.PLEX, _library("Films"))
         client = PlexServer(config)
-        section = _plex_section("films", "Films", error=requests.ConnectionError("Plex went away"))
         plex = MagicMock()
-        plex.library.sections.return_value = [section]
+        plex.library.sections.return_value = [_plex_section("films", "Films")]
+        plex.query.side_effect = requests.ConnectionError("Plex went away")
         if failing == "sections":
             plex.library.sections.side_effect = requests.ConnectionError("Plex went away")
         monkeypatch.setattr(client, "connect", lambda: plex)
@@ -328,11 +329,9 @@ class TestWhatTheJobHears:
         self, scan, failing_start, listed, monkeypatch
     ):
         def section(key: str) -> MagicMock:
-            def search(*, container_start: int = 0, **_kwargs: object) -> list:
-                if key == "films" and container_start >= failing_start:
+            def search(**_kwargs: object) -> list:
+                if key == "films":
                     raise ValueError("cut short")
-                if container_start:
-                    return []
                 movie = MagicMock(ratingKey=key, title=f"{key}-1", locations=[f"/m/{key}.mkv"], media=[])
                 movie.addedAt = datetime.now()
                 movie.originalTitle = None
@@ -343,9 +342,17 @@ class TestWhatTheJobHears:
             fake.search.side_effect = search
             return fake
 
+        def query(request: str, *, headers: dict[str, str]) -> ElementTree.Element:
+            key, start = request.split("/")[3], int(headers["X-Plex-Container-Start"])
+            if key == "films" and start >= failing_start:
+                raise ValueError("cut short")
+            video = f'<Video ratingKey="{key}" title="{key}-1"><Media><Part file="/m/{key}.mkv"/></Media></Video>'
+            return ElementTree.fromstring(f"<MediaContainer>{'' if start else video}</MediaContainer>")
+
         monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 1)
         plex = MagicMock()
         plex.library.sections.return_value = [section("films"), section("shows")]
+        plex.query.side_effect = query
         monkeypatch.setattr(PlexServer, "connect", lambda _self: plex)
         config = _config(ServerType.PLEX, _library("Films"), _library("Shows"))
 

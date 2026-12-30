@@ -39,7 +39,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, MediaServer, ServerConfig
 from ..servers.plex import PlexServer
 from ..servers.plex_chapters import chapter_images_folder, chapter_manifest_path
 from ..servers.plex_item_data import preview_flag_shown
-from ..servers.plex_library import photo_videos_key
+from ..servers.plex_library import library_videos_key
 from ..voice.guard import create_voice_db
 from ..voice.plex_db import mark_done, mark_of
 from .disk import DiskLook, unseen_previews
@@ -672,11 +672,10 @@ def _count_from_api(
             cell = Cell(CellState.COUNTED)
             library_todo: list[TodoFile] = []
             try:
+                kind = "movie" if scope.is_movie_library else "episode"
                 if scope.kind == PHOTO_LIBRARY_KIND:
-                    key = photo_videos_key(scope.library_id, sort="addedAt:desc")
-                else:
-                    item_type = _MOVIE if scope.is_movie_library else _EPISODE
-                    key = f"/library/sections/{scope.library_id}/all?type={item_type}&sort=addedAt:desc,id:asc"
+                    kind = PHOTO_LIBRARY_KIND
+                key = library_videos_key(scope.library_id, kind, sort="addedAt:desc")
                 for video in cast(PlexServer, server).listing_videos(key, cancel_check=cancel_check):
                     if cancel_check():
                         raise CheckCancelled()

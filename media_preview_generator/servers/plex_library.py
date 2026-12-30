@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Collection, Iterator
-from functools import partial
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import quote
 
@@ -12,7 +12,7 @@ from loguru import logger
 
 from ..path_mapping import expand_path_mapping_candidates
 from ..rating_key import bare_rating_key
-from ..scan_filters import metadata_id, metadata_integer, parse_added_at
+from ..scan_filters import metadata_id, metadata_integer
 from ..search import SearchQuery
 from ..search.rank import filter_and_rank
 from ..utils import redact_secrets
@@ -43,6 +43,9 @@ _LIST_ITEMS_PAGE_SIZE = 1000
 # A section's ``METADATA_TYPE`` -> the ``type=`` id of the videos it lists. Libraries of any other type hold none.
 PLEX_VIDEO_TYPE_IDS: dict[str, int] = {"movie": 1, "episode": 4, PHOTO_LIBRARY_KIND: 12}
 
+# A job's order by date added -> Plex's sort.
+_ADDED_SORTS = {"newest": "addedAt:desc", "oldest": "addedAt:asc"}
+
 
 def photo_videos_key(section_key: str | int, *, sort: str, added_since: int = 0) -> str:
     """The Plex request that lists every video in a photo library.
@@ -58,6 +61,22 @@ def photo_videos_key(section_key: str | int, *, sort: str, added_since: int = 0)
     return f"/library/sections/{section_key}/all?type=12&addedAt>>={added_since}&sort={sort},id:asc"
 
 
+def library_videos_key(section_key: str | int, kind: str, *, sort: str = "") -> str:
+    """The Plex request that lists every video in a library.
+
+    It doesn't ask for external ids: finding them takes Plex as long as the rest of the listing, and no scan reads them.
+
+    Args:
+        section_key: The library section's key.
+        kind: The section's ``METADATA_TYPE``, one of ``PLEX_VIDEO_TYPE_IDS``.
+        sort: Plex sort, e.g. ``addedAt:desc``; empty for the library's own order.
+    """
+    if kind == PHOTO_LIBRARY_KIND:
+        return photo_videos_key(section_key, sort=sort or "addedAt:asc")
+    key = f"/library/sections/{section_key}/all?type={PLEX_VIDEO_TYPE_IDS[kind]}"
+    return f"{key}&sort={sort},id:asc" if sort else key
+
+
 def _search_hubs(plex: Any, query: SearchQuery, limit: int) -> list[Any]:
     """Ask Plex's own search for a query.
 
@@ -69,38 +88,6 @@ def _search_hubs(plex: Any, query: SearchQuery, limit: int) -> list[Any]:
         plex_client.retry_plex_call(plex.search, query=query.raw.strip(), limit=limit) if "_" in query.raw else []
     )
     return as_typed or plex_client.retry_plex_call(plex.search, query=query.title, limit=limit)
-
-
-def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dict[str, Any]) -> Iterator[Any]:
-    """Yield a library section's items, asking Plex for one page at a time.
-
-    Each page is dropped before the next is fetched, so a full listing never holds the whole library.
-
-    Args:
-        section: The plexapi library section to list.
-        retry: ``retry_plex_call``, applied to each page request.
-        search_kwargs: Extra ``section.search()`` arguments (sort, libtype). A photo library uses only ``sort``.
-
-    Yields:
-        plexapi items in the order Plex returns them.
-    """
-    start = 0
-    fetch: Callable[..., Any] = section.search
-    if section.METADATA_TYPE == PHOTO_LIBRARY_KIND:
-        key = photo_videos_key(section.key, sort=search_kwargs.get("sort", "addedAt:asc"))
-        fetch, search_kwargs = partial(section._server.fetchItems, key), {}
-    while True:
-        page = retry(
-            fetch,
-            container_start=start,
-            container_size=_LIST_ITEMS_PAGE_SIZE,
-            maxresults=_LIST_ITEMS_PAGE_SIZE,
-            **search_kwargs,
-        )
-        yield from page
-        if len(page) < _LIST_ITEMS_PAGE_SIZE:
-            return
-        start += len(page)
 
 
 def _hit_locations(hit: Any) -> list[str]:
@@ -142,30 +129,6 @@ def _plex_item_id(m: Any) -> str:
     return key.rsplit("/", 1)[-1] if key else key
 
 
-def _extract_plex_bundle_metadata(m: Any) -> tuple[tuple[str, str], ...]:
-    """Capture every MediaPart's ``(hash, file)`` pair from a plexapi item.
-
-    plexapi's ``section.search()`` returns Movie/Episode objects with
-    ``item.media[*].parts[*]`` already loaded — including the ``hash``
-    attribute that PlexBundleAdapter would otherwise re-fetch one item
-    at a time via ``/library/metadata/{id}/tree``. Capturing the hash
-    here turns N sequential network round-trips per scan into 0.
-
-    Returns an empty tuple when the item carries no parts (rare, but
-    can happen for items still being analysed). The publisher then
-    falls back to the per-item ``/tree`` lookup so behaviour matches
-    the pre-streamlining path for un-indexed items.
-    """
-    pairs: list[tuple[str, str]] = []
-    for media in getattr(m, "media", None) or []:
-        for part in getattr(media, "parts", None) or []:
-            h = str(getattr(part, "hash", "") or "")
-            f = str(getattr(part, "file", "") or "")
-            if h and f:
-                pairs.append((h, f))
-    return tuple(pairs)
-
-
 class ListingRow(NamedTuple):
     """What a scan lists for one Plex item."""
 
@@ -185,6 +148,44 @@ def listing_row(item: Any, kind: str) -> ListingRow:
     title = plex_client.build_episode_title(item) if kind == "episode" else str(getattr(item, "title", "") or "")
     original_title = different_title(_listed_original_title(item), title) if kind == "movie" else None
     return ListingRow(_plex_item_id(item), title, original_title, plex_client.extract_item_locations(item))
+
+
+def _whole_number(value: str | None) -> int | None:
+    return int(value) if value and value.isdecimal() else None
+
+
+def _listed_items(video: ET.Element, kind: str, library_id: str) -> Iterator[MediaItem]:
+    """The media items of one ``<Video>`` of a listing: one per file, as :func:`listing_row` explains.
+
+    Read from the XML itself: plexapi's objects for a library of 100,000 episodes take half a minute of processor time,
+    and it asks Plex again for each item that lacks a field.
+    """
+    title = video.get("title") or ""
+    season, episode = _whole_number(video.get("parentIndex")), _whole_number(video.get("index"))
+    original_title = None
+    if kind == "episode":
+        named = title if season is None or episode is None else f"S{season:02d}E{episode:02d}"
+        title = f"{video.get('grandparentTitle') or ''} {named}".strip()
+    elif kind == "movie":
+        original_title = different_title(video.get("originalTitle"), title)
+    try:
+        added_at = datetime.fromtimestamp(int(video.get("addedAt") or ""), UTC)
+    except (ValueError, OverflowError, OSError):
+        added_at = None
+    for part in video.iterfind("Media/Part"):
+        if file := (part.get("file") or "").strip():
+            yield MediaItem(
+                id=video.get("ratingKey") or "",
+                library_id=library_id,
+                title=title,
+                remote_path=file,
+                added_at=added_at,
+                media_type=kind,
+                series_id=metadata_id(video.get("grandparentRatingKey")),
+                season_number=season,
+                year=metadata_integer(_whole_number(video.get("year")), minimum=1),
+                original_title=original_title,
+            )
 
 
 def _part_files(item: Any) -> list[str]:
@@ -308,8 +309,7 @@ class PlexLibrary(PlexConnection):
             Exception: A page couldn't be read. The items yielded by then are only part of the library.
         """
 
-        retry = partial(plex_client.retry_plex_call, cancel_check=cancel_check)
-        sections = retry(self.connect().library.sections)
+        sections = plex_client.retry_plex_call(self.connect().library.sections, cancel_check=cancel_check)
         target = section_by_key(sections, library_id)
         if target is None:
             raise LookupError(
@@ -318,13 +318,6 @@ class PlexLibrary(PlexConnection):
                 "libraries you want to process."
             )
 
-        search_kwargs = {}
-        if sort_by == "newest":
-            search_kwargs["sort"] = "addedAt:desc"
-        elif sort_by == "oldest":
-            search_kwargs["sort"] = "addedAt:asc"
-        if target.METADATA_TYPE == "episode":
-            search_kwargs["libtype"] = "episode"
         if target.METADATA_TYPE not in PLEX_VIDEO_TYPE_IDS:
             logger.info(
                 "Skipping Plex library {} (unsupported METADATA_TYPE={})",
@@ -340,28 +333,10 @@ class PlexLibrary(PlexConnection):
             _LIST_ITEMS_PAGE_SIZE,
         )
         listed = 0
-        for m in _search_in_pages(target, retry, search_kwargs):
+        key = library_videos_key(target.key, kind, sort=_ADDED_SORTS.get(sort_by or "", ""))
+        for video in self.listing_videos(key, cancel_check=cancel_check):
             listed += 1
-            row = listing_row(m, kind)
-            if not row.locations:
-                continue
-            # The shared ``bundle_metadata`` holds every version's (hash, file) pair; PlexBundleAdapter picks each
-            # version's bundle hash by matching the per-item path.
-            bundle_md = _extract_plex_bundle_metadata(m)
-            for location in row.locations:
-                yield MediaItem(
-                    id=row.item_id,
-                    library_id=str(target.key),
-                    title=row.title,
-                    remote_path=location,
-                    bundle_metadata=bundle_md,
-                    added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
-                    media_type=kind,
-                    series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
-                    season_number=metadata_integer(getattr(m, "parentIndex", None)),
-                    year=metadata_integer(getattr(m, "year", None), minimum=1),
-                    original_title=row.original_title,
-                )
+            yield from _listed_items(video, kind, str(target.key))
         logger.info("Plex library {!r}: received {} {}(s) from the server.", target.title, listed, kind)
 
     def _ranked_hits(self, query: str, limit: int) -> tuple[SearchQuery, list[tuple[str, Any]]]:
