@@ -37,6 +37,11 @@ DROP_REPEATED_PICTURES = ("-frame_drop_threshold", "0.5")
 _DV5_PEAK_OPTS = "desat=0:tradeoff=0"
 
 
+# Leaves out a frame that comes after a later one. Where packets were dropped, a decoder can hand on the next keyframe
+# before the last frames it held, and ``fps`` would then show one of those for the keyframe.
+FRAMES_IN_ORDER_FILTER = "select='isnan(prev_selected_pts)+gt(pts,prev_selected_pts)'"
+
+
 def build_fps_filter(fps_value: float) -> str:
     """Return the ``fps`` filter that picks one thumbnail per interval, thumbnail *i* at ``i / fps_value`` seconds.
 
