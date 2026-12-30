@@ -28,9 +28,9 @@ class FakeOptions:
         self.devices.append((devices, options))
 
 
-def ep_device(ep_name: str) -> types.SimpleNamespace:
+def ep_device(ep_name: str, **ep_metadata: str) -> types.SimpleNamespace:
     """An ``OrtEpDevice`` as far as the session builders read it."""
-    return types.SimpleNamespace(ep_name=ep_name)
+    return types.SimpleNamespace(ep_name=ep_name, ep_metadata=ep_metadata)
 
 
 def vaapi_node() -> tuple[str, str] | None:

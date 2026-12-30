@@ -170,8 +170,10 @@ RUN echo "apt packages as of ${APT_PACKAGES_DATE}" && \
 # Install pre-built wheels from builder (no compiler needed)
 COPY --from=builder /wheels /tmp/wheels
 ENV PIP_BREAK_SYSTEM_PACKAGES=1
+# OpenVINO reads credits on Intel GPUs only, so its CPU and NPU parts (76 MB) go.
 RUN pip3 install --no-cache-dir --no-index /tmp/wheels/*.whl \
     --ignore-installed blinker && \
+    find /usr/local/lib -name 'libopenvino_intel_[cn]pu_plugin.so' -delete && \
     rm -rf /tmp/wheels
 
 # The dedicated patched binary is used only for Plex loudness analysis.

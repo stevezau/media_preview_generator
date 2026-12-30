@@ -39,6 +39,106 @@ from tests.markers.fakes import infos_in, warnings_in
 NO_VULKAN = VulkanProbeResult(device=None, is_software=False)
 
 
+class TestOpenVino:
+    """An Intel GPU that runs through its GuC firmware is read with OpenVINO, and with WebGPU once that fails."""
+
+    ASK = {"gpu": "INTEL", "gpu_device_path": "/dev/dri/renderD128"}
+    KEY = "/dev/dri/renderD128"
+
+    def test_an_intel_gpu_is_read_with_openvino(self, envs, loguru_caplog):
+        env = envs(openvino=True)
+        for _ in range(2):
+            assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.pool.read_text(PLANES, **self.ASK) == [["0 boxes read on openvino"], ["9 boxes read on openvino"]]
+        assert env.backends() == [(self.KEY, "openvino", True)]
+        assert env.specs[0].pci_bus_id == "0000:00:02.0"
+        assert env.pool.backend_of("INTEL", self.KEY) == "openvino"
+        assert env.pool.device_status() == [{"key": self.KEY, "backend": "openvino", "reason": ""}]
+        assert f"Credit text detection on {self.KEY}: GPU with OpenVINO (median 9.0 ms" in loguru_caplog.text
+
+    @pytest.mark.parametrize(
+        ("gpu", "path", "guc", "installed"),
+        [
+            ("INTEL", "/dev/dri/renderD128", False, "1.9.0"),
+            ("INTEL", "/dev/dri/renderD128", True, None),
+            ("AMD", "/dev/dri/renderD128", True, "1.9.0"),
+            ("NVIDIA", "cuda:0", True, "1.9.0"),
+        ],
+        ids=["intel-without-guc", "not-installed", "amd", "nvidia"],
+    )
+    def test_everything_else_is_read_with_webgpu(self, envs, monkeypatch, gpu, path, guc, installed):
+        env = envs(openvino=guc)
+        monkeypatch.setattr(th, "_package_version", lambda name: installed)
+        assert env.pool.detect_boxes(PLANES, gpu=gpu, gpu_device_path=path) == ANSWER
+        assert env.backends() == [(path, "webgpu", True)]
+
+    @pytest.mark.parametrize(
+        ("mode", "why"),
+        [
+            ("selftest-cpu", "the GPU got 3 of 31 test pictures wrong"),
+            ("session-failed", "session failed"),
+            ("bad-ready", "hello"),
+            ("crash-on-request", "the helper exited (9)"),
+            ("error-reply", "boom"),
+        ],
+    )
+    def test_openvino_failing_moves_the_gpu_to_webgpu_and_the_request_with_it(self, envs, loguru_caplog, mode, why):
+        env = envs(openvino=True, modes={"openvino": mode})
+        reported: list[str] = []
+        for _ in range(2):
+            assert env.pool.detect_boxes(PLANES, **self.ASK, on_cpu=reported.append) == ANSWER
+        # WebGPU passes an accuracy check of its own, and OpenVINO isn't tried again.
+        assert env.backends() == [(self.KEY, "openvino", True), (self.KEY, "webgpu", True)]
+        assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
+        assert reported == []  # no file was read on the CPU
+        assert warnings_in(loguru_caplog) == []
+        [line] = [text for text in infos_in(loguru_caplog) if "OpenVINO can't be used" in text]
+        assert line.startswith(f"Credits on {self.KEY}: OpenVINO can't be used on this GPU, so WebGPU reads them: ")
+        assert why in line
+        [details] = _bug_report_details(loguru_caplog)
+        assert details["engine"] == "openvino" and why in details["error"]
+        assert "openvino_ep" in details
+
+    def test_both_failing_is_the_gpu_failing(self, envs, clock, loguru_caplog):
+        env = envs(openvino=True, modes={"openvino": "crash-on-request", "webgpu": ["crash-on-request", "ok"]})
+        reported: list[str] = []
+        assert env.pool.detect_boxes(PLANES, **self.ASK, on_cpu=reported.append) == ANSWER
+        assert [backend for _, backend, _ in env.backends()] == ["openvino", "webgpu", "cpu"]
+        assert len(reported) == 1 and "It's tried again shortly" in reported[0]
+        assert len(warnings_in(loguru_caplog)) == 1
+        clock.advance(th.GPU_RETRY_BASE_S + 1)
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
+
+    def test_one_that_left_on_its_idle_timer_starts_again_with_openvino(self, envs):
+        env = envs(openvino=True, idle_exit_s=0.3)
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.procs[0].wait(timeout=10) == th.IDLE_EXIT_CODE
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.backends() == [(self.KEY, "openvino", True), (self.KEY, "openvino", False)]
+
+    def test_the_other_workers_requests_move_too_when_one_helper_crashes(self, envs, release):
+        env = envs(openvino=True, modes={"openvino": ["held", "crash-on-request"]})
+        release()
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        release.hold_again()
+        state = env.pool._gpus[self.KEY]
+        busy = Concurrent(lambda: env.pool.read_text(PLANES, **self.ASK))
+        wait_for(lambda: not state.slots.idle)
+        crashed = Concurrent(lambda: env.pool.read_text(PLANES, **self.ASK))
+        wait_for(lambda: state.openvino_off)
+        release()
+        # What the busy OpenVINO helper answers after the crash isn't used either.
+        on_webgpu = ["0 boxes read on webgpu"], ["9 boxes read on webgpu"]
+        assert busy.join() == ([[*on_webgpu]], [])
+        assert crashed.join() == ([[*on_webgpu]], [])
+        assert env.backends()[:3] == [
+            (self.KEY, "openvino", True), (self.KEY, "openvino", False), (self.KEY, "webgpu", True),
+        ]  # fmt: skip
+        assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
+        assert state.on_openvino == set()
+
+
 class TestRouting:
     def test_a_cpu_worker_uses_the_cpu_helper(self, envs):
         env = envs()
@@ -60,7 +160,7 @@ class TestRouting:
         assert started["MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"] == "1"
         assert env.pool.backend_of("NVIDIA", "cuda:0") == "webgpu"
         assert (
-            "Credit text detection on cuda:0: GPU (median 9.0 ms per frame, CPU 18.0 ms; GPU/CPU 0.5 per round), "
+            "Credit text detection on cuda:0: GPU with WebGPU (median 9.0 ms per frame, CPU 18.0 ms; GPU/CPU 0.5 per round), "
             "pinned to 0000:02:00.0" in loguru_caplog.text
         )
 

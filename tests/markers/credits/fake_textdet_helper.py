@@ -2,13 +2,13 @@
 the nth box at ``[n, 2n, n + 10, 2n + 12]`` so a test can tell the positions apart; a read request gets one line per
 frame, ``"<n> boxes read on <backend>"``.
 
-    python fake_textdet_helper.py --backend cpu|webgpu --mode MODE [--idle-exit-s S] [--no-selftest]
+    python fake_textdet_helper.py --backend cpu|webgpu|openvino --mode MODE [--idle-exit-s S] [--no-selftest]
 
 Modes: ok, slow (each answer takes 0.5 s), held (each answer waits until the file $FAKE_RELEASE_FILE exists),
 selftest-cpu (the self-test found other boxes than the CPU, 3 of 31 pictures wrong), selftest-blank (the same,
 but the GPU found no text in the 2 pictures it got wrong),
 software-adapter (WebGPU would run on llvmpipe), scripts-on-cpu (on the GPU, but the other scripts' models read on
-the CPU), session-failed (the WebGPU session failed: not a verdict on the GPU),
+the CPU), session-failed (the GPU session failed: not a verdict on the GPU),
 crash-on-request, crash-after-reply, idle-exit-on-request, idle-exit-slow-shutdown
 (closes its pipes on a request, then takes 0.5 s to exit 75, so the answer stream ends before poll() has a code),
 hang-on-request, hang-start, bad-ready, hang-on-exit, error-reply, hold-stdin (never reads; a process in its own
@@ -74,12 +74,12 @@ def main() -> int:
         out.write(b"hello\n")
         out.flush()
         time.sleep(3600)
-    webgpu = args.backend == "webgpu"
-    on_cpu = webgpu and args.mode in ("selftest-cpu", "selftest-blank", "software-adapter", "session-failed")
+    gpu = args.backend in ("webgpu", "openvino")
+    on_cpu = gpu and args.mode in ("selftest-cpu", "selftest-blank", "software-adapter", "session-failed")
     backend = "cpu" if on_cpu else args.backend
     selftest = (
         None
-        if (not webgpu or args.no_selftest or args.mode in ("software-adapter", "session-failed"))
+        if (not gpu or args.no_selftest or args.mode in ("software-adapter", "session-failed"))
         else {"gpu_ms": 9.0, "cpu_ms": 18.0, "ratio": 0.5, **SELFTEST_COUNTS.get(args.mode, SELFTEST_COUNTS["ok"])}
     )
     ready = {"ready": True, "backend": backend, "selftest": selftest, "reason": ""}

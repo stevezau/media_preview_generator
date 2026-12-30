@@ -1000,6 +1000,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "onnxruntime" },
+    { name = "onnxruntime-ep-openvino", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "onnxruntime-ep-webgpu", marker = "platform_machine == 'x86_64' or sys_platform == 'darwin'" },
     { name = "opencv-python-headless" },
     { name = "pillow" },
@@ -1067,6 +1068,7 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.5.0" },
     { name = "numpy", specifier = ">=2.0,<3" },
     { name = "onnxruntime", specifier = "==1.32.0" },
+    { name = "onnxruntime-ep-openvino", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", specifier = "==1.9.0" },
     { name = "onnxruntime-ep-webgpu", marker = "platform_machine == 'x86_64' or sys_platform == 'darwin'", specifier = "==0.6.0" },
     { name = "opencv-python-headless", specifier = "==5.1.0.95" },
     { name = "pillow", specifier = ">=13.0.0,<14" },
@@ -1370,6 +1372,14 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/67/12/c7a4ddc0e13e34ca16306b952ccc65be3fba1ef67eee96461c55bb3d155d/onnxruntime-1.32.0-cp314-cp314-win_arm64.whl", hash = "sha256:b33d822c19d036944bd969491d20095fc8def8ad0f32a969f6376df7568c0344", size = 16480674, upload-time = "2026-11-13T11:07:09.399Z" },
     { url = "https://files.pythonhosted.org/packages/f4/36/3a7a2333b88b7cb30b7b63185467f0476fd78e72ec33a51592edd3c3ead3/onnxruntime-1.32.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:2c4338c899144fd055a86c1d89424001db60e48a474e198c0fd0d1d577e4b663", size = 23204967, upload-time = "2026-11-13T11:07:12.639Z" },
     { url = "https://files.pythonhosted.org/packages/c2/db/80ef2ff511eb24c21eebea2649a4d2db611107fb35171bf4fd2515ae1070/onnxruntime-1.32.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:b224d11cfaecc95b85bdbd69f1673a984c7879af5823bb3ff377b9cb90b176fc", size = 27798510, upload-time = "2026-11-13T11:07:15.734Z" },
+]
+
+[[package]]
+name = "onnxruntime-ep-openvino"
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d8/01/456c195870a76af4e035046042910b4974d52ea5a8fb268765eea14e1766/onnxruntime_ep_openvino-1.9.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:dc354a128868312a98bce8adf2540b8eb4c40190f307d55f2227d8979b28bc40", size = 53313683, upload-time = "2026-12-15T09:34:42.784Z" },
 ]
 
 [[package]]

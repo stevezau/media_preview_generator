@@ -88,7 +88,7 @@ def _credit_text(gpu_type: str, device: str) -> dict[str, Any] | None:
     row = next((row for row in module.credits_text_devices() if row["key"] == key), None)
     if row is None or row["backend"] == "untested":
         return None
-    return {"on_gpu": row["backend"] == "webgpu", "reason": row["reason"]}
+    return {"on_gpu": row["backend"] in module.GPU_BACKENDS, "reason": row["reason"]}
 
 
 def _load1() -> float | None:

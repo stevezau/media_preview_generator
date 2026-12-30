@@ -46,9 +46,9 @@ class TestModel:
         ("builder", "check", "webgpu"),
         [
             ("cpu_session", "verify_model", False),
-            ("webgpu_session", "verify_model", True),
+            ("gpu_session", "verify_model", True),
             ("script_cpu_session", "verify_script_model", False),
-            ("script_webgpu_session", "verify_script_model", True),
+            ("script_gpu_session", "verify_script_model", True),
         ],
     )
     def test_every_session_checks_its_own_model_and_runs_the_same_basic_graph(

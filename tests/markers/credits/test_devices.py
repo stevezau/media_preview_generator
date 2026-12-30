@@ -298,7 +298,18 @@ def test_choose_ep_device(metadatas, pci, expected):
 
 @pytest.mark.parametrize(
     ("metadata", "expected"),
-    [(NVIDIA_CARD, "0000:02:00.0"), ({}, None), ({"pci_bus_id": "not a bus id"}, None)],
+    [
+        (NVIDIA_CARD, "0000:02:00.0"),
+        ({}, None),
+        ({"pci_bus_id": "not a bus id"}, None),
+        # OpenVINO's metadata, as onnxruntime-ep-openvino 1.9.0 writes it.
+        ({"ov_device": "GPU.0", "DEVICE_PCI_INFO": "{domain: 0 bus: 0 device: 0x2 function: 0}"}, "0000:00:02.0"),
+        (
+            {"ov_device": "GPU.1", "DEVICE_PCI_INFO": "{domain: 0x1 bus: 0xc1 device: 0x1f function: 0x3}"},
+            "0001:c1:1f.3",
+        ),
+        ({"ov_device": "GPU.0", "DEVICE_PCI_INFO": "unknown"}, None),
+    ],
 )
 def test_ep_device_pci_bus_id(metadata, expected):
     assert devices.ep_device_pci_bus_id(metadata) == expected
