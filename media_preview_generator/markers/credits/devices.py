@@ -1,4 +1,4 @@
-"""Which physical GPU a worker's device is, and which WebGPU EP device matches it."""
+"""Which physical GPU a worker's device is, and which plugin EP device matches it."""
 
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ from ...subprocesses.bounded_process import run_bounded
 
 # The metadata key onnxruntime-ep-webgpu 0.3.0 puts a device's PCI address under (measured).
 PCI_METADATA_KEYS: tuple[str, ...] = ("pci_bus_id",)
+# OpenVINO's, as onnxruntime-ep-openvino 1.9.0 writes it: "{domain: 0 bus: 0 device: 0x2 function: 0}", in hexadecimal.
+OPENVINO_PCI_METADATA_KEY = "DEVICE_PCI_INFO"
+_OPENVINO_PCI_RE = re.compile(r"\{domain: (\w+) bus: (\w+) device: (\w+) function: (\w+)\}")
 SYSFS_PCI_DEVICES = "/sys/bus/pci/devices"
 INTEL_DEBUG_ENV = "INTEL_DEBUG"
 # i915 has had the GuC SLPC sysfs file since Linux 6.5; on older kernels its absence says nothing.
@@ -154,6 +157,11 @@ def _read_nvidia_pci_bus_ids() -> dict[str, str]:
     return found
 
 
+def intel_uses_guc(pci_bus_id: str | None) -> bool:
+    """Whether this Intel GPU is known to run its work through its GuC firmware (:func:`i915_guc_submission`)."""
+    return bool(i915_guc_submission(pci_bus_id)) or _kernel_driver(pci_bus_id) == "xe"
+
+
 def no_room_reason(gpu: str | None, pci_bus_id: str | None, helpers: int) -> str | None:
     """Why a GPU that has ``helpers`` text detection helpers can't have one more, as a clause; None when it can.
 
@@ -161,7 +169,7 @@ def no_room_reason(gpu: str | None, pci_bus_id: str | None, helpers: int) -> str
     be told, so it gets no more than ``MAX_HELPERS_MEMORY_UNKNOWN``, and those only while there is RAM too: it may be an
     integrated one.
     """
-    if gpu == "INTEL" and not (i915_guc_submission(pci_bus_id) or _kernel_driver(pci_bus_id) == "xe"):
+    if gpu == "INTEL" and not intel_uses_guc(pci_bus_id):
         # Without GuC they read boxes wrong without an error when submissions overlap (issue #403). Waiting for each
         # batch (:func:`sync_intel_submissions`) keeps one process's apart, not two processes'.
         return "several at once aren't safe with this GPU's driver"
@@ -225,14 +233,19 @@ def ep_device_pci_bus_id(metadata: Mapping[str, str]) -> str | None:
         found = normalise_pci_bus_id(metadata.get(key))
         if found:
             return found
-    return None
+    openvino = _OPENVINO_PCI_RE.fullmatch(metadata.get(OPENVINO_PCI_METADATA_KEY, ""))
+    if openvino is None:
+        return None
+    domain, bus, device, function = (int(part, 16) for part in openvino.groups())
+    return normalise_pci_bus_id(f"{domain:04x}:{bus:02x}:{device:02x}.{function:x}")
 
 
 def choose_ep_device(metadatas: Sequence[Mapping[str, str]], pci_bus_id: str | None) -> int | None:
-    """Which of the WebGPU EP's devices to run on for a worker's GPU.
+    """Which of a plugin EP's devices to run on for a worker's GPU.
 
-    The EP lists every display PCI device from sysfs, Vulkan-capable or not (a server's BMC VGA too), so the worker's
-    PCI address picks the device; several devices are normal.
+    The WebGPU EP lists every display PCI device from sysfs, Vulkan-capable or not (a server's BMC VGA too), and
+    OpenVINO every GPU with an OpenCL driver, NVIDIA's too. So the worker's PCI address picks the device; several
+    devices are normal.
 
     Args:
         metadatas: Each EP device's metadata, in the EP's order.

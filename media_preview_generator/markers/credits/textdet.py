@@ -14,11 +14,12 @@ Imported only by the text detection helper process and tests: never by the web a
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import threading
 from collections.abc import Callable, Sequence
-from typing import cast
+from typing import Any, cast
 
 import cv2
 import numpy as np
@@ -39,8 +40,8 @@ MAX_CANDIDATES = 1000
 UNCLIP_RATIO = 1.6
 MIN_SIZE = 3
 _DILATION_KERNEL = np.array([[1, 1], [1, 1]])
-_webgpu_lock = threading.Lock()
-_webgpu_registered = False
+_registered_lock = threading.Lock()
+_registered: set[str] = set()  # the plugin EPs whose library ONNX Runtime has loaded
 
 
 class TextDetError(Exception):
@@ -51,8 +52,8 @@ class ModelError(TextDetError):
     """The model file is missing, unreadable or isn't the pinned file."""
 
 
-class WebGpuSessionError(TextDetError):
-    """ONNX Runtime didn't put the session on the WebGPU device."""
+class GpuSessionError(TextDetError):
+    """ONNX Runtime didn't put the session on the GPU."""
 
 
 def verify_pinned(path: str, size: int, sha256: str, label: str, hint: str = "") -> None:
@@ -266,19 +267,44 @@ def cpu_session(
 
 def webgpu_devices() -> list:
     """The WebGPU plugin EP's devices (``OrtEpDevice``), or [] when the plugin isn't installed (arm64 Linux)."""
-    global _webgpu_registered
     try:
         import onnxruntime_ep_webgpu as webgpu_ep
     except ImportError:
         return []
-    with _webgpu_lock:
-        if not _webgpu_registered:
-            ort.register_execution_provider_library("webgpu", webgpu_ep.get_library_path())
-            _webgpu_registered = True
-    return [d for d in ort.get_ep_devices() if d.ep_name == webgpu_ep.get_ep_name()]
+    return _plugin_devices("webgpu", webgpu_ep)
 
 
-def webgpu_session(
+def openvino_devices() -> list:
+    """The GPUs OpenVINO found (``OrtEpDevice``), or [] when its plugin isn't installed (anything but x86_64 Linux)."""
+    try:
+        import onnxruntime_ep_openvino as openvino_ep
+    except ImportError:
+        return []
+    # It lists the CPU too.
+    return [d for d in _plugin_devices("openvino", openvino_ep) if d.ep_metadata.get("ov_device", "").startswith("GPU")]
+
+
+def _plugin_devices(name: str, plugin: Any) -> list:
+    """A plugin EP's devices, its library registered with ONNX Runtime on the first call."""
+    with _registered_lock:
+        if name not in _registered:
+            ort.register_execution_provider_library(name, plugin.get_library_path())
+            _registered.add(name)
+    return [d for d in ort.get_ep_devices() if d.ep_name == plugin.get_ep_name()]
+
+
+def _provider_options(device) -> dict[str, str]:
+    """What an EP device needs set to give the CPU's numbers."""
+    ov_device = device.ep_metadata.get("ov_device")
+    if ov_device is None:
+        return {}
+    # OpenVINO's GPU plugin computes in 16 bits unless told otherwise, which moves boxes by a pixel and changes words.
+    # Measured with 1.9.0: it takes the setting only under the device's own name ("GPU.0"). Under "GPU", or as an option
+    # of its own, it is ignored without an error; the self-test then fails.
+    return {"load_config": json.dumps({ov_device: {"INFERENCE_PRECISION_HINT": "f32"}})}
+
+
+def gpu_session(
     model_path: str,
     device,
     intra_op_threads: int = INTRA_OP_THREADS,
@@ -287,15 +313,15 @@ def webgpu_session(
     options: Callable[[int], ort.SessionOptions] | None = None,
     label: str = "text detection",
 ) -> ort.InferenceSession:
-    """A session of a model on one WebGPU EP device.
+    """A session of a model on one GPU device of a plugin EP.
 
-    ``device`` selects the execution provider, not the GPU: Dawn runs on the adapter the process's Vulkan environment
-    leaves it (``MESA_VK_DEVICE_SELECT`` and the ICD overrides), which the caller sets before this process starts. On a
-    Mac it runs on Metal, on the one GPU there is.
+    An OpenVINO device is the GPU itself. A WebGPU one selects the execution provider only: Dawn runs on the adapter
+    the process's Vulkan environment leaves it (``MESA_VK_DEVICE_SELECT`` and the ICD overrides), which the caller sets
+    before this process starts. On a Mac it runs on Metal, on the one GPU there is.
 
     Args:
         model_path: The model file.
-        device: An ``OrtEpDevice`` from :func:`webgpu_devices`.
+        device: An ``OrtEpDevice`` from :func:`webgpu_devices` or :func:`openvino_devices`.
         intra_op_threads: Threads for one operator.
         verify: As for :func:`cpu_session`.
         options: As for :func:`cpu_session`.
@@ -303,16 +329,16 @@ def webgpu_session(
 
     Raises:
         ModelError: The model is missing or not the pinned file.
-        WebGpuSessionError: The session came up without the WebGPU provider.
+        GpuSessionError: The session came up without the device's provider.
     """
     (verify or verify_model)(model_path)
     opts = (options or session_options)(intra_op_threads)
-    opts.add_provider_for_devices([device], {})
+    opts.add_provider_for_devices([device], _provider_options(device))
     session = ort.InferenceSession(model_path, sess_options=opts)
     # With no usable adapter (no Vulkan driver, a device id past the first) ONNX Runtime quietly builds a CPU session.
     providers = session.get_providers()
     if device.ep_name not in providers:
-        raise WebGpuSessionError(f"ONNX Runtime didn't start {device.ep_name} for {label} (providers: {providers})")
+        raise GpuSessionError(f"ONNX Runtime didn't start {device.ep_name} for {label} (providers: {providers})")
     return session
 
 
@@ -338,8 +364,8 @@ class TextDetector:
         """Wrap a session.
 
         Args:
-            session: From :func:`cpu_session` or :func:`webgpu_session`.
-            backend: ``cpu`` or ``webgpu`` (for logs and the helper's ready line).
+            session: From :func:`cpu_session` or :func:`gpu_session`.
+            backend: ``openvino``, ``webgpu`` or ``cpu`` (for logs and the helper's ready line).
         """
         self._session = session
         self._input = session.get_inputs()[0].name

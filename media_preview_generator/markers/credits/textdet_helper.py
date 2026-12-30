@@ -1,19 +1,25 @@
 """Credit text detection in helper processes: one per GPU worker reading at the same time, and one per request on the
 CPU up to the CPU worker count.
 
-A GPU worker's text detection runs on its GPU, as its previews do, whenever the GPU's WebGPU session is on a hardware
+A GPU worker's text detection runs on its GPU, as its previews do, whenever the GPU's session is on a hardware
 adapter and finds exactly the CPU's boxes; how fast it is doesn't matter. A failure costs that request only (it is read
 on the CPU), and the GPU is tried again after a short back-off that doubles with failures in a row, up to a cap: it is
 never given up on, as previews keep trying the GPU on later files.
+
+An Intel GPU that runs its work through its GuC firmware is read with OpenVINO, which takes about half the time WebGPU
+does there. One failure of OpenVINO (it isn't there, it fails the self-test, it crashes) moves that GPU to WebGPU for
+the rest of the process, and the request that met it is asked again there. One exception: a helper that can't start
+beside others that work may only be short of memory, so the workers share those, as with WebGPU. Every other GPU is read
+with WebGPU. An Intel GPU without Vulkan is read on the CPU, because WebGPU has to be there to fall back on.
 
 Why processes: the Vulkan loader reads its environment once per process and NVIDIA needs overrides that hide other
 GPUs (a host can have an NVIDIA and an Intel GPU); a driver crash or hang can't take the web app down; the WebGPU plugin
 can hang at shutdown (ORT PR #29591).
 
 Protocol, one request at a time per helper:
-- helper → parent, once: ``{"ready": true, "backend": "webgpu"|"cpu", "selftest": {...}|null, "reason": str}``, plus
-  ``"failed": true`` when a GPU helper is on the CPU because its WebGPU session failed this time, and ``"scripts":
-  [str]`` when a Chinese/Japanese or Korean model is left out or reads on the CPU
+- helper → parent, once: ``{"ready": true, "backend": "openvino"|"webgpu"|"cpu", "selftest": {...}|null,
+  "reason": str}``, plus ``"failed": true`` when a GPU helper is on the CPU because its GPU session failed this time,
+  and ``"scripts": [str]`` when a Chinese/Japanese or Korean model is left out or reads on the CPU
 - parent → helper: ``{"id": n, "frames": N, "height": H, "width": W}`` and a newline, then N×H×W bytes of luma; with
   ``"read": true`` the frames' words are asked for instead of their boxes (a card at a credits start)
 - helper → parent: ``{"id": n, "boxes": [N lists of [left, top, right, bottom]]}`` (one list per frame, in frame
@@ -64,6 +70,7 @@ from .cards import READ_SCALE, RETRY_SCALE
 from .devices import (
     choose_ep_device,
     i915_guc_submission,
+    intel_uses_guc,
     no_room_reason,
     pin_env_to_gpu,
     sync_intel_submissions,
@@ -79,6 +86,10 @@ DEFAULT_REC_MODEL_PATH = "/app/models/latin_PP-OCRv5_rec_mobile.onnx"
 SCRIPT_DIR_ENV = "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR"
 DEFAULT_SCRIPT_DIR = "/app/models"
 CPU_KEY = "cpu"
+# What a helper's models run on when they run on the GPU.
+GPU_BACKENDS = ("openvino", "webgpu")
+_ENGINE_NAMES = {"openvino": "OpenVINO", "webgpu": "WebGPU"}
+OPENVINO_PACKAGE = "onnxruntime-ep-openvino"
 CREDITS_ON_CPU_PREFIX = "Credits read on the CPU"
 # For a device whose credits stay on the CPU for the process (software Vulkan, failed self-test). The worker leaves such
 # files out of the "GPU keeps failing" streak by this prefix, which reaches it from a node's run too.
@@ -165,7 +176,14 @@ class HelperError(Exception):
     ``str(exc)`` is the technical message (for the debug log); ``plain`` finishes the sentence "the GPU ..." for people.
     """
 
-    def __init__(self, message: str, *, plain: str | None = None, waited_for_exit: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        plain: str | None = None,
+        waited_for_exit: bool = False,
+        selftest: dict[str, Any] | None = None,
+    ) -> None:
         """Keep the technical message and, when there is one, its plain-English form.
 
         Args:
@@ -174,10 +192,12 @@ class HelperError(Exception):
                 "failed".
             waited_for_exit: The raiser already waited ``EXIT_CODE_WAIT_S`` for the helper to exit, so the caller
                 needn't wait again (its request holds the helper meanwhile).
+            selftest: The accuracy check's counts, when that is what the helper failed.
         """
         super().__init__(message)
         self.plain = plain
         self.waited_for_exit = waited_for_exit
+        self.selftest = selftest
 
 
 class HelperStartError(HelperError):
@@ -511,7 +531,7 @@ class HelperSpec:
 
     Attributes:
         key: The device key (``device_key``), or a CPU helper's own key (``cpu``, ``cpu#2``, ...).
-        backend: ``webgpu`` or ``cpu``.
+        backend: ``openvino``, ``webgpu`` or ``cpu``.
         pci_bus_id: The worker GPU's PCI address, for picking the EP device.
         selftest: Run the 20-frame self-test (the first start for a device).
         env: The helper's environment: the GPU pin (``pin_env_to_gpu``) and, on NVIDIA, the app's Vulkan
@@ -819,7 +839,7 @@ def _start(spec: HelperSpec, *, command: Callable[[HelperSpec], list[str]], pope
     helper = _Helper(proc, stderr_file, request_timeout_s)
     try:
         ready = helper.read_message(start_timeout_s)
-        if ready.get("ready") is not True or ready.get("backend") not in ("webgpu", "cpu"):
+        if ready.get("ready") is not True or ready.get("backend") not in (*GPU_BACKENDS, "cpu"):
             raise HelperStartError(f"unexpected start line: {str(ready)[:200]}")
     except HelperError as exc:
         helper.kill()
@@ -898,8 +918,9 @@ class _GpuState:
     """What one GPU device's text detection runs on, and how its last attempts on the GPU went.
 
     Attributes:
-        verdict: ``webgpu`` once a helper came up on the GPU; ``cpu`` once the GPU proved it can't run text detection
-            (no WebGPU path, a software renderer, other boxes than the CPU's), kept for the process; None before either.
+        verdict: ``openvino`` or ``webgpu`` once a helper came up on the GPU with it; ``cpu`` once the GPU proved it
+            can't run text detection (no WebGPU path, a software renderer, other boxes than the CPU's), kept for the
+            process; None before either, and when OpenVINO failed until WebGPU has been tried.
         failures: Failed attempts on the GPU in a row (a crash, a hang, a start that failed).
         retry_at: ``_monotonic`` time before which the GPU isn't tried again after a start failed.
         cpu_reason: Why its requests are read on the CPU now: the verdict's reason, or the start failure's.
@@ -914,6 +935,8 @@ class _GpuState:
         most_helpers: How many it may have until ``share_until``, after one failed beside others.
         share_until: See ``most_helpers`` (``_monotonic``).
         sharing_logged: The line saying its workers take turns was logged.
+        on_openvino: Its helpers that run OpenVINO.
+        openvino_off: One of them failed, so the ones started from now on run WebGPU.
     """
 
     slots: _HelperSlots
@@ -929,6 +952,8 @@ class _GpuState:
     most_helpers: int = 0
     share_until: float = 0.0
     sharing_logged: bool = False
+    on_openvino: set[str] = field(default_factory=set)
+    openvino_off: bool = False
 
     def may_start_another(self) -> bool:
         """Whether a request that finds every helper busy starts one more. The first always does; the others once the
@@ -936,7 +961,7 @@ class _GpuState:
         running = len(self.slots.keys)
         if not running:
             return True
-        if self.verdict != "webgpu" or self.failures or self.starting is not None:
+        if self.verdict not in GPU_BACKENDS or self.failures or self.starting is not None:
             return False
         return running < self.most_helpers or _monotonic() >= self.share_until
 
@@ -974,7 +999,7 @@ class TextDetectorPool:
         Args:
             command: Builds a helper's argv (tests start a fake).
             popen: Starts a process.
-            start_timeout_s: Longest wait for a helper's ready line (a WebGPU start with the self-test included).
+            start_timeout_s: Longest wait for a helper's ready line (a GPU start with the self-test included).
             request_timeout_s: Longest wait for one request's answer.
             vulkan_info: The app's Vulkan probe result.
             vulkan_env: The app's Vulkan env overrides (applied to NVIDIA helpers only).
@@ -1088,8 +1113,8 @@ class TextDetectorPool:
         )
 
     def backend_of(self, gpu: str | None, gpu_device_path: str | None) -> str | None:
-        """What a worker's text detection runs on now: ``webgpu``, ``cpu``, or None while its device has no verdict
-        and isn't waiting out a failure (its next request tries the GPU).
+        """What a worker's text detection runs on now: ``openvino``, ``webgpu``, ``cpu``, or None while its device has
+        no verdict and isn't waiting out a failure (its next request tries the GPU).
 
         Only the tests read it; the app reads :meth:`device_status`.
         """
@@ -1108,8 +1133,8 @@ class TextDetectorPool:
         """Where each GPU device's credits text detection runs now, in key order, for the diagnostic bundle.
 
         Returns:
-            One dict per device that has had a request: ``key``, ``backend`` (``webgpu``, ``cpu``, or ``untested``) and
-            ``reason`` (why it is on the CPU, empty otherwise).
+            One dict per device that has had a request: ``key``, ``backend`` (``openvino``, ``webgpu``, ``cpu``, or
+            ``untested``) and ``reason`` (why it is on the CPU, empty otherwise).
         """
         with self._guard:
             rows = []
@@ -1194,8 +1219,8 @@ class TextDetectorPool:
                 answer = self._on_helper(
                     key,
                     planes,
-                    lambda: self._gpu_spec(device, gpu, gpu_device_path),
-                    accept=lambda ready, spec: self._accept_gpu_helper(device, ready, gpu, spec.pci_bus_id),
+                    lambda: self._gpu_spec(device, key, gpu, gpu_device_path),  # noqa: B023 - called in this turn
+                    accept=lambda ready, spec: self._accept_gpu_helper(device, ready, gpu, spec),
                     read=read,
                 )
                 if answer is None:
@@ -1205,8 +1230,14 @@ class TextDetectorPool:
             except HelperError as exc:
                 self._raise_if_closed()  # close_all killed it: the pool ending, not the GPU failing
                 failed = True
-                stop = self._keep_one_fewer(device, key, outdate=not isinstance(exc, HelperStartError))
+                starting = isinstance(exc, HelperStartError)
+                # Before the others are counted: how OpenVINO's fared says nothing about how many WebGPU may have.
+                if not starting and self._leave_openvino(device, key, exc):
+                    continue
+                stop = self._keep_one_fewer(device, key, outdate=not starting)
                 if isinstance(exc, HelperStartError) and self._shares_instead(device, exc):
+                    continue
+                if starting and self._leave_openvino(device, key, exc):
                     continue
                 refused = self._gpu_failed(device, exc), False
                 self._stop_helpers(stop)  # last: a hung driver can hold each up for seconds
@@ -1240,6 +1271,7 @@ class TextDetectorPool:
                 # Only helpers that run count as the GPU's others: one may have left on its idle timer.
                 for gone in [key for key in state.slots.idle if not self._runs(key)]:
                     state.slots.drop(gone)
+                    state.on_openvino.discard(gone)
                 key = state.slots.take()
                 if key is None and state.may_start_another():
                     key = state.starting = state.slots.add()
@@ -1274,6 +1306,7 @@ class TextDetectorPool:
         """
         state.slots.drop(key)
         state.outdated.discard(key)
+        state.on_openvino.discard(key)
         helper = self._helpers.pop(key, None)
         return [helper] if helper is not None else []
 
@@ -1295,12 +1328,50 @@ class TextDetectorPool:
             if others:
                 state.most_helpers = len(others)
                 state.share_until = _monotonic() + EXTRA_HELPER_RETRY_S
-            for other in others if outdate else ():
-                if other in state.slots.idle:
-                    stop += self._retire_gpu_helper(state, other)
-                else:
-                    state.outdated.add(other)
+            if outdate:
+                stop = self._outdate(state, others)
         return stop
+
+    def _outdate(self, state: _GpuState, keys: list[str]) -> list[_Helper]:
+        """Use no more answers of these helpers (_guard held): the busy ones are outdated, the idle ones leave the pool.
+
+        Returns:
+            The idle ones' processes, to stop once _guard is released.
+        """
+        stop: list[_Helper] = []
+        for key in keys:
+            if key in state.slots.idle:
+                stop += self._retire_gpu_helper(state, key)
+            else:
+                state.outdated.add(key)
+        return stop
+
+    def _leave_openvino(self, device: str, key: str, exc: HelperError) -> bool:
+        """Read this GPU with WebGPU for the rest of the process if the helper that just failed ran OpenVINO.
+
+        Returns:
+            Whether it did: the request is asked again, on a WebGPU helper. False too for one this machine couldn't
+            start (a full disk, say): OpenVINO wasn't tried, and is again once the GPU's wait is over.
+        """
+        if exc.plain == NOT_SPAWNED:
+            return False
+        stop: list[_Helper] = []
+        with self._guard:
+            state = self._state(device)
+            if key not in state.on_openvino:
+                return False
+            first = not state.openvino_off
+            if first:
+                state.openvino_off = True
+                state.verdict = None  # WebGPU has its own accuracy check to pass
+                # One another worker started since this one failed must not go on serving.
+                stop = self._outdate(state, [k for k in state.slots.keys if k != key and k in state.on_openvino])
+        self._stop_helpers(stop)
+        if first:
+            error = redact_secrets(str(exc))
+            logger.info("Credits on {}: OpenVINO can't be used on this GPU, so WebGPU reads them: {}", device, error)
+            self._log_bug_report_details(device, engine="openvino", error=error, selftest=exc.selftest)
+        return True
 
     def _gpu_others(self, device: str) -> int:
         """How many helpers this GPU has besides the one the caller holds."""
@@ -1348,49 +1419,60 @@ class TextDetectorPool:
             reason = state.cpu_reason or "its GPU can't run text detection"
             return reason, state.verdict == "cpu" and reason != GPU_UNSUPPORTED
 
-    def _accept_gpu_helper(self, device: str, ready: dict[str, Any], gpu: str | None, pci_bus_id: str | None) -> bool:
+    def _accept_gpu_helper(self, device: str, ready: dict[str, Any], gpu: str | None, spec: HelperSpec) -> bool:
         """Whether a GPU helper that just came up serves this device; logs and keeps the device's verdict.
 
         Args:
             device: The device key.
             ready: The helper's ready line.
             gpu: The worker's GPU type.
-            pci_bus_id: The address the helper was told to pin to. Nothing can confirm from here that Dawn honoured
-                it, so it goes in the log: two devices reporting the same address is the symptom of a wrong-card
-                landing, and one grep finds it.
+            spec: How it was started. Nothing can confirm from here that Dawn honoured its PCI address, so that goes
+                in the log: two devices reporting the same address is the symptom of a wrong-card landing, and one
+                grep finds it.
 
         Returns:
             True when it came up on the GPU; False when the GPU can't run text detection or finds other boxes than
             the CPU (the device's text detection stays on the CPU for the process).
 
         Raises:
-            HelperError: It came up on the CPU for a reason that isn't a verdict on the GPU: its WebGPU session failed,
-                a device that has served from the GPU came back without it (a driver reset), or an NVIDIA card's
-                address wasn't known (nvidia-smi gave none), so the helper may have had nothing to choose it by. That
-                is a failure of this attempt, and the GPU is tried again later.
+            HelperError: It came up on the CPU for a reason that isn't a verdict on the GPU: its GPU session failed,
+                OpenVINO can't be used on it (WebGPU is tried next), a device that has served from the GPU came back
+                without it (a driver reset), or an NVIDIA card's address wasn't known (nvidia-smi gave none), so the
+                helper may have had nothing to choose it by. That is a failure of this attempt, and the GPU is tried
+                again later.
         """
         backend = ready["backend"]
         reason = ready.get("reason") or "no reason given"
+        pci_bus_id = spec.pci_bus_id
         with self._guard:
             state = self._state(device)
             before = state.verdict
-            if backend == "webgpu":
-                state.verdict = "webgpu"
-        if backend == "webgpu":
-            if before is None:
+            if backend in GPU_BACKENDS and before == "cpu":
+                return False  # another failed the accuracy check while this one was starting
+            # An OpenVINO helper that was still starting when another failed says nothing about WebGPU.
+            settles = before is None and not (backend == "openvino" and state.openvino_off)
+            if backend in GPU_BACKENDS and settles:
+                state.verdict = backend
+        if backend in GPU_BACKENDS:
+            if settles:
                 test = ready.get("selftest") or {}
                 logger.info(
-                    "Credit text detection on {}: GPU (median {} ms per frame, CPU {} ms; GPU/CPU {} per round), "
+                    "Credit text detection on {}: GPU with {} (median {} ms per frame, CPU {} ms; GPU/CPU {} per round), "
                     "pinned to {}",
                     device,
+                    _ENGINE_NAMES[backend],
                     test.get("gpu_ms"),
                     test.get("cpu_ms"),
                     test.get("ratio"),
                     pci_bus_id or "no address (unpinned)",
                 )
             return True
-        if ready.get("failed") or before == "webgpu":
-            raise HelperStartError(f"it came up on the CPU: {reason}", plain="couldn't start its GPU session")
+        if spec.backend == "openvino" or ready.get("failed") or before in GPU_BACKENDS:
+            raise HelperStartError(
+                f"it came up on the CPU: {reason}",
+                plain="couldn't start its GPU session",
+                selftest=ready.get("selftest"),
+            )
         # Only a self-test that found other boxes than the CPU's comes back with its results and the CPU.
         selftest = ready.get("selftest")
         if gpu == "NVIDIA" and pci_bus_id is None and selftest is None:
@@ -1504,6 +1586,7 @@ class TextDetectorPool:
             **_intel_guc_field(device),
             "onnxruntime": _package_version("onnxruntime"),
             "webgpu_ep": _package_version("onnxruntime-ep-webgpu"),
+            "openvino_ep": _package_version(OPENVINO_PACKAGE),
         }
         logger.info("Credit text details for a bug report: {}", json.dumps(fields, default=str))
 
@@ -1525,8 +1608,8 @@ class TextDetectorPool:
             )
         return True
 
-    def _gpu_spec(self, device: str, gpu: str | None, gpu_device_path: str | None) -> HelperSpec:
-        """How to start a helper on this GPU (``key``: the device device).
+    def _gpu_spec(self, device: str, key: str, gpu: str | None, gpu_device_path: str | None) -> HelperSpec:
+        """How to start the helper ``key`` on this GPU.
 
         Raises:
             HelperNoRoomError: The GPU has others and no room for one more.
@@ -1548,18 +1631,27 @@ class TextDetectorPool:
         sync = i915_guc_submission(pci_bus_id) is False
         if sync:
             env = sync_intel_submissions(env)
+        # Without GuC, Mesa's driver needed a workaround before its answers were right; Intel's OpenCL driver, which
+        # OpenVINO runs on, is untested there.
+        openvino = gpu == "INTEL" and intel_uses_guc(pci_bus_id) and _package_version(OPENVINO_PACKAGE) is not None
         with self._guard:
             state = self._state(device)
-            known = state.verdict is not None
             log_sync = sync and not state.sync_logged
             state.sync_logged |= sync
+            if openvino and not state.openvino_off:
+                engine = "openvino"
+                state.on_openvino.add(key)
+            else:
+                engine = "webgpu"
+                state.on_openvino.discard(key)
+            passed = state.verdict == engine  # its accuracy check on this GPU
         if log_sync:
             logger.info(
                 "Credits on {}: this Intel GPU runs without GuC, so its credit work waits for each step to finish."
                 " A little slower; without it, Intel GPUs like this one read text wrong.",
                 device,
             )
-        return HelperSpec(device, "webgpu", pci_bus_id, not known, env)
+        return HelperSpec(device, engine, pci_bus_id, not passed, env)
 
     # ---------------------------------------------------------------------------------------------------- CPU helpers
 
@@ -1777,6 +1869,11 @@ class TextDetectorPool:
             if not accepted:
                 self._drop(key)
                 return None
+            if spec.backend == "openvino" and spec.selftest:
+                # Compiling the models left about 1.7 GB in this helper that it can't hand back. Intel's driver has them
+                # in its cache on disk now, so the next one is up in seconds and stays near 0.5 GB.
+                self._drop(key)
+                return self._helper(key, spec_for, accept)
         return helper
 
     def _drop(self, key: str) -> None:
@@ -1982,7 +2079,7 @@ class _Engine:
 
     @property
     def backend(self) -> str:
-        """``cpu`` or ``webgpu``: where both models run."""
+        """``openvino``, ``webgpu`` or ``cpu``: where both models run."""
         return self._detector.backend
 
     def detect(self, planes: np.ndarray) -> list[tuple[Box, ...]]:
@@ -1998,7 +2095,7 @@ class _Engine:
 def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tuple[_Engine, dict[str, Any]]:
     """The models this helper serves with, and the ready line saying which backend won and why.
 
-    A GPU helper serves from the GPU when its WebGPU sessions are on a hardware adapter and, on a device's first start,
+    A GPU helper serves from the GPU when its sessions are on a hardware adapter and, on a device's first start,
     the self-test finds the CPU's boxes and reads its words. Otherwise the ready line says ``cpu`` with the reason, and
     ``failed`` when that reason is a failure this time (a session or self-test that raised) rather than a verdict on the
     GPU.
@@ -2034,25 +2131,30 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
 
     if args.backend == "cpu":
         return cpu(), ready("cpu", None, "")
+    name = _ENGINE_NAMES[args.backend]
     try:
-        found = textdet.webgpu_devices()
-        index = choose_ep_device([dict(d.device.metadata) for d in found], args.pci_bus_id)
+        if args.backend == "openvino":
+            found = textdet.openvino_devices()
+            index = choose_ep_device([dict(d.ep_metadata) for d in found], args.pci_bus_id)
+        else:
+            found = textdet.webgpu_devices()
+            index = choose_ep_device([dict(d.device.metadata) for d in found], args.pci_bus_id)
         if index is None:
-            return cpu(), ready("cpu", None, f"no WebGPU device is this GPU ({len(found)} found)")
-        software = _software_adapter(_vulkan_adapters())
+            return cpu(), ready("cpu", None, f"no {name} device is this GPU ({len(found)} found)")
+        software = _software_adapter(_vulkan_adapters()) if args.backend == "webgpu" else None
         if software is not None:
             # Not a GPU: it finds the CPU's boxes, so the self-test alone would keep it.
             return cpu(), ready("cpu", None, f"WebGPU would run on {software}, a software renderer, not on this GPU")
-        detection = textdet.webgpu_session(args.model, found[index], args.threads)
-        recognition = textrec.webgpu_session(args.rec_model, found[index], args.threads)
+        detection = textdet.gpu_session(args.model, found[index], args.threads)
+        recognition = textrec.gpu_session(args.rec_model, found[index], args.threads)
         try:
-            scripts = [textrec.script_webgpu_session(path, found[index], args.threads) for path in script_paths]
+            scripts = [textrec.script_gpu_session(path, found[index], args.threads) for path in script_paths]
         except Exception as exc:  # optional models: they read on the CPU, the GPU keeps the rest
             scripts = [textrec.script_cpu_session(path, args.threads) for path in script_paths]
             script_problems.append(f"the other scripts' models read on the CPU: {type(exc).__name__}: {exc}")
-        gpu = engine(detection, recognition, scripts, "webgpu")
+        gpu = engine(detection, recognition, scripts, args.backend)
         if not args.selftest:
-            return gpu, ready("webgpu", None, "")
+            return gpu, ready(args.backend, None, "")
         result = self_test(
             gpu,
             cpu(),
@@ -2062,16 +2164,16 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
         )
     except textdet.ModelError:
         raise
-    except textdet.WebGpuSessionError as exc:
+    except textdet.GpuSessionError as exc:
         # Expected on a host whose Vulkan environment leaves Dawn no adapter, or a GPU Dawn rejects, for the
         # detection or Latin model (the error names which): both run on the worker's one device, so the GPU can't run
         # credit text here.
         # ONNX Runtime has already printed its own "falling back to CPUExecutionProvider" block to stderr above this.
-        return cpu(), ready("cpu", None, f"this GPU has no usable WebGPU adapter: {exc}")
+        return cpu(), ready("cpu", None, f"this GPU has no usable {name} adapter: {exc}")
     except Exception as exc:  # any EP or driver failure means the CPU, this time
-        return cpu(), ready("cpu", None, f"the WebGPU session failed: {type(exc).__name__}: {exc}", failed=True)
+        return cpu(), ready("cpu", None, f"the {name} session failed: {type(exc).__name__}: {exc}", failed=True)
     if result.use_gpu:
-        return gpu, ready("webgpu", asdict(result), "")
+        return gpu, ready(args.backend, asdict(result), "")
     return cpu(), ready("cpu", asdict(result), result.cpu_reason())
 
 
@@ -2128,7 +2230,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(prog=f"python -m {MODULE}")
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--backend", choices=("webgpu", "cpu"), default="cpu")
+    parser.add_argument("--backend", choices=(*GPU_BACKENDS, "cpu"), default="cpu")
     parser.add_argument("--model", default=model_path())
     parser.add_argument("--rec-model", default=rec_model_path())
     parser.add_argument("--script-dir", default=script_model_dir())

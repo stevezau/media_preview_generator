@@ -81,9 +81,9 @@ def script_cpu_session(model_path: str, intra_op_threads: int) -> ort.InferenceS
     return textdet.cpu_session(model_path, intra_op_threads, verify=verify_script_model, options=_options)
 
 
-def script_webgpu_session(model_path: str, device, intra_op_threads: int) -> ort.InferenceSession:
-    """As :func:`webgpu_session`, for a script model (:func:`verify_script_model`)."""
-    return textdet.webgpu_session(
+def script_gpu_session(model_path: str, device, intra_op_threads: int) -> ort.InferenceSession:
+    """As :func:`gpu_session`, for a script model (:func:`verify_script_model`)."""
+    return textdet.gpu_session(
         model_path,
         device,
         intra_op_threads,
@@ -102,14 +102,14 @@ def cpu_session(model_path: str, intra_op_threads: int) -> ort.InferenceSession:
     return textdet.cpu_session(model_path, intra_op_threads, verify=verify_model, options=_options)
 
 
-def webgpu_session(model_path: str, device, intra_op_threads: int) -> ort.InferenceSession:
-    """A session of the recognition model on the WebGPU EP device the detection model runs on.
+def gpu_session(model_path: str, device, intra_op_threads: int) -> ort.InferenceSession:
+    """A session of the recognition model on the EP device the detection model runs on.
 
     Raises:
         ModelError: The model is missing or not the pinned file.
-        WebGpuSessionError: The session came up without the WebGPU provider.
+        GpuSessionError: The session came up without the device's provider.
     """
-    return textdet.webgpu_session(
+    return textdet.gpu_session(
         model_path, device, intra_op_threads, verify=verify_model, options=_options, label="text recognition"
     )
 
@@ -200,7 +200,7 @@ class TextReader:
 
         Args:
             detector: The text detector (boxes at the frame's own size).
-            session: From :func:`cpu_session` or :func:`webgpu_session`.
+            session: From :func:`cpu_session` or :func:`gpu_session`.
             scripts: Script models' sessions (``SCRIPT_MODELS``), read where the Latin one is unsure.
         """
         self._detector = detector

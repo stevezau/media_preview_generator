@@ -48,8 +48,9 @@ PIN_ENV = ("DRI_PRIME", "MESA_VK_DEVICE_SELECT", "MESA_VK_DEVICE_SELECT_FORCE_DE
 class Env:
     """A pool whose helpers are the fake, with a mode per backend that tests can change between calls."""
 
-    def __init__(self, monkeypatch, *, modes=None, vulkan=HARDWARE, idle_exit_s=600.0, cpu_workers=1, **timeouts):
-        self.modes = {"cpu": "ok", "webgpu": "ok", **(modes or {})}
+    def __init__(self, monkeypatch, *, modes=None, vulkan=HARDWARE, idle_exit_s=600.0, cpu_workers=1, openvino=False,
+                 **timeouts):  # fmt: skip
+        self.modes = {"cpu": "ok", "webgpu": "ok", "openvino": "ok", **(modes or {})}
         self.cpu_workers = cpu_workers  # the saved CPU worker count; a test may change it between calls
         self.specs: list[th.HelperSpec] = []
         self.procs: list[subprocess.Popen] = []
@@ -62,6 +63,12 @@ class Env:
         )
         # Not the test machine's own sysfs: a test about Intel GPUs without GuC sets this itself.
         monkeypatch.setattr(th, "i915_guc_submission", lambda pci: None)
+        # An Intel GPU OpenVINO can use, when a test asks for one.
+        monkeypatch.setattr(th, "intel_uses_guc", lambda pci: openvino)
+        installed = th._package_version
+        monkeypatch.setattr(
+            th, "_package_version", lambda name: "1.9.0" if name == th.OPENVINO_PACKAGE else installed(name)
+        )
         # Nor its free memory: a test about a full GPU sets this itself.
         monkeypatch.setattr(th, "no_room_reason", lambda gpu, pci, helpers: None)
         for name in ("VK_DRIVER_FILES", "INTEL_DEBUG", *PIN_ENV):
@@ -97,7 +104,7 @@ class Env:
         return [(s.key, s.backend, s.selftest) for s in self.specs]
 
     def gpu_starts(self):
-        return [s for s in self.specs if s.backend == "webgpu"]
+        return [s for s in self.specs if s.backend in th.GPU_BACKENDS]
 
     def cpu_starts(self):
         return [s for s in self.specs if s.backend == "cpu"]

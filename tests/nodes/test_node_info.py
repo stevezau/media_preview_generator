@@ -360,13 +360,14 @@ class TestCreditText:
             {"key": "/dev/dri/renderD129", "backend": "cpu", "reason": back_off},
             {"key": "/dev/dri/renderD130", "backend": "cpu", "reason": no_vulkan},
             {"key": "/dev/dri/renderD131", "backend": "untested", "reason": ""},
+            {"key": "/dev/dri/renderD133", "backend": "openvino", "reason": ""},
         ]
         # Autospecced from the real pool, so a renamed or re-shaped method fails here instead of on a node.
         pool = create_autospec(textdet_helper.TextDetectorPool, instance=True)
         pool.device_status.return_value = rows
         monkeypatch.setattr(textdet_helper, "_pool", pool)
         detected = [("NVIDIA", "cuda:0", {})]
-        detected += [("AMD", f"/dev/dri/renderD{number}", {}) for number in range(128, 133)]  # 132: no request yet
+        detected += [("AMD", f"/dev/dri/renderD{number}", {}) for number in range(128, 134)]  # 132: no request yet
         worker = info.WorkerInfo(temp_root=str(tmp_path), detect=lambda: detected)
 
         notes = [gpu.get("credit_text") for gpu in worker.gpus()]
@@ -378,6 +379,7 @@ class TestCreditText:
             {"on_gpu": False, "reason": no_vulkan},
             None,
             None,
+            {"on_gpu": True, "reason": ""},
         ]
 
 
