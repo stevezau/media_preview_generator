@@ -159,8 +159,9 @@ Per library on Jellyfin and Emby, server-wide on Plex.
 
 ### Libraries with Previews off  <a id="previews-off"></a>
 
-On Jellyfin and Emby, a library with **Previews** off on the **Libraries** tab isn't checked or changed, unless it shares a
-folder with one that has it on.
+A library with **Previews** off on the **Libraries** tab has no rows here and none under
+[Plex's own previews](#vendor-extraction). Fixes leave it alone too. If it shares a folder with a library that has
+**Previews** on, both are checked.
 
 ### Trickplay enabled in Jellyfin  <a id="enable-trickplay"></a>
 *Jellyfin only, one row per library.*

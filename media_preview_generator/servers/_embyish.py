@@ -29,11 +29,11 @@ from loguru import logger
 
 from ..config.limits import DEFAULT_SERVER_TIMEOUT
 from ..markers.external_ids import ORDER_UNKNOWN, is_season_folder
-from ..path_mapping import local_folders, normalize_path
+from ..path_mapping import normalize_path
 from ..scan_filters import metadata_id, metadata_integer, parse_added_at
 from ..search import SearchQuery
 from ..search.rank import filter_and_rank
-from ..utils import is_inside, normalise_server_path, redact_secrets
+from ..utils import redact_secrets
 from ._mediabrowser_auth import mediabrowser_authorization_header
 from .base import (
     NO_ANSWER_ERRORS,
@@ -50,6 +50,7 @@ from .base import (
     different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+from .ownership import left_alone
 
 # How long a found path-to-item answer is reused. It only goes wrong if the server drops the file inside that time.
 _REVERSE_LOOKUP_TTL_S = 300.0
@@ -401,24 +402,11 @@ class EmbyApiClient(MediaServer):
         return [(library_folder_id(raw), raw) for raw in self._virtual_folders() if is_video_library_folder(raw)]
 
     def _without_turned_off(self, folders: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
-        """``folders`` less the libraries whose previews are off in this app: their settings aren't its business.
-
-        One that shares a folder with a library that is on stays: a file in both has its previews at stake in either.
-        Folders are compared where this app sees them, since a server can hold one disk under two paths.
-        """
+        """``folders`` less the libraries whose previews are off in this app (``ownership.left_alone``)."""
         off = {lib.id for lib in self._config.libraries if not lib.enabled}
-
-        def seen_here(raw: dict) -> list[str]:
-            locations = [str(location or "") for location in raw.get("Locations") or []]
-            return [normalise_server_path(folder) for folder in local_folders(locations, self._config.path_mappings)]
-
-        on_folders = [folder for lib_id, raw in folders if lib_id not in off for folder in seen_here(raw)]
-        return [
-            (lib_id, raw)
-            for lib_id, raw in folders
-            if lib_id not in off
-            or any(is_inside(own, on) or is_inside(on, own) for own in seen_here(raw) for on in on_folders)
-        ]
+        locations = {lib_id: [str(path or "") for path in raw.get("Locations") or []] for lib_id, raw in folders}
+        alone = left_alone(locations, off, self._config.path_mappings)
+        return [(lib_id, raw) for lib_id, raw in folders if lib_id not in alone]
 
     def _update_video_library_options(
         self,

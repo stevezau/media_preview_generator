@@ -11,6 +11,7 @@ import requests
 
 from media_preview_generator.servers import (
     ConnectionResult,
+    Library,
     PlexServer,
     plex_scheduled_jobs,
 )
@@ -350,6 +351,35 @@ class TestPlexVendorExtractionStatus:
         plex_wrapper.set_vendor_extraction(scan_extraction=False, library_ids=None)
 
         put.assert_called_once_with("/library/sections/1/prefs?enableBIFGeneration=0")
+
+
+class TestPlexLibrariesWithPreviewsOffHere:
+    """Plex's own previews are the only ones a library has when this app makes none there."""
+
+    @pytest.fixture
+    def server(self, plex_server_under_test):
+        sections = [("1", "/tv"), ("2", "/youtube"), ("3", "/unsaved"), ("4", "/tv/kids")]
+        plex_server_under_test.connect.return_value.library.sections.return_value = [
+            MagicMock(key=key, title=key, type="show", locations=[folder]) for key, folder in sections
+        ]
+        plex_server_under_test._server_config.libraries = [
+            Library(id=key, name=key, remote_paths=(folder,), enabled=key == "1")
+            for key, folder in sections
+            if key != "3"
+        ]
+        return plex_server_under_test
+
+    def test_they_have_no_row(self, server):
+        listed = server.get_vendor_extraction_status()["libraries"]
+
+        # "4" is off too, but its videos are also in "1".
+        assert [library["key"] for library in listed] == ["1", "4"]
+
+    def test_a_change_for_every_library_leaves_them_alone(self, server):
+        assert server.set_vendor_extraction(scan_extraction=False) == {"1": "ok", "4": "ok"}
+
+    def test_a_request_that_names_one_changes_it(self, server):
+        assert server.set_vendor_extraction(scan_extraction=True, library_ids=["2"]) == {"2": "ok"}
 
 
 class TestPlexSetVendorExtraction:

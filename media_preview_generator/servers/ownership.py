@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import os
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from ..path_mapping import folder_form, local_folders, translated_paths
 from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
@@ -232,3 +233,25 @@ def find_owning_servers(
 def _enabled_libraries(server: ServerConfig) -> list[Library]:
     """Return libraries for which the user has opted in, preserving order."""
     return [lib for lib in server.libraries if lib.enabled]
+
+
+def left_alone(
+    folders: Mapping[str, Iterable[str]], off: Collection[str], mappings: list[dict[str, Any]] | None
+) -> set[str]:
+    """The libraries whose preview settings on the server aren't this app's business: it makes no previews there.
+
+    One that shares a folder with a library whose previews are on isn't left alone: the server may go by its settings
+    for the same videos. Folders are compared where this app sees them: a server can hold one disk under two paths.
+
+    Args:
+        folders: Every library's folders on the server, by library id.
+        off: The libraries whose previews are off in this app.
+        mappings: The server's ``path_mappings``.
+    """
+    seen = {lib_id: [folder_form(f) for f in local_folders(paths, mappings)] for lib_id, paths in folders.items()}
+    in_use = [folder for lib_id, own in seen.items() if lib_id not in off for folder in own]
+    return {
+        lib_id
+        for lib_id in off
+        if not any(own.startswith(on) or on.startswith(own) for own in seen.get(lib_id, ()) for on in in_use)
+    }

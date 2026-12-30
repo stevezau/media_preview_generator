@@ -289,6 +289,7 @@ def test_the_card_is_green_when_only_a_library_turned_off_here_differs(vendor):
         pytest.param("/media/tv/kids", "/media/tv", True, id="inside"),
         pytest.param("/media", "/media/tv", True, id="around"),
         pytest.param("D:\\Media\\TV\\Kids", "D:\\Media\\TV", True, id="windows"),
+        pytest.param("/media/se\u0301ries", "/media/s\u00e9ries", True, id="accents"),
         pytest.param("/media/tv-kids", "/media/tv", False, id="same-start"),
         pytest.param("", "/media/tv", False, id="no-folder"),
     ],

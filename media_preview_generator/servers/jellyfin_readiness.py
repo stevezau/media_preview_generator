@@ -974,7 +974,7 @@ class JellyfinReadiness(JellyfinPlugin, JellyfinTrickplayTasks):
                 "registers first wins.</p>"
             )
             enable_body = (
-                "Lets Jellyfin make its own previews during library scans again, in libraries with Previews "
+                "Lets Jellyfin make its own trickplay images during library scans again, in libraries with Previews "
                 "on in this app. That is duplicate CPU work and loses no data. Only turn it on if you want Jellyfin "
                 "to take over previews and plan to stop using this app for those libraries."
             )
