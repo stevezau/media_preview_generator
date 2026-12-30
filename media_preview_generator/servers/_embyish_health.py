@@ -40,7 +40,7 @@ class LibraryRead:
     """The server's video libraries, read once for everything on the card that needs them.
 
     Attributes:
-        folders: ``(library_id, raw)`` per video library.
+        folders: ``(library_id, raw)`` per video library that isn't turned off in this app.
         error: Why they couldn't be read; None when they were. A server without libraries has neither.
     """
 
@@ -79,9 +79,9 @@ class EmbyishHealthClient(EmbyApiClient):
     # ------------------------------------------------------------------
 
     def _read_libraries(self) -> LibraryRead:
-        """Every video library with its options, or why they couldn't be read."""
+        """Every video library that isn't turned off in this app, with its options, or why they couldn't be read."""
         try:
-            return LibraryRead(self._video_library_folders())
+            return LibraryRead(self._without_turned_off(self._video_library_folders()))
         except Exception as exc:
             logger.debug("Library settings read failed for {!r}: {}", self.name, redact_secrets(str(exc)))
             reason = redact_secrets(str(exc)) or type(exc).__name__
@@ -166,7 +166,7 @@ class EmbyishHealthClient(EmbyApiClient):
     # ------------------------------------------------------------------
 
     def apply_recommended_settings(self, flags: list[str] | None = None) -> dict[str, str]:
-        """Set every option that isn't as recommended, in every video library.
+        """Set every option that isn't as recommended, in every video library that isn't turned off in this app.
 
         Args:
             flags: Only these options; None for all of them.
@@ -177,9 +177,9 @@ class EmbyishHealthClient(EmbyApiClient):
         """
         recommended = [s for s in self._recommended_settings() if flags is None or s.flag in flags]
 
-        def edit(_lib_id: str, options: dict) -> list[str]:
+        def edit(_lib_id: str, options: dict, turned_off: bool) -> list[str]:
             changed: list[str] = []
-            for setting in recommended:
+            for setting in () if turned_off else recommended:
                 if bool(options.get(setting.flag, False)) == setting.recommended:
                     continue
                 options[setting.flag] = setting.recommended
@@ -195,8 +195,8 @@ class EmbyishHealthClient(EmbyApiClient):
         """Set each option to the value asked for, which can be the opposite of the recommended one.
 
         Args:
-            targets: ``{flag, value, library_ids}`` rows. A row without ``library_ids`` is for every video library; one
-                that names a library wins over it there.
+            targets: ``{flag, value, library_ids}`` rows. A row without ``library_ids`` is for every video library that
+                isn't turned off in this app; one that names a library wins over it there.
 
         Returns:
             ``"ok"`` or an error per ``"<library_id>:<flag>"``, as in :meth:`apply_recommended_settings`. A row that
@@ -217,11 +217,12 @@ class EmbyishHealthClient(EmbyApiClient):
         if not rows_by_flag:
             return refused
 
-        def edit(lib_id: str, options: dict) -> list[str]:
+        def edit(lib_id: str, options: dict, turned_off: bool) -> list[str]:
             changed: list[str] = []
             for flag, rows in rows_by_flag.items():
-                for_this = next((r for r in rows if lib_id in (r.get("library_ids") or ())), None)
-                row = for_this or next((r for r in rows if r.get("library_ids") is None), None)
+                row = next((r for r in rows if lib_id in (r.get("library_ids") or ())), None)
+                if row is None and not turned_off:
+                    row = next((r for r in rows if r.get("library_ids") is None), None)
                 if row is None:
                     continue
                 want = row["value"]

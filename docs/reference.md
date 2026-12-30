@@ -1727,9 +1727,12 @@ measurements.
 
 | Body | Effect |
 |---|---|
-| `{}` | Fixes everything. |
+| `{}` | Fixes every issue the health check reports. |
 | `{"flags": [...]}` | Fixes those flags. |
 | `{"set": [{"flag", "value": bool, "library_ids"}]}` | Sets those values. |
+
+Without `library_ids`, `vendor-extraction` leaves out
+[libraries with Previews off](guides/previews-readiness.md#previews-off). On Emby and Jellyfin, so do all three bodies.
 
 A change that deletes previews also needs `confirm: {flag: phrase}`. It returns `ok`, `results` (keyed
 `<library_id>:<flag>`) and `error`. `400` for a bad body, `502` if the server fails. When only some settings couldn't be

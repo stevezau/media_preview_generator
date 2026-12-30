@@ -4128,6 +4128,12 @@ disk, and Jellyfin finds them again with its daily **Generate Trickplay Images**
 
 Per library on Jellyfin and Emby, server-wide on Plex.
 
+### Libraries with Previews off
+
+A library with **Previews** off on the **Libraries** tab has no rows here and none under
+[Plex's own previews](https://mediapreviewgenerator.dev/guides/previews-readiness/#vendor-extraction). Fixes leave it alone too. If it shares a folder with a library that has
+**Previews** on, both are checked.
+
 ### Trickplay enabled in Jellyfin
 *Jellyfin only, one row per library.*
 
@@ -6395,9 +6401,12 @@ measurements.
 
 | Body | Effect |
 |---|---|
-| `{}` | Fixes everything. |
+| `{}` | Fixes every issue the health check reports. |
 | `{"flags": [...]}` | Fixes those flags. |
 | `{"set": [{"flag", "value": bool, "library_ids"}]}` | Sets those values. |
+
+Without `library_ids`, `vendor-extraction` leaves out
+[libraries with Previews off](https://mediapreviewgenerator.dev/guides/previews-readiness/#previews-off). On Emby and Jellyfin, so do all three bodies.
 
 A change that deletes previews also needs `confirm: {flag: phrase}`. It returns `ok`, `results` (keyed
 `<library_id>:<flag>`) and `error`. `400` for a bad body, `502` if the server fails. When only some settings couldn't be

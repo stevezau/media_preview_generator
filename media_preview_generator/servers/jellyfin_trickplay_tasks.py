@@ -382,10 +382,12 @@ class JellyfinTrickplayTasks(JellyfinConnection):
         The daily "Generate Trickplay Images" task is left alone: without
         the Bridge plugin it is what imports the previews a scan skips.
 
-        ``library_ids=None`` means "every library".
+        ``library_ids=None`` means every library that isn't turned off in this app.
         """
 
-        def edit(_lib_id: str, options: dict) -> list[str]:
+        def edit(_lib_id: str, options: dict, turned_off: bool) -> list[str]:
+            if turned_off and library_ids is None:
+                return []
             # Detection always on so our published trickplay is actually used.
             options["EnableTrickplayImageExtraction"] = True
             options["ExtractTrickplayImagesDuringLibraryScan"] = bool(scan_extraction)

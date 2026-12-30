@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 import requests
 
-from media_preview_generator.servers import EmbyServer, JellyfinServer, ServerConfig, ServerType
+from media_preview_generator.servers import EmbyServer, JellyfinServer, Library, ServerConfig, ServerType
 from media_preview_generator.servers._embyish_health import LibrarySettingsError
 
 GOOD_OPTIONS = {
@@ -39,8 +39,12 @@ class HealthyServer:
     def __init__(self, folders):
         self.folders = folders
         self.folder_reads = 0
+        self.written = {}  # library id -> the options it was sent
 
-    def __call__(self, _method, path, **_kwargs):
+    def __call__(self, _method, path, *, json_body=None, **_kwargs):
+        if path == "/Library/VirtualFolders/LibraryOptions":
+            self.written[json_body["Id"]] = json_body["LibraryOptions"]
+            return _response(status=204)
         if path == "/Library/VirtualFolders":
             self.folder_reads += 1
             if isinstance(self.folders, Exception):
@@ -62,7 +66,7 @@ def vendor(request):
     return request.param
 
 
-def _client(vendor):
+def _client(vendor, libraries=()):
     cls = EmbyServer if vendor is ServerType.EMBY else JellyfinServer
     return cls(
         ServerConfig(
@@ -72,13 +76,14 @@ def _client(vendor):
             enabled=True,
             url="http://server:8096",
             auth={"method": "api_key", "api_key": "k"},
+            libraries=list(libraries),
         )
     )
 
 
-def _readiness(vendor, folders):
+def _readiness(vendor, folders, libraries=()):
     """``(payload, sections by id, the server)`` for a server that answers its library list with ``folders``."""
-    client, server = _client(vendor), HealthyServer(folders)
+    client, server = _client(vendor, libraries), HealthyServer(folders)
     with patch.object(client, "_request", side_effect=server):
         payload = client.previews_readiness()
     return payload, {section["id"]: section for section in payload["sections"]}, server
@@ -224,3 +229,112 @@ def test_no_scan_extraction_advice_on_the_card_while_the_plugin_is_unknown():
     row = _checks(payload, "vendor_extraction")[0]
     assert (row["recommended"], row["actions"]) == (None, {})
     assert not any(c["id"].startswith("scan_extraction") for c in _checks(payload, "library_settings"))
+
+
+# Every option the wrong way round, so a library that is checked has a failing row per option.
+BAD_OPTIONS = {vendor: {flag: not value for flag, value in options.items()} for vendor, options in GOOD_OPTIONS.items()}
+
+
+def _folder(vendor, lib_id, *locations):
+    return {"Name": lib_id, "ItemId": lib_id, "Locations": list(locations), "LibraryOptions": BAD_OPTIONS[vendor]}
+
+
+def _saved(lib_id, *, enabled):
+    return Library(id=lib_id, name=lib_id, remote_paths=(), enabled=enabled)
+
+
+def _rows_by_library(section):
+    return {row["meta"]["library_id"] for row in section["checks"]}
+
+
+def test_a_library_turned_off_here_is_not_checked(vendor):
+    """#739: the owner of a "Youtube" library kept off here was told to turn trickplay on for it."""
+    folders = [_folder(vendor, "tv", "/tv"), _folder(vendor, "youtube", "/youtube"), _folder(vendor, "new", "/new")]
+    saved = [_saved("tv", enabled=True), _saved("youtube", enabled=False)]
+
+    _payload, sections, _server = _readiness(vendor, _response(body=folders), saved)
+
+    # "new" isn't saved yet: this app takes a library it hasn't seen as on.
+    assert _rows_by_library(sections["library_settings"]) == {"tv", "new"}
+    assert sections["vendor_extraction"]["checks"][0]["meta"]["total"] == 2
+
+
+def test_two_server_paths_to_one_disk_are_a_shared_folder(vendor):
+    folders = _response(body=[_folder(vendor, "on", "/media/tv"), _folder(vendor, "off", "/mnt/b/tv")])
+    client = _client(vendor, [_saved("off", enabled=False)])
+    client._config.path_mappings = [
+        {"remote_prefix": "/media/tv", "local_prefix": "/data/tv"},
+        {"remote_prefix": "/mnt/b/tv", "local_prefix": "/data/tv"},
+    ]
+
+    with patch.object(client, "_request", side_effect=HealthyServer(folders)):
+        issues = client.check_settings_health()
+
+    assert {issue.library_id for issue in issues} == {"on", "off"}
+
+
+def test_the_card_is_green_when_only_a_library_turned_off_here_differs(vendor):
+    folders = _response(body=[_folder(vendor, "youtube", "/youtube")])
+
+    payload, sections, _server = _readiness(vendor, folders, [_saved("youtube", enabled=False)])
+
+    assert payload["overall_ok"] is True
+    assert sections["library_settings"]["checks"] == []
+
+
+@pytest.mark.parametrize(
+    ("off", "on", "checked"),
+    [
+        pytest.param("/media/tv", "/media/tv/", True, id="same"),
+        pytest.param("/media/tv/kids", "/media/tv", True, id="inside"),
+        pytest.param("/media", "/media/tv", True, id="around"),
+        pytest.param("D:\\Media\\TV\\Kids", "D:\\Media\\TV", True, id="windows"),
+        pytest.param("/media/se\u0301ries", "/media/s\u00e9ries", True, id="accents"),
+        pytest.param("/media/tv-kids", "/media/tv", False, id="same-start"),
+        pytest.param("", "/media/tv", False, id="no-folder"),
+    ],
+)
+def test_a_library_turned_off_here_is_still_checked_when_it_shares_a_folder_with_one_that_is_on(
+    vendor, off, on, checked
+):
+    folders = _response(body=[_folder(vendor, "on", on), _folder(vendor, "off", off)])
+
+    _payload, sections, _server = _readiness(vendor, folders, [_saved("off", enabled=False)])
+
+    assert ("off" in _rows_by_library(sections["library_settings"])) is checked
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda client, flag: client.apply_recommended_settings(), id="apply-recommended"),
+        pytest.param(lambda client, flag: client.apply_flag_values([{"flag": flag, "value": True}]), id="apply-flag"),
+        pytest.param(lambda client, flag: client.set_vendor_extraction(scan_extraction=False), id="own-previews"),
+    ],
+)
+def test_a_change_for_every_library_leaves_one_turned_off_here_alone(vendor, change):
+    """Turning trickplay on in a library its owner keeps off makes Jellyfin work through all of it."""
+    folders = _response(body=[_folder(vendor, "tv", "/tv"), _folder(vendor, "youtube", "/youtube")])
+    client, server = _client(vendor, [_saved("youtube", enabled=False)]), HealthyServer(folders)
+    client._media_preview_bridge_installed = True
+
+    with patch.object(client, "_request", side_effect=server):
+        results = change(client, "EnableRealtimeMonitor")
+
+    assert set(results.values()) == {"ok"}
+    assert set(server.written) == {"tv"}
+
+
+def test_a_library_turned_off_here_is_changed_when_the_request_names_it(vendor):
+    folders = _response(body=[_folder(vendor, "tv", "/tv"), _folder(vendor, "youtube", "/youtube")])
+    client, server = _client(vendor, [_saved("youtube", enabled=False)]), HealthyServer(folders)
+
+    with patch.object(client, "_request", side_effect=server):
+        flags = client.apply_flag_values([{"flag": "EnableRealtimeMonitor", "value": True, "library_ids": ["youtube"]}])
+        assert set(server.written) == {"youtube"}
+        server.written.clear()
+        own = client.set_vendor_extraction(scan_extraction=False, library_ids=["youtube"])
+
+    assert flags == {"youtube:EnableRealtimeMonitor": "ok"}
+    assert own == {"youtube": "ok"}
+    assert set(server.written) == {"youtube"}
