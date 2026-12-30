@@ -242,7 +242,9 @@ Next:
 
 ## Access token<a id="authentication-token"></a>
 
-You choose the access token the first time you open the app ([Step 2](#step-2-choose-an-access-token)). If you forgot it, read it from the container:
+You choose the access token the first time you open the app ([Step 2](#step-2-choose-an-access-token)). If the container sets `WEB_AUTH_TOKEN`, that is the token instead.
+
+If you forgot the one you chose, read it from the container:
 
 ```bash
 docker exec media-preview-generator cat /config/auth.json
@@ -253,6 +255,8 @@ To set a different one, add this to the container's environment:
 ```bash
 WEB_AUTH_TOKEN=your-token
 ```
+
+Then recreate the container: `docker compose up -d` with Docker Compose. On Unraid, fill in **Access Token Override** in the container's settings and click **Apply**.
 
 It overrides the token you chose.
 

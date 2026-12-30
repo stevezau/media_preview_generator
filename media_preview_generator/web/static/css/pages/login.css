@@ -95,61 +95,6 @@ html[data-bs-theme="light"] body { background: #e4e7eb; }
 
 .login-submit { height: 48px; margin-top: 0.875rem; }
 
-.login-help {
-    margin: 0;
-    padding-top: 0.875rem;
-    border-top: 1px solid var(--line);
-}
-.login-help > summary {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    min-height: 44px;
-    margin-top: -0.5rem;
-    cursor: pointer;
-    list-style: none;
-    font-size: 0.8125rem;
-    font-weight: 600;
-    color: var(--muted);
-}
-.login-help > summary::-webkit-details-marker { display: none; }
-.login-help > summary:hover { color: var(--bs-body-color); }
-.login-chevron { margin-left: auto; transition: transform 0.2s ease; }
-.login-help[open] > summary .login-chevron { transform: rotate(180deg); }
-
-.login-help-body {
-    display: grid;
-    gap: 0.6rem;
-    margin-top: 0.5rem;
-    font-size: 0.8125rem;
-    color: var(--muted);
-    line-height: 1.5;
-}
-.login-help-body p,
-.login-help-body ul { margin: 0; }
-.login-help-body ul { padding-left: 1.1rem; display: grid; gap: 0.4rem; }
-.login-help code {
-    padding: 1px 6px;
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    background: var(--inset);
-    color: var(--bs-body-color);
-    font-size: 0.75rem;
-    overflow-wrap: anywhere;
-}
-.login-help-snippet {
-    margin: 0;
-    padding: 0.6rem 0.75rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-xs);
-    background: var(--inset);
-    color: var(--bs-body-color);
-    font-family: var(--mono);
-    font-size: 0.75rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
-
 @media (max-width: 575.98px) {
     .form-signin { margin-top: 24px !important; }
 }
