@@ -9,7 +9,7 @@
 #   ./tests/integration/generate_test_media.sh           # creates synthetic mkv files
 #   docker compose -f tests/integration/docker-compose.test.yml up -d
 #   python tests/integration/setup_servers.py            # API-configures users + libraries
-#   pytest -m integration --no-cov tests/integration/    # runs the e2e scenarios
+#   pytest -m integration -n 0 --no-cov tests/integration/    # runs the e2e scenarios
 #   docker compose -f tests/integration/docker-compose.test.yml down -v
 #
 # All three servers see the same files, but each at a different mount

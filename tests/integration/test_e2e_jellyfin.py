@@ -90,4 +90,6 @@ class TestJellyfinNativeWebhook:
                 "ServerName": "Test Jellyfin",
             },
         )
-        assert_webhook_queued(response, "jellyfin", movie["Path"].replace("/jf-media", str(media_root), 1))
+        assert_webhook_queued(
+            response, "jellyfin", movie["Path"].replace("/jf-media", str(media_root), 1), sent_path=False
+        )

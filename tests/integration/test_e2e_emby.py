@@ -14,7 +14,7 @@ Verifies the multi-server stack against a real Emby Server (started by
 
 Run with::
 
-    pytest -m integration --no-cov tests/integration/test_e2e_emby.py
+    pytest -m integration -n 0 --no-cov tests/integration/test_e2e_emby.py
 """
 
 from __future__ import annotations

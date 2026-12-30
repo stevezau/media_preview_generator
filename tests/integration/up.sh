@@ -68,6 +68,6 @@ PYTHON="${PYTHON:-$(command -v python3 || command -v python)}"
 echo
 echo "==> done. credentials in ${SERVERS_ENV}"
 echo "   to record cassettes:        ./tests/integration/record-cassettes.sh"
-echo "   to run integration tests:   pytest -m integration --no-cov tests/integration/"
+echo "   to run integration tests:   pytest -m integration -n 0 --no-cov tests/integration/"
 echo "   to stop (keep volumes):     ./tests/integration/down.sh"
 echo "   to fully reset:             ./tests/integration/wipe.sh"

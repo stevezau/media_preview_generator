@@ -13,7 +13,7 @@ Verifies the multi-server stack against a real Plex (started by
 
 Run with::
 
-    pytest -m integration --no-cov tests/integration/test_e2e_plex.py
+    pytest -m integration -n 0 --no-cov tests/integration/test_e2e_plex.py
 """
 
 from __future__ import annotations
@@ -132,4 +132,4 @@ class TestPlexNativeMultipartWebhook:
             content_type="multipart/form-data",
         )
 
-        assert_webhook_queued(response, "plex", str(movie_path(media_root)))
+        assert_webhook_queued(response, "plex", str(movie_path(media_root)), sent_path=False)
