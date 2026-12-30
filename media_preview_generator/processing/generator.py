@@ -623,9 +623,9 @@ def _full_decode_after_missed_packets(runs: _FileRuns, first: _Run, *, init_vulk
     logger.info(
         "Re-running '{}' with a full decode: {}.",
         os.path.basename(runs.video_file),
-        f"the partial decode made only {written} thumbnail(s)"
+        f"the quick decode made only {written} thumbnail(s)"
         if came_up_short
-        else "the partial decode skipped frames some thumbnails need",
+        else "the quick decode skipped frames some thumbnails need",
     )
     return runs.decode_in_full(init_vulkan=init_vulkan)
 

@@ -15,13 +15,16 @@ import bisect
 import json
 import math
 import os
-import time
-from dataclasses import dataclass
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
 from typing import Any, BinaryIO
 
 from loguru import logger
 
 from ..media import matroska
+from ..media.ffprobe import FFPROBE_REAPER
+from ..subprocesses import bounded_process
 from . import media_details
 from .keyframes import container_format, video_duration_seconds
 
@@ -70,6 +73,10 @@ class PacketPlan:
     share: float
 
 
+class _DecodeWholeError(ValueError):
+    """Why a file's whole video has to be decoded."""
+
+
 def plan_packets(video_file: str, media_info: Any, *, fps_value: float, ffmpeg_path: str | None) -> PacketPlan | None:
     """Work out which packets the thumbnails of a file need.
 
@@ -92,37 +99,54 @@ def plan_packets(video_file: str, media_info: Any, *, fps_value: float, ffmpeg_p
     duration_ms = math.ceil(duration_s * 1000)
     if duration_ms * fps_value / 1000 > _MAX_THUMBNAILS:
         return None
-    index = _video_index(video_file)
-    if index is None:
-        return None
-    entries = {round(time_ms): entry for entry, time_ms in enumerate(index.times_ms)}
     held_ms = math.ceil(_HELD_FRAMES * 1000 / float(tracks[0].frame_rate))
-    stretches = _needed_stretches(sorted(entries), fps_value, duration_ms, held_ms)
-    # The last one runs to the end of the video.
-    needed_ms = sum(end - start for start, end in stretches[:-1]) + max(0, duration_ms - stretches[-1][0])
-    share = needed_ms / duration_ms
-    if share > _MAX_SHARE:
-        return None
-    packet_filter = _drop_filter(stretches)
-    if len(packet_filter) > _MAX_FILTER_CHARS:
-        logger.debug("thumbnail-packets: {} stretches of '{}' are too many for one run", len(stretches), video_file)
-        return None
-    starts = [entries[start] for start, _ in stretches[1:]]
-    if not _counts_from_zero(video_file, ffmpeg_path) or not _starts_afresh(video_file, index, starts):
-        return None
-    return PacketPlan(packet_filter, share)
-
-
-def _video_index(video_file: str) -> matroska.VideoIndex | None:
-    """The file's index, whose entries should be its keyframes; None when it has no usable one."""
     try:
-        with open(video_file, "rb") as source:
-            index = matroska.read_video_index(source)
-    except Exception as exc:
-        # Whatever is wrong with the index, the full decode doesn't need it.
-        logger.debug("thumbnail-packets: no index for '{}': {}: {}", video_file, type(exc).__name__, exc)
+        _check_times(video_file, ffmpeg_path)
+        return _plan_in_child(video_file, fps_value, duration_ms, held_ms)
+    except (_DecodeWholeError, subprocess.TimeoutExpired, OSError) as exc:
+        logger.debug("Decoding the whole of '{}': {}", video_file, exc)
         return None
-    return index
+
+
+def _plan_in_child(video_file: str, fps_value: float, duration_ms: int, held_ms: int) -> PacketPlan:
+    """Read the file in a process of its own: a read stuck on a dead mount can't be stopped in this one."""
+    result = bounded_process.run_bounded(
+        [sys.executable, "-m", __name__, json.dumps([video_file, fps_value, duration_ms, held_ms])],
+        timeout=_CHECK_TIMEOUT_S,
+        reaper_name=FFPROBE_REAPER,
+        what=f"the keyframe check of {os.path.basename(video_file)}",
+    )
+    try:
+        answer = json.loads(result.stdout)
+        if "reason" not in answer:
+            return PacketPlan(**answer)
+    except (ValueError, TypeError) as exc:
+        raise _DecodeWholeError(f"its keyframe check gave no answer (exit code {result.returncode})") from exc
+    raise _DecodeWholeError(answer["reason"])
+
+
+def _plan_from_file(video_file: str, fps_value: float, duration_ms: int, held_ms: int) -> PacketPlan:
+    """Work the plan out from the file's index, and check the keyframes it starts at.
+
+    Raises:
+        Exception: Whatever was wrong with the file; the whole video is decoded then.
+    """
+    with open(video_file, "rb") as source:
+        index = matroska.read_video_index(source)
+        if index is None:
+            raise _DecodeWholeError("it has no usable seek index")
+        entries = {round(time_ms): entry for entry, time_ms in enumerate(index.times_ms)}
+        stretches = _needed_stretches(sorted(entries), fps_value, duration_ms, held_ms)
+        # The last one runs to the end of the video.
+        needed_ms = sum(end - start for start, end in stretches[:-1]) + max(0, duration_ms - stretches[-1][0])
+        share = needed_ms / duration_ms
+        if share > _MAX_SHARE:
+            raise _DecodeWholeError(f"the thumbnails need {share:.0%} of it")
+        packet_filter = _drop_filter(stretches)
+        if len(packet_filter) > _MAX_FILTER_CHARS:
+            raise _DecodeWholeError(f"{len(stretches)} stretches are too many for one run")
+        _check_starts(source, index, [entries[start] for start, _ in stretches[1:]])
+    return PacketPlan(packet_filter, share)
 
 
 def _needed_stretches(keyframes: list[int], fps_value: float, duration_ms: int, held_ms: int) -> list[tuple[int, int]]:
@@ -164,34 +188,20 @@ def _drop_filter(stretches: list[tuple[int, int]]) -> str:
     return f"noise=drop='not(key)*{drops(0, len(stretches) - 1)}'"
 
 
-def _starts_afresh(video_file: str, index: matroska.VideoIndex, entries: list[int]) -> bool:
-    """Whether decoding can start at a sample of the index's ``entries``, whatever was skipped before them.
+def _check_starts(source: BinaryIO, index: matroska.VideoIndex, entries: list[int]) -> None:
+    """Make sure decoding can start at a sample of the index's ``entries``, whatever was skipped before them.
 
     An index entry needn't be a keyframe, and one that is needn't be a clean start: H.264 also marks pictures after
     which frames still refer to ones before them, or only come right over the next seconds.
     """
+    if index.track.encoded:
+        raise _DecodeWholeError("its video is stored compressed or encrypted")
     checked = min(_CHECKED_KEYFRAMES, len(entries))
-    sample = [entries[len(entries) * i // checked] for i in range(checked)]
-    deadline = time.monotonic() + _CHECK_TIMEOUT_S
-    try:
-        with open(video_file, "rb") as source:
-            for entry in sample:
-                if time.monotonic() > deadline:
-                    logger.debug("thumbnail-packets: checking '{}' took over {} s", video_file, _CHECK_TIMEOUT_S)
-                    return False
-                frame = None if index.track.encoded else matroska.find_keyframe(source, index, entry)
-                if frame is None or not _is_clean_start(source, *frame, index.track):
-                    logger.debug(
-                        "thumbnail-packets: '{}' can't be decoded from its keyframe at {} ms on",
-                        video_file,
-                        index.times_ms[entry],
-                    )
-                    return False
-    except Exception as exc:
-        # As for the index: a file that can't be checked is decoded whole.
-        logger.debug("thumbnail-packets: can't check '{}': {}: {}", video_file, type(exc).__name__, exc)
-        return False
-    return True
+    for i in range(checked):
+        entry = entries[len(entries) * i // checked]
+        frame = matroska.find_keyframe(source, index, entry)
+        if frame is None or not _is_clean_start(source, *frame, index.track):
+            raise _DecodeWholeError(f"decoding can't start at its keyframe at {index.times_ms[entry]:.0f} ms")
 
 
 def _is_clean_start(source: BinaryIO, at: int, length: int, track: matroska.VideoTrack) -> bool:
@@ -226,8 +236,8 @@ def _is_clean_start(source: BinaryIO, at: int, length: int, track: matroska.Vide
     return False
 
 
-def _counts_from_zero(video_file: str, ffmpeg_path: str | None) -> bool:
-    """Whether FFmpeg gives the video's packets the times the index has: in milliseconds, in a file that starts at 0."""
+def _check_times(video_file: str, ffmpeg_path: str | None) -> None:
+    """Make sure FFmpeg gives the packets the times the index has: in milliseconds, in a file that starts at 0."""
     stdout = media_details.ffprobe_output(
         ["-select_streams", "V:0", "-show_entries", "format=start_time:stream=time_base", "-of", "json"],
         video_file,
@@ -239,9 +249,15 @@ def _counts_from_zero(video_file: str, ffmpeg_path: str | None) -> bool:
         answer = json.loads(stdout or "{}")
         start_time, time_base = float(answer["format"]["start_time"]), answer["streams"][0]["time_base"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        logger.debug("thumbnail-packets: no answer about '{}': {}: {}", video_file, type(exc).__name__, exc)
-        return False
-    if start_time == 0 and time_base == _MILLISECONDS:
-        return True
-    logger.debug("thumbnail-packets: '{}' starts at {} s and counts in {} s", video_file, start_time, time_base)
-    return False
+        raise _DecodeWholeError("ffprobe couldn't say when it starts") from exc
+    if start_time != 0 or time_base != _MILLISECONDS:
+        raise _DecodeWholeError(f"it starts at {start_time} s and counts in {time_base} s")
+
+
+if __name__ == "__main__":
+    try:
+        _answer = asdict(_plan_from_file(*json.loads(sys.argv[1])))
+    except Exception as exc:
+        # Whatever is wrong with the index or a keyframe, the full decode doesn't need them.
+        _answer = {"reason": str(exc) or type(exc).__name__}
+    print(json.dumps(_answer))

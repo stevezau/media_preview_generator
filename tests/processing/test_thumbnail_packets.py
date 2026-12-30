@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import io
-import itertools
+import json
+import os
 import random
 import re
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.media import matroska
 from media_preview_generator.media.matroska import VideoIndex, VideoTrack
 from media_preview_generator.processing import thumbnail_packets
 from media_preview_generator.processing.ffmpeg_exits import missed_references
@@ -248,7 +252,7 @@ def test_h264_keyframes_that_arent_a_clean_start_give_no_plan(clip, kind, loguru
     but after a skip FFmpeg's decoder still gives later frames another one's time or an older picture."""
     with loguru_caplog.at_level("DEBUG"):
         assert _plan(clip(kind)) is None
-    assert "can't be decoded from its keyframe at" in loguru_caplog.text
+    assert "decoding can't start at its keyframe at" in loguru_caplog.text
 
 
 @needs_ffmpeg
@@ -264,7 +268,7 @@ def test_a_new_picture_with_the_number_of_a_held_one_is_noticed(clip, mock_confi
     with loguru_caplog.at_level("INFO"):
         quick = _thumbnails(video, tmp_path / "quick", mock_config)
 
-    assert "with a full decode: the partial decode skipped frames some thumbnails need" in loguru_caplog.text
+    assert "with a full decode: the quick decode skipped frames some thumbnails need" in loguru_caplog.text
     assert quick == whole
 
 
@@ -273,16 +277,22 @@ def test_an_index_that_points_at_other_frames_gives_no_plan(clip):
     video = clip("h264")
     assert _plan(video) is not None
 
-    index = thumbnail_packets._video_index(video)
+    with open(video, "rb") as source:
+        index = matroska.read_video_index(source)
     between = replace(index, times_ms=[max(0, time_ms - 5_000) for time_ms in index.times_ms])
-    with patch.object(thumbnail_packets, "_video_index", return_value=between):
-        assert _plan(video) is None
+    with (
+        patch.object(matroska, "read_video_index", return_value=between),
+        pytest.raises(ValueError, match="decoding can't start at its keyframe at 5000 ms"),
+    ):
+        thumbnail_packets._plan_from_file(video, 1 / 6, CLIP_S * 1000, 667)
 
 
 @needs_ffmpeg
-def test_a_file_that_starts_later_gives_no_plan(clip):
+def test_a_file_that_starts_later_gives_no_plan(clip, loguru_caplog):
     """FFmpeg moves such a file's times, so the plan's would be off."""
-    assert _plan(clip("h264", extra=("-output_ts_offset", "0.5"))) is None
+    with loguru_caplog.at_level("DEBUG"):
+        assert _plan(clip("h264", extra=("-output_ts_offset", "0.5"))) is None
+    assert "it starts at 0.5 s and counts in 1/1000 s" in loguru_caplog.text
 
 
 @needs_ffmpeg
@@ -314,30 +324,24 @@ def _media(**changes) -> SimpleNamespace:
 
 
 @pytest.fixture
-def every_ten_seconds():
-    """A file with a keyframe every 10 s in its index, all of them a clean start."""
-    listed = SimpleNamespace(times_ms=[float(time_ms) for time_ms in range(0, 600_000, 10_000)])
+def checks():
+    """The two that read the file, both content with it."""
     with (
-        patch.object(thumbnail_packets, "_video_index", return_value=listed) as index,
-        patch.object(thumbnail_packets, "_starts_afresh", return_value=True) as check,
-        patch.object(thumbnail_packets, "_counts_from_zero", return_value=True) as times,
+        patch.object(thumbnail_packets, "_check_times") as times,
+        patch.object(thumbnail_packets, "_plan_in_child", return_value=PacketPlan(FILTER, 0.5)) as child,
     ):
-        yield SimpleNamespace(index=index, check=check, times=times)
+        yield SimpleNamespace(times=times, child=child)
 
 
 @pytest.mark.parametrize("container", ["Matroska", "WebM"])
 @pytest.mark.parametrize("codec", ["AVC", "HEVC", "VP9"])
-def test_a_plan_checks_the_keyframes_it_decodes_from(every_ten_seconds, container, codec):
+def test_the_file_is_read_for_its_plan(checks, container, codec):
     plan = plan_packets("/m.mkv", _media(container=container, codec=codec), fps_value=0.04, ffmpeg_path="/x/ffmpeg")
 
-    assert plan.packet_filter.startswith("noise=drop='not(key)*if(")
-    # Thumbnails every 25 s: from 20 s to 25.6 s, from 40 s to 50.6 s, and so on. 16 frames at 25 fps are 0.64 s.
-    assert plan.share == pytest.approx(0.33, abs=0.02)
-    (video, index, starts), _ = every_ten_seconds.check.call_args
-    assert (video, index) == ("/m.mkv", every_ten_seconds.index.return_value)
-    # The entries for 20, 40 and 70 s.
-    assert starts[:3] == [2, 4, 7]
-    every_ten_seconds.times.assert_called_once_with("/m.mkv", "/x/ffmpeg")
+    assert plan == PacketPlan(FILTER, 0.5)
+    checks.times.assert_called_once_with("/m.mkv", "/x/ffmpeg")
+    # Ten minutes; 16 frames at 25 fps are 640 ms.
+    checks.child.assert_called_once_with("/m.mkv", 0.04, 600_000, 640)
 
 
 @pytest.mark.parametrize(
@@ -354,43 +358,121 @@ def test_a_plan_checks_the_keyframes_it_decodes_from(every_ten_seconds, containe
         {"mode": "VFR"},
         {"rate": "1.000"},
         {"rate": None},
+        # Damaged: working out the thumbnails of 300 years takes hours.
+        {"duration": 10**13},
     ],
 )
-def test_other_files_are_decoded_whole(every_ten_seconds, changes):
+def test_other_files_are_decoded_whole(checks, changes):
     assert plan_packets("/m.mkv", _media(**changes), fps_value=0.04, ffmpeg_path=None) is None
-    every_ten_seconds.check.assert_not_called()
+    checks.times.assert_not_called()
+    checks.child.assert_not_called()
+
+
+@pytest.mark.parametrize("failed", ["times", "child"])
+@pytest.mark.parametrize(
+    "error", [thumbnail_packets._DecodeWholeError("no"), subprocess.TimeoutExpired("x", 30), OSError("no")]
+)
+def test_a_file_that_failed_a_check_gets_no_plan(checks, failed, error):
+    getattr(checks, failed).side_effect = error
+
+    assert plan_packets("/m.mkv", _media(), fps_value=0.04, ffmpeg_path=None) is None
+
+
+def _index(count: int, every_ms: int = 10_000, **track) -> VideoIndex:
+    return VideoIndex([float(n * every_ms) for n in range(count)], [0] * count, _track("V_VP9", **track), 10**6)
+
+
+@pytest.fixture
+def every_ten_seconds(tmp_path):
+    """A file with a keyframe every 10 s in its index, all of them a clean start."""
+    video = tmp_path / "m.mkv"
+    video.write_bytes(b"")
+    with (
+        patch.object(matroska, "read_video_index", return_value=_index(60)) as index,
+        patch.object(thumbnail_packets, "_check_starts") as check,
+    ):
+        yield SimpleNamespace(video=str(video), index=index, check=check)
+
+
+def test_a_plan_checks_the_keyframes_it_decodes_from(every_ten_seconds):
+    plan = thumbnail_packets._plan_from_file(every_ten_seconds.video, 0.04, 600_000, 640)
+
+    assert plan.packet_filter.startswith("noise=drop='not(key)*if(")
+    # Thumbnails every 25 s: from 20 s to 25.6 s, from 40 s to 50.6 s, and so on.
+    assert plan.share == pytest.approx(0.33, abs=0.02)
+    (source, index, starts), _ = every_ten_seconds.check.call_args
+    assert (source.name, index) == (every_ten_seconds.video, every_ten_seconds.index.return_value)
+    # The entries for 20, 40 and 70 s.
+    assert starts[:3] == [2, 4, 7]
 
 
 def test_no_index_no_plan(every_ten_seconds):
     every_ten_seconds.index.return_value = None
 
-    assert plan_packets("/m.mkv", _media(), fps_value=0.04, ffmpeg_path=None) is None
-
-
-@pytest.mark.parametrize("failed", ["check", "times"])
-def test_a_file_that_failed_a_check_gets_no_plan(every_ten_seconds, failed):
-    getattr(every_ten_seconds, failed).return_value = False
-
-    assert plan_packets("/m.mkv", _media(), fps_value=0.04, ffmpeg_path=None) is None
+    with pytest.raises(ValueError, match="no usable seek index"):
+        thumbnail_packets._plan_from_file(every_ten_seconds.video, 0.04, 600_000, 640)
 
 
 def test_little_to_leave_out_is_no_plan(every_ten_seconds):
     """A thumbnail every 2 s needs nearly every packet."""
-    assert plan_packets("/m.mkv", _media(), fps_value=0.5, ffmpeg_path=None) is None
+    with pytest.raises(ValueError, match="the thumbnails need 100% of it"):
+        thumbnail_packets._plan_from_file(every_ten_seconds.video, 0.5, 600_000, 640)
     every_ten_seconds.check.assert_not_called()
 
 
 def test_a_filter_too_long_for_a_command_line_is_no_plan(every_ten_seconds, monkeypatch):
     monkeypatch.setattr(thumbnail_packets, "_MAX_FILTER_CHARS", 200)
 
-    assert plan_packets("/m.mkv", _media(), fps_value=0.04, ffmpeg_path=None) is None
+    with pytest.raises(ValueError, match="too many for one run"):
+        thumbnail_packets._plan_from_file(every_ten_seconds.video, 0.04, 600_000, 640)
     every_ten_seconds.check.assert_not_called()
 
 
-def test_a_damaged_duration_is_no_plan(every_ten_seconds):
-    """Working out the thumbnails of 300 years takes hours, and nothing can stop it."""
-    assert plan_packets("/m.mkv", _media(duration=10**13), fps_value=0.04, ffmpeg_path=None) is None
-    every_ten_seconds.index.assert_not_called()
+def _child(stdout: bytes, code: int = 0):
+    answer = subprocess.CompletedProcess([], code, stdout, b"")
+    return patch.object(thumbnail_packets.bounded_process, "run_bounded", return_value=answer)
+
+
+def test_the_file_is_read_in_a_process_that_can_be_given_up_on():
+    """A read on a dead mount never returns, and nothing can stop it inside the app."""
+    with _child(b'{"packet_filter": "f", "share": 0.5}') as run:
+        assert thumbnail_packets._plan_in_child("/m\udce9.mkv", 0.04, 600_000, 640) == PacketPlan("f", 0.5)
+
+    (command,), kwargs = run.call_args
+    assert command[:3] == [sys.executable, "-m", "media_preview_generator.processing.thumbnail_packets"]
+    assert json.loads(command[3]) == ["/m\udce9.mkv", 0.04, 600_000, 640]
+    assert kwargs["timeout"] == 30
+
+
+def test_a_read_that_never_returns_is_given_up_on(tmp_path, monkeypatch):
+    """Opening a pipe nobody writes to waits forever, as a file on a dead mount does."""
+    os.mkfifo(tmp_path / "m.mkv")
+    monkeypatch.setattr(thumbnail_packets, "_CHECK_TIMEOUT_S", 2)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        thumbnail_packets._plan_in_child(str(tmp_path / "m.mkv"), 0.04, 600_000, 640)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "code", "why"),
+    [
+        (b'{"reason": "it has no usable seek index"}', 0, "it has no usable seek index"),
+        (b"", 1, "gave no answer \\(exit code 1\\)"),
+        (b"null", 0, "gave no answer"),
+        (b'{"share": 0.5}', 0, "gave no answer"),
+    ],
+)
+def test_a_process_that_gave_no_plan(stdout, code, why):
+    with _child(stdout, code), pytest.raises(thumbnail_packets._DecodeWholeError, match=why):
+        thumbnail_packets._plan_in_child("/m.mkv", 0.04, 600_000, 640)
+
+
+@pytest.mark.parametrize(("name", "why"), [("damaged.mkv", "Unknown EBML size"), ("gone.mkv", "No such file")])
+def test_a_file_the_process_cant_read(tmp_path, name, why):
+    (tmp_path / "damaged.mkv").write_bytes(bytes.fromhex("1a45dfa380") + b"\x18\x53\x80\x67" + b"\xff" * 40)
+
+    with pytest.raises(thumbnail_packets._DecodeWholeError, match=why):
+        thumbnail_packets._plan_in_child(str(tmp_path / name), 0.04, 600_000, 640)
 
 
 # ---------------------------------------------------------------------------
@@ -438,83 +520,53 @@ def test_the_first_picture_says_whether_decoding_can_start_there(codec, frame, c
     assert thumbnail_packets._is_clean_start(source, 6, len(frame), _track(codec)) is clean
 
 
-def _index(count: int, **track) -> VideoIndex:
-    return VideoIndex([n * 1000 for n in range(count)], [0] * count, _track("V_VP9", **track), 10**6)
-
-
 @pytest.mark.parametrize("bad", [None, 0, 990])
-def test_a_sample_of_the_keyframes_is_looked_at(tmp_path, bad):
+def test_a_sample_of_the_keyframes_is_looked_at(bad):
     """From the first to nearly the last, and one that fails is enough."""
-    video = tmp_path / "m.mkv"
-    video.write_bytes(b"\x86\x82")
+    source = io.BytesIO(b"\x86\x82")
     looked_at: list[int] = []
 
     def find(source, index, entry):
         looked_at.append(entry)
         return (0, 1) if bad is not None and entry >= bad else (1, 1)
 
-    with patch.object(thumbnail_packets.matroska, "find_keyframe", side_effect=find):
-        assert thumbnail_packets._starts_afresh(str(video), _index(1000), list(range(1000))) is (bad != 0)
+    fails = pytest.raises(ValueError, match="keyframe at 0 ms") if bad == 0 else contextlib.nullcontext()
+    with patch.object(matroska, "find_keyframe", side_effect=find), fails:
+        thumbnail_packets._check_starts(source, _index(1000), list(range(1000)))
 
     assert looked_at[0] == 0
     assert bad == 0 or (len(looked_at) == 60 and looked_at[-1] == 983)
 
 
-def test_a_file_that_cant_be_checked_is_not_trusted(tmp_path):
-    video = tmp_path / "m.mkv"
-    video.write_bytes(b"\x82")
-    index, encoded = _index(3), _index(3, encoded=True)
-
-    with patch.object(thumbnail_packets.matroska, "find_keyframe", return_value=(0, 1)):
-        assert thumbnail_packets._starts_afresh(str(video), index, [1]) is True
-        assert thumbnail_packets._starts_afresh(str(video), encoded, [1]) is False
-        assert thumbnail_packets._starts_afresh(str(tmp_path / "gone.mkv"), index, [1]) is False
-    # The index says there is a frame and there is none, or something that isn't Matroska at all.
-    with patch.object(thumbnail_packets.matroska, "find_keyframe", return_value=None):
-        assert thumbnail_packets._starts_afresh(str(video), index, [1]) is False
-    assert thumbnail_packets._starts_afresh(str(video), index, [1]) is False
+def test_an_entry_without_a_frame_is_no_clean_start():
+    with patch.object(matroska, "find_keyframe", return_value=None), pytest.raises(ValueError, match="at 10000 ms"):
+        thumbnail_packets._check_starts(io.BytesIO(b"\x82"), _index(3), [1])
 
 
-def test_a_slow_share_doesnt_hold_the_file_up(tmp_path):
-    """Each keyframe takes 7 s here. After 30 s the whole video is decoded instead."""
-    video = tmp_path / "m.mkv"
-    video.write_bytes(b"\x82")
-    clock = itertools.count(0, 7)
-
-    with (
-        patch.object(thumbnail_packets, "time", SimpleNamespace(monotonic=lambda: next(clock))),
-        patch.object(thumbnail_packets.matroska, "find_keyframe", return_value=(0, 1)) as find,
-    ):
-        assert thumbnail_packets._starts_afresh(str(video), _index(100), list(range(100))) is False
-
-    assert find.call_count == 4
+def test_a_video_stored_compressed_is_not_looked_at():
+    """Its frames' first bytes aren't the codec's."""
+    with pytest.raises(ValueError, match="compressed or encrypted"):
+        thumbnail_packets._check_starts(io.BytesIO(b"\x82"), _index(3, encoded=True), [1])
 
 
 @pytest.mark.parametrize(
-    ("answer", "from_zero"),
+    ("answer", "why"),
     [
-        ('{"streams": [{"time_base": "1/1000"}], "format": {"start_time": "0.000000"}}', True),
-        ('{"streams": [{"time_base": "1/90000"}], "format": {"start_time": "0.000000"}}', False),
-        ('{"streams": [{"time_base": "1/1000"}], "format": {"start_time": "0.062000"}}', False),
-        ('{"streams": [], "format": {"start_time": "0.000000"}}', False),
-        (None, False),
-        ("{}", False),
-        ("not json", False),
+        ('{"streams": [{"time_base": "1/1000"}], "format": {"start_time": "0.000000"}}', None),
+        ('{"streams": [{"time_base": "1/90000"}], "format": {"start_time": "0.000000"}}', "counts in 1/90000 s"),
+        ('{"streams": [{"time_base": "1/1000"}], "format": {"start_time": "0.062000"}}', "starts at 0.062 s"),
+        ('{"streams": [], "format": {"start_time": "0.000000"}}', "couldn't say"),
+        (None, "couldn't say"),
+        ("{}", "couldn't say"),
+        ("not json", "couldn't say"),
     ],
 )
-def test_the_times_have_to_be_the_ones_in_the_index(answer, from_zero):
-    with patch(f"{PROCESSING}.media_details.ffprobe_output", return_value=answer) as ffprobe:
-        assert thumbnail_packets._counts_from_zero("/m.mkv", "/x/ffmpeg") is from_zero
+def test_the_times_have_to_be_the_ones_in_the_index(answer, why):
+    fails = pytest.raises(thumbnail_packets._DecodeWholeError, match=why) if why else contextlib.nullcontext()
+    with patch(f"{PROCESSING}.media_details.ffprobe_output", return_value=answer) as ffprobe, fails:
+        thumbnail_packets._check_times("/m.mkv", "/x/ffmpeg")
 
     assert ffprobe.call_args.args[1] == "/m.mkv" and ffprobe.call_args.kwargs["ffmpeg_path"] == "/x/ffmpeg"
-
-
-def test_a_damaged_index_is_no_index(tmp_path):
-    damaged = tmp_path / "m.mkv"
-    damaged.write_bytes(bytes.fromhex("1a45dfa380") + b"\x18\x53\x80\x67" + b"\xff" * 40)
-
-    assert thumbnail_packets._video_index(str(damaged)) is None
-    assert thumbnail_packets._video_index(str(tmp_path / "gone.mkv")) is None
 
 
 # ---------------------------------------------------------------------------
