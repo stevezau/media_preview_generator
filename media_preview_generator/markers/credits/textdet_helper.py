@@ -1850,6 +1850,11 @@ class TextDetectorPool:
             if not accepted:
                 self._drop(key)
                 return None
+            if spec.backend == "openvino" and spec.selftest:
+                # Compiling the models left about 1.7 GB in this helper that it can't hand back. Intel's driver has them
+                # in its cache on disk now, so the next one is up in seconds and stays near 0.5 GB.
+                self._drop(key)
+                return self._helper(key, spec_for, accept)
         return helper
 
     def _drop(self, key: str) -> None:

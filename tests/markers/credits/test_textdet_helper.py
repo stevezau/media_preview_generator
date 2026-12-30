@@ -44,13 +44,17 @@ class TestOpenVino:
 
     ASK = {"gpu": "INTEL", "gpu_device_path": "/dev/dri/renderD128"}
     KEY = "/dev/dri/renderD128"
+    # The helper that ran the accuracy check holds what compiling left behind, so another is started to serve.
+    CHECKED, SERVES = (KEY, "openvino", True), (KEY, "openvino", False)
+    WEBGPU = (KEY, "webgpu", True)
 
     def test_an_intel_gpu_is_read_with_openvino(self, envs, loguru_caplog):
         env = envs(openvino=True)
         for _ in range(2):
             assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
         assert env.pool.read_text(PLANES, **self.ASK) == [["0 boxes read on openvino"], ["9 boxes read on openvino"]]
-        assert env.backends() == [(self.KEY, "openvino", True)]
+        assert env.backends() == [self.CHECKED, self.SERVES]
+        assert env.procs[0].wait(timeout=10) == -signal.SIGKILL
         assert env.specs[0].pci_bus_id == "0000:00:02.0"
         assert env.pool.backend_of("INTEL", self.KEY) == "openvino"
         assert env.pool.device_status() == [{"key": self.KEY, "backend": "openvino", "reason": ""}]
@@ -73,22 +77,25 @@ class TestOpenVino:
         assert env.backends() == [(path, "webgpu", True)]
 
     @pytest.mark.parametrize(
-        ("mode", "why"),
+        ("mode", "starts", "why"),
         [
-            ("selftest-cpu", "the GPU got 3 of 31 test pictures wrong"),
-            ("session-failed", "session failed"),
-            ("bad-ready", "hello"),
-            ("crash-on-request", "the helper exited (9)"),
-            ("error-reply", "boom"),
+            ("selftest-cpu", [CHECKED], "the GPU got 3 of 31 test pictures wrong"),
+            ("session-failed", [CHECKED], "session failed"),
+            ("bad-ready", [CHECKED], "hello"),
+            (["ok", "session-failed"], [CHECKED, SERVES], "session failed"),
+            ("crash-on-request", [CHECKED, SERVES], "the helper exited (9)"),
+            ("error-reply", [CHECKED, SERVES], "boom"),
         ],
     )
-    def test_openvino_failing_moves_the_gpu_to_webgpu_and_the_request_with_it(self, envs, loguru_caplog, mode, why):
+    def test_openvino_failing_moves_the_gpu_to_webgpu_and_the_request_with_it(
+        self, envs, loguru_caplog, mode, starts, why
+    ):
         env = envs(openvino=True, modes={"openvino": mode})
         reported: list[str] = []
         for _ in range(2):
             assert env.pool.detect_boxes(PLANES, **self.ASK, on_cpu=reported.append) == ANSWER
         # WebGPU passes an accuracy check of its own, and OpenVINO isn't tried again.
-        assert env.backends() == [(self.KEY, "openvino", True), (self.KEY, "webgpu", True)]
+        assert env.backends() == [*starts, self.WEBGPU]
         assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
         assert reported == []  # no file was read on the CPU
         assert warnings_in(loguru_caplog) == []
@@ -103,7 +110,7 @@ class TestOpenVino:
         env = envs(openvino=True, modes={"openvino": "crash-on-request", "webgpu": ["crash-on-request", "ok"]})
         reported: list[str] = []
         assert env.pool.detect_boxes(PLANES, **self.ASK, on_cpu=reported.append) == ANSWER
-        assert [backend for _, backend, _ in env.backends()] == ["openvino", "webgpu", "cpu"]
+        assert [backend for _, backend, _ in env.backends()] == ["openvino", "openvino", "webgpu", "cpu"]
         assert len(reported) == 1 and "It's tried again shortly" in reported[0]
         assert len(warnings_in(loguru_caplog)) == 1
         clock.advance(th.GPU_RETRY_BASE_S + 1)
@@ -113,9 +120,9 @@ class TestOpenVino:
     def test_one_that_left_on_its_idle_timer_starts_again_with_openvino(self, envs):
         env = envs(openvino=True, idle_exit_s=0.3)
         assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
-        assert env.procs[0].wait(timeout=10) == th.IDLE_EXIT_CODE
+        assert env.procs[1].wait(timeout=10) == th.IDLE_EXIT_CODE
         assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
-        assert env.backends() == [(self.KEY, "openvino", True), (self.KEY, "openvino", False)]
+        assert env.backends() == [self.CHECKED, self.SERVES, self.SERVES]
 
     def test_one_that_comes_up_after_another_failed_doesnt_spare_webgpu_its_accuracy_check(self, envs, loguru_caplog):
         env = envs(openvino=True)
@@ -126,7 +133,7 @@ class TestOpenVino:
         assert env.pool._accept_gpu_helper(self.KEY, ready, "INTEL", spec) is True
         assert "GPU with OpenVINO" not in loguru_caplog.text
         assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
-        assert env.backends() == [(self.KEY, "webgpu", True)]
+        assert env.backends() == [self.WEBGPU]
 
     @pytest.mark.parametrize(
         ("verdict", "off", "backend", "selftest"),
@@ -167,7 +174,7 @@ class TestOpenVino:
         assert idle not in state.slots.keys
 
     def test_one_more_that_cant_start_leaves_the_others_on_openvino(self, envs, release):
-        env = envs(openvino=True, modes={"openvino": ["held", "session-failed"]})
+        env = envs(openvino=True, modes={"openvino": ["ok", "held", "session-failed"]})
         release()
         assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
         release.hold_again()
@@ -180,10 +187,10 @@ class TestOpenVino:
         on_openvino = [["0 boxes read on openvino"], ["9 boxes read on openvino"]]
         assert busy.join() == ([on_openvino], [])
         assert second.join() == ([on_openvino], [])
-        assert env.backends() == [(self.KEY, "openvino", True), (self.KEY, "openvino", False)]
+        assert env.backends() == [self.CHECKED, self.SERVES, self.SERVES]
 
     def test_the_other_workers_requests_move_too_when_one_helper_crashes(self, envs, release):
-        env = envs(openvino=True, modes={"openvino": ["held", "crash-on-request"]})
+        env = envs(openvino=True, modes={"openvino": ["ok", "held", "crash-on-request"]})
         release()
         assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
         release.hold_again()
@@ -197,9 +204,7 @@ class TestOpenVino:
         on_webgpu = ["0 boxes read on webgpu"], ["9 boxes read on webgpu"]
         assert busy.join() == ([[*on_webgpu]], [])
         assert crashed.join() == ([[*on_webgpu]], [])
-        assert env.backends()[:3] == [
-            (self.KEY, "openvino", True), (self.KEY, "openvino", False), (self.KEY, "webgpu", True),
-        ]  # fmt: skip
+        assert env.backends()[:4] == [self.CHECKED, self.SERVES, self.SERVES, self.WEBGPU]
         assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
         assert state.on_openvino == set()
 
