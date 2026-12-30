@@ -117,15 +117,54 @@ class TestOpenVino:
         assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
         assert env.backends() == [(self.KEY, "openvino", True), (self.KEY, "openvino", False)]
 
-    def test_one_that_comes_up_after_another_failed_doesnt_spare_webgpu_its_accuracy_check(self, envs):
+    def test_one_that_comes_up_after_another_failed_doesnt_spare_webgpu_its_accuracy_check(self, envs, loguru_caplog):
         env = envs(openvino=True)
         spec = th.HelperSpec(self.KEY, "openvino", "0000:00:02.0", False, {})
         with env.pool._guard:
             env.pool._state(self.KEY).openvino_off = True  # another failed while this one was starting
         ready = {"backend": "openvino", "selftest": None, "reason": ""}
         assert env.pool._accept_gpu_helper(self.KEY, ready, "INTEL", spec) is True
+        assert "GPU with OpenVINO" not in loguru_caplog.text
         assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
         assert env.backends() == [(self.KEY, "webgpu", True)]
+
+    @pytest.mark.parametrize(
+        ("verdict", "off", "backend", "selftest"),
+        [
+            (None, False, "openvino", True),
+            ("openvino", False, "openvino", False),
+            (None, True, "webgpu", True),
+            ("webgpu", True, "webgpu", False),
+            ("cpu", True, "webgpu", True),  # another failed the check just before this one starts
+        ],
+    )
+    def test_only_the_engine_that_passed_skips_the_accuracy_check(self, envs, verdict, off, backend, selftest):
+        env = envs(openvino=True)
+        with env.pool._guard:
+            state = env.pool._state(self.KEY)
+            state.verdict, state.openvino_off = verdict, off
+        spec = env.pool._gpu_spec(self.KEY, self.KEY, "INTEL", self.KEY)
+        assert (spec.backend, spec.selftest) == (backend, selftest)
+
+    def test_a_helper_that_comes_up_after_the_check_failed_doesnt_serve(self, envs):
+        env = envs(openvino=True)
+        with env.pool._guard:
+            env.pool._state(self.KEY).verdict = "cpu"
+        spec = th.HelperSpec(self.KEY, "webgpu", "0000:00:02.0", False, {})
+        ready = {"backend": "webgpu", "selftest": None, "reason": ""}
+        assert env.pool._accept_gpu_helper(self.KEY, ready, "INTEL", spec) is False
+        assert env.pool.backend_of("INTEL", self.KEY) == "cpu"
+
+    def test_openvino_helpers_started_while_one_was_failing_serve_no_more(self, envs):
+        env = envs(openvino=True)
+        with env.pool._guard:
+            state = env.pool._state(self.KEY)
+            failed, busy, idle = (state.slots.add() for _ in range(3))
+            state.on_openvino |= {failed, busy, idle}
+            state.slots.give_back(idle)
+        assert env.pool._leave_openvino(self.KEY, failed, th.HelperError("it exited 9")) is True
+        assert state.outdated == {busy}
+        assert idle not in state.slots.keys
 
     def test_one_more_that_cant_start_leaves_the_others_on_openvino(self, envs, release):
         env = envs(openvino=True, modes={"openvino": ["held", "session-failed"]})

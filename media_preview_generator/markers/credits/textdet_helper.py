@@ -1316,11 +1316,22 @@ class TextDetectorPool:
             if others:
                 state.most_helpers = len(others)
                 state.share_until = _monotonic() + EXTRA_HELPER_RETRY_S
-            for other in others if outdate else ():
-                if other in state.slots.idle:
-                    stop += self._retire_gpu_helper(state, other)
-                else:
-                    state.outdated.add(other)
+            if outdate:
+                stop = self._outdate(state, others)
+        return stop
+
+    def _outdate(self, state: _GpuState, keys: list[str]) -> list[_Helper]:
+        """Use no more answers of these helpers (_guard held): the busy ones are outdated, the idle ones leave the pool.
+
+        Returns:
+            The idle ones' processes, to stop once _guard is released.
+        """
+        stop: list[_Helper] = []
+        for key in keys:
+            if key in state.slots.idle:
+                stop += self._retire_gpu_helper(state, key)
+            else:
+                state.outdated.add(key)
         return stop
 
     def _leave_openvino(self, device: str, key: str, exc: HelperError) -> bool:
@@ -1329,6 +1340,7 @@ class TextDetectorPool:
         Returns:
             Whether it did: the request is asked again, on a WebGPU helper.
         """
+        stop: list[_Helper] = []
         with self._guard:
             state = self._state(device)
             if key not in state.on_openvino:
@@ -1337,6 +1349,9 @@ class TextDetectorPool:
             if first:
                 state.openvino_off = True
                 state.verdict = None  # WebGPU has its own accuracy check to pass
+                # One another worker started since this one failed must not go on serving.
+                stop = self._outdate(state, [k for k in state.slots.keys if k != key and k in state.on_openvino])
+        self._stop_helpers(stop)
         if first:
             error = redact_secrets(str(exc))
             logger.info("Credits on {}: OpenVINO can't be used on this GPU, so WebGPU reads them: {}", device, error)
@@ -1417,11 +1432,14 @@ class TextDetectorPool:
         with self._guard:
             state = self._state(device)
             before = state.verdict
+            if backend in GPU_BACKENDS and before == "cpu":
+                return False  # another failed the accuracy check while this one was starting
             # An OpenVINO helper that was still starting when another failed says nothing about WebGPU.
-            if backend in GPU_BACKENDS and not (backend == "openvino" and state.openvino_off):
+            settles = before is None and not (backend == "openvino" and state.openvino_off)
+            if backend in GPU_BACKENDS and settles:
                 state.verdict = backend
         if backend in GPU_BACKENDS:
-            if before is None:
+            if settles:
                 test = ready.get("selftest") or {}
                 logger.info(
                     "Credit text detection on {}: GPU with {} (median {} ms per frame, CPU {} ms; GPU/CPU {} per round), "
@@ -1599,21 +1617,22 @@ class TextDetectorPool:
         openvino = gpu == "INTEL" and intel_uses_guc(pci_bus_id) and _package_version(OPENVINO_PACKAGE) is not None
         with self._guard:
             state = self._state(device)
-            known = state.verdict is not None
             log_sync = sync and not state.sync_logged
             state.sync_logged |= sync
             if openvino and not state.openvino_off:
+                engine = "openvino"
                 state.on_openvino.add(key)
             else:
+                engine = "webgpu"
                 state.on_openvino.discard(key)
-                openvino = False
+            passed = state.verdict == engine  # its accuracy check on this GPU
         if log_sync:
             logger.info(
                 "Credits on {}: this Intel GPU runs without GuC, so its credit work waits for each step to finish."
                 " A little slower; without it, Intel GPUs like this one read text wrong.",
                 device,
             )
-        return HelperSpec(device, "openvino" if openvino else "webgpu", pci_bus_id, not known, env)
+        return HelperSpec(device, engine, pci_bus_id, not passed, env)
 
     # ---------------------------------------------------------------------------------------------------- CPU helpers
 
