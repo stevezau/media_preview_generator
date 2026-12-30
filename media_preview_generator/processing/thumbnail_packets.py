@@ -16,7 +16,7 @@ import json
 import math
 import os
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, BinaryIO
 
 from loguru import logger
 
@@ -26,8 +26,10 @@ from .keyframes import container_format, video_duration_seconds
 
 # Only Matroska, whose index lists the keyframes and whose times FFmpeg counts in whole milliseconds.
 _CONTAINERS = frozenset({"Matroska", "WebM"})
-# MediaInfo's names. In these three every frame shown after a keyframe can be decoded from that keyframe on.
+# MediaInfo's names.
 _CODECS = frozenset({"AVC", "HEVC", "VP9"})
+# The same three as Matroska names them.
+_AVC, _HEVC, _VP9 = "V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC", "V_VP9"
 # FFmpeg's time base for such a file, as ffprobe prints it.
 _MILLISECONDS = "1/1000"
 
@@ -41,11 +43,14 @@ _MAX_SHARE = 0.9
 # The filter is one command-line argument. Linux caps one at 128 KiB, Windows the whole command at 32,767 characters.
 _MAX_FILTER_CHARS = 24_000 if os.name == "nt" else 100_000
 
-# Keyframes decoded on their own before a file is trusted, spread over the video, and the packets read at each: frames
-# shown before their keyframe come right after it.
-_CHECKED_KEYFRAMES = 12
-_CHECKED_PACKETS = 4
+# More thumbnails than any video has, so a file with a damaged duration isn't worked on for hours.
+_MAX_THUMBNAILS = 50_000
+
+# Keyframes looked at before a file is trusted, spread over the video. All of them would take half a minute on a disk.
+_CHECKED_KEYFRAMES = 24
 _CHECK_TIMEOUT_S = 60
+# The units of a frame looked at to find its picture: its headers and messages come first.
+_MAX_UNITS = 64
 
 
 @dataclass(frozen=True)
@@ -72,7 +77,7 @@ def plan_packets(video_file: str, media_info: Any, *, fps_value: float, ffmpeg_p
 
     Returns:
         The plan, or None when the whole video has to be decoded: another container or codec, no steady frame rate, no
-        usable index, a keyframe that can't be decoded on its own, or little to leave out.
+        usable index, a keyframe decoding can't start at, or little to leave out.
     """
     tracks = media_info.video_tracks
     duration_s = video_duration_seconds(media_info)
@@ -80,12 +85,15 @@ def plan_packets(video_file: str, media_info: Any, *, fps_value: float, ffmpeg_p
         return None
     if not duration_s or not media_details.has_steady_frame_rate(media_info):
         return None
-    keyframes = _indexed_keyframes(video_file)
-    if not keyframes:
-        return None
-    held_ms = math.ceil(_HELD_FRAMES * 1000 / float(tracks[0].frame_rate))
     duration_ms = math.ceil(duration_s * 1000)
-    stretches = _needed_stretches(keyframes, fps_value, duration_ms, held_ms)
+    if duration_ms * fps_value / 1000 > _MAX_THUMBNAILS:
+        return None
+    index = _video_index(video_file)
+    if index is None:
+        return None
+    entries = {round(time_ms): entry for entry, time_ms in enumerate(index.times_ms)}
+    held_ms = math.ceil(_HELD_FRAMES * 1000 / float(tracks[0].frame_rate))
+    stretches = _needed_stretches(sorted(entries), fps_value, duration_ms, held_ms)
     # The last one runs to the end of the video.
     needed_ms = sum(end - start for start, end in stretches[:-1]) + max(0, duration_ms - stretches[-1][0])
     share = needed_ms / duration_ms
@@ -95,14 +103,14 @@ def plan_packets(video_file: str, media_info: Any, *, fps_value: float, ffmpeg_p
     if len(packet_filter) > _MAX_FILTER_CHARS:
         logger.debug("thumbnail-packets: {} stretches of '{}' are too many for one run", len(stretches), video_file)
         return None
-    starts = [start for start, _ in stretches[1:]]
-    if not _decode_alone(video_file, starts, may_lead=tracks[0].format != "AVC", ffmpeg_path=ffmpeg_path):
+    starts = [entries[start] for start, _ in stretches[1:]]
+    if not _starts_afresh(video_file, index, starts) or not _counts_from_zero(video_file, ffmpeg_path):
         return None
     return PacketPlan(packet_filter, share)
 
 
-def _indexed_keyframes(video_file: str) -> list[int] | None:
-    """When the file's index says its keyframes are shown, in milliseconds; None when it can't say."""
+def _video_index(video_file: str) -> matroska.VideoIndex | None:
+    """The file's index, whose entries should be its keyframes; None when it has no usable one."""
     try:
         with open(video_file, "rb") as source:
             index = matroska.read_video_index(source)
@@ -110,7 +118,7 @@ def _indexed_keyframes(video_file: str) -> list[int] | None:
         # Whatever is wrong with the index, the full decode doesn't need it.
         logger.debug("thumbnail-packets: no index for '{}': {}: {}", video_file, type(exc).__name__, exc)
         return None
-    return sorted({round(time_ms) for time_ms in index.times_ms}) if index else None
+    return index if index and index.times_ms else None
 
 
 def _needed_stretches(keyframes: list[int], fps_value: float, duration_ms: int, held_ms: int) -> list[tuple[int, int]]:
@@ -152,24 +160,68 @@ def _drop_filter(stretches: list[tuple[int, int]]) -> str:
     return f"noise=drop='not(key)*{drops(0, len(stretches) - 1)}'"
 
 
-def _decode_alone(video_file: str, keyframes: list[int], *, may_lead: bool, ffmpeg_path: str | None) -> bool:
-    """Whether a sample of ``keyframes`` can be decoded without the frames before them.
+def _starts_afresh(video_file: str, index: matroska.VideoIndex, entries: list[int]) -> bool:
+    """Whether decoding can start at a sample of the index's ``entries``, whatever was skipped before them.
 
-    An index entry needn't be a keyframe, and with intra refresh a frame marked as one is a predicted picture that only
-    comes right over the next seconds: decoding from either would give damaged thumbnails. The times are compared too,
-    which also covers a video that doesn't count in milliseconds or whose file doesn't start at 0.
-
-    ``may_lead`` says whether frames shown before a keyframe may follow it in the file (an open GOP). They refer to
-    frames before the keyframe, so after a skip they are dropped. FFmpeg's H.264 decoder then gives some of the later
-    frames another one's time, and the thumbnail is a few frames off; HEVC's knows such frames and loses nothing.
+    An index entry needn't be a keyframe, and one that is needn't be a clean start: H.264 also marks pictures after
+    which frames still refer to ones before them, or only come right over the next seconds.
     """
-    checked = min(_CHECKED_KEYFRAMES, len(keyframes))
-    sample = [keyframes[len(keyframes) * i // checked] for i in range(checked)]
+    checked = min(_CHECKED_KEYFRAMES, len(entries))
+    sample = [entries[len(entries) * i // checked] for i in range(checked)]
+    try:
+        with open(video_file, "rb") as source:
+            for entry in sample:
+                frame = None if index.track.encoded else matroska.find_keyframe(source, index, entry)
+                if frame is None or not _is_clean_start(source, *frame, index.track):
+                    logger.debug(
+                        "thumbnail-packets: '{}' can't be decoded from its keyframe at {} ms on",
+                        video_file,
+                        index.times_ms[entry],
+                    )
+                    return False
+    except Exception as exc:
+        # As for the index: a file that can't be checked is decoded whole.
+        logger.debug("thumbnail-packets: can't check '{}': {}: {}", video_file, type(exc).__name__, exc)
+        return False
+    return True
+
+
+def _is_clean_start(source: BinaryIO, at: int, length: int, track: matroska.VideoTrack) -> bool:
+    """Whether every frame shown after the one at ``at`` can be decoded from it on.
+
+    In H.264 only an IDR picture promises that. FFmpeg's decoder isn't told of a skip, and from any other picture on it
+    can give a frame another one's time, or an older picture, without a word. HEVC promises it for all its random
+    access pictures: the frames that refer to earlier ones are shown before the keyframe, and the filter drops them.
+    In the open kind (CRA) the pictures' numbers run on, though, and after a skip a new one can have the number of a
+    frame still held. The decoder says so (``ffmpeg_exits.missed_references``), and the whole video is decoded.
+    """
+    source.seek(at)
+    if track.codec == _VP9:
+        first = source.read(1)[0]
+        # Two marker bits, two of the profile (3 shifts the rest), "shows an earlier frame", "isn't a keyframe".
+        return first & 0b1100_1100 == 0b1000_0000 and first & 0b0011_0000 != 0b0011_0000
+    if track.codec not in (_AVC, _HEVC):
+        return False
+    size_bytes = (track.private[4 if track.codec == _AVC else 21] & 3) + 1
+    end = at + length
+    for _ in range(_MAX_UNITS):
+        if at + size_bytes >= end:
+            return False
+        source.seek(at)
+        head = source.read(size_bytes + 1)
+        kind = head[size_bytes] & 0x1F if track.codec == _AVC else head[size_bytes] >> 1 & 0x3F
+        if track.codec == _AVC and 1 <= kind <= 5:
+            return kind == 5
+        if track.codec == _HEVC and kind < 32:
+            return 16 <= kind <= 21
+        at += size_bytes + int.from_bytes(head[:size_bytes], "big")
+    return False
+
+
+def _counts_from_zero(video_file: str, ffmpeg_path: str | None) -> bool:
+    """Whether FFmpeg gives the video's packets the times the index has: in milliseconds, in a file that starts at 0."""
     stdout = media_details.ffprobe_output(
-        ["-skip_frame", "nokey", "-select_streams", "V:0"]
-        + ["-read_intervals", ",".join(f"{time_ms / 1000:.3f}%+#{_CHECKED_PACKETS}" for time_ms in sample)]
-        + ["-show_entries", "format=start_time:stream=time_base:packet=pts:frame=pts,key_frame,pict_type"]
-        + ["-of", "json"],
+        ["-select_streams", "V:0", "-show_entries", "format=start_time:stream=time_base", "-of", "json"],
         video_file,
         ffmpeg_path=ffmpeg_path,
         timeout_s=_CHECK_TIMEOUT_S,
@@ -177,29 +229,11 @@ def _decode_alone(video_file: str, keyframes: list[int], *, may_lead: bool, ffmp
     )
     try:
         answer = json.loads(stdout or "{}")
-        starts_at_zero = float(answer["format"]["start_time"]) == 0
-        in_milliseconds = answer["streams"][0]["time_base"] == _MILLISECONDS
-        # Packets and frames come in the order they were read and decoded.
-        read = answer["packets_and_frames"]
-        packets = [entry["pts"] for entry in read if entry["type"] == "packet"]
-        decoded = {entry["pts"]: (entry["key_frame"], entry["pict_type"]) for entry in read if entry["type"] == "frame"}
+        start_time, time_base = float(answer["format"]["start_time"]), answer["streams"][0]["time_base"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         logger.debug("thumbnail-packets: no answer about '{}': {}: {}", video_file, type(exc).__name__, exc)
         return False
-    alone = all(decoded.get(time_ms) == (1, "I") for time_ms in sample)
-    leading, keyframe = False, 0
-    for time_ms in packets:
-        keyframe = time_ms if time_ms in sample else keyframe
-        leading = leading or time_ms < keyframe
-    if starts_at_zero and in_milliseconds and alone and (may_lead or not leading):
+    if start_time == 0 and time_base == _MILLISECONDS:
         return True
-    logger.debug(
-        "thumbnail-packets: '{}' can't be decoded from its keyframes alone (starts at 0: {}, milliseconds: {}, "
-        "keyframes alone: {}, frames shown before their keyframe: {})",
-        video_file,
-        starts_at_zero,
-        in_milliseconds,
-        alone,
-        leading,
-    )
+    logger.debug("thumbnail-packets: '{}' starts at {} s and counts in {} s", video_file, start_time, time_base)
     return False

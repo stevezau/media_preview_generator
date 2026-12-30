@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import functools
-import json
+import io
 import random
 import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.media.matroska import VideoIndex, VideoTrack
 from media_preview_generator.processing import thumbnail_packets
 from media_preview_generator.processing.ffmpeg_exits import missed_references
 from media_preview_generator.processing.generator import generate_images
@@ -140,7 +142,9 @@ def test_missed_references(line, missed):
 _ENCODERS = {
     "h264": ["libx264", "-x264-params", f"keyint={KEYFRAME_S * RATE}:min-keyint=200:scenecut=0:bframes=5"],
     "h264-open": ["libx264", "-x264-params", f"keyint={KEYFRAME_S * RATE}:min-keyint=200:scenecut=0:open-gop=1"],
+    "h264-open-no-lead": ["libx264", "-x264-params", "keyint=240:min-keyint=200:scenecut=0:open-gop=1:b-bias=-100"],
     "hevc": ["libx265", "-x265-params", f"keyint={KEYFRAME_S * RATE}:min-keyint=200:scenecut=0:open-gop=1:log-level=1"],
+    "hevc-566": ["libx265", "-x265-params", "keyint=566:min-keyint=566:scenecut=0:bframes=4:b-adapt=0:log-level=1"],
     "vp9": ["libvpx-vp9", "-g", str(KEYFRAME_S * RATE), "-deadline", "realtime", "-cpu-used", "8", "-auto-alt-ref", "1"],
     "refresh": ["libx264", "-x264-params", f"keyint={KEYFRAME_S * RATE}:min-keyint=200:scenecut=0:intra-refresh=1"],
 }  # fmt: skip
@@ -236,22 +240,30 @@ def test_far_fewer_frames_are_decoded(clip):
 
 
 @needs_ffmpeg
-def test_a_keyframe_that_needs_earlier_frames_gives_no_plan(clip, loguru_caplog):
-    """With intra refresh the frames marked as keyframes are predicted ones: decoding from them shows damage."""
-    video = clip("refresh")
-
+@pytest.mark.parametrize("kind", ["refresh", "h264-open", "h264-open-no-lead"])
+def test_h264_keyframes_that_arent_a_clean_start_give_no_plan(clip, kind, loguru_caplog):
+    """With intra refresh the frames marked as keyframes are predicted ones. With an open GOP they are whole pictures,
+    but after a skip FFmpeg's decoder still gives later frames another one's time or an older picture."""
     with loguru_caplog.at_level("DEBUG"):
-        assert _plan(video) is None
-    assert "keyframes alone: False" in loguru_caplog.text
+        assert _plan(clip(kind)) is None
+    assert "can't be decoded from its keyframe at" in loguru_caplog.text
 
 
 @needs_ffmpeg
-def test_h264_with_frames_shown_before_their_keyframe_gives_no_plan(clip, loguru_caplog):
-    """FFmpeg's H.264 decoder gives frames another one's time after a skip in such a file. HEVC's doesn't, and the HEVC
-    clip above has them too."""
-    with loguru_caplog.at_level("DEBUG"):
-        assert _plan(clip("h264-open")) is None
-    assert "keyframes alone: True, frames shown before their keyframe: True" in loguru_caplog.text
+def test_a_new_picture_with_the_number_of_a_held_one_is_noticed(clip, mock_config, tmp_path, loguru_caplog):
+    """HEVC numbers its pictures up to 256 here and an open GOP doesn't start again, so a skip of about 256 frames gives
+    a new picture the number of one the decoder still holds. It then drops the new one and shows a wrong picture."""
+    video = clip("hevc-566")
+    mock_config.thumbnail_interval = 12
+    assert _plan(video, 12) is not None
+    with patch(f"{GENERATOR}.plan_packets", return_value=None):
+        whole = _thumbnails(video, tmp_path / "whole", mock_config)
+
+    with loguru_caplog.at_level("INFO"):
+        quick = _thumbnails(video, tmp_path / "quick", mock_config)
+
+    assert "with a full decode: the quick decode skipped frames some thumbnails need" in loguru_caplog.text
+    assert quick == whole
 
 
 @needs_ffmpeg
@@ -259,8 +271,9 @@ def test_an_index_that_points_at_other_frames_gives_no_plan(clip):
     video = clip("h264")
     assert _plan(video) is not None
 
-    between = [0, *range(5_000, CLIP_S * 1000, KEYFRAME_S * 1000)]
-    with patch.object(thumbnail_packets, "_indexed_keyframes", return_value=between):
+    index = thumbnail_packets._video_index(video)
+    between = replace(index, times_ms=[max(0, time_ms - 5_000) for time_ms in index.times_ms])
+    with patch.object(thumbnail_packets, "_video_index", return_value=between):
         assert _plan(video) is None
 
 
@@ -300,12 +313,14 @@ def _media(**changes) -> SimpleNamespace:
 
 @pytest.fixture
 def every_ten_seconds():
-    """A file with a keyframe every 10 s in its index, all of which decode on their own."""
+    """A file with a keyframe every 10 s in its index, all of them a clean start."""
+    listed = SimpleNamespace(times_ms=[float(time_ms) for time_ms in range(0, 600_000, 10_000)])
     with (
-        patch.object(thumbnail_packets, "_indexed_keyframes", return_value=list(range(0, 600_000, 10_000))) as index,
-        patch.object(thumbnail_packets, "_decode_alone", return_value=True) as check,
+        patch.object(thumbnail_packets, "_video_index", return_value=listed) as index,
+        patch.object(thumbnail_packets, "_starts_afresh", return_value=True) as check,
+        patch.object(thumbnail_packets, "_counts_from_zero", return_value=True) as times,
     ):
-        yield SimpleNamespace(index=index, check=check)
+        yield SimpleNamespace(index=index, check=check, times=times)
 
 
 @pytest.mark.parametrize("container", ["Matroska", "WebM"])
@@ -316,9 +331,11 @@ def test_a_plan_checks_the_keyframes_it_decodes_from(every_ten_seconds, containe
     assert plan.packet_filter.startswith("noise=drop='not(key)*if(")
     # Thumbnails every 25 s: from 20 s to 25.6 s, from 40 s to 50.6 s, and so on. 16 frames at 25 fps are 0.64 s.
     assert plan.share == pytest.approx(0.33, abs=0.02)
-    (video, starts), kwargs = every_ten_seconds.check.call_args
-    assert (video, starts[:3]) == ("/m.mkv", [20_000, 40_000, 70_000])
-    assert kwargs == {"may_lead": codec != "AVC", "ffmpeg_path": "/x/ffmpeg"}
+    (video, index, starts), _ = every_ten_seconds.check.call_args
+    assert (video, index) == ("/m.mkv", every_ten_seconds.index.return_value)
+    # The entries for 20, 40 and 70 s.
+    assert starts[:3] == [2, 4, 7]
+    every_ten_seconds.times.assert_called_once_with("/m.mkv", "/x/ffmpeg")
 
 
 @pytest.mark.parametrize(
@@ -348,8 +365,9 @@ def test_no_index_no_plan(every_ten_seconds):
     assert plan_packets("/m.mkv", _media(), fps_value=0.04, ffmpeg_path=None) is None
 
 
-def test_a_keyframe_that_failed_the_check_means_no_plan(every_ten_seconds):
-    every_ten_seconds.check.return_value = False
+@pytest.mark.parametrize("failed", ["check", "times"])
+def test_a_file_that_failed_a_check_gets_no_plan(every_ten_seconds, failed):
+    getattr(every_ten_seconds, failed).return_value = False
 
     assert plan_packets("/m.mkv", _media(), fps_value=0.04, ffmpeg_path=None) is None
 
@@ -367,40 +385,110 @@ def test_a_filter_too_long_for_a_command_line_is_no_plan(every_ten_seconds, monk
     every_ten_seconds.check.assert_not_called()
 
 
-def _answer(
-    *, time_base: str = "1/1000", start: str = "0.000000", key: int = 1, picture: str = "I", after: int = 5_040
-):
-    """What ffprobe prints about a keyframe at 5 s: its packet, the next one, then the frame."""
-    read = [
-        {"type": "packet", "pts": 5_000},
-        {"type": "packet", "pts": after},
-        {"type": "frame", "key_frame": key, "pts": 5_000, "pict_type": picture},
-    ]
-    return json.dumps(
-        {"packets_and_frames": read, "streams": [{"time_base": time_base}], "format": {"start_time": start}}
-    )
+def test_a_damaged_duration_is_no_plan(every_ten_seconds):
+    """Working out the thumbnails of 300 years takes hours, and nothing can stop it."""
+    assert plan_packets("/m.mkv", _media(duration=10**13), fps_value=0.04, ffmpeg_path=None) is None
+    every_ten_seconds.index.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# What a file is asked before it is trusted
+# ---------------------------------------------------------------------------
+
+
+def _track(codec: str, *, encoded: bool = False) -> VideoTrack:
+    # The low two bits say how long the size in front of each unit is: 4 bytes.
+    return VideoTrack(number=1, codec=codec, private=b"\x03" * 23, encoded=encoded)
+
+
+def _units(*first_bytes: int) -> bytes:
+    """A frame of units that hold their first byte and one more."""
+    return b"".join(bytes([0, 0, 0, 2, first, 0]) for first in first_bytes)
 
 
 @pytest.mark.parametrize(
-    ("answer", "may_lead", "alone"),
+    ("codec", "frame", "clean"),
     [
-        (_answer(), False, True),
-        (_answer(time_base="1/90000"), False, False),
-        (_answer(start="0.062000"), False, False),
-        (_answer(key=0), False, False),
-        (_answer(picture="P"), False, False),
-        (_answer(after=4_960), False, False),
-        (_answer(after=4_960), True, True),
-        (None, False, False),
-        ("{}", False, False),
-        ("not json", False, False),
+        # H.264: the unit's kind is its low five bits. 9, 7, 8 and 6 come before the picture; 5 is an IDR one, 1 isn't.
+        ("V_MPEG4/ISO/AVC", _units(0x09, 0x67, 0x68, 0x06, 0x65), True),
+        ("V_MPEG4/ISO/AVC", _units(0x09, 0x67, 0x68, 0x06, 0x41), False),
+        ("V_MPEG4/ISO/AVC", _units(0x09, 0x67), False),
+        # HEVC: bits 1 to 6. 32 to 39 come before the picture; 21, 20, 19 and 16 are access points, 1 and 22 aren't.
+        ("V_MPEGH/ISO/HEVC", _units(32 << 1, 33 << 1, 34 << 1, 39 << 1, 21 << 1), True),
+        ("V_MPEGH/ISO/HEVC", _units(20 << 1), True),
+        ("V_MPEGH/ISO/HEVC", _units(19 << 1), True),
+        ("V_MPEGH/ISO/HEVC", _units(16 << 1), True),
+        ("V_MPEGH/ISO/HEVC", _units(32 << 1, 1 << 1), False),
+        ("V_MPEGH/ISO/HEVC", _units(22 << 1), False),
+        # VP9: a keyframe, one of profile 2, a predicted frame, an earlier frame shown again, no frame at all.
+        ("V_VP9", b"\x82\x49", True),
+        ("V_VP9", b"\x92\x49", True),
+        ("V_VP9", b"\x86\x49", False),
+        ("V_VP9", b"\x88\x49", False),
+        ("V_VP9", b"\x02\x49", False),
+        ("V_AV1", b"\x82\x49", False),
     ],
 )
-def test_what_ffprobe_has_to_say_about_a_keyframe(answer, may_lead, alone):
-    with patch(f"{PROCESSING}.media_details.ffprobe_output", return_value=answer) as ffprobe:
-        verdict = thumbnail_packets._decode_alone("/m.mkv", [5_000], may_lead=may_lead, ffmpeg_path="/x/ffmpeg")
+def test_the_first_picture_says_whether_decoding_can_start_there(codec, frame, clean):
+    # Another frame follows it in the file, which must not be read for an answer.
+    source = io.BytesIO(b"before" + frame + _units(0x65))
 
-    assert verdict is alone
+    assert thumbnail_packets._is_clean_start(source, 6, len(frame), _track(codec)) is clean
+
+
+def _index(count: int, **track) -> VideoIndex:
+    return VideoIndex([n * 1000 for n in range(count)], [0] * count, [None] * count, _track("V_VP9", **track), 10**6)
+
+
+@pytest.mark.parametrize("bad", [None, 0, 990])
+def test_a_sample_of_the_keyframes_is_looked_at(tmp_path, bad):
+    """From the first to nearly the last, and one that fails is enough."""
+    video = tmp_path / "m.mkv"
+    video.write_bytes(b"\x86\x82")
+    looked_at: list[int] = []
+
+    def find(source, index, entry):
+        looked_at.append(entry)
+        return (0, 1) if bad is not None and entry >= bad else (1, 1)
+
+    with patch.object(thumbnail_packets.matroska, "find_keyframe", side_effect=find):
+        assert thumbnail_packets._starts_afresh(str(video), _index(1000), list(range(1000))) is (bad != 0)
+
+    assert looked_at[0] == 0
+    assert bad == 0 or (len(looked_at) == 24 and looked_at[-1] == 958)
+
+
+def test_a_file_that_cant_be_checked_is_not_trusted(tmp_path):
+    video = tmp_path / "m.mkv"
+    video.write_bytes(b"\x82")
+    index, encoded = _index(3), _index(3, encoded=True)
+
+    with patch.object(thumbnail_packets.matroska, "find_keyframe", return_value=(0, 1)):
+        assert thumbnail_packets._starts_afresh(str(video), index, [1]) is True
+        assert thumbnail_packets._starts_afresh(str(video), encoded, [1]) is False
+        assert thumbnail_packets._starts_afresh(str(tmp_path / "gone.mkv"), index, [1]) is False
+    # The index says there is a frame and there is none, or something that isn't Matroska at all.
+    with patch.object(thumbnail_packets.matroska, "find_keyframe", return_value=None):
+        assert thumbnail_packets._starts_afresh(str(video), index, [1]) is False
+    assert thumbnail_packets._starts_afresh(str(video), index, [1]) is False
+
+
+@pytest.mark.parametrize(
+    ("answer", "from_zero"),
+    [
+        ('{"streams": [{"time_base": "1/1000"}], "format": {"start_time": "0.000000"}}', True),
+        ('{"streams": [{"time_base": "1/90000"}], "format": {"start_time": "0.000000"}}', False),
+        ('{"streams": [{"time_base": "1/1000"}], "format": {"start_time": "0.062000"}}', False),
+        ('{"streams": [], "format": {"start_time": "0.000000"}}', False),
+        (None, False),
+        ("{}", False),
+        ("not json", False),
+    ],
+)
+def test_the_times_have_to_be_the_ones_in_the_index(answer, from_zero):
+    with patch(f"{PROCESSING}.media_details.ffprobe_output", return_value=answer) as ffprobe:
+        assert thumbnail_packets._counts_from_zero("/m.mkv", "/x/ffmpeg") is from_zero
+
     assert ffprobe.call_args.args[1] == "/m.mkv" and ffprobe.call_args.kwargs["ffmpeg_path"] == "/x/ffmpeg"
 
 
@@ -408,8 +496,8 @@ def test_a_damaged_index_is_no_index(tmp_path):
     damaged = tmp_path / "m.mkv"
     damaged.write_bytes(bytes.fromhex("1a45dfa380") + b"\x18\x53\x80\x67" + b"\xff" * 40)
 
-    assert thumbnail_packets._indexed_keyframes(str(damaged)) is None
-    assert thumbnail_packets._indexed_keyframes(str(tmp_path / "gone.mkv")) is None
+    assert thumbnail_packets._video_index(str(damaged)) is None
+    assert thumbnail_packets._video_index(str(tmp_path / "gone.mkv")) is None
 
 
 # ---------------------------------------------------------------------------

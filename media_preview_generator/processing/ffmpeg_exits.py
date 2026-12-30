@@ -723,6 +723,7 @@ def gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None,
 # FFmpeg keeps the list of references for them.
 _MISSING_REFERENCE_LINES = (
     "Could not find ref with POC",
+    "Duplicate POC in a sequence",
     "Error constructing the frame RPS",
     "Missing reference picture",
     "reference picture missing during reorder",
