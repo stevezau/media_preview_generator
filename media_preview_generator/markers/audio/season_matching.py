@@ -28,7 +28,6 @@ from .matcher import (
     intro_candidates,
     meets_opening_quorum,
     meets_quorum,
-    popcount32,
 )
 from .season_files import season_and_episode
 
@@ -99,7 +98,7 @@ def silence_share(points: np.ndarray) -> float:
         return 1.0
     values = np.ascontiguousarray(points, dtype="<u4")
     near = np.abs(values.astype(np.int64) - SILENCE_POINT) <= _VALUE_SPREAD
-    differing_bits = popcount32(values ^ np.uint32(SILENCE_POINT))
+    differing_bits = np.bitwise_count(values ^ np.uint32(SILENCE_POINT))
     return float(np.count_nonzero(near | (differing_bits <= MAX_BIT_DIFF))) / len(values)
 
 
@@ -205,7 +204,7 @@ def dense_core_s(target: str, candidate: IntroCandidate, points: Mapping[str, np
         lo, hi = max(first, -shift, 0), min(last, len(a), len(b) - shift)
         if hi <= lo:
             continue
-        differing = popcount32(a[lo:hi] ^ b[lo + shift : hi + shift])
+        differing = np.bitwise_count(a[lo:hi] ^ b[lo + shift : hi + shift])
         alike = np.flatnonzero(differing <= MAX_BIT_DIFF)
         stretch = 0
         if len(alike):

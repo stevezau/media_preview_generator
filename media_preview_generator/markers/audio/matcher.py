@@ -71,10 +71,6 @@ class IntroCandidate(NamedTuple):
     members: tuple[Hit, ...]
 
 
-def popcount32(x: np.ndarray) -> np.ndarray:
-    return np.bitwise_count(x)
-
-
 def _near_any(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Which positions of ``a`` can hold a value within ``VALUE_SHIFTS`` of one of ``b``: those in a range of values
     ``b`` has one in or right beside. Most of an episode's values are in no such range, and marking the ranges costs far
@@ -149,7 +145,7 @@ def pair_runs(a: np.ndarray, b: np.ndarray, min_run_s: float = MIN_RUN_S) -> lis
         n = min(len(a) - a0, len(b) - b0)
         if n <= 0:
             continue
-        idx = np.flatnonzero(popcount32(a[a0 : a0 + n] ^ b[b0 : b0 + n]) <= MAX_BIT_DIFF)
+        idx = np.flatnonzero(np.bitwise_count(a[a0 : a0 + n] ^ b[b0 : b0 + n]) <= MAX_BIT_DIFF)
         if len(idx) < 2 or (len(idx) - 1) * GAP_PTS < min_pts:  # too few points to reach over a run
             continue
         breaks = np.flatnonzero(np.diff(idx) > GAP_PTS)

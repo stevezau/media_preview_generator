@@ -524,10 +524,10 @@ class _FileRun:
                 ran = bool(pending)
                 if ran:
                     ctx.run_memo(path).clear()  # what the detectors' hooks read before they ran is out of date now
+                    self.decided_at = None  # and so is what was decided from it, stored answer or none
                     # Its Reading/result lines already said this: a later stage's "already decided" render of the
                     # same source (``log_source`` below) doesn't repeat it.
                     self.notes.logged_sources.add((source, ""))
-                    self.decided_at = None
             mark_refreshed(ctx, path, source)
             if not ctx.force:
                 self._decide()
