@@ -47,17 +47,6 @@ _CHECKED_KEYFRAMES = 12
 _CHECKED_PACKETS = 4
 _CHECK_TIMEOUT_S = 60
 
-# What FFmpeg's H.264 and HEVC decoders print when a frame's reference is missing. The GPU decoders print them too:
-# FFmpeg keeps the list of references for them.
-_MISSING_REFERENCE_LINES = (
-    "Could not find ref with POC",
-    "Error constructing the frame RPS",
-    "Missing reference picture",
-    "reference picture missing during reorder",
-    "mmco: unref short failure",
-    "co located POCs unavailable",
-)
-
 
 @dataclass(frozen=True)
 class PacketPlan:
@@ -110,11 +99,6 @@ def plan_packets(video_file: str, media_info: Any, *, fps_value: float, ffmpeg_p
     if not _decode_alone(video_file, starts, may_lead=tracks[0].format != "AVC", ffmpeg_path=ffmpeg_path):
         return None
     return PacketPlan(packet_filter, share)
-
-
-def missed_references(stderr_lines: list[str]) -> bool:
-    """Whether a run's decoder missed a frame it needed, so some thumbnails may be damaged."""
-    return any(said in line for line in stderr_lines for said in _MISSING_REFERENCE_LINES)
 
 
 def _indexed_keyframes(video_file: str) -> list[int] | None:

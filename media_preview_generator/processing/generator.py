@@ -52,6 +52,7 @@ from .ffmpeg_exits import (
     hwaccel_in,
     io_cut_off,
     io_error_places,
+    missed_references,
     video_has_no_decoder,
     video_input_unreadable,
     was_interrupted,
@@ -94,7 +95,7 @@ from .media_details import (
 from .retry_cascade import (
     classify_dv_safe_retry_reason,
 )
-from .thumbnail_packets import missed_references, plan_packets
+from .thumbnail_packets import plan_packets
 
 
 def _refuse_profile_5_on_a_mac(
@@ -373,7 +374,7 @@ def _plan_decode(
             os.path.basename(video_file),
             max_gap,
             interval,
-            f"the {packets.share:.0%} of the video they need" if packets else "the whole video",
+            f"the {packets.share:.0%} of the video the thumbnails need" if packets else "the whole video",
         )
         report_slow_path()
         return _DecodePlan(packet_filter=packets.packet_filter if packets else None)
@@ -476,6 +477,12 @@ class _FileRuns:
     def raise_if_cancelled(self) -> None:
         if self._cancel_check and self._cancel_check():
             raise CancellationError(f"Processing cancelled for {self.video_file}")
+
+    def decode_in_full(self, *, init_vulkan: bool) -> _Run:
+        """Decode the whole video after a run that left some of it out, whose frames are deleted."""
+        self.retried = "full_decode"
+        clean_output_images(self.output_folder)
+        return self.run(use_skip=False, init_vulkan=init_vulkan)
 
     def hwaccel(self) -> str | None:
         """The decoder the latest run asked for."""
@@ -591,7 +598,6 @@ def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: boo
     if cant_decode or stalled or is_shutting_down():
         return first
     runs.raise_if_cancelled()
-    runs.retried = "full_decode"
     logger.warning(
         "The quick decode of {} stopped with exit code {} after {} thumbnail(s). Retrying with a "
         "full decode (slower). This is automatic. No action needed.",
@@ -599,8 +605,7 @@ def _full_decode_after_failure(runs: _FileRuns, first: _Run, *, init_vulkan: boo
         first.rc,
         runs.frames_written(),
     )
-    clean_output_images(runs.output_folder)
-    return runs.run(use_skip=False, init_vulkan=init_vulkan)
+    return runs.decode_in_full(init_vulkan=init_vulkan)
 
 
 def _full_decode_after_missed_packets(runs: _FileRuns, first: _Run, *, init_vulkan: bool) -> _Run:
@@ -613,14 +618,14 @@ def _full_decode_after_missed_packets(runs: _FileRuns, first: _Run, *, init_vulk
     if not (came_up_short or missed_references(first.stderr_lines)):
         return first
     runs.raise_if_cancelled()
-    runs.retried = "full_decode"
     logger.info(
         "Re-running '{}' with a full decode: {}.",
         os.path.basename(runs.video_file),
-        f"the quick decode made only {written} thumbnail(s)" if came_up_short else "the quick decode left out too much",
+        f"the quick decode made only {written} thumbnail(s)"
+        if came_up_short
+        else "the quick decode skipped frames some thumbnails need",
     )
-    clean_output_images(runs.output_folder)
-    return runs.run(use_skip=False, init_vulkan=init_vulkan)
+    return runs.decode_in_full(init_vulkan=init_vulkan)
 
 
 def _full_decode_after_thin_fast_pass(
@@ -637,10 +642,9 @@ def _full_decode_after_thin_fast_pass(
     if not (came_up_short or has_duplicate_thumbnails(runs.output_folder)):
         return first
     runs.raise_if_cancelled()
-    runs.retried = "full_decode"
     if came_up_short:
         logger.warning(
-            "Re-running '{}' with a full decode: the quick pass made only {} thumbnail(s){}.",
+            "Re-running '{}' with a full decode: the quick decode made only {} thumbnail(s){}.",
             os.path.basename(runs.video_file),
             written,
             f" of the ~{runs.expected_frames:.0f} this video needs" if runs.expected_frames else "",
@@ -655,8 +659,7 @@ def _full_decode_after_thin_fast_pass(
         # Only here: the job's slow-path note says a longer interval helps, which no interval does for a file whose
         # snapshot frames can't be decoded alone.
         report_slow_path()
-    clean_output_images(runs.output_folder)
-    return runs.run(use_skip=False, init_vulkan=init_vulkan)
+    return runs.decode_in_full(init_vulkan=init_vulkan)
 
 
 def _retry_libplacebo_after_cuda(

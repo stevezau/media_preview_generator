@@ -719,6 +719,23 @@ def gpu_lacks_the_decoder(rc: int, stderr_lines: list[str], hwaccel: str | None,
     return _decoded_in_software(stderr_lines, hwaccel) and not _detect_hwaccel_runtime_error(stderr_lines_all)
 
 
+# What FFmpeg's H.264 and HEVC decoders print when a frame's reference is missing. The GPU decoders print them too:
+# FFmpeg keeps the list of references for them.
+_MISSING_REFERENCE_LINES = (
+    "Could not find ref with POC",
+    "Error constructing the frame RPS",
+    "Missing reference picture",
+    "reference picture missing during reorder",
+    "mmco: unref short failure",
+    "co located POCs unavailable",
+)
+
+
+def missed_references(stderr_lines: list[str]) -> bool:
+    """Whether a run's decoder missed a frame it needed, so some thumbnails may be damaged."""
+    return any(said in line for line in stderr_lines for said in _MISSING_REFERENCE_LINES)
+
+
 def without_sei_args(packet_filters: str) -> list[str]:
     """The input options that read a video through ``packet_filters``, which drop its SEI (``side_data_twice_fix``).
 

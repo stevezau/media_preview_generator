@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 import random
 import re
 import subprocess
@@ -13,13 +14,15 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.processing import thumbnail_packets
+from media_preview_generator.processing.ffmpeg_exits import missed_references
 from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.processing.media_details import MediaInfo
-from media_preview_generator.processing.thumbnail_packets import PacketPlan, missed_references, plan_packets
+from media_preview_generator.processing.thumbnail_packets import PacketPlan, plan_packets
 from tests.helpers.ffmpeg_runs import EXPECTED, _runner, assert_published, make_ffmpeg_run
 from tests.helpers.skips import needs_ffmpeg
 
-GENERATOR = "media_preview_generator.processing.generator"
+PROCESSING = "media_preview_generator.processing"
+GENERATOR = f"{PROCESSING}.generator"
 FILTER = "noise=drop='not(key)*0'"
 STEADY = {"frame_rate": "23.976", "frame_rate_mode": "CFR"}
 
@@ -120,6 +123,9 @@ def test_a_packet_without_a_decode_time_is_kept():
         ("[hevc @ 0x5581] Could not find ref with POC 41", True),
         ("[h264 @ 0x5581] reference picture missing during reorder", True),
         ("[h264 @ 0x5581] Missing reference picture, default is 65562", True),
+        ("[hevc @ 0x5581] Error constructing the frame RPS.", True),
+        ("[h264 @ 0x5581] mmco: unref short failure", True),
+        ("[h264 @ 0x5581] co located POCs unavailable", True),
         ("[h264 @ 0x5581] number of reference frames (0+5) exceeds max (4; probably corrupt input)", False),
         ("frame=  100 fps= 12 q=2.0 size=N/A time=00:10:00.00 bitrate=N/A speed=72x", False),
     ],
@@ -204,7 +210,7 @@ def test_the_thumbnails_are_those_of_a_full_decode(clip, kind, interval, mock_co
 
     assert plans[0] is not None and plans[0].share < 0.9
     assert "Re-running" not in loguru_caplog.text and "Retrying" not in loguru_caplog.text
-    assert f"Decoding the {plans[0].share:.0%} of the video they need" in loguru_caplog.text
+    assert f"Decoding the {plans[0].share:.0%} of the video the thumbnails need" in loguru_caplog.text
     assert quick == whole
     assert len(set(whole.values())) == len(whole) >= CLIP_S // interval
 
@@ -343,6 +349,43 @@ def test_a_filter_too_long_for_a_command_line_is_no_plan(every_ten_seconds, monk
 
     assert plan_packets("/m.mkv", _media(), fps_value=0.04, ffmpeg_path=None) is None
     every_ten_seconds.check.assert_not_called()
+
+
+def _answer(
+    *, time_base: str = "1/1000", start: str = "0.000000", key: int = 1, picture: str = "I", after: int = 5_040
+):
+    """What ffprobe prints about a keyframe at 5 s: its packet, the next one, then the frame."""
+    read = [
+        {"type": "packet", "pts": 5_000},
+        {"type": "packet", "pts": after},
+        {"type": "frame", "key_frame": key, "pts": 5_000, "pict_type": picture},
+    ]
+    return json.dumps(
+        {"packets_and_frames": read, "streams": [{"time_base": time_base}], "format": {"start_time": start}}
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "may_lead", "alone"),
+    [
+        (_answer(), False, True),
+        (_answer(time_base="1/90000"), False, False),
+        (_answer(start="0.062000"), False, False),
+        (_answer(key=0), False, False),
+        (_answer(picture="P"), False, False),
+        (_answer(after=4_960), False, False),
+        (_answer(after=4_960), True, True),
+        (None, False, False),
+        ("{}", False, False),
+        ("not json", False, False),
+    ],
+)
+def test_what_ffprobe_has_to_say_about_a_keyframe(answer, may_lead, alone):
+    with patch(f"{PROCESSING}.media_details.ffprobe_output", return_value=answer) as ffprobe:
+        verdict = thumbnail_packets._decode_alone("/m.mkv", [5_000], may_lead=may_lead, ffmpeg_path="/x/ffmpeg")
+
+    assert verdict is alone
+    assert ffprobe.call_args.args[1] == "/m.mkv" and ffprobe.call_args.kwargs["ffmpeg_path"] == "/x/ffmpeg"
 
 
 def test_a_damaged_index_is_no_index(tmp_path):
