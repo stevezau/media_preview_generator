@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.upgrade import _USER_FACING_NOTES, CURRENT_SCHEMA_VERSION
 from tests.helpers.upgrade_settings import _plex_entry, settings_manager, warnings_logged  # noqa: F401 - fixtures
-from tests.markers.store_seeds import lock_marker
+from tests.markers.store_seeds import OLDER_CREDITS_VERSION, lock_marker
 
 
 class TestMigrateToV25:
@@ -63,10 +63,9 @@ class TestMigrateToV25:
 
     def test_stale_markers_store_makes_intro_credits_pending(self, settings_manager, config_dir):
         from media_preview_generator.marker_types import Source
-        from media_preview_generator.markers.credits import detector_due
         from media_preview_generator.upgrade import _migrate_to_v25
 
-        self._store_with(config_dir, (Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1, False))
+        self._store_with(config_dir, (Source.CREDITS_TEXT, OLDER_CREDITS_VERSION, False))
 
         _migrate_to_v25(settings_manager)
 
@@ -78,10 +77,9 @@ class TestMigrateToV25:
 
     def test_locked_only_stale_answers_do_not_offer(self, settings_manager, config_dir):
         from media_preview_generator.marker_types import Source
-        from media_preview_generator.markers.credits import detector_due
         from media_preview_generator.upgrade import _migrate_to_v25
 
-        self._store_with(config_dir, (Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1, True))
+        self._store_with(config_dir, (Source.CREDITS_TEXT, OLDER_CREDITS_VERSION, True))
 
         _migrate_to_v25(settings_manager)
 
@@ -107,12 +105,11 @@ class TestMigrateToV25:
 
     def test_migration_is_idempotent_and_keeps_existing_entry(self, settings_manager, config_dir):
         from media_preview_generator.marker_types import Source
-        from media_preview_generator.markers.credits import detector_due
         from media_preview_generator.upgrade import _migrate_to_v25
 
         kept = {"seen": [1], "since": "2026-01-01T00:00:00+00:00", "offer": "keep", "redone": None}
         settings_manager.apply_changes(updates={"results_versions": {"previews": kept}})
-        self._store_with(config_dir, (Source.CREDITS_TEXT, detector_due.CREDITS_TEXT_VERSION - 1, False))
+        self._store_with(config_dir, (Source.CREDITS_TEXT, OLDER_CREDITS_VERSION, False))
 
         _migrate_to_v25(settings_manager)
         first = settings_manager.get("results_versions")

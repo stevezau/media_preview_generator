@@ -14,6 +14,7 @@ from loguru import logger
 from ..filesystem import disk_identity
 from ..job_kinds import ItemOutcome
 from ..marker_types import SERVER_SOURCES, Candidate, FileLimits, Marker, MarkerType, Source
+from ..media.ffprobe import ProbeError, video_packets
 from ..plex_db.database import PART_LENGTH_AGENT_VERSION
 from ..plex_db.errors import Capability, CapabilityReport
 from ..plex_db.locks import WAIT_SLICE_S, wait_cancelled
@@ -24,7 +25,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
 from ..utils import log_swallowed
 from .audio.season_members import frame_rate_of
-from .changes import can_change, code_version
+from .changes import can_change, code_version, codecs_to_check
 from .credits.detector_due import readable_end_from_reason
 from .decide_agreement import file_clock_may_matter
 from .decide_model import DecisionStatus, TypeDecision
@@ -256,15 +257,53 @@ def answer_counts_as_current(ctx: PipelineContext, rec: FileRecord, spec: LocalD
         return False
     if not ctx.redo_older or spec.types <= ctx.store.get_locked(rec.id).keys():
         return True
-    return not can_change(
-        spec.changes,
-        stored_code,
-        current_code,
-        ctx.store.get_detector_steps(rec.id, spec.source),
-        found_nothing=all(
-            row.found_nothing for row in ctx.store.evidence_rows(rec.id) if row.source in spec.stored_sources
-        ),
-    )
+    steps, found_nothing = _how_answered(ctx, rec, spec)
+    return not can_change(spec.changes, stored_code, current_code, steps, found_nothing=found_nothing)
+
+
+def _how_answered(ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec) -> tuple[frozenset[str] | None, bool]:
+    """The steps saved with a detector's stored answer, and whether it found nothing."""
+    rows = [row for row in ctx.store.evidence_rows(rec.id) if row.source in spec.stored_sources]
+    return ctx.store.get_detector_steps(rec.id, spec.source), all(row.found_nothing for row in rows)
+
+
+def keep_answers_of_other_codecs(ctx: PipelineContext, rec: FileRecord) -> None:
+    """In a ``redo_older`` run, count an older answer that only another codec's files need redone as today's.
+
+    Which codec a file has isn't stored, so ffprobe reads its header here, before a worker would read its frames. An
+    answer whose file can't be probed stays due, and the detector says what is wrong with the file.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+    """
+    if not ctx.redo_older or ctx.force:
+        return
+    for spec in ctx.local_detectors:
+        for source in spec.stored_sources:
+            if answer_counts_as_current(ctx, rec, spec, source):
+                continue
+            stored, current = ctx.store.evidence_version(rec.id, source), spec.answer_version(rec, ctx)
+            step = spec.version_step
+            if stored is None or (step and stored // step != current // step):
+                continue
+            steps, found_nothing = _how_answered(ctx, rec, spec)
+            codecs = codecs_to_check(
+                spec.changes,
+                code_version(stored, step),
+                code_version(current, step),
+                steps,
+                found_nothing=found_nothing,
+            )
+            if not codecs:
+                continue
+            try:
+                codec = video_packets(rec.canonical_path, ffprobe=ctx.ffprobe, packets=1).codec
+            except ProbeError as exc:
+                logger.debug("Couldn't tell which codec {} has: {}", rec.canonical_path, exc)
+                continue
+            if codec not in codecs:
+                ctx.store.restamp_evidence_version(rec.id, source, "", current)
 
 
 def rests_only_on(decision: TypeDecision, sources: frozenset[str]) -> bool:

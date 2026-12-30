@@ -26,6 +26,7 @@ from tests.markers.fakes import (
     server_row,
 )
 from tests.markers.job_runner_helpers import PLEX_DB_BUSY_ROW, PLEX_DB_NODE_AWAY_ROW, PLEX_PASS_UNKNOWN_ROW
+from tests.markers.store_seeds import OLDER_CREDITS_VERSION
 
 ALL_OUTCOMES = [
     ("markers_published", True),
@@ -217,7 +218,7 @@ class TestRestart:
         env.ctx.decided_by = DecidedByTally()
         paths = {name: str(tmp_path / name) for name in ("older.mkv", "current.mkv")}
         try:
-            for name, version in (("older.mkv", CREDITS_TEXT_VERSION - 1), ("current.mkv", CREDITS_TEXT_VERSION)):
+            for name, version in (("older.mkv", OLDER_CREDITS_VERSION), ("current.mkv", CREDITS_TEXT_VERSION)):
                 rec = store.upsert_file(
                     FileIdentity(paths[name], 10, 1), duration_ms=1_400_000, season_key=None, is_movie=False
                 )
