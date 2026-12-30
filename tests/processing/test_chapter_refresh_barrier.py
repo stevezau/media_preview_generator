@@ -21,6 +21,7 @@ from media_preview_generator.processing.publish_results import (
 )
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
 from tests.helpers.chapters import _registry
+from tests.helpers.waiting import wait_for
 
 
 @pytest.mark.parametrize("result", [True, False, "offline"])
@@ -307,6 +308,7 @@ def _plex_queue(plan, monkeypatch, publisher, previews):
     previews.side_effect = preview
     monkeypatch.setattr(multi_server, "wait_for_plex_refresh", MagicMock(wraps=queue.wait))
     monkeypatch.setattr(multi_server, "is_plex_refresh_queued", queue.is_queued)
+    monkeypatch.setattr(multi_server, "wait_for_plex_turn", queue.wait_for_turn)
     return queue, release
 
 
@@ -331,7 +333,11 @@ def test_the_worker_is_free_while_plex_analyses_and_the_rest_finishes_the_same_r
         release.set()
         assert queue.wait("plex", chapter_plan.canonical_path, required=True, timeout=2)
         assert wait.ready()
-        result = wait.resume(**_CALLBACKS)
+        with pytest.raises(CancellationError):
+            wait.resume(cancel_check=lambda: True, progress_callback=None)
+        chapter_extraction[1].assert_not_called()
+        progress = MagicMock()
+        result = wait.resume(cancel_check=lambda: False, progress_callback=progress)
     finally:
         release.set()
         queue.close()
@@ -341,6 +347,58 @@ def test_the_worker_is_free_while_plex_analyses_and_the_rest_finishes_the_same_r
     assert (result.status, result.message) == (MultiServerStatus.PUBLISHED, "Previews and chapter thumbnails ready")
     assert publisher.artifacts["chapters"]["status"] == "ready"
     chapter_extraction[1].assert_called_once()
+    assert progress.called, "the worker that goes on shows the progress"
+
+
+@pytest.mark.parametrize(
+    ("ahead", "expected"), [(10, "freed at once"), (9, "freed once Plex took one more"), (0, "freed at the limit")]
+)
+def test_the_worker_waits_here_while_plex_has_many_files_to_analyse_first(monkeypatch, ahead, expected):
+    """Previews made faster than Plex analyses them would otherwise pile up until none gets its chapters in time."""
+    queue = PlexRefreshQueue(idle_seconds=0.01)
+    turns = [Event() for _ in range(11)]
+    server = SimpleNamespace(id="plex", name="Plex")
+    server.refresh_preview_metadata = lambda path, _item_id: turns[int(path)].wait(5)
+    try:
+        for number in range(11):  # one being analysed, nine waiting, then the file asked about
+            assert queue.enqueue(server, str(number), str(number))
+            if number == 0:
+                wait_for(lambda: not queue._pending)
+        with ThreadPoolExecutor(1) as pool:
+            waited = pool.submit(queue.wait_for_turn, "plex", "10", ahead=ahead, timeout=5 if ahead else 0.3)
+            if ahead == 9:
+                with pytest.raises(TimeoutError):
+                    waited.result(timeout=0.5)
+                turns[0].set()
+            waited.result(timeout=2)
+        assert queue.is_queued("plex", "10"), expected
+        with pytest.raises(CancellationError):
+            queue.wait_for_turn("plex", "10", ahead=0, timeout=5, cancel_check=lambda: True)
+    finally:
+        for turn in turns:
+            turn.set()
+        queue.close()
+
+
+def test_a_file_far_back_in_plexs_line_keeps_its_worker_first(
+    chapter_plan, chapter_config, chapter_extraction, monkeypatch
+):
+    registry, previews, publisher = _pipeline(chapter_plan, monkeypatch)
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: chapter_plan)
+    queue, release = _plex_queue(chapter_plan, monkeypatch, publisher, previews)
+    turn = MagicMock()
+    monkeypatch.setattr(multi_server, "wait_for_plex_turn", turn)
+    try:
+        with pytest.raises(FileMustWait):
+            multi_server.process_canonical_path(chapter_plan.canonical_path, registry, chapter_config, may_wait=True)
+    finally:
+        release.set()
+        queue.close()
+
+    turn.assert_called_once()
+    assert turn.call_args.args == ("plex", chapter_plan.canonical_path)
+    assert turn.call_args.kwargs["ahead"] == 10
+    assert 25 < turn.call_args.kwargs["timeout"] <= 30
 
 
 def test_a_file_plex_never_got_to_ends_with_its_chapters_still_to_make(

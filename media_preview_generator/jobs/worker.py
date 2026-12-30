@@ -289,7 +289,8 @@ class Worker:
         # Set when the last task's GPU couldn't run its file and another GPU can (the GPU's error): the dispatcher
         # queues it again for a worker on another GPU, and the worker's counters say nothing about it.
         self.last_task_handed_off: CodecNotSupportedError | None = None
-        # Seconds after which the last task's file runs again (``ItemOutcome.retry_in_s``), else None.
+        # Seconds after which the last task's file runs again (``ItemOutcome.retry_in_s``) or goes on
+        # (``FileMustWait.limit_s``), else None.
         self.last_task_held: float | None = None
         # Why, when the file waits for Plex or another job rather than for the time alone.
         self.last_task_wait: FileMustWait | None = None
@@ -675,7 +676,8 @@ class Worker:
                     # find no matching artifacts and become no-ops.
                     deleted_paths=config.webhook_deleted_paths or None,
                     source=_webhook_source,
-                    # A CPU rerun waits in place: started again from the queue, the file would try the GPU again.
+                    # A CPU rerun waits in place: started again from the queue, the file would try the GPU again. One
+                    # that waits for Plex wouldn't, but its row and the count of CPU fallbacks are this task's to write.
                     may_wait=not self.rerunning_on_cpu,
                 )
 

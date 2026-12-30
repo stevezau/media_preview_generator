@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -10,6 +11,7 @@ import pytest
 
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.job_tracker import JobTracker
+from media_preview_generator.jobs.routing import Requirement
 from media_preview_generator.jobs.worker import Worker
 from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.processing.file_waits import FileMustWait
@@ -154,6 +156,55 @@ def test_a_file_another_job_was_making_is_checked_again_and_needs_no_worker(make
     assert (tracker.successful, tracker.failed) == (1, 0)
     assert tracker.outcome_counts["skipped_bif_exists"] == 1
     assert tracker.files == {}
+
+
+@pytest.mark.parametrize("requirement", [None, Requirement("Dolby Vision Profile 5", needs=True)], ids=["any", "gpu"])
+def test_a_file_the_other_job_didnt_finish_goes_ahead_of_the_files_already_in_line(
+    make_dispatcher, outside, requirement
+):
+    ready, other_runs, let_other_end = MagicMock(return_value=False), threading.Event(), threading.Event()
+    pipeline = _Pipeline(FileMustWait("another job", ready, 60))
+
+    def process(canonical_path, *, check_only=False, **kwargs):
+        if canonical_path == OTHER and not check_only:
+            other_runs.set()
+            assert let_other_end.wait(10)
+        return pipeline(canonical_path, check_only=check_only, **kwargs)
+
+    with (
+        patch(PROCESS, side_effect=process),
+        patch.object(JobDispatcher, "_routing_can_matter", return_value=True),
+        patch("media_preview_generator.jobs.dispatch_checks.file_requirement", return_value=requirement),
+    ):
+        dispatcher = make_dispatcher(_one_gpu_worker())
+        tracker = _submit(dispatcher, WAITING, OTHER, "/m/last.mkv")
+        assert other_runs.wait(10)
+        wait_for(lambda: tracker.held and len(tracker.item_queue) == 1)
+        ready.return_value = True
+        wait_for(lambda: len(tracker.item_queue) == 2)
+        let_other_end.set()
+        assert tracker.wait(timeout=10)
+        dispatcher.shutdown()
+
+    assert pipeline.runs == [WAITING, OTHER, WAITING, "/m/last.mkv"]
+
+
+def test_the_check_removes_what_a_replaced_file_left_behind(make_dispatcher, outside):
+    """Another job made the previews meanwhile, so the file never reaches a worker, which would remove them."""
+    checks = []
+
+    def process(canonical_path, *, check_only=False, **kwargs):
+        checks.append((check_only, kwargs["deleted_paths"]))
+        return _made(canonical_path, MultiServerStatus.SKIPPED)
+
+    with patch(PROCESS, side_effect=process):
+        dispatcher = make_dispatcher(_one_gpu_worker())
+        config = dispatch_config(webhook_deleted_paths=["/m/old/waiting.mkv"])
+        tracker = dispatcher.submit_items("j1", queued_items(WAITING), config, MagicMock())
+        assert tracker.wait(timeout=10)
+        dispatcher.shutdown()
+
+    assert checks == [(True, ["/m/old/waiting.mkv"])]
 
 
 def test_the_file_goes_on_at_the_limit_although_nothing_said_it_could(make_dispatcher, outside):

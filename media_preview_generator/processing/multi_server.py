@@ -26,6 +26,7 @@ can decide how to surface partial failures.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 from functools import partial
@@ -41,7 +42,7 @@ from ..servers.ownership import find_library_matches, only_in_photo_libraries
 from . import chapters
 from .ffmpeg_exits import CancellationError
 from .file_waits import FileMustWait
-from .plex_refresh import is_plex_refresh_queued, wait_for_plex_refresh
+from .plex_refresh import is_plex_refresh_queued, wait_for_plex_refresh, wait_for_plex_turn
 from .preview_publish import (
     is_bulk_scan,
     pin_includes,
@@ -73,6 +74,10 @@ if TYPE_CHECKING:
 _PREVIEW_ON_DISK = PUBLISHED_LIKE_STATUSES | {PublisherStatus.SKIPPED_OUTPUT_EXISTS}
 # How long a file is kept aside for Plex's Analyze. Past it the job ends and a retry adds the chapter thumbnails.
 PLEX_ANALYSE_LIMIT_S = 300.0
+# How many files may be ahead of it then: at up to 30 s each, Plex gets to it within the limit. With more, the worker
+# waits here for up to ``PLEX_INLINE_WAIT_S``, or previews made faster than Plex analyses them would run into the limit.
+FILES_AHEAD_AT_PLEX = 10
+PLEX_INLINE_WAIT_S = 30.0
 # Chapter outcomes that leave work to do.
 _UNFINISHED = frozenset({"waiting", "pending", "failed"})
 
@@ -410,6 +415,7 @@ def _free_the_worker_while_plex_analyses(
     """Hand the file back when its chapter thumbnails have to wait for a Plex server's Analyze of it.
 
     Raises:
+        CancellationError: The job was cancelled while Plex had many files to analyse first.
         FileMustWait: Its ``resume`` makes the chapter thumbnails and returns the whole file's result.
     """
     path = result.canonical_path
@@ -423,6 +429,15 @@ def _free_the_worker_while_plex_analyses(
     ]
     if not waiting:
         return
+    deadline = time.monotonic() + PLEX_INLINE_WAIT_S
+    for publisher in waiting:
+        wait_for_plex_turn(
+            publisher.server_id,
+            path,
+            ahead=FILES_AHEAD_AT_PLEX,
+            timeout=deadline - time.monotonic(),
+            cancel_check=job.cancel_check,
+        )
 
     def resume(*, cancel_check, progress_callback, **callbacks) -> MultiServerResult:
         resumed = replace(job, cancel_check=cancel_check, progress_callback=progress_callback)
@@ -604,7 +619,7 @@ def process_canonical_path(
         result,
         plans,
         planning_failures,
-        plex_wait_s=30.0,
+        plex_wait_s=PLEX_INLINE_WAIT_S,
         check_only=check_only,
         phase_callback=phase_callback,
         pause_check=pause_check,
