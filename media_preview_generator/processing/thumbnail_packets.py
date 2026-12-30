@@ -46,8 +46,10 @@ _MAX_FILTER_CHARS = 24_000 if os.name == "nt" else 100_000
 # More thumbnails than any video has, so a file with a damaged duration isn't worked on for hours.
 _MAX_THUMBNAILS = 50_000
 
-# Keyframes looked at before a file is trusted, spread over the video. All of them would take half a minute on a disk.
-_CHECKED_KEYFRAMES = 24
+# Keyframes looked at before a file is trusted, spread over the video. All of them would take half a minute on a disk;
+# this many find the one kind of real file that mixes clean starts with others, about 7% of its keyframes, 99 times in
+# 100.
+_CHECKED_KEYFRAMES = 60
 _CHECK_TIMEOUT_S = 60
 # The units of a frame looked at to find its picture: its headers and messages come first.
 _MAX_UNITS = 64
@@ -104,7 +106,7 @@ def plan_packets(video_file: str, media_info: Any, *, fps_value: float, ffmpeg_p
         logger.debug("thumbnail-packets: {} stretches of '{}' are too many for one run", len(stretches), video_file)
         return None
     starts = [entries[start] for start, _ in stretches[1:]]
-    if not _starts_afresh(video_file, index, starts) or not _counts_from_zero(video_file, ffmpeg_path):
+    if not _counts_from_zero(video_file, ffmpeg_path) or not _starts_afresh(video_file, index, starts):
         return None
     return PacketPlan(packet_filter, share)
 

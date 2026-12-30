@@ -45,7 +45,6 @@ _CUE_TIME = 0xB3
 _CUE_TRACK_POSITIONS = 0xB7
 _CUE_TRACK = 0xF7
 _CUE_CLUSTER_POSITION = 0xF1
-_CUE_RELATIVE_POSITION = 0xF0
 _CLUSTER_TIMESTAMP = 0xE7
 _SIMPLE_BLOCK = 0xA3
 _BLOCK_GROUP = 0xA0
@@ -89,14 +88,12 @@ class VideoIndex:
     Attributes:
         times_ms: When each entry's frame is shown.
         cluster_offsets: Where in the file the cluster holding it starts.
-        block_offsets: Where in the cluster's content the frame's block starts; None where the index doesn't say.
         track: The track.
         scale_ns: The file's unit of time.
     """
 
     times_ms: list[float]
     cluster_offsets: list[int]
-    block_offsets: list[int | None]
     track: VideoTrack
     scale_ns: int
 
@@ -233,7 +230,6 @@ def read_video_index(source: BinaryIO) -> VideoIndex | None:
         return None
     times: list[float] = []
     offsets: list[int] = []
-    block_offsets: list[int | None] = []
     for eid, entry in _elements(_payload(source, cues_at, _CUES, _MAX_INDEX_BYTES)):
         if eid != _CUE_POINT:
             continue
@@ -247,17 +243,18 @@ def read_video_index(source: BinaryIO) -> VideoIndex | None:
                 if int.from_bytes(position.get(_CUE_TRACK, b""), "big") == track.number:
                     times.append(time_ms)
                     offsets.append(segment + int.from_bytes(position[_CUE_CLUSTER_POSITION], "big"))
-                    in_cluster = position.get(_CUE_RELATIVE_POSITION)
-                    block_offsets.append(None if in_cluster is None else int.from_bytes(in_cluster, "big"))
         if len(times) > _MAX_ENTRIES:
             return None
     if not times or any(later < earlier for earlier, later in zip(times, times[1:], strict=False)):
         return None
-    return VideoIndex(times, offsets, block_offsets, track, scale)
+    return VideoIndex(times, offsets, track, scale)
 
 
 def find_keyframe(source: BinaryIO, index: VideoIndex, entry: int) -> tuple[int, int] | None:
     """Find the frame an index entry stands for.
+
+    The cluster is walked from its start: an index may also say where in the cluster the frame is, but some muxers
+    leave the cluster's checksum out of that count.
 
     Args:
         source: The file, opened in binary.
@@ -285,9 +282,6 @@ def find_keyframe(source: BinaryIO, index: VideoIndex, entry: int) -> tuple[int,
         if element == _CLUSTER_TIMESTAMP:
             source.seek(at)
             cluster_time = int.from_bytes(source.read(min(length, 8)), "big")
-            in_cluster = index.block_offsets[entry]
-            if in_cluster is not None:
-                offset = content + in_cluster
         elif element in (_SIMPLE_BLOCK, _BLOCK_GROUP) and cluster_time is not None:
             block = (at, length, None) if element == _SIMPLE_BLOCK else _grouped_block(source, at, length)
             if block is None:

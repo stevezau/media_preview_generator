@@ -437,7 +437,7 @@ def test_the_first_picture_says_whether_decoding_can_start_there(codec, frame, c
 
 
 def _index(count: int, **track) -> VideoIndex:
-    return VideoIndex([n * 1000 for n in range(count)], [0] * count, [None] * count, _track("V_VP9", **track), 10**6)
+    return VideoIndex([n * 1000 for n in range(count)], [0] * count, _track("V_VP9", **track), 10**6)
 
 
 @pytest.mark.parametrize("bad", [None, 0, 990])
@@ -455,7 +455,7 @@ def test_a_sample_of_the_keyframes_is_looked_at(tmp_path, bad):
         assert thumbnail_packets._starts_afresh(str(video), _index(1000), list(range(1000))) is (bad != 0)
 
     assert looked_at[0] == 0
-    assert bad == 0 or (len(looked_at) == 24 and looked_at[-1] == 958)
+    assert bad == 0 or (len(looked_at) == 60 and looked_at[-1] == 983)
 
 
 def test_a_file_that_cant_be_checked_is_not_trusted(tmp_path):

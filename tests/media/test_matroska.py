@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import subprocess
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -85,7 +84,6 @@ def test_the_entries_of_the_first_video_track(tmp_path):
     assert _read(path) == VideoIndex(
         times_ms=[0, 5_005],
         cluster_offsets=[_segment(path) + 500, _segment(path) + 900],
-        block_offsets=[None, None],
         track=VideoTrack(number=2, codec="V_VP9", private=b"set-up", encoded=False),
         scale_ns=1_000_000,
     )
@@ -134,23 +132,21 @@ def _group(time: int, frame: bytes, *, needs_others: bool) -> bytes:
     return _element("a0", block + (_element("fb", b"\xd8") if needs_others else b""))
 
 
-def _find(*children: bytes, points_at: int | None = None) -> bytes | None:
-    """The frame found for an entry at 5 s in a cluster that starts at 4 s; ``points_at`` counts children."""
-    start = _integer("e7", 4_000)
-    place = None if points_at is None else len(start) + len(b"".join(children[:points_at]))
+def _find(*children: bytes) -> bytes | None:
+    """The frame found for an entry at 5 s in a cluster that starts at 4 s."""
+    start = _element("bf", b"\0" * 4) + _integer("e7", 4_000)
     source = io.BytesIO(b"before" + _element(CLUSTER, start + b"".join(children)) + _simple(1_000, KEYFRAME, b"next"))
     track = VideoTrack(number=1, codec="V_VP9", private=b"", encoded=False)
-    found = find_keyframe(source, VideoIndex([5_000], [6], [place], track, 1_000_000), 0)
+    found = find_keyframe(source, VideoIndex([5_000], [6], track, 1_000_000), 0)
     return found and source.getvalue()[found[0] : sum(found)]
 
 
-@pytest.mark.parametrize("points_at", [None, 2])
 @pytest.mark.parametrize("wanted", [_simple(1_000, KEYFRAME, b"it"), _group(1_000, b"it", needs_others=False)])
-def test_the_frame_an_entry_stands_for(wanted, points_at):
-    """Other tracks and other times come first. Not every file says where in the cluster the frame is."""
+def test_the_frame_an_entry_stands_for(wanted):
+    """Other tracks and other times come first."""
     others = _simple(1_000, KEYFRAME, b"sound", track=2), _simple(-40, KEYFRAME, b"early")
 
-    assert _find(*others, wanted, _simple(1_040, PLAIN, b"late"), points_at=points_at) == b"it"
+    assert _find(*others, wanted, _simple(1_040, PLAIN, b"late")) == b"it"
 
 
 @pytest.mark.parametrize(
@@ -166,19 +162,13 @@ def test_the_frame_an_entry_stands_for(wanted, points_at):
 )
 def test_an_entry_that_stands_for_no_keyframe(there):
     assert _find(there) is None
-    assert _find(there, points_at=0) is None
-
-
-def test_an_entry_that_points_past_the_cluster():
-    """The next cluster's frame isn't it, whatever its time."""
-    assert _find(_simple(0, KEYFRAME, b"other"), points_at=1) is None
 
 
 def test_an_entry_that_points_at_no_cluster():
     track = VideoTrack(number=1, codec="V_VP9", private=b"", encoded=False)
     source = io.BytesIO(_simple(5_000, KEYFRAME, b"it"))
 
-    assert find_keyframe(source, VideoIndex([5_000], [0], [None], track, 1_000_000), 0) is None
+    assert find_keyframe(source, VideoIndex([5_000], [0], track, 1_000_000), 0) is None
 
 
 @needs_ffmpeg
@@ -202,10 +192,8 @@ def test_a_real_file_lists_its_keyframes(tmp_path):
     index = _read(path)
 
     assert index.times_ms == [0, 3_000, 6_000, 9_000] == list(sizes)
-    unplaced = replace(index, block_offsets=[None] * 4)
     with open(path, "rb") as source:
         assert all(matroska.is_cluster(source, offset) for offset in index.cluster_offsets)
         assert not matroska.is_cluster(source, index.cluster_offsets[0] + 1)
         found = [find_keyframe(source, index, entry) for entry in range(4)]
         assert [length for _, length in found] == list(sizes.values())
-        assert [find_keyframe(source, unplaced, entry) for entry in range(4)] == found
