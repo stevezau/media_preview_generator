@@ -11,7 +11,7 @@ on:
   schedule:
     - cron: "17 5 * * 1"
   pull_request:
-    paths:
+    paths: &paths
       - "nodes/macos/install-worker.sh"
       - "nodes/macos/uninstall-worker.sh"
       - "nodes/macos/_common.sh"
@@ -31,6 +31,10 @@ on:
       - "tests/nodes/test_self_update.py"
       - "tests/nodes/macos_sh.py"
       - ".github/workflows/macos-worker-node.yml"
+  # A pull request may merge without the latest dev in it, so two that clash first meet here.
+  push:
+    branches: [dev]
+    paths: *paths
   workflow_dispatch:
     inputs:
       icon_only:
@@ -42,7 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-worker-node-${{ github.ref }}
+  # By event too, so a manual run on dev and the run after a merge don't cancel each other.
+  group: macos-worker-node-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

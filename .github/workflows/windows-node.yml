@@ -3,7 +3,7 @@ name: Windows node
 # The Plex database role on Windows: its tests on a real Windows machine, and the PyInstaller build started and called.
 on:
   pull_request:
-    paths:
+    paths: &paths
       - "nodes/**"
       - "docker/build-requirements.txt" # the build scripts install it
       - "media_preview_generator/nodes/**"
@@ -81,13 +81,18 @@ on:
       - "tests/markers/plex_db_fixture.py"
       - "tests/markers/plex_db_publisher_helpers.py"
       - ".github/workflows/windows-node.yml"
+  # A pull request may merge without the latest dev in it, so two that clash first meet here.
+  push:
+    branches: [dev]
+    paths: *paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-node-${{ github.ref }}
+  # By event too, so a manual run on dev and the run after a merge don't cancel each other.
+  group: windows-node-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
