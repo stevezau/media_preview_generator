@@ -18,13 +18,12 @@ from media_preview_generator.processing.ffmpeg_exits import missed_references
 from media_preview_generator.processing.generator import generate_images
 from media_preview_generator.processing.media_details import MediaInfo
 from media_preview_generator.processing.thumbnail_packets import PacketPlan, plan_packets
-from tests.helpers.ffmpeg_runs import EXPECTED, _runner, assert_published, make_ffmpeg_run
+from tests.helpers.ffmpeg_runs import EXPECTED, _runner, _write_frames, assert_published, make_ffmpeg_run
 from tests.helpers.skips import needs_ffmpeg
 
 PROCESSING = "media_preview_generator.processing"
 GENERATOR = f"{PROCESSING}.generator"
 FILTER = "noise=drop='not(key)*0'"
-STEADY = {"frame_rate": "23.976", "frame_rate_mode": "CFR"}
 
 H264_3D_STREAM = "Stream #0:0: Video: h264 (High), yuv420p(tv, progressive), 1920x1008, 23.98 fps, 23.98 tbr"
 
@@ -210,7 +209,7 @@ def test_the_thumbnails_are_those_of_a_full_decode(clip, kind, interval, mock_co
 
     assert plans[0] is not None and plans[0].share < 0.9
     assert "Re-running" not in loguru_caplog.text and "Retrying" not in loguru_caplog.text
-    assert f"Decoding the {plans[0].share:.0%} of the video the thumbnails need" in loguru_caplog.text
+    assert f"Decoding about {plans[0].share:.0%} of the video, the part the thumbnails need" in loguru_caplog.text
     assert quick == whole
     assert len(set(whole.values())) == len(whole) >= CLIP_S // interval
 
@@ -237,19 +236,22 @@ def test_far_fewer_frames_are_decoded(clip):
 
 
 @needs_ffmpeg
-def test_a_keyframe_that_needs_earlier_frames_gives_no_plan(clip):
+def test_a_keyframe_that_needs_earlier_frames_gives_no_plan(clip, loguru_caplog):
     """With intra refresh the frames marked as keyframes are predicted ones: decoding from them shows damage."""
     video = clip("refresh")
 
-    assert len(thumbnail_packets._indexed_keyframes(video)) >= CLIP_S // KEYFRAME_S
-    assert _plan(video) is None
+    with loguru_caplog.at_level("DEBUG"):
+        assert _plan(video) is None
+    assert "keyframes alone: False" in loguru_caplog.text
 
 
 @needs_ffmpeg
-def test_h264_with_frames_shown_before_their_keyframe_gives_no_plan(clip):
+def test_h264_with_frames_shown_before_their_keyframe_gives_no_plan(clip, loguru_caplog):
     """FFmpeg's H.264 decoder gives frames another one's time after a skip in such a file. HEVC's doesn't, and the HEVC
     clip above has them too."""
-    assert _plan(clip("h264-open")) is None
+    with loguru_caplog.at_level("DEBUG"):
+        assert _plan(clip("h264-open")) is None
+    assert "keyframes alone: True, frames shown before their keyframe: True" in loguru_caplog.text
 
 
 @needs_ffmpeg
@@ -279,8 +281,18 @@ def test_only_matroska_is_planned(clip):
 
 
 def _media(**changes) -> SimpleNamespace:
-    values = {"container": "Matroska", "codec": "AVC", "tracks": 1, "duration": 600_000, **changes}
-    track = SimpleNamespace(format=values["codec"], duration=values["duration"], frame_rate="25.000")
+    values = {
+        "container": "Matroska",
+        "codec": "AVC",
+        "tracks": 1,
+        "duration": 600_000,
+        "rate": "25.000",
+        "mode": "CFR",
+    }
+    values |= changes
+    track = SimpleNamespace(
+        format=values["codec"], duration=values["duration"], frame_rate=values["rate"], frame_rate_mode=values["mode"]
+    )
     return SimpleNamespace(
         general_tracks=[SimpleNamespace(format=values["container"])], video_tracks=[track] * values["tracks"]
     )
@@ -319,6 +331,10 @@ def test_a_plan_checks_the_keyframes_it_decodes_from(every_ten_seconds, containe
         {"tracks": 2},
         {"tracks": 0},
         {"duration": None},
+        # A slideshow or a screen recording.
+        {"mode": "VFR"},
+        {"rate": "1.000"},
+        {"rate": None},
     ],
 )
 def test_other_files_are_decoded_whole(every_ten_seconds, changes):
@@ -406,9 +422,9 @@ def ffmpeg_run(mock_config, tmp_path):
     return make_ffmpeg_run(mock_config, tmp_path)
 
 
-def _planned_runs(ffmpeg_run, attempts, *, track_fields=STEADY, gap=30.0, **kwargs):
+def _planned_runs(ffmpeg_run, attempts, *, gap=30.0, **kwargs):
     with patch(f"{GENERATOR}.plan_packets", return_value=PacketPlan(FILTER, 0.4)) as plan:
-        return ffmpeg_run(attempts, keyframe_gap=gap, track_fields=track_fields, **kwargs), plan
+        return ffmpeg_run(attempts, keyframe_gap=gap, **kwargs), plan
 
 
 def test_a_slow_file_is_run_with_its_plan(ffmpeg_run, mock_config, tmp_path):
@@ -436,12 +452,25 @@ def test_a_plan_that_didnt_work_is_followed_by_a_full_decode(ffmpeg_run, first):
     assert outcome.calls[1:] == [{"use_skip": False, "init_vulkan": False}]
 
 
-@pytest.mark.parametrize("track_fields", [{**STEADY, "frame_rate_mode": "VFR"}, {**STEADY, "frame_rate": "1.000"}])
-def test_a_slideshow_is_decoded_whole(ffmpeg_run, track_fields):
-    outcome, plan = _planned_runs(ffmpeg_run, [(0, EXPECTED)], track_fields=track_fields)
+@pytest.mark.parametrize("ending", [(1, []), (0, ["[h264 @ 0x5581] mmco: unref short failure"])])
+def test_a_run_that_decoded_the_whole_video_is_not_repeated(ffmpeg_run, ending):
+    """The runner leaves the filter out of a video it has to read without its SEI."""
+    exit_code, stderr = ending
+    runs: list[dict] = []
 
-    plan.assert_not_called()
-    assert outcome.calls == [{"use_skip": False, "init_vulkan": False}]
+    def factory(*, output_folder, last_command, **_kwargs):
+        def run(use_skip=False, **kwargs):
+            runs.append(kwargs)
+            last_command[:] = ["ffmpeg", "-bsf:V:0", "filter_units=remove_types=6"]
+            _write_frames(output_folder, EXPECTED)
+            return exit_code, 1.0, "10x", stderr
+
+        return run
+
+    outcome, _ = _planned_runs(ffmpeg_run, [], runner_factory=factory)
+
+    assert_published(outcome, EXPECTED)
+    assert [kwargs.get("packet_filter") for kwargs in runs] == [FILTER]
 
 
 @pytest.mark.parametrize(("gap", "keyframes_only"), [(2.0, True), (None, False)])

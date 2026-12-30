@@ -362,11 +362,7 @@ def _plan_decode(
         )
         return _DecodePlan()
     if max_gap > gap_limit:
-        packets = (
-            plan_packets(video_file, media_info, fps_value=fps_value, ffmpeg_path=config.ffmpeg_path)
-            if has_steady_frame_rate(media_info)
-            else None
-        )
+        packets = plan_packets(video_file, media_info, fps_value=fps_value, ffmpeg_path=config.ffmpeg_path)
         logger.info(
             "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
             "while thumbnails are set to every {}s. Decoding {} so each thumbnail is "
@@ -374,7 +370,7 @@ def _plan_decode(
             os.path.basename(video_file),
             max_gap,
             interval,
-            f"the {packets.share:.0%} of the video the thumbnails need" if packets else "the whole video",
+            f"about {packets.share:.0%} of the video, the part the thumbnails need," if packets else "the whole video",
         )
         report_slow_path()
         return _DecodePlan(packet_filter=packets.packet_filter if packets else None)
@@ -478,6 +474,10 @@ class _FileRuns:
         if self._cancel_check and self._cancel_check():
             raise CancellationError(f"Processing cancelled for {self.video_file}")
 
+    def asked_for(self, argument: str) -> bool:
+        """Whether the latest run's command holds ``argument``."""
+        return argument in self._last_command
+
     def decode_in_full(self, *, init_vulkan: bool) -> _Run:
         """Decode the whole video after a run that left some of it out, whose frames are deleted."""
         self.retried = "full_decode"
@@ -571,6 +571,8 @@ def _decode_frames(
     """The first run, followed by one full decode when a run that left something out wasn't good enough."""
     if plan.packet_filter is not None:
         first = runs.run(use_skip=False, init_vulkan=init_vulkan, packet_filter=plan.packet_filter)
+        if not runs.asked_for(plan.packet_filter):
+            return first  # the runner read the file without its SEI, and then it decodes the whole video
         if first.rc != 0:
             return _full_decode_after_failure(runs, first, init_vulkan=init_vulkan)
         return _full_decode_after_missed_packets(runs, first, init_vulkan=init_vulkan)
@@ -651,7 +653,7 @@ def _full_decode_after_thin_fast_pass(
         )
     else:
         logger.warning(
-            "Re-running '{}' without snapshot reuse: the first pass produced duplicate "
+            "Re-running '{}' without snapshot reuse: the quick decode produced duplicate "
             "thumbnails even though the upfront check looked safe. This file has unusual "
             "snapshot spacing, so it is decoded in full.",
             os.path.basename(runs.video_file),

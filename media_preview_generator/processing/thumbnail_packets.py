@@ -66,19 +66,19 @@ def plan_packets(video_file: str, media_info: Any, *, fps_value: float, ffmpeg_p
 
     Args:
         video_file: The file.
-        media_info: Its parsed MediaInfo. The caller knows its frame rate is steady (``has_steady_frame_rate``).
+        media_info: Its parsed MediaInfo.
         fps_value: Thumbnails per second, exactly as the ``fps`` filter gets it: thumbnail *n* is at ``n / fps_value``.
         ffmpeg_path: The configured FFmpeg, whose ffprobe is used.
 
     Returns:
-        The plan, or None when the whole video has to be decoded: another container or codec, no usable index, a
-        keyframe that can't be decoded on its own, or little to leave out.
+        The plan, or None when the whole video has to be decoded: another container or codec, no steady frame rate, no
+        usable index, a keyframe that can't be decoded on its own, or little to leave out.
     """
     tracks = media_info.video_tracks
     duration_s = video_duration_seconds(media_info)
     if container_format(media_info) not in _CONTAINERS or len(tracks) != 1 or tracks[0].format not in _CODECS:
         return None
-    if not duration_s:
+    if not duration_s or not media_details.has_steady_frame_rate(media_info):
         return None
     keyframes = _indexed_keyframes(video_file)
     if not keyframes:
