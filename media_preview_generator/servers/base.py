@@ -220,12 +220,6 @@ class MediaItem:
         remote_path: Absolute path to the underlying media file from the server's
             perspective. Apply server path mappings to obtain a canonical local
             path before reading from disk.
-        bundle_metadata: Vendor-specific pre-fetched ``(hash, file)`` pairs
-            captured during enumeration. Plex populates this from
-            ``item.media[*].parts[*].(hash, file)`` so :class:`PlexBundleAdapter`
-            can compute the BIF output path without one ``/library/metadata/{id}/tree``
-            request per item. Empty for Emby and Jellyfin, and for paths that didn't
-            come from a listing (a webhook that carries only a path).
         added_at: Date added to the media server, normalized to aware UTC.
         media_type: Movie, episode, or another vendor item type in lowercase.
         series_id: Stable show identifier; never a title-based grouping.
@@ -239,7 +233,6 @@ class MediaItem:
     library_id: str
     title: str
     remote_path: str
-    bundle_metadata: tuple[tuple[str, str], ...] = ()
     added_at: datetime | None = None
     media_type: str | None = None
     series_id: str | None = None

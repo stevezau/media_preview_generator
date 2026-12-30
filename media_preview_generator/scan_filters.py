@@ -126,20 +126,13 @@ def normalize_scan_filter_config(config: Any, *, full_scan: bool = True) -> dict
     return result
 
 
-def parse_added_at(value: Any, *, naive_is_utc: bool) -> datetime | None:
-    """Normalize a vendor's added date to aware UTC, treating invalid data as unknown.
-
-    PlexAPI returns local naive datetimes; Emby/Jellyfin ISO dates without an
-    explicit offset are UTC. Never apply Plex's local interpretation to them.
-    """
+def parse_added_at(value: Any) -> datetime | None:
+    """The added date Emby or Jellyfin sent, in UTC; None when it isn't a date. One without an offset is UTC."""
+    if not isinstance(value, str):
+        return None
     try:
-        if isinstance(value, str):
-            value = datetime.fromisoformat(value.strip())
-        if not isinstance(value, datetime):
-            return None
-        if value.tzinfo is None and naive_is_utc:
-            value = value.replace(tzinfo=UTC)
-        return value.astimezone(UTC)
+        added = datetime.fromisoformat(value.strip())
+        return added.replace(tzinfo=UTC) if added.tzinfo is None else added.astimezone(UTC)
     except (ValueError, OverflowError, OSError):
         return None
 

@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from unittest.mock import MagicMock, call, patch
+from datetime import UTC, datetime
+from unittest.mock import MagicMock, patch
+from xml.etree import ElementTree
 
 import pytest
 import requests
@@ -201,232 +202,124 @@ class TestListLibraries:
             plex_wrapper.list_libraries()
 
 
+def _video(attrs: str, *files: str) -> str:
+    parts = "".join(f'<Media><Part file="{file}"/></Media>' for file in files)
+    return f"<Video {attrs}>{parts}</Video>"
+
+
+def _listing_wrapper(mock_config, metadata_type: str, videos: list[str], *, key: int = 2):
+    """A PlexServer whose one library lists ``videos`` (XML), and the plexapi server its requests go through."""
+    wrapper = PlexServer(plex_server_config(mock_config))
+    section = MagicMock()
+    section.key = key
+    section.title = "Library"
+    section.METADATA_TYPE = metadata_type
+
+    def query(_key, *, headers):
+        start, size = int(headers["X-Plex-Container-Start"]), int(headers["X-Plex-Container-Size"])
+        page = "".join(videos[start : start + size])
+        return ElementTree.fromstring(f'<MediaContainer totalSize="{len(videos)}">{page}</MediaContainer>')
+
+    plex = MagicMock()
+    plex.library.sections.return_value = [section]
+    plex.query.side_effect = query
+    wrapper._plex = plex
+    return wrapper, plex
+
+
+def _asked(plex) -> list[tuple[str, str]]:
+    """Each page asked for: its request and where it starts."""
+    return [(c.args[0], c.kwargs["headers"]["X-Plex-Container-Start"]) for c in plex.query.call_args_list]
+
+
 class TestListItems:
-    def test_yields_movies(self, mock_config, mock_plex_movie):
-        wrapper = PlexServer(plex_server_config(mock_config))
-        section = MagicMock()
-        section.key = 1
-        section.title = "Movies"
-        section.METADATA_TYPE = "movie"
-        section.search.return_value = [mock_plex_movie]
+    MOVIE = 'ratingKey="54321" key="/library/metadata/54321" type="movie" title="Test Movie"'
+    EPISODE = 'ratingKey="12345" type="episode" title="Pilot" grandparentTitle="Test Show" grandparentRatingKey="99"'
 
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
+    def test_a_movie_is_listed_with_what_a_scan_reads(self, mock_config):
+        video = _video(f'{self.MOVIE} year="2024" addedAt="1700000000"', "/data/movies/Test Movie.mkv")
+        wrapper, _plex = _listing_wrapper(mock_config, "movie", [video], key=1)
 
-        items = list(wrapper.list_items("1"))
-        assert len(items) == 1
-        assert isinstance(items[0], MediaItem)
-        assert items[0].title == "Test Movie"
-        assert items[0].library_id == "1"
-        assert items[0].remote_path.endswith(".mkv")
-        # The bare ratingKey, not "/library/metadata/<id>": the URL form doubles the prefix in PlexBundleAdapter
-        # and the file reads as not indexed.
-        assert items[0].id == "54321"
+        assert list(wrapper.list_items("1")) == [
+            MediaItem(
+                id="54321",  # the bare ratingKey: PlexBundleAdapter puts it after /library/metadata/
+                library_id="1",
+                title="Test Movie",
+                remote_path="/data/movies/Test Movie.mkv",
+                added_at=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
+                media_type="movie",
+                year=2024,
+            )
+        ]
+
+    def test_an_episode_is_listed_with_its_show_and_number(self, mock_config):
+        video = _video(f'{self.EPISODE} parentIndex="1" index="1" originalTitle="Pilote"', "/tv/Test Show/S01E01.mkv")
+        wrapper, _plex = _listing_wrapper(mock_config, "episode", [video])
+
+        assert list(wrapper.list_items("2")) == [
+            MediaItem(
+                id="12345",
+                library_id="2",
+                title="Test Show S01E01",
+                remote_path="/tv/Test Show/S01E01.mkv",
+                media_type="episode",
+                series_id="99",
+                season_number=1,
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        ("numbers", "title"),
+        [
+            ('parentIndex="0" index="3"', "Test Show S00E03"),
+            ('parentIndex="2024" index="112"', "Test Show S2024E112"),
+            ('parentIndex="33"', "Test Show Pilot"),
+            ('parentIndex="-1" index="soon"', "Test Show Pilot"),
+            ("", "Test Show Pilot"),
+        ],
+    )
+    def test_an_episode_without_a_number_is_named_by_its_own_title(self, mock_config, numbers, title):
+        wrapper, _plex = _listing_wrapper(mock_config, "episode", [_video(f"{self.EPISODE} {numbers}", "/tv/a.mkv")])
+
+        assert [item.title for item in wrapper.list_items("2")] == [title]
 
     @pytest.mark.parametrize(
         ("attrs", "expected"),
         [
-            (' originalTitle="PREZIDENTKA"', "PREZIDENTKA"),
-            (' originalTitle="test movie"', None),
-            (' originalTitle=""', None),
+            ('originalTitle="PREZIDENTKA"', "PREZIDENTKA"),
+            ('originalTitle="test movie"', None),
+            ('originalTitle=""', None),
             ("", None),
         ],
     )
-    def test_a_movies_original_title_is_listed_without_reloading_it(self, mock_config, attrs, expected):
-        from xml.etree import ElementTree
+    def test_a_movies_original_title_is_listed(self, mock_config, attrs, expected):
+        video = _video(f"{self.MOVIE} {attrs}", "/data/movies/Test Movie.mkv")
+        wrapper, _plex = _listing_wrapper(mock_config, "movie", [video])
 
-        from plexapi.video import Movie
-
-        plex_server = MagicMock()
-        movie = Movie(
-            plex_server,
-            ElementTree.fromstring(
-                f'<Video ratingKey="54321" key="/library/metadata/54321" type="movie" title="Test Movie" year="2024" addedAt="1700000000"{attrs}>'
-                '<Media><Part file="/data/movies/Test Movie.mkv" hash="abc"/></Media></Video>'
-            ),
-            initpath="/library/sections/1/all",
-        )
-        wrapper = PlexServer(plex_server_config(mock_config))
-        section = MagicMock()
-        section.key = 1
-        section.title = "Movies"
-        section.METADATA_TYPE = "movie"
-        section.search.return_value = [movie]
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
-
-        (item,) = list(wrapper.list_items("1"))
+        (item,) = wrapper.list_items("2")
 
         assert item.original_title == expected
-        plex_server.query.assert_not_called()
 
-    def test_an_episode_row_has_no_original_title(self, mock_config, mock_plex_episode):
-        mock_plex_episode.originalTitle = "Pilote"
-        wrapper = PlexServer(plex_server_config(mock_config))
-        section = MagicMock()
-        section.key = 2
-        section.title = "TV Shows"
-        section.METADATA_TYPE = "episode"
-        section.search.return_value = [mock_plex_episode]
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
+    @pytest.mark.parametrize("added", ["", "soon", "99999999999999999999"])
+    def test_a_date_that_cant_be_read_is_unknown(self, mock_config, added):
+        video = _video(f'{self.MOVIE} addedAt="{added}"', "/data/movies/Test Movie.mkv")
+        wrapper, _plex = _listing_wrapper(mock_config, "movie", [video])
 
-        (item,) = list(wrapper.list_items("2"))
+        assert [item.added_at for item in wrapper.list_items("2")] == [None]
 
-        assert item.original_title is None
-
-    def test_yields_episodes_with_formatted_title(self, mock_config, mock_plex_episode):
-        wrapper = PlexServer(plex_server_config(mock_config))
-        section = MagicMock()
-        section.key = 2
-        section.title = "TV Shows"
-        section.METADATA_TYPE = "episode"
-        section.search.return_value = [mock_plex_episode]
-
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
+    @pytest.mark.parametrize(("metadata_type", "attrs"), [("movie", MOVIE), ("episode", EPISODE)])
+    def test_every_version_and_part_is_listed(self, mock_config, metadata_type, attrs):
+        """#268: each file of an item gets its own preview, not only the first."""
+        video = (
+            f'<Video {attrs}><Media><Part file="/m/1080p.mkv"/></Media>'
+            '<Media><Part file="/m/2160p-cd1.mkv"/><Part file="/m/2160p-cd2.mkv"/></Media><Media><Part/></Media></Video>'
+        )
+        wrapper, _plex = _listing_wrapper(mock_config, metadata_type, [video])
 
         items = list(wrapper.list_items("2"))
-        assert len(items) == 1
-        assert "Test Show" in items[0].title
-        assert "S01E01" in items[0].title.upper()
-        assert items[0].id == "12345"
 
-    def test_falls_back_to_key_when_ratingkey_missing(self, mock_config):
-        """``_plex_item_id`` strips ``/library/metadata/`` from ``m.key`` when
-        ``ratingKey`` is unavailable — defensive against custom plexapi shims."""
-        wrapper = PlexServer(plex_server_config(mock_config))
-        movie = MagicMock(spec=["key", "title", "locations"])
-        movie.key = "/library/metadata/777"
-        movie.title = "Legacy"
-        movie.locations = ["/data/x.mkv"]
-
-        section = MagicMock()
-        section.key = 1
-        section.METADATA_TYPE = "movie"
-        section.search.return_value = [movie]
-
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
-
-        items = list(wrapper.list_items("1"))
-        assert items[0].id == "777"
-
-    def test_captures_bundle_metadata_from_plexapi_parts(self, mock_config):
-        """Enumeration must capture ``item.media[*].parts[*].(hash, file)``.
-
-        plexapi's ``section.search()`` returns Movie objects with their
-        Media + MediaPart already loaded — including the bundle ``hash``
-        attribute. Capturing it here lets PlexBundleAdapter skip the
-        per-item ``/library/metadata/{id}/tree`` round-trip; without
-        capture, a 9981-item full-library scan paid 9981 sequential
-        round-trips for hashes that ``section.search()`` already returned.
-        """
-        wrapper = PlexServer(plex_server_config(mock_config))
-        # Build a movie with a real .media[*].parts[*] structure (the bare
-        # MagicMock fixture skips this — getattr would return a MagicMock
-        # the iteration helper wouldn't decode correctly).
-        part = MagicMock()
-        part.hash = "abcdef0123456789"
-        part.file = "/data/movies/Foo (2024)/Foo.mkv"
-        media = MagicMock()
-        media.parts = [part]
-        movie = MagicMock(spec=["key", "ratingKey", "title", "locations", "media"])
-        movie.key = "/library/metadata/54321"
-        movie.ratingKey = 54321
-        movie.title = "Foo (2024)"
-        movie.locations = ["/data/movies/Foo (2024)/Foo.mkv"]
-        movie.media = [media]
-
-        section = MagicMock()
-        section.key = 1
-        section.METADATA_TYPE = "movie"
-        section.search.return_value = [movie]
-
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
-
-        items = list(wrapper.list_items("1"))
-        assert len(items) == 1
-        assert items[0].bundle_metadata == (("abcdef0123456789", "/data/movies/Foo (2024)/Foo.mkv"),), (
-            "list_items must capture (hash, file) from item.media[*].parts[*] "
-            "so PlexBundleAdapter can skip /tree per item — see commit "
-            "introducing _extract_plex_bundle_metadata."
-        )
-
-    def test_yields_one_item_per_version_for_multi_version_movie(self, mock_config):
-        """#268: a movie with multiple versions (multiple files) must yield ONE
-        MediaItem per version so each version gets its own BIF, not only ``locations[0]``."""
-        wrapper = PlexServer(plex_server_config(mock_config))
-
-        def _media(hash_, file_):
-            part = MagicMock()
-            part.hash = hash_
-            part.file = file_
-            media = MagicMock()
-            media.parts = [part]
-            return media
-
-        movie = MagicMock(spec=["key", "ratingKey", "title", "locations", "media"])
-        movie.key = "/library/metadata/99"
-        movie.ratingKey = 99
-        movie.title = "Foo (2024)"
-        movie.locations = ["/data/Foo (2024)/Foo-1080p.mkv", "/data/Foo (2024)/Foo-2160p.mkv"]
-        movie.media = [
-            _media("hash1080", "/data/Foo (2024)/Foo-1080p.mkv"),
-            _media("hash4k", "/data/Foo (2024)/Foo-2160p.mkv"),
-        ]
-
-        section = MagicMock()
-        section.key = 1
-        section.METADATA_TYPE = "movie"
-        section.search.return_value = [movie]
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
-
-        items = list(wrapper.list_items("1"))
-        assert len(items) == 2, "expected one MediaItem per version"
-        assert {it.remote_path for it in items} == {
-            "/data/Foo (2024)/Foo-1080p.mkv",
-            "/data/Foo (2024)/Foo-2160p.mkv",
-        }
-        assert all(it.id == "99" for it in items), "all versions share the item id"
-
-    def test_yields_one_item_per_version_for_multi_version_episode(self, mock_config):
-        """#268, episode side: multi-version episodes must also fan out per version."""
-        wrapper = PlexServer(plex_server_config(mock_config))
-        ep = MagicMock(
-            spec=["key", "ratingKey", "title", "grandparentTitle", "parentIndex", "index", "locations", "media"]
-        )
-        ep.key = "/library/metadata/7"
-        ep.ratingKey = 7
-        ep.grandparentTitle = "Test Show"
-        ep.parentIndex = 1
-        ep.index = 1
-        ep.locations = ["/tv/Show/S01E01-1080p.mkv", "/tv/Show/S01E01-2160p.mkv"]
-        ep.media = []
-
-        section = MagicMock()
-        section.key = 2
-        section.METADATA_TYPE = "episode"
-        section.search.return_value = [ep]
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
-
-        items = list(wrapper.list_items("2"))
-        assert len(items) == 2
-        assert {it.remote_path for it in items} == {
-            "/tv/Show/S01E01-1080p.mkv",
-            "/tv/Show/S01E01-2160p.mkv",
-        }
+        assert [item.remote_path for item in items] == ["/m/1080p.mkv", "/m/2160p-cd1.mkv", "/m/2160p-cd2.mkv"]
+        assert len({item.id for item in items}) == 1
 
 
 class TestListItemsPaging:
@@ -437,85 +330,70 @@ class TestListItemsPaging:
     """
 
     @staticmethod
-    def _wrapper_with_section(mock_config, metadata_type: str, names: list[str]):
-        from types import SimpleNamespace
+    def _wrapper(mock_config, metadata_type: str, names: str):
+        videos = [_video(f'ratingKey="{i}" title="{n}"', f"/data/{n}.mkv") for i, n in enumerate(names, start=1)]
+        return _listing_wrapper(mock_config, metadata_type, videos)
 
-        wrapper = PlexServer(plex_server_config(mock_config))
-        section = MagicMock()
-        section.key = 2
-        section.title = "Library"
-        section.METADATA_TYPE = metadata_type
-        all_items = [
-            SimpleNamespace(
-                ratingKey=i,
-                title=name,
-                grandparentTitle="Show",
-                seasonEpisode="s01e01",
-                locations=[f"/data/{name}.mkv"],
-            )
-            for i, name in enumerate(names, start=1)
-        ]
-
-        def search(*, container_start, container_size, maxresults, **kwargs):
-            return all_items[container_start : container_start + min(container_size, maxresults)]
-
-        section.search.side_effect = search
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
-        return wrapper, section
-
+    @pytest.mark.parametrize(("metadata_type", "type_id"), [("episode", 4), ("movie", 1)])
     @pytest.mark.parametrize(
-        ("metadata_type", "expected_libtype"),
-        [("episode", {"libtype": "episode"}), ("movie", {})],
+        ("sort_by", "sort"),
+        [("newest", "&sort=addedAt:desc,id:asc"), ("oldest", "&sort=addedAt:asc,id:asc"), (None, ""), ("random", "")],
     )
-    def test_requests_one_page_at_a_time_when_listing_a_library(
-        self, mock_config, monkeypatch, metadata_type, expected_libtype
-    ):
+    def test_requests_one_page_at_a_time(self, mock_config, monkeypatch, metadata_type, type_id, sort_by, sort):
         monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)
-        wrapper, section = self._wrapper_with_section(mock_config, metadata_type, ["a", "b", "c", "d", "e"])
+        wrapper, plex = self._wrapper(mock_config, metadata_type, "abcde")
 
-        items = list(wrapper.list_items("2", sort_by="newest"))
+        items = list(wrapper.list_items("2", sort_by=sort_by))
 
         assert [i.remote_path for i in items] == [f"/data/{n}.mkv" for n in "abcde"]
-        calls = [c.kwargs for c in section.search.call_args_list]
-        assert calls == [
-            {"container_start": s, "container_size": 2, "maxresults": 2, "sort": "addedAt:desc", **expected_libtype}
-            for s in (0, 2, 4)
+        # No includeGuids: it doubles the time Plex takes, and a scan reads no ids.
+        assert _asked(plex) == [(f"/library/sections/2/all?type={type_id}{sort}", start) for start in ("0", "2", "4")]
+
+    @pytest.mark.parametrize(
+        ("pages", "total", "starts"),
+        [
+            (["ab", "cd"], ' totalSize="4"', ["0", "2"]),
+            (["ab", "cd", ""], "", ["0", "2", "4"]),
+            (["a", "bc", "d"], ' totalSize="4"', ["0", "1", "3"]),
+            (["ab", ""], ' totalSize="9"', ["0", "2"]),
+        ],
+        ids=["full-last-page", "no-total", "short-first-page", "total-never-reached"],
+    )
+    def test_the_listing_ends_at_the_servers_total(self, mock_config, monkeypatch, pages, total, starts):
+        monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)
+        wrapper, plex = self._wrapper(mock_config, "episode", "")
+        listed = [
+            "".join(_video(f'ratingKey="{name}" title="{name}"', f"/data/{name}.mkv") for name in page)
+            for page in pages
+        ]
+        plex.query.side_effect = [
+            ElementTree.fromstring(f"<MediaContainer{total}>{page}</MediaContainer>") for page in listed
         ]
 
-    def test_asks_for_one_more_page_when_the_last_page_is_full(self, mock_config, monkeypatch):
-        monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)
-        wrapper, section = self._wrapper_with_section(mock_config, "episode", ["a", "b", "c", "d"])
-
-        items = list(wrapper.list_items("2"))
-
-        assert len(items) == 4
-        assert [c.kwargs["container_start"] for c in section.search.call_args_list] == [0, 2, 4]
+        assert [i.remote_path for i in wrapper.list_items("2")] == [f"/data/{n}.mkv" for n in "".join(pages)]
+        assert [start for _key, start in _asked(plex)] == starts
 
     def test_hands_on_items_before_fetching_the_next_page(self, mock_config, monkeypatch):
         monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)
-        wrapper, section = self._wrapper_with_section(mock_config, "episode", ["a", "b", "c", "d", "e"])
+        wrapper, plex = self._wrapper(mock_config, "episode", "abcde")
 
-        stream = wrapper.list_items("2")
-        first = next(stream)
+        first = next(wrapper.list_items("2"))
 
         assert first.remote_path == "/data/a.mkv"
-        assert section.search.call_count == 1
+        assert plex.query.call_count == 1
 
     def test_a_later_page_that_fails_is_raised_after_the_items_already_listed(self, mock_config, monkeypatch):
         monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)
         monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", lambda *_: None)
-        wrapper, section = self._wrapper_with_section(mock_config, "episode", ["a", "b", "c"])
-        first_page = section.search.side_effect
+        wrapper, plex = self._wrapper(mock_config, "episode", "abc")
+        first_page = plex.query.side_effect
 
-        def search(**kwargs):
-            if kwargs["container_start"] > 0:
+        def query(key, *, headers):
+            if headers["X-Plex-Container-Start"] != "0":
                 raise requests.exceptions.ConnectionError("Plex went away")
-            return first_page(**kwargs)
+            return first_page(key, headers=headers)
 
-        section.search.side_effect = search
-        items = wrapper.list_items("2")
+        plex.query.side_effect = query
 
         items = []
         with pytest.raises(requests.exceptions.ConnectionError, match="Plex went away"):
@@ -525,7 +403,7 @@ class TestListItemsPaging:
         assert [i.remote_path for i in items] == ["/data/a.mkv", "/data/b.mkv"]
 
     def test_a_library_the_server_no_longer_has_is_not_an_empty_one(self, mock_config):
-        wrapper, _section = self._wrapper_with_section(mock_config, "movie", ["a"])
+        wrapper, _plex = self._wrapper(mock_config, "movie", "a")
 
         with pytest.raises(LookupError, match="no longer exists"):
             list(wrapper.list_items("99"))
@@ -533,13 +411,13 @@ class TestListItemsPaging:
     def test_a_cancel_ends_the_wait_for_a_page_to_be_tried_again(self, mock_config, monkeypatch):
         sleeps: list[float] = []
         monkeypatch.setattr("media_preview_generator.servers.plex_client.time.sleep", sleeps.append)
-        wrapper, section = self._wrapper_with_section(mock_config, "movie", ["a"])
-        section.search.side_effect = requests.exceptions.ConnectionError("Plex went away")
+        wrapper, plex = self._wrapper(mock_config, "movie", "a")
+        plex.query.side_effect = requests.exceptions.ConnectionError("Plex went away")
 
         with pytest.raises(requests.exceptions.ConnectionError):
             list(wrapper.list_items("2", cancel_check=lambda: True))
 
-        assert section.search.call_count == 1
+        assert plex.query.call_count == 1
         assert sleeps == []
 
     def test_raises_when_the_libraries_cant_be_read(self, mock_config, monkeypatch):
@@ -689,66 +567,45 @@ class TestPhotoLibraries:
         assert photo_videos_key("5", sort="addedAt:asc", added_since=1700000000) == self._key("addedAt:asc", 1700000000)
 
     @staticmethod
-    def _wrapper(mock_config, names: list[str]):
-        from types import SimpleNamespace
-
-        wrapper = PlexServer(plex_server_config(mock_config))
-        section = MagicMock()
-        section.key = 5
-        section.title = "Phone"
-        section.METADATA_TYPE = "photo"
-        clips = [
-            SimpleNamespace(
-                ratingKey=i,
-                title=name,
-                year=2024,
-                addedAt=datetime(2026, 1, i),
-                locations=[f"/photos/{name}.mp4"],
-                media=[SimpleNamespace(parts=[SimpleNamespace(hash=f"h{i}", file=f"/photos/{name}.mp4")])],
-            )
-            for i, name in enumerate(names, start=1)
+    def _wrapper(mock_config, names: str):
+        videos = [
+            _video(f'ratingKey="{i}" type="clip" title="{n}" year="2024" addedAt="{i}"', f"/photos/{n}.mp4")
+            for i, n in enumerate(names, start=1)
         ]
-        section._server.fetchItems.side_effect = lambda ekey, *, container_start, container_size, maxresults: clips[
-            container_start : container_start + min(container_size, maxresults)
-        ]
-        plex = MagicMock()
-        plex.library.sections.return_value = [section]
-        wrapper._plex = plex
-        return wrapper, section
+        return _listing_wrapper(mock_config, "photo", videos, key=5)
 
     @pytest.mark.parametrize(
         ("sort_by", "sort"), [("newest", "addedAt:desc"), ("oldest", "addedAt:asc"), (None, "addedAt:asc")]
     )
     def test_listing_pages_through_the_clip_key(self, mock_config, monkeypatch, sort_by, sort):
         monkeypatch.setattr("media_preview_generator.servers.plex_library._LIST_ITEMS_PAGE_SIZE", 2)
-        wrapper, section = self._wrapper(mock_config, ["a", "b", "c"])
+        wrapper, plex = self._wrapper(mock_config, "abc")
 
         items = list(wrapper.list_items("5", sort_by=sort_by))
 
         assert [i.remote_path for i in items] == [f"/photos/{n}.mp4" for n in "abc"]
-        assert section._server.fetchItems.call_args_list == [
-            call(self._key(sort), container_start=start, container_size=2, maxresults=2) for start in (0, 2)
+        assert _asked(plex) == [(self._key(sort), start) for start in ("0", "2")]
+
+    def test_a_listed_clip_carries_its_id_and_kind(self, mock_config):
+        wrapper, _plex = self._wrapper(mock_config, "a")
+
+        assert list(wrapper.list_items("5")) == [
+            MediaItem(
+                id="1",
+                library_id="5",
+                title="a",
+                remote_path="/photos/a.mp4",
+                added_at=datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC),
+                media_type="photo",
+                year=2024,
+            )
         ]
-        section.search.assert_not_called()
-
-    def test_a_listed_clip_carries_its_id_hash_and_kind(self, mock_config):
-        wrapper, _section = self._wrapper(mock_config, ["a"])
-
-        (item,) = wrapper.list_items("5")
-
-        assert (item.id, item.library_id, item.title, item.media_type) == ("1", "5", "a", "photo")
-        assert item.remote_path == "/photos/a.mp4"
-        assert item.bundle_metadata == (("h1", "/photos/a.mp4"),)
-        assert item.added_at is not None
-        assert item.original_title is None and item.series_id is None and item.season_number is None
 
     def test_a_music_library_is_still_skipped(self, mock_config):
-        wrapper, section = self._wrapper(mock_config, ["a"])
-        section.METADATA_TYPE = "track"
+        wrapper, plex = _listing_wrapper(mock_config, "track", [_video('ratingKey="1" title="a"', "/music/a.flac")])
 
-        assert list(wrapper.list_items("5")) == []
-        section.search.assert_not_called()
-        section._server.fetchItems.assert_not_called()
+        assert list(wrapper.list_items("2")) == []
+        plex.query.assert_not_called()
 
     @pytest.mark.parametrize(
         ("metadata_type", "type_id"), [("photo", 12), ("movie", 1), ("episode", 4), ("track", None)]
