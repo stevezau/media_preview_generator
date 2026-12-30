@@ -105,6 +105,27 @@ class TestOpenVino:
         [details] = _bug_report_details(loguru_caplog)
         assert details["engine"] == "openvino" and why in details["error"]
         assert "openvino_ep" in details
+        assert bool(details["selftest"]) is (mode == "selftest-cpu")  # what the check got wrong, as for WebGPU
+
+    def test_a_helper_this_machine_couldnt_start_leaves_the_gpu_on_openvino(self, envs, clock, monkeypatch):
+        env = envs(openvino=True)
+        make, full = th.tempfile.TemporaryFile, [OSError(28, "No space left on device")]
+
+        def once_full(*args, **kwargs):
+            if full:
+                raise full.pop()
+            return make(*args, **kwargs)
+
+        monkeypatch.setattr(th.tempfile, "TemporaryFile", once_full)
+        reported: list[str] = []
+        assert env.pool.detect_boxes(PLANES, **self.ASK, on_cpu=reported.append) == ANSWER
+        assert reported == [
+            f"Credits read on the CPU: the GPU {th.NOT_SPAWNED} while starting up. It's tried again shortly."
+        ]
+        clock.advance(th.GPU_RETRY_BASE_S + 1)
+        assert env.pool.detect_boxes(PLANES, **self.ASK) == ANSWER
+        assert env.backends() == [("cpu", "cpu", False), self.CHECKED, self.SERVES]
+        assert env.pool.backend_of("INTEL", self.KEY) == "openvino"
 
     def test_both_failing_is_the_gpu_failing(self, envs, clock, loguru_caplog):
         env = envs(openvino=True, modes={"openvino": "crash-on-request", "webgpu": ["crash-on-request", "ok"]})
@@ -207,6 +228,8 @@ class TestOpenVino:
         assert env.backends()[:4] == [self.CHECKED, self.SERVES, self.SERVES, self.WEBGPU]
         assert env.pool.backend_of("INTEL", self.KEY) == "webgpu"
         assert state.on_openvino == set()
+        with env.pool._guard:
+            assert state.may_start_another()  # OpenVINO's crash doesn't limit WebGPU to fewer helpers
 
 
 class TestRouting:

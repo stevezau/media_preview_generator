@@ -176,7 +176,14 @@ class HelperError(Exception):
     ``str(exc)`` is the technical message (for the debug log); ``plain`` finishes the sentence "the GPU ..." for people.
     """
 
-    def __init__(self, message: str, *, plain: str | None = None, waited_for_exit: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        plain: str | None = None,
+        waited_for_exit: bool = False,
+        selftest: dict[str, Any] | None = None,
+    ) -> None:
         """Keep the technical message and, when there is one, its plain-English form.
 
         Args:
@@ -185,10 +192,12 @@ class HelperError(Exception):
                 "failed".
             waited_for_exit: The raiser already waited ``EXIT_CODE_WAIT_S`` for the helper to exit, so the caller
                 needn't wait again (its request holds the helper meanwhile).
+            selftest: The accuracy check's counts, when that is what the helper failed.
         """
         super().__init__(message)
         self.plain = plain
         self.waited_for_exit = waited_for_exit
+        self.selftest = selftest
 
 
 class HelperStartError(HelperError):
@@ -1221,11 +1230,14 @@ class TextDetectorPool:
             except HelperError as exc:
                 self._raise_if_closed()  # close_all killed it: the pool ending, not the GPU failing
                 failed = True
-                stop = self._keep_one_fewer(device, key, outdate=not isinstance(exc, HelperStartError))
+                starting = isinstance(exc, HelperStartError)
+                # Before the others are counted: how OpenVINO's fared says nothing about how many WebGPU may have.
+                if not starting and self._leave_openvino(device, key, exc):
+                    continue
+                stop = self._keep_one_fewer(device, key, outdate=not starting)
                 if isinstance(exc, HelperStartError) and self._shares_instead(device, exc):
                     continue
-                if self._leave_openvino(device, key, exc):
-                    self._stop_helpers(stop)
+                if starting and self._leave_openvino(device, key, exc):
                     continue
                 refused = self._gpu_failed(device, exc), False
                 self._stop_helpers(stop)  # last: a hung driver can hold each up for seconds
@@ -1338,8 +1350,11 @@ class TextDetectorPool:
         """Read this GPU with WebGPU for the rest of the process if the helper that just failed ran OpenVINO.
 
         Returns:
-            Whether it did: the request is asked again, on a WebGPU helper.
+            Whether it did: the request is asked again, on a WebGPU helper. False too for one this machine couldn't
+            start (a full disk, say): OpenVINO wasn't tried, and is again once the GPU's wait is over.
         """
+        if exc.plain == NOT_SPAWNED:
+            return False
         stop: list[_Helper] = []
         with self._guard:
             state = self._state(device)
@@ -1355,7 +1370,7 @@ class TextDetectorPool:
         if first:
             error = redact_secrets(str(exc))
             logger.info("Credits on {}: OpenVINO can't be used on this GPU, so WebGPU reads them: {}", device, error)
-            self._log_bug_report_details(device, engine="openvino", error=error)
+            self._log_bug_report_details(device, engine="openvino", error=error, selftest=exc.selftest)
         return True
 
     def _gpu_others(self, device: str) -> int:
@@ -1453,7 +1468,11 @@ class TextDetectorPool:
                 )
             return True
         if spec.backend == "openvino" or ready.get("failed") or before in GPU_BACKENDS:
-            raise HelperStartError(f"it came up on the CPU: {reason}", plain="couldn't start its GPU session")
+            raise HelperStartError(
+                f"it came up on the CPU: {reason}",
+                plain="couldn't start its GPU session",
+                selftest=ready.get("selftest"),
+            )
         # Only a self-test that found other boxes than the CPU's comes back with its results and the CPU.
         selftest = ready.get("selftest")
         if gpu == "NVIDIA" and pci_bus_id is None and selftest is None:
