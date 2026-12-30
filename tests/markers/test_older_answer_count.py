@@ -20,6 +20,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_rows import EvidenceRow
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import server_config
+from tests.markers.store_seeds import OLDER_CREDITS_VERSION
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def db_path(tmp_path):
     """A markers.db with one file read by an older credit text and one by an older season audio."""
     store = MarkerStore(str(tmp_path / "markers.db"))
     for name, source, version in (
-        ("credits.mkv", Source.CREDITS_TEXT, CREDITS_TEXT_VERSION - 1),
+        ("credits.mkv", Source.CREDITS_TEXT, OLDER_CREDITS_VERSION),
         ("intro.mkv", Source.SEASON_AUDIO, SEASON_AUDIO_ANSWER_VERSION - 1),
     ):
         path = tmp_path / name
@@ -175,7 +176,7 @@ def _mixed_versions(tmp_path):
     stored = {
         Source.CREDITS_TEXT: [
             code + window * WINDOW_VERSION_STEP
-            for code in (CREDITS_TEXT_VERSION - 1, CREDITS_TEXT_VERSION, CREDITS_TEXT_VERSION + 1)
+            for code in (OLDER_CREDITS_VERSION, CREDITS_TEXT_VERSION, CREDITS_TEXT_VERSION + 1)
             for window in (0, 3)
         ],
         **{source: [SEASON_AUDIO_ANSWER_VERSION + offset for offset in (-1, 0, 1)] for source in SEASON_AUDIO_SOURCES},
@@ -227,7 +228,7 @@ def test_the_files_come_back_in_a_few_rows_however_many_they_are(tmp_path, monke
     paths = {str(tmp_path / f"{number}.mkv") for number in range(100)}
     for path in paths:
         rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=1000, season_key=None, is_movie=True)
-        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=CREDITS_TEXT_VERSION - 1)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=OLDER_CREDITS_VERSION)
     store.close()
     rows = []
     real = versions.open_readonly

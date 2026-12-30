@@ -15,11 +15,11 @@ from media_preview_generator.library_health.markers_db import (
 )
 from media_preview_generator.library_health.models import Feature
 from media_preview_generator.marker_types import FileIdentity, MarkerType, Source
-from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.decide_model import DecisionStatus, TypeDecision
 from media_preview_generator.markers.decision_rules import Rule
 from media_preview_generator.markers.settings import load_global
 from media_preview_generator.markers.store import MarkerStore
+from tests.markers.store_seeds import OLDER_CREDITS_VERSION
 
 
 def _add(conn, file_id, path, decisions):
@@ -130,7 +130,7 @@ def test_older_answers_are_keyed_by_feature_and_composed_path(tmp_path):
     path.write_bytes(b"x")
     store = MarkerStore(str(tmp_path / "markers.db"))
     rec = store.upsert_file(FileIdentity(str(path), 1, 1), duration_ms=1_500_000, season_key=None, is_movie=True)
-    store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=CREDITS_TEXT_VERSION - 1)
+    store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=OLDER_CREDITS_VERSION)
     store.close()
 
     found = older_answers(store.db_path, load_global({}))

@@ -14,12 +14,12 @@ from media_preview_generator.library_health.runner import HealthRunner
 from media_preview_generator.library_health.store import HealthStore
 from media_preview_generator.marker_types import FileIdentity, MarkerType, Source
 from media_preview_generator.markers.audio.season_files import SEASON_AUDIO_ANSWER_VERSION
-from media_preview_generator.markers.credits.detector_due import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from tests.library_health.embyish_fixture import FakeEmbyishServer, embyish_item
 from tests.library_health.plex_fixture import FakeLocalDb, _episode, build_plex_db
 from tests.library_health.runner_helpers import FakeRegistry
+from tests.markers.store_seeds import OLDER_CREDITS_VERSION
 
 SERVER_ID = "s1"
 FILES = ["/media/f1.mkv", "/media/f2.mkv"]
@@ -42,7 +42,7 @@ def markers_db(tmp_path):
     for path in FILES:
         rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=1_500_000, season_key=None, is_movie=False)
         store.replace_evidence(rec.id, Source.SEASON_AUDIO, [], version=SEASON_AUDIO_ANSWER_VERSION - 1)
-        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=CREDITS_TEXT_VERSION - 1)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=OLDER_CREDITS_VERSION)
     store.close()
     return store.db_path
 

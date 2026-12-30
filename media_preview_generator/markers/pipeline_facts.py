@@ -14,6 +14,7 @@ from loguru import logger
 from ..filesystem import disk_identity
 from ..job_kinds import ItemOutcome
 from ..marker_types import SERVER_SOURCES, Candidate, FileLimits, Marker, MarkerType, Source
+from ..media.ffprobe import ProbeError, video_packets
 from ..plex_db.database import PART_LENGTH_AGENT_VERSION
 from ..plex_db.errors import Capability, CapabilityReport
 from ..plex_db.locks import WAIT_SLICE_S, wait_cancelled
@@ -24,7 +25,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch
 from ..utils import log_swallowed
 from .audio.season_members import frame_rate_of
-from .changes import can_change, code_version
+from .changes import can_change, code_version, codecs_to_check
 from .credits.detector_due import readable_end_from_reason
 from .decide_agreement import file_clock_may_matter
 from .decide_model import DecisionStatus, TypeDecision
@@ -52,6 +53,8 @@ _IMPORTER_PLUGIN_SERVERS = frozenset({ServerType.JELLYFIN, ServerType.EMBY})
 PLEX_PASS_UNKNOWN_TTL_S = 5.0
 # Answers read from the saved settings alone: cheap, and wrong the moment the user saves, so never reused.
 SETTINGS_ANSWERS = frozenset({Capability.DISABLED, Capability.NEEDS_CONFIRMATION})
+# :func:`_codecs_due` for an answer that is due whatever codec its file is in.
+_ANY_CODEC: frozenset[str] = frozenset()
 
 
 def no_phase(_text: str) -> None:
@@ -240,31 +243,66 @@ def answer_counts_as_current(ctx: PipelineContext, rec: FileRecord, spec: LocalD
     Returns:
         True when the stored answer needs no new read for its version.
     """
+    return _codecs_due(ctx, rec, spec, source) is None
+
+
+def _codecs_due(
+    ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec, source: Source
+) -> frozenset[str] | None:
+    """The codecs the file has to be in for its stored answer to need a new read (:func:`answer_counts_as_current`).
+
+    Returns:
+        The codecs; ``_ANY_CODEC`` when it is due whatever the file is; None when it counts as current.
+    """
     stored = ctx.store.evidence_version(rec.id, source)
     current = spec.answer_version(rec, ctx)
     if stored == current:
-        return True
+        return None
     if stored is None or ctx.store.evidence_fetched_at(rec.id, source) is None:
-        return False
+        return _ANY_CODEC
     step = spec.version_step
     if step and stored // step != current // step:
-        return False
+        return _ANY_CODEC
     stored_code, current_code = code_version(stored, step), code_version(current, step)
     if stored_code > current_code:
-        return True
+        return None
     if ctx.force:
-        return False
+        return _ANY_CODEC
     if not ctx.redo_older or spec.types <= ctx.store.get_locked(rec.id).keys():
-        return True
-    return not can_change(
-        spec.changes,
-        stored_code,
-        current_code,
-        ctx.store.get_detector_steps(rec.id, spec.source),
-        found_nothing=all(
-            row.found_nothing for row in ctx.store.evidence_rows(rec.id) if row.source in spec.stored_sources
-        ),
+        return None
+    steps = ctx.store.get_detector_steps(rec.id, spec.source)
+    found_nothing = all(
+        row.found_nothing for row in ctx.store.evidence_rows(rec.id) if row.source in spec.stored_sources
     )
+    if not can_change(spec.changes, stored_code, current_code, steps, found_nothing=found_nothing):
+        return None
+    return codecs_to_check(spec.changes, stored_code, current_code, steps, found_nothing=found_nothing)
+
+
+def keep_answers_of_other_codecs(ctx: PipelineContext, rec: FileRecord) -> None:
+    """In a ``redo_older`` run, count an older answer that only another codec's files need redone as today's.
+
+    Which codec a file has isn't stored, so ffprobe reads its header here, before a worker would read its frames. An
+    answer whose file can't be probed stays due, and the detector says what is wrong with the file.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+    """
+    if not ctx.redo_older:
+        return
+    for spec in ctx.local_detectors:
+        for source in spec.stored_sources:
+            codecs = _codecs_due(ctx, rec, spec, source)
+            if not codecs:
+                continue
+            try:
+                codec = video_packets(rec.canonical_path, ffprobe=ctx.ffprobe, packets=1).codec
+            except ProbeError as exc:
+                logger.debug("Couldn't tell which codec {} has: {}", rec.canonical_path, exc)
+                continue
+            if codec not in codecs:
+                ctx.store.restamp_evidence_version(rec.id, source, "", spec.answer_version(rec, ctx))
 
 
 def rests_only_on(decision: TypeDecision, sources: frozenset[str]) -> bool:

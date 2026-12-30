@@ -9,7 +9,7 @@ redone when any version since its own can change it; a version that isn't in the
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 
@@ -47,22 +47,25 @@ class Change:
         steps: Answers that went through any of these.
         found_nothing: Also answers that found nothing.
         unrecorded: Also answers saved before steps were. False only when those left out were measured not to change.
+        codecs: Also answers about a video in one of these codecs (ffprobe's names). No answer says which codec its file
+            has, so a count holds every older answer and the redo looks at each file first (:func:`codecs_to_check`).
         everything: Every answer.
     """
 
     steps: frozenset[Step] = frozenset()
     found_nothing: bool = False
     unrecorded: bool = True
+    codecs: frozenset[str] = frozenset()
     everything: bool = False
 
     def reaches(self, steps: Collection[str] | None, *, found_nothing: bool) -> bool:
-        """Whether this version can change an answer.
+        """Whether this version can change an answer, taking its file to be in one of ``codecs``.
 
         Args:
             steps: The steps saved with the answer; None when it was saved before steps were.
             found_nothing: Whether the answer found nothing.
         """
-        if self.everything or (found_nothing and self.found_nothing):
+        if self.everything or self.codecs or (found_nothing and self.found_nothing):
             return True
         return self.unrecorded if steps is None else not self.steps.isdisjoint(steps)
 
@@ -100,6 +103,32 @@ def can_change(
         changes.get(version, EVERYTHING).reaches(steps, found_nothing=found_nothing)
         for version in range(stored + 1, current + 1)
     )
+
+
+def codecs_to_check(
+    changes: Mapping[int, Change],
+    stored: int,
+    current: int,
+    steps: Collection[str] | None,
+    *,
+    found_nothing: bool,
+) -> frozenset[str]:
+    """The codecs an answer's file has to be in for :func:`can_change` to hold.
+
+    Args:
+        changes: As :func:`can_change` takes them, as the rest.
+        stored: The version that made the answer.
+        current: The detector's version now.
+        steps: The steps saved with the answer.
+        found_nothing: Whether the answer found nothing.
+
+    Returns:
+        The codecs; none when a version reaches the answer whatever its file is, or when no version reaches it.
+    """
+    since = [changes.get(version, EVERYTHING) for version in range(stored + 1, current + 1)]
+    if any(replace(change, codecs=frozenset()).reaches(steps, found_nothing=found_nothing) for change in since):
+        return frozenset()
+    return frozenset().union(*(change.codecs for change in since))
 
 
 def steps_to_text(steps: Collection[str] | None) -> str | None:

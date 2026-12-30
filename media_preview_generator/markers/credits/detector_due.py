@@ -31,14 +31,18 @@ if TYPE_CHECKING:
 # Stored with every answer. Bump it when a change to how credits are read can move an answer (the roll rule, the tail
 # lengths, the frame format, the models, which sections are found). A bump reads no file again by itself: older answers
 # are kept until the user redoes older results or forces a run. Say what the bump can change in CREDITS_TEXT_CHANGES.
-CREDITS_TEXT_VERSION = 19
+CREDITS_TEXT_VERSION = 20
 # What each version can change (``changes``): a redo reads only those files. Compare the old code with the new on files
 # a narrow entry leaves out before relying on it.
 CREDITS_TEXT_CHANGES: dict[int, Change] = {
     # Names on a panel beside a picture. Older answers don't say whether a scene was checked. The ones that lost their
     # credits to it found nothing. The ones whose start only moved past it are left out: about 1 in 100 of those would
-    # start earlier now.
-    19: Change(steps=frozenset({Step.SCENE}), found_nothing=True, unrecorded=False),
+    # start earlier now. HEVC: the FFmpeg before 19 handed on an open-GOP video's keyframes out of order, and 1 in 20
+    # of the x265 answers with credits moved once it didn't. 1 in 4 of those without any then got some.
+    19: Change(steps=frozenset({Step.SCENE}), found_nothing=True, unrecorded=False, codecs=frozenset({"hevc"})),
+    # Reads nothing differently: 19 left the HEVC answers out at first, and only a new version offers its redo again.
+    # No release has 19 with the old FFmpeg, so its own answers stand.
+    20: Change(unrecorded=False),
 }
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose. The smallest window (300 s) gives 300,000 plus the version, so a chosen window's version

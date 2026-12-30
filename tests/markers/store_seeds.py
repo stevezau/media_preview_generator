@@ -8,6 +8,10 @@ from media_preview_generator.marker_types import FileIdentity, Marker, MarkerTyp
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.markers.store_evidence import DURATION_REMEASURE_VERSION
 
+# A credit text version from before every entry of ``CREDITS_TEXT_CHANGES``: a redo reads its answers again, whatever
+# they hold. The version before today's may have changed nothing.
+OLDER_CREDITS_VERSION = 1
+
 
 def lock_marker(store: MarkerStore, file_id: int, markers: tuple[Marker, ...]) -> None:
     """Lock a type's spans without recording a decision (the editor's ``save_user_markers`` records one too)."""

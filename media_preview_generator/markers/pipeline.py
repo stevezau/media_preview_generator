@@ -93,6 +93,7 @@ from .pipeline_detectors import (
 from .pipeline_facts import (
     Owning,
     identity_changed,
+    keep_answers_of_other_codecs,
     no_phase,
     owners_of_item,
     publishing_owners,
@@ -283,6 +284,7 @@ class _FileRun:
             return stopped
         if not self.rec.duration_ms:
             return ItemOutcome(FileOutcome.FAILED.value, NO_DURATION_MESSAGE)
+        keep_answers_of_other_codecs(ctx, self.rec)
         turns = self._take_turns()
         if turns is _Turns.NEEDS_WORKER:
             return None
