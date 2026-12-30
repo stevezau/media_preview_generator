@@ -784,6 +784,7 @@ def process_canonical_path_previews(
     source: str | None = None,
     check_only: bool = False,
     source_fingerprint: SourceFingerprint | None = None,
+    may_wait: bool = False,
 ) -> MultiServerResult:
     """Process ``canonical_path`` and publish to every owning server.
 
@@ -817,9 +818,13 @@ def process_canonical_path_previews(
             decide whether to spend a (capped) generation permit before any
             FFmpeg can run. Default callers leave this False and never
             observe ``NEEDS_GENERATION``.
+        may_wait: Raise when another job is making this file's previews, rather than wait here until it is done.
 
     Returns:
         :class:`MultiServerResult` aggregating per-publisher outcomes.
+
+    Raises:
+        FileMustWait: With ``may_wait``, another job is making this file's previews.
     """
     # The line that ties every later log entry back to this dispatch. The checking stage runs this for every file of a
     # scan, most of them already done (4 INFO lines each were 92% of a 12 h log), so its lines are DEBUG; a file it
@@ -901,7 +906,7 @@ def process_canonical_path_previews(
 
     # Older previews are remade from new frames, though each current server's own output is still left alone below.
     new_frames = bool(regenerate) or bool(older_server_ids)
-    with held_frame_slot(config, canonical_path, source_fingerprint, cancel_check) as slot:
+    with held_frame_slot(config, canonical_path, source_fingerprint, cancel_check, may_wait=may_wait) as slot:
         frames: Frames | MultiServerResult | None = None
         if not new_frames:
             frames = slot.cached()
