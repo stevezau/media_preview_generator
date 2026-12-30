@@ -769,7 +769,7 @@ This app uses NVIDIA, Intel and AMD GPUs on Linux and NVIDIA on Windows. A Mac w
 
 ### HDR and Dolby Vision
 
-This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
+This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, another GPU with a hardware Vulkan driver, or a worker node on a Mac with Apple silicon ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
 
 - Plex users report washed-out HDR and green Dolby Vision. [P3][p3]
 - Jellyfin follows its transcoding tone mapping setting. With it off, Dolby Vision can look green. [J4][j4]
@@ -1250,7 +1250,7 @@ The [comparison](https://mediapreviewgenerator.dev/comparison/) says when Emby's
 
 - It runs only in Docker and you use it through its web page. There is no command line ([Getting started](https://mediapreviewgenerator.dev/getting-started/#prerequisites)).
 - Write access to the media folders is required for Emby output.
-- Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
+- Dolby Vision Profile 5 needs an NVIDIA or Intel GPU, another GPU with a hardware Vulkan driver, or a worker node on a Mac with Apple silicon ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
 - It doesn't make chapter thumbnails.
 - [GPU limits per platform](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration).
 
@@ -1316,8 +1316,9 @@ straight away, and the server shows them once it has scanned the file.
 The app [retries](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue) only the files that are still waiting:
 
 - The file isn't on disk yet.
-- The server has to list the file first. This applies to Plex chapter thumbnails, and to Jellyfin when it uses the Media
-  Preview Bridge plugin or keeps its previews off the media drive.
+- The server has to list the file first. This applies to Intro & Credits, loudness analysis, voice activity and Plex
+  chapter thumbnails. It also applies to Jellyfin previews when the server uses the Media Preview Bridge plugin or keeps
+  them off the media drive.
 
 To shorten the wait, have the server notice new files quickly. [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/) checks these
 settings:

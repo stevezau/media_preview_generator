@@ -360,20 +360,20 @@ class TestAddNode:
     @pytest.mark.parametrize(
         ("url", "kind", "reason", "text"),
         [
-            ("http://nas:9494", "protocol", "this_app", "This address is this app itself, not a node."),
             (
                 "http://nas:9494",
                 "protocol",
                 "this_app",
-                "9494 unless the installer printed another or you set NODE_PORT",
+                "This address is this app itself, not a node. Use the address of the machine running the node, with the "
+                "node's port (9494 unless the installer printed another or you set NODE_PORT).",
             ),
             (
                 "http://nas:8080",
                 "protocol",
                 "other_app",
-                "9494 unless the installer printed another or you set NODE_PORT",
+                "This address is another copy of this app, not a node. Run that machine as a node (MODE=node) and use the "
+                "node's port (9494 unless the installer printed another or you set NODE_PORT).",
             ),
-            ("http://nas:8080", "protocol", "other_app", "This address is another copy of this app, not a node."),
             ("http://nas:80", "protocol", "web_page", "This address answers with a web page, not a node."),
             ("http://nas:8096", "protocol", "not_a_node", "Something else answers at this address, not a node."),
             ("https://nas:9494", "unreachable", "tls", "It doesn't answer over https."),

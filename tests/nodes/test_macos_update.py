@@ -420,7 +420,7 @@ def test_recovery_removes_a_login_item_that_had_no_previous(tmp_path):
 
 def test_the_port_is_settled_from_the_installed_node_before_it_is_used():
     read = TEXT.index('old_port="$(plutil')
-    assert read < TEXT.index('port="$(default_port "$old_port")"') < TEXT.index('health="http://127.0.0.1:$port')
+    assert read < TEXT.index('port="$(default_port "$old_port"') < TEXT.index('health="http://127.0.0.1:$port')
 
 
 def _lock(tmp_path: Path, lock: Path) -> object:
