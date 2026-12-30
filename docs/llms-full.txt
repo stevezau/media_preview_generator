@@ -2522,7 +2522,7 @@ Intro and Credits and Emby previews take longer to count, and show the last numb
 
 **N from an earlier version** under Intro or Credits counts results made before an app update that can change them.
 **Redo** reads both intros and credits again for those files in that library. The count can include files the update
-doesn't affect after all: **Redo** looks at those briefly and keeps their results.
+doesn't change. **Redo** checks their video codec first and keeps their results.
 
 The number changes at the next check, not when the redo ends. The nightly check never redoes them. Files where the server
 keeps its own marker aren't counted.

@@ -53,6 +53,8 @@ _IMPORTER_PLUGIN_SERVERS = frozenset({ServerType.JELLYFIN, ServerType.EMBY})
 PLEX_PASS_UNKNOWN_TTL_S = 5.0
 # Answers read from the saved settings alone: cheap, and wrong the moment the user saves, so never reused.
 SETTINGS_ANSWERS = frozenset({Capability.DISABLED, Capability.NEEDS_CONFIRMATION})
+# :func:`_codecs_due` for an answer that is due whatever codec its file is in.
+_ANY_CODEC: frozenset[str] = frozenset()
 
 
 def no_phase(_text: str) -> None:
@@ -241,30 +243,40 @@ def answer_counts_as_current(ctx: PipelineContext, rec: FileRecord, spec: LocalD
     Returns:
         True when the stored answer needs no new read for its version.
     """
+    return _codecs_due(ctx, rec, spec, source) is None
+
+
+def _codecs_due(
+    ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec, source: Source
+) -> frozenset[str] | None:
+    """The codecs the file has to be in for its stored answer to need a new read (:func:`answer_counts_as_current`).
+
+    Returns:
+        The codecs; ``_ANY_CODEC`` when it is due whatever the file is; None when it counts as current.
+    """
     stored = ctx.store.evidence_version(rec.id, source)
     current = spec.answer_version(rec, ctx)
     if stored == current:
-        return True
+        return None
     if stored is None or ctx.store.evidence_fetched_at(rec.id, source) is None:
-        return False
+        return _ANY_CODEC
     step = spec.version_step
     if step and stored // step != current // step:
-        return False
+        return _ANY_CODEC
     stored_code, current_code = code_version(stored, step), code_version(current, step)
     if stored_code > current_code:
-        return True
+        return None
     if ctx.force:
-        return False
+        return _ANY_CODEC
     if not ctx.redo_older or spec.types <= ctx.store.get_locked(rec.id).keys():
-        return True
-    steps, found_nothing = _how_answered(ctx, rec, spec)
-    return not can_change(spec.changes, stored_code, current_code, steps, found_nothing=found_nothing)
-
-
-def _how_answered(ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec) -> tuple[frozenset[str] | None, bool]:
-    """The steps saved with a detector's stored answer, and whether it found nothing."""
-    rows = [row for row in ctx.store.evidence_rows(rec.id) if row.source in spec.stored_sources]
-    return ctx.store.get_detector_steps(rec.id, spec.source), all(row.found_nothing for row in rows)
+        return None
+    steps = ctx.store.get_detector_steps(rec.id, spec.source)
+    found_nothing = all(
+        row.found_nothing for row in ctx.store.evidence_rows(rec.id) if row.source in spec.stored_sources
+    )
+    if not can_change(spec.changes, stored_code, current_code, steps, found_nothing=found_nothing):
+        return None
+    return codecs_to_check(spec.changes, stored_code, current_code, steps, found_nothing=found_nothing)
 
 
 def keep_answers_of_other_codecs(ctx: PipelineContext, rec: FileRecord) -> None:
@@ -277,24 +289,11 @@ def keep_answers_of_other_codecs(ctx: PipelineContext, rec: FileRecord) -> None:
         ctx: The job's context.
         rec: The file.
     """
-    if not ctx.redo_older or ctx.force:
+    if not ctx.redo_older:
         return
     for spec in ctx.local_detectors:
         for source in spec.stored_sources:
-            if answer_counts_as_current(ctx, rec, spec, source):
-                continue
-            stored, current = ctx.store.evidence_version(rec.id, source), spec.answer_version(rec, ctx)
-            step = spec.version_step
-            if stored is None or (step and stored // step != current // step):
-                continue
-            steps, found_nothing = _how_answered(ctx, rec, spec)
-            codecs = codecs_to_check(
-                spec.changes,
-                code_version(stored, step),
-                code_version(current, step),
-                steps,
-                found_nothing=found_nothing,
-            )
+            codecs = _codecs_due(ctx, rec, spec, source)
             if not codecs:
                 continue
             try:
@@ -303,7 +302,7 @@ def keep_answers_of_other_codecs(ctx: PipelineContext, rec: FileRecord) -> None:
                 logger.debug("Couldn't tell which codec {} has: {}", rec.canonical_path, exc)
                 continue
             if codec not in codecs:
-                ctx.store.restamp_evidence_version(rec.id, source, "", current)
+                ctx.store.restamp_evidence_version(rec.id, source, "", spec.answer_version(rec, ctx))
 
 
 def rests_only_on(decision: TypeDecision, sources: frozenset[str]) -> bool:

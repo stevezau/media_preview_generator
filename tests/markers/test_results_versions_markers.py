@@ -14,7 +14,6 @@ from media_preview_generator.markers import (
     intro_passes,
     pipeline_currency,
     pipeline_detectors,
-    pipeline_facts,
     pipeline_lookups,
     triggers,
     versions,
@@ -25,7 +24,8 @@ from media_preview_generator.markers.decide_chapters import chapter_over_story
 from media_preview_generator.markers.pipeline_context import DetectorAnswer, LocalDetectorSpec
 from media_preview_generator.markers.pipeline_facts import answer_counts_as_current
 from media_preview_generator.markers.settings import load_global
-from media_preview_generator.media.ffprobe import ProbeError, VideoPackets
+from media_preview_generator.media import ffprobe as ffprobe_module
+from media_preview_generator.media.ffprobe import ProbeError
 from media_preview_generator.servers.base import ServerType
 from tests.markers.audio.helpers import season_spec
 from tests.markers.conftest import api_headers as _api_headers
@@ -284,13 +284,19 @@ def test_a_redo_reads_exactly_the_files_the_page_counts(store, episode, version,
 
 @pytest.fixture
 def codec_of(monkeypatch):
-    """The codec ffprobe finds in every file; a ``ProbeError`` is raised."""
+    """What ffprobe says every file's codec is; a ``ProbeError`` is raised. Returns the commands it was run with."""
 
     def answer(codec):
-        probe = MagicMock(side_effect=codec if isinstance(codec, Exception) else None)
-        probe.return_value = VideoPackets(codec, ())
-        monkeypatch.setattr(pipeline_facts, "video_packets", probe)
-        return probe
+        commands = []
+
+        def ffprobe(cmd, *_args, **_kwargs):
+            commands.append(cmd)
+            if isinstance(codec, Exception):
+                raise codec
+            return {"streams": [{"codec_name": codec}] if codec else [], "packets": []}
+
+        monkeypatch.setattr(ffprobe_module, "_ffprobe_json", ffprobe)
+        return commands
 
     return answer
 
@@ -311,12 +317,13 @@ def _credits_spec() -> LocalDetectorSpec:
 def test_a_redo_reads_an_hevc_file_and_keeps_another_codecs_answer(store, episode, codec_of, codec, read):
     rec = _stored(store, episode, 18)
     before = store.evidence_rows(rec.id)
-    codec_of(codec)
+    commands = codec_of(codec)
     spec = _credits_spec()
 
     assert versions.count_files_with_older_answers(store.db_path) == 1
     _run(_ctx_for(store, episode, spec=spec, redo_older=True), episode, {"plex-1": ready_publisher()}, stage="process")
 
+    assert [(cmd[0], cmd[-1]) for cmd in commands] == [("ffprobe", rec.canonical_path)]
     assert spec.detect.called is read
     assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == CREDITS_NOW
     assert versions.count_files_with_older_answers(store.db_path) == 0
@@ -325,22 +332,23 @@ def test_a_redo_reads_an_hevc_file_and_keeps_another_codecs_answer(store, episod
 
 
 @pytest.mark.parametrize(
-    ("version", "options"),
+    ("version", "options", "read"),
     [
-        (18, {}),
-        (18, {"force": True, "redo_older": True}),
-        (17, {"redo_older": True}),
-        (19, {"redo_older": True}),
+        (18, {}, False),
+        (18, {"force": True, "redo_older": True}, True),
+        (17, {"redo_older": True}, True),
+        (19, {"redo_older": True}, False),
     ],
     ids=["no-redo", "re-detect", "read-whatever-the-codec", "nothing-to-redo"],
 )
-def test_the_codec_is_looked_at_only_when_it_decides(store, episode, codec_of, version, options):
+def test_the_codec_is_looked_at_only_when_it_decides(store, episode, codec_of, version, options, read):
     _stored(store, episode, version)
-    probe = codec_of("h264")
+    commands, spec = codec_of("h264"), _credits_spec()
 
-    _run(_ctx_for(store, episode, spec=_credits_spec(), **options), episode, {"plex-1": ready_publisher()})
+    _run(_ctx_for(store, episode, spec=spec, **options), episode, {"plex-1": ready_publisher()}, stage="process")
 
-    probe.assert_not_called()
+    assert commands == []
+    assert spec.detect.called is read
 
 
 def test_an_answer_for_another_window_is_read_whatever_the_codec(store, episode, codec_of):
