@@ -66,6 +66,6 @@ The [comparison](comparison.md) says when Emby's built-in is the better pick.
 
 - It runs only in Docker and you use it through its web page. There is no command line ([Getting started](getting-started.md#prerequisites)).
 - Write access to the media folders is required for Emby output.
-- Dolby Vision Profile 5 needs [a GPU that can read it](hdr-dolby-vision-thumbnails.md).
+- Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver ([HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md)).
 - It doesn't make chapter thumbnails.
 - [GPU limits per platform](getting-started.md#gpu-acceleration).

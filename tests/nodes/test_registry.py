@@ -129,7 +129,10 @@ class TestStates:
         [
             (UNREACHABLE_TLS_CERTIFICATE, "nuc answers over https, but this app doesn't trust its certificate"),
             (UNREACHABLE_DNS, "Can't find nuc."),
-            (UNREACHABLE_REFUSED, "Nothing is listening on that port."),
+            (
+                UNREACHABLE_REFUSED,
+                "Nothing is listening on that port. Check the port (9494 unless the installer printed another or you set NODE_PORT)",
+            ),
         ],
         ids=["untrusted-certificate", "unknown-host", "refused"],
     )

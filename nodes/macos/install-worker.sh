@@ -49,7 +49,7 @@ type into the app. --name is the name the app shows. --allow-firewall lets other
 is on (asks for your password once). The node gets a menu bar icon, ~/Applications/Media Preview Node.app;
 --no-icon leaves it out. The node uses port 9494, or the next free one, and an update keeps its port; --port sets another.
 
-Usage: ./install-worker.sh --version X.Y.Z [--commit SHA] [--app URL --code CODE] [--name NAME] [--port 9500]
+Usage: ./install-worker.sh --version X.Y.Z [--commit SHA] [--app URL --code CODE] [--name NAME] [--port NUMBER]
                            [--allow-firewall] [--no-icon]
 EOF
 }
@@ -165,13 +165,6 @@ if [[ -n "$port" ]]; then
     require_port "$port"
     port="$((10#$port))"
 fi
-
-# plist_value <key path> <plist or JSON file>: nothing when the file or the key isn't there.
-plist_value() {
-    local _value
-    _value="$(plutil -extract "$1" raw -o - "$2" 2>/dev/null)" || return 0
-    printf '%s' "$_value"
-}
 
 # check_link_options: --app and --code as the node takes them. Neither message repeats the code.
 check_link_options() {
@@ -399,7 +392,8 @@ keep_link_settings
 old_real_python="$(real_python "$old_python" || true)"
 listed_before=false
 firewall_lists "$old_real_python" && listed_before=true
-[[ -n "$port" ]] || port="$(default_port "$old_port")"
+[[ -n "$port" ]] || port="$(default_port "$old_port" "$(plist_value ProgramArguments.2 \
+    "$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist")")"
 health="http://127.0.0.1:$port/v1/health"
 # Checked again once the old node is stopped; this only saves a long build when another program has the port.
 if [[ "$old_port" != "$port" ]] && port_busy "$port"; then

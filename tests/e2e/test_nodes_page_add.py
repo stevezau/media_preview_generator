@@ -361,6 +361,18 @@ class TestAddNode:
         ("url", "kind", "reason", "text"),
         [
             ("http://nas:9494", "protocol", "this_app", "This address is this app itself, not a node."),
+            (
+                "http://nas:9494",
+                "protocol",
+                "this_app",
+                "9494 unless the installer printed another or you set NODE_PORT",
+            ),
+            (
+                "http://nas:8080",
+                "protocol",
+                "other_app",
+                "9494 unless the installer printed another or you set NODE_PORT",
+            ),
             ("http://nas:8080", "protocol", "other_app", "This address is another copy of this app, not a node."),
             ("http://nas:80", "protocol", "web_page", "This address answers with a web page, not a node."),
             ("http://nas:8096", "protocol", "not_a_node", "Something else answers at this address, not a node."),

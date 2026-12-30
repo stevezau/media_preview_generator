@@ -60,8 +60,8 @@ straight away, and the server shows them once it has scanned the file.
 The app [retries](multi-server.md#slow-backoff-retry-queue) only the files that are still waiting:
 
 - The file isn't on disk yet.
-- The server has to list the file first (Plex chapter thumbnails, Jellyfin previews kept off the media drive,
-  and telling Jellyfin about a new preview through the plugin).
+- The server has to list the file first. This applies to Plex chapter thumbnails, and to Jellyfin when it uses the Media
+  Preview Bridge plugin or keeps its previews off the media drive.
 
 To shorten the wait, have the server notice new files quickly. [Setup Health](guides/previews-readiness.md) checks these
 settings:

@@ -992,10 +992,10 @@
                 // A node on another protocol says which version it runs; anything else isn't a node of this app.
                 if (error.node_version) return error.message;
                 if (error.reason === 'this_app') {
-                    return "This address is this app itself, not a node. Use the address of the machine running the node, with the node's port (9494 unless you set NODE_PORT).";
+                    return "This address is this app itself, not a node. Use the address of the machine running the node, with the node's port (9494 unless the installer printed another or you set NODE_PORT).";
                 }
                 if (error.reason === 'other_app') {
-                    return "This address is another copy of this app, not a node. Run that machine as a node (MODE=node) and use the node's port (9494 unless you set NODE_PORT).";
+                    return "This address is another copy of this app, not a node. Run that machine as a node (MODE=node) and use the node's port (9494 unless the installer printed another or you set NODE_PORT).";
                 }
                 if (error.reason === 'web_page') {
                     return "This address answers with a web page, not a node. Check the address and the port: a node uses 9494 unless the installer printed another or you set NODE_PORT.";

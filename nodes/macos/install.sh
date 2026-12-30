@@ -13,7 +13,7 @@
 # The download's menu bar icon goes to ~/Applications/Media Preview Node.app; --no-icon leaves it out.
 # The node uses port 9494, or the next free one, and an update keeps its port; --port sets another.
 #
-# Usage: ./install.sh [--port 9500] [--plex-config-dir "<folder>"] [--allow-firewall] [--no-icon]
+# Usage: ./install.sh [--port NUMBER] [--plex-config-dir "<folder>"] [--allow-firewall] [--no-icon]
 #                     [--source <PlexDbNode folder>]
 set -euo pipefail
 # Not part of --help: it needs _common.sh next to it (the download has both).
@@ -23,6 +23,7 @@ readonly support="$HOME/Library/Application Support/MediaPreviewGenerator"
 readonly install_dir="$support/PlexDbNode"
 readonly node_dir="$support/node"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
+readonly worker_agent="$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.workernode.plist"
 here="$(cd "$(dirname "$0")" && pwd)"
 readonly here
 [[ -f "$here/_common.sh" ]] || { echo "Couldn't find _common.sh next to $0. Unpack the whole download." >&2; exit 1; }
@@ -74,7 +75,7 @@ fi
 # The node's current port, when it is installed: arguments are <program> --port <port> ...
 old_port=""
 [[ ! -f "$agent" ]] || old_port="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
-[[ -n "$port" ]] || port="$(default_port "$old_port")"
+[[ -n "$port" ]] || port="$(default_port "$old_port" "$(plist_value EnvironmentVariables.NODE_PORT "$worker_agent")")"
 if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi
