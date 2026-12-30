@@ -78,9 +78,9 @@ def dolby_vision_reason(media_info: Any) -> str | None:
     """ "Dolby Vision Profile 5" for Dolby Vision that declares no transfer curve, else None.
 
     Only an RPU-aware tone mapper gets its colours right: a GPU's (CUDA, OpenCL or hardware Vulkan). A CPU worker
-    decodes every frame in software and, without hardware Vulkan, makes green and purple thumbnails. Dolby Vision with
-    an HDR10 or HLG base takes the HDR path, which a CPU handles correctly. Dolby Vision on a video that declares an SDR
-    curve is SDR.
+    decodes the whole video in software and, without hardware Vulkan, makes green and purple thumbnails. Dolby Vision
+    with an HDR10 or HLG base takes the HDR path, which a CPU handles correctly. Dolby Vision on a video that declares
+    an SDR curve is SDR.
     """
     track = _video_track(media_info)
     if track is not None and track_dynamic_range(track) == "dv_profile5":

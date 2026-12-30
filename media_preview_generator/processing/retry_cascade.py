@@ -17,7 +17,8 @@ The tiers (from first to last):
                        tonemap_cuda to NVIDIA's libplacebo chain when a
                        hardware Vulkan device exists.
 3. ``DV_SAFE_FILTER`` — swap the zscale/tonemap/libplacebo chain for a
-                        plain fps+scale chain on HDR/DV-specific errors.
+                        plain fps+scale chain on a zscale error, or on any
+                        failure while a Profile 5 GPU tone mapper was active.
 4. ``CPU_FALLBACK``   — raise :class:`CodecNotSupportedError`; the worker
                         gives the file to another GPU or reruns it on the CPU.
 """
