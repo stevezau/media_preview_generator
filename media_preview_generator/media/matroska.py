@@ -19,6 +19,8 @@ _MAX_HEADER_BYTES = 64 * 1024
 _MAX_TOP_LEVEL_ELEMENTS = 64
 # Elements walked in one cluster while looking for a frame; a cluster is a few seconds of video, sound and subtitles.
 _MAX_CLUSTER_ELEMENTS = 2000
+# Elements walked in one block group, which holds a block and a few facts about it.
+_MAX_GROUP_ELEMENTS = 64
 # Most index entries held: over 20 days of video at one a second is damage, not a long film.
 _MAX_ENTRIES = 200_000
 
@@ -306,13 +308,15 @@ class _Block:
 def _grouped_block(source: BinaryIO, at: int, length: int) -> tuple[int, int, bool] | None:
     """The block of a BlockGroup: its place, its length and whether its frame needs no other one."""
     block, needs_others, end = None, False, at + length
-    while at < end:
+    for _ in range(_MAX_GROUP_ELEMENTS):
+        if at >= end:
+            return None if block is None else (*block, not needs_others)
         element, content, size = _header(source, at)
         if element == _BLOCK:
             block = (content, size)
         needs_others = needs_others or element == _REFERENCE_BLOCK
         at = content + size
-    return None if block is None else (*block, not needs_others)
+    return None
 
 
 def _read_block(source: BinaryIO, at: int, length: int, keyframe: bool | None) -> _Block:

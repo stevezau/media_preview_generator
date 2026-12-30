@@ -164,6 +164,14 @@ def test_an_entry_that_stands_for_no_keyframe(there):
     assert _find(there) is None
 
 
+def test_a_group_of_endless_parts_is_no_keyframe():
+    """A damaged file can claim gigabytes of two-byte elements, which would take hours to walk."""
+    frame = _element("a1", b"\x81" + (1_000).to_bytes(2, "big") + b"\0it")
+
+    assert _find(_element("a0", bytes.fromhex("ec80") * 10 + frame)) == b"it"
+    assert _find(_element("a0", bytes.fromhex("ec80") * 1_000 + frame)) is None
+
+
 def test_an_entry_that_points_at_no_cluster():
     track = VideoTrack(number=1, codec="V_VP9", private=b"", encoded=False)
     source = io.BytesIO(_simple(5_000, KEYFRAME, b"it"))
