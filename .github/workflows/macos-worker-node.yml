@@ -261,75 +261,99 @@ jobs:
             || { echo "::error::the node's login item doesn't name the icon"; exit 1; }
           nodes/macos/icon/ci_proof.sh worker "$RUNNER_TEMP/shots" "$PWD/standin.out" "$ICON_ZIP"
 
-          # The node updates itself, asked as the app asks it.
-          update_log="$install_dir/config/update/install.log"
-          node_info() {
-            curl -fsS --max-time 10 "http://127.0.0.1:$1/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1"
+          # The node asks GitHub without a token: 60 calls an hour, shared with every job on this runner's address. With
+          # too few left, wait for the next hour when it is near, else leave the update untested and say so.
+          github_calls() {
+            curl -fsS --max-time 10 https://api.github.com/rate_limit | jq -r '.resources.core | "\(.remaining) \(.reset)"'
           }
-          ask_update() {
-            curl -fsS --max-time 10 "http://127.0.0.1:$PORT/v1/update" -H "Authorization: Bearer $key" \
-              -H "X-MPG-Node-Protocol: 1" -H "Content-Type: application/json" \
-              -d "{\"version\": \"$1\", \"commit\": \"$2\"}" | jq -e .ok >/dev/null
+          can_ask_github() {
+            local left reset wait_s
+            read -r left reset < <(github_calls) || return 0
+            ((left < 10)) || return 0
+            wait_s=$((reset - $(date +%s) + 5))
+            ((wait_s <= 900)) || return 1
+            if ((wait_s > 0)); then
+              echo "GitHub takes $left more calls from this address. Waiting $wait_s seconds for the next hour."
+              sleep "$wait_s"
+            fi
+            read -r left reset < <(github_calls) || return 0
+            ((left >= 10))
           }
-          node_pid() { launchctl print "gui/$(id -u)/$LABEL" | awk '$1 == "pid" {print $3}'; }
-          # The node asks GitHub without a token, and a shared runner can be over GitHub's limit: asked again later.
-          rate_limited() { grep -E 'HTTP (403|429)' <<<"$1" >/dev/null; }
 
-          node_info "$PORT" | jq -e '.update.state == ""' >/dev/null \
-            || { echo "::error::the installed node doesn't say it can update itself"; exit 1; }
-          pid="$(node_pid)"
-          zeros=0000000000000000000000000000000000000000
-          end=$((SECONDS + 600))
-          ask_update "$VERSION" "$zeros"
-          while true; do
-            block="$(node_info "$PORT" | jq -c .update)"
-            if jq -e '.state == "failed"' <<<"$block" >/dev/null; then
-              rate_limited "$block" || break
-              sleep 60
-              ask_update "$VERSION" "$zeros"
-            fi
-            ((SECONDS < end)) || { echo "::error::a commit that isn't ours didn't fail: $block"; exit 1; }
-            sleep 2
-          done
-          grep -F "main or dev" <<<"$block" >/dev/null || { echo "::error::it failed for another reason: $block"; exit 1; }
-          [[ -n "$pid" && "$(node_pid)" == "$pid" ]] || { echo "::error::the refused update restarted the node"; exit 1; }
-          echo "ok   a commit that isn't on main or dev is refused, and the node runs on"
+          running_port="$PORT"
+          if can_ask_github; then
+            # The node updates itself, asked as the app asks it.
+            update_log="$install_dir/config/update/install.log"
+            node_info() {
+              curl -fsS --max-time 10 "http://127.0.0.1:$1/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1"
+            }
+            ask_update() {
+              curl -fsS --max-time 10 "http://127.0.0.1:$PORT/v1/update" -H "Authorization: Bearer $key" \
+                -H "X-MPG-Node-Protocol: 1" -H "Content-Type: application/json" \
+                -d "{\"version\": \"$1\", \"commit\": \"$2\"}" | jq -e .ok >/dev/null
+            }
+            node_pid() { launchctl print "gui/$(id -u)/$LABEL" | awk '$1 == "pid" {print $3}'; }
+            # Another job on this address can use up the last calls in between: asked again later.
+            rate_limited() { grep -E 'HTTP (403|429)' <<<"$1" >/dev/null; }
 
-          end=$((SECONDS + 900))
-          ask_update "$VERSION" "$COMMIT"
-          while true; do
-            # The release's installer may not keep the port: the login item says which one the node has now.
-            running_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw "$agent" 2>/dev/null || true)"
-            sha="$(plutil -extract EnvironmentVariables.GIT_SHA raw "$agent" 2>/dev/null || true)"
-            answer="$(node_info "${running_port:-$PORT}" 2>/dev/null || true)"
-            if [[ "$sha" == "$COMMIT" ]] && jq -e --arg v "$VERSION" '.node.version == $v' <<<"$answer" >/dev/null 2>&1; then
-              break
-            fi
-            block="$(jq -c '.update // empty' <<<"$answer" 2>/dev/null || true)"
-            if [[ "$block" == *'"failed"'* ]]; then
-              rate_limited "$block" || { echo "::error::the update failed: $block"; cat "$update_log" || true; exit 1; }
-              sleep 60
-              ask_update "$VERSION" "$COMMIT"
-            fi
-            ((SECONDS < end)) || { echo "::error::the node didn't update in 15 minutes"; cat "$update_log" || true; exit 1; }
-            sleep 5
-          done
-          echo "ok   the node updated itself to $VERSION, and answers with the same key"
-          calls="$(grep -c -x next standin.out)"
-          for _ in $(seq 1 60); do
-            (("$(grep -c -x next standin.out)" > calls)) && break
-            sleep 1
-          done
-          (("$(grep -c -x next standin.out)" > calls)) || { echo "::error::the updated node didn't call the app"; exit 1; }
-          echo "ok   the updated node calls the app"
-          # The installer goes on after the node answers; the uninstall below must not run beside it.
-          for _ in $(seq 1 300); do
-            pgrep -f "config/update/installer/install-worker.sh" >/dev/null || break
-            sleep 1
-          done
-          ! pgrep -f "config/update/installer/install-worker.sh" >/dev/null \
-            || { echo "::error::the update's installer is still running"; cat "$update_log" || true; exit 1; }
-          cat "$update_log"
+            node_info "$PORT" | jq -e '.update.state == ""' >/dev/null \
+              || { echo "::error::the installed node doesn't say it can update itself"; exit 1; }
+            pid="$(node_pid)"
+            zeros=0000000000000000000000000000000000000000
+            end=$((SECONDS + 600))
+            ask_update "$VERSION" "$zeros"
+            while true; do
+              block="$(node_info "$PORT" | jq -c .update)"
+              if jq -e '.state == "failed"' <<<"$block" >/dev/null; then
+                rate_limited "$block" || break
+                sleep 60
+                ask_update "$VERSION" "$zeros"
+              fi
+              ((SECONDS < end)) || { echo "::error::a commit that isn't ours didn't fail: $block"; exit 1; }
+              sleep 2
+            done
+            grep -F "main or dev" <<<"$block" >/dev/null || { echo "::error::it failed for another reason: $block"; exit 1; }
+            [[ -n "$pid" && "$(node_pid)" == "$pid" ]] || { echo "::error::the refused update restarted the node"; exit 1; }
+            echo "ok   a commit that isn't on main or dev is refused, and the node runs on"
+
+            end=$((SECONDS + 900))
+            ask_update "$VERSION" "$COMMIT"
+            while true; do
+              # The release's installer may not keep the port: the login item says which one the node has now.
+              running_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw "$agent" 2>/dev/null || true)"
+              sha="$(plutil -extract EnvironmentVariables.GIT_SHA raw "$agent" 2>/dev/null || true)"
+              answer="$(node_info "${running_port:-$PORT}" 2>/dev/null || true)"
+              if [[ "$sha" == "$COMMIT" ]] && jq -e --arg v "$VERSION" '.node.version == $v' <<<"$answer" >/dev/null 2>&1; then
+                break
+              fi
+              block="$(jq -c '.update // empty' <<<"$answer" 2>/dev/null || true)"
+              if [[ "$block" == *'"failed"'* ]]; then
+                rate_limited "$block" || { echo "::error::the update failed: $block"; cat "$update_log" || true; exit 1; }
+                sleep 60
+                ask_update "$VERSION" "$COMMIT"
+              fi
+              ((SECONDS < end)) || { echo "::error::the node didn't update in 15 minutes"; cat "$update_log" || true; exit 1; }
+              sleep 5
+            done
+            echo "ok   the node updated itself to $VERSION, and answers with the same key"
+            calls="$(grep -c -x next standin.out)"
+            for _ in $(seq 1 60); do
+              (("$(grep -c -x next standin.out)" > calls)) && break
+              sleep 1
+            done
+            (("$(grep -c -x next standin.out)" > calls)) || { echo "::error::the updated node didn't call the app"; exit 1; }
+            echo "ok   the updated node calls the app"
+            # The installer goes on after the node answers; the uninstall below must not run beside it.
+            for _ in $(seq 1 300); do
+              pgrep -f "config/update/installer/install-worker.sh" >/dev/null || break
+              sleep 1
+            done
+            ! pgrep -f "config/update/installer/install-worker.sh" >/dev/null \
+              || { echo "::error::the update's installer is still running"; cat "$update_log" || true; exit 1; }
+            cat "$update_log"
+          else
+            echo "::warning::the node's update was not tested: this runner's address is out of GitHub calls for the hour"
+          fi
           kill "$standin"
 
           nodes/macos/uninstall-worker.sh
