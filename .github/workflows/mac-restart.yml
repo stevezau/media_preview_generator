@@ -1,0 +1,50 @@
+name: Restart Mac runs that got no Mac
+
+# GitHub is short of Macs (actions/runner-images#15291): it cancels a job that waited about 15 minutes for one, and the
+# run turns red without having tested anything. This starts such a run again, up to five times. A run whose job got a
+# Mac and failed stays red.
+on:
+  schedule:
+    - cron: "7,27,47 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mac-restart
+  cancel-in-progress: false
+
+jobs:
+  restart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts a run again
+      pull-requests: read
+    steps:
+      - name: Start the runs no Mac took again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          since="$(date -u -d '6 hours ago' +%FT%TZ)"
+          open="$(gh pr list --state open --limit 200 --json headRefName --jq 'map(.headRefName)')"
+          for workflow in macos-node.yml macos-worker-node.yml; do
+            # Only the newest run of dev or an open pull request: starting an older one again would cancel it.
+            gh api "repos/$GH_REPO/actions/workflows/$workflow/runs?per_page=100&created=>$since" \
+              | jq -r --argjson open "$open" '
+                  .workflow_runs | group_by([.head_repository.full_name, .head_branch, .event])[] | max_by(.run_number)
+                  | select(.conclusion == "failure" and .run_attempt <= 5)
+                  | select(if .event == "pull_request" then .head_branch | IN($open[]) else .head_branch == "dev" end)
+                  | .id' \
+              | while read -r run; do
+                  # A job no machine took has no steps.
+                  untaken="$(gh api "repos/$GH_REPO/actions/runs/$run/jobs" \
+                    --jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0)] | length')"
+                  if ((untaken > 0)); then
+                    echo "$workflow run $run got no Mac. Starting it again."
+                    gh run rerun "$run" --failed || echo "::warning::GitHub didn't start run $run again"
+                  fi
+                done
+          done
