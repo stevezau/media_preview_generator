@@ -89,6 +89,7 @@ from .media_details import (
     is_greyscale_h264,
     is_mpeg4_part2,
     read_media_info,
+    shows_few_frames,
     thumbnails_lost_their_colour,
 )
 from .retry_cascade import (
@@ -452,6 +453,10 @@ class _FileRuns:
         if refused is not None:
             clean_output_images(self.output_folder)
             raise WorkingFolderError(refused, FOLDER_WRITE_TEXT[refused][0], self.output_folder)
+        if "noref" in self._last_command:
+            # Skipping frames makes FFmpeg print this about every Dolby Vision video, so here it isn't why a run failed:
+            # taken for the reason, a GPU out of memory would end in a preview in the wrong colors, not on the CPU.
+            stderr_lines = [line for line in stderr_lines if not detect_dolby_vision_rpu_error([line])]
         if stderr_lines:
             self.stderr_lines_all.extend(stderr_lines)
         return _Run(rc, seconds, speed, stderr_lines)
@@ -1041,6 +1046,7 @@ def generate_images(
         last_command=last_command,
         turn=shown_turn,
         keyframes_low_delay=keyframes_without_pts,
+        every_frame=shows_few_frames(media_info),
     )
     report_slow_path = slow_path_callback or (lambda: None)
 

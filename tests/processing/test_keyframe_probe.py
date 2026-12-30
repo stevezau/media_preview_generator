@@ -1063,6 +1063,15 @@ def test_integration_probe_unsafe_disables_skip_frame(tmp_path, loguru_caplog):
     run.has_duplicates.assert_not_called()
 
 
+def test_integration_a_video_with_few_frames_a_second_is_decoded_in_full(tmp_path):
+    """The frames nothing depends on can be seconds in a row there, so without them thumbnails would repeat."""
+    probe = "0.000000,0.000000,K_\n60.000000,60.000000,K_\n"
+    slideshow = run_with_fake_ffmpeg(tmp_path, video_path="/test/slides.mkv", probe_stdout=probe, frame_rate="1.000")
+    unknown = run_with_fake_ffmpeg(tmp_path, video_path="/test/film.mkv", probe_stdout=probe, frame_rate=None)
+
+    assert [_skipped_frames(run.ffmpeg_argvs[0]) for run in (slideshow, unknown)] == [None, "noref"]
+
+
 def test_integration_probe_inconclusive_disables_skip_frame(tmp_path, loguru_caplog):
     """Probe returns no usable keyframes (corrupt headers, no I-frames)
     → ``_probe_max_keyframe_gap`` returns ``None`` → callers treat it

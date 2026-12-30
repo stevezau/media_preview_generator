@@ -351,6 +351,21 @@ def is_avi_container(media_info: MediaInfo) -> bool:
     return any(track.format == "AVI" for track in getattr(media_info, "general_tracks", ()))
 
 
+def shows_few_frames(media_info: MediaInfo) -> bool:
+    """Whether the video is known to show under 10 frames a second, like a slideshow or a lecture capture.
+
+    The frames no other frame is predicted from can then be seconds of video in a row, so leaving them out would repeat
+    thumbnails.
+
+    Args:
+        media_info: The file's ``MediaInfo.parse`` result.
+    """
+    try:
+        return float(media_info.video_tracks[0].frame_rate) < 10
+    except (IndexError, TypeError, ValueError):
+        return False
+
+
 def is_mpeg4_part2(media_info: MediaInfo) -> bool:
     """Whether the video is MPEG-4 Part 2 (Xvid, DivX), as MediaInfo reads it.
 

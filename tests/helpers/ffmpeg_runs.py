@@ -166,7 +166,8 @@ def _ffmpeg_script(attempts: list[tuple], output_folder: str, calls: list):
                 # The decoder the real runner asks for: the worker's GPU's, none on the software Dolby Vision tier.
                 software = kwargs.get("dv5_software_decode", False)
                 decode = () if software else hwaccel_decode_args(gpu, gpu_device_path, keep_on_gpu=True).args
-                last_command[:] = ["ffmpeg", *decode]
+                skip = () if init_vulkan else ("-skip_frame:v", "nokey" if use_skip else "noref")
+                last_command[:] = ["ffmpeg", *decode, *skip]
             _write_frames(output_folder, n_frames)
             return rc, 1.0, "10x", list(stderr)
 

@@ -43,6 +43,7 @@ def _run(row: Row, temp_dir: str, mock_config: MagicMock, vulkan: VulkanProbeRes
         hdr_format_profile=row.hdr_format_profile,
         hdr_format_compatibility=row.hdr_format_compatibility,
         transfer_characteristics=row.transfer_characteristics,
+        frame_rate="23.976",
     )
     info = MagicMock()
     info.video_tracks = [track]

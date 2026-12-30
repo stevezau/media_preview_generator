@@ -144,6 +144,7 @@ def generate(
     # MaxCLL taken as the tone mapper's npl made thumbnails dark, so every track here states one.
     track = MagicMock(
         hdr_format=hdr_format,
+        frame_rate="23.976",
         transfer_characteristics=transfer,
         duration=duration_ms,
         maximum_content_light_level="1000",
