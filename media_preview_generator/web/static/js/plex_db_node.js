@@ -8,7 +8,7 @@
     const api = window.MPGShared.requestJson;
 
     // The release the commands install; scripts/node_release_check.py writes it with the node's own version.
-    const IMAGE = 'ghcr.io/stevezau/plex-marker-agent:1.3.4';
+    const IMAGE = 'ghcr.io/stevezau/plex-marker-agent:1.3.5';
     const VERSION = IMAGE.split(':')[1];
     const RELEASES = 'https://github.com/stevezau/media_preview_generator/releases/download';
     const PORT = 9494;
