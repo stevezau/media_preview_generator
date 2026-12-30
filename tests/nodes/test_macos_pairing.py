@@ -27,6 +27,8 @@ TEXT = INSTALLER.read_text(encoding="utf-8")
 CODE = "K7QF-29XM"
 BUILD = "0123456789abcdef" * 2 + "01234567"
 APP = "http://192.0.2.10:8080"
+WORKER_NODE = "dev.mediapreviewgenerator.workernode"
+DATABASE_NODE = "dev.mediapreviewgenerator.plexdbnode"
 
 pytestmark = needs_bash
 
@@ -69,16 +71,20 @@ def mac(tmp_path):
     return tmp_path
 
 
-def _install(mac: Path, *args: str, version: str = "99.0.0") -> subprocess.CompletedProcess[str]:
+def _run_installer(mac: Path, script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "HOME": str(mac / "home"), "PATH": f"{mac / 'bin'}:{os.environ['PATH']}"}
     return subprocess.run(
-        ["bash", str(INSTALLER), "--version", version, *args],
+        ["bash", str(script), *args],
         capture_output=True,
         text=True,
         env=env,
         check=False,
         timeout=BASH_TIMEOUT_S,
     )
+
+
+def _install(mac: Path, *args: str, version: str = "99.0.0") -> subprocess.CompletedProcess[str]:
+    return _run_installer(mac, INSTALLER, "--version", version, *args)
 
 
 def _refused(mac: Path, result: subprocess.CompletedProcess[str], message: str) -> None:
@@ -111,36 +117,75 @@ def _agent(mac: Path, label: str, content: dict) -> None:
     (folder / f"{label}.plist").write_bytes(plistlib.dumps(content))
 
 
-def test_the_command_from_add_node_installs_beside_a_plex_database_node(mac, port_9494_taken):
+def _install_database_node(mac: Path) -> tuple[list[str], str]:
+    """The command in the login item install.sh writes, and what it said."""
+    build = mac / "PlexDbNode"
+    _stub(build, "PlexDbNode", "#!/bin/sh\nexit 0\n")
+    (build / "_internal").mkdir()
+    result = _run_installer(mac, MACOS / "install.sh", "--source", str(build), "--no-icon")
+    assert "is in use" not in result.stderr
+    # The login item is written before the first step that needs a real Mac.
+    command = plistlib.loads((mac / f"home/Library/LaunchAgents/{DATABASE_NODE}.plist").read_bytes())[
+        "ProgramArguments"
+    ]
+    program = mac / "home/Library/Application Support/MediaPreviewGenerator/PlexDbNode/PlexDbNode"
+    assert command[0] == str(program), result.stderr
+    return command, result.stderr
+
+
+@pytest.mark.parametrize("installed_port", [None, "9500"], ids=["a first install", "an update"])
+def test_the_plex_database_node_installs_beside_a_worker_node(mac, port_9494_taken, installed_port):
+    if installed_port:
+        _agent(mac, DATABASE_NODE, {"ProgramArguments": ["PlexDbNode", "--port", installed_port]})
+    command, said = _install_database_node(mac)
+    assert command[2] == "9500" if installed_port else 9494 < int(command[2]) < 9514, said
+
+
+def test_the_plex_database_node_leaves_a_stopped_worker_nodes_port_alone(mac, port_9494_taken):
+    _agent(mac, WORKER_NODE, {"EnvironmentVariables": {"NODE_PORT": "9495"}})
+    command, said = _install_database_node(mac)
+    assert 9495 < int(command[2]) < 9514, said
+
+
+def _picked_port(mac: Path, installer: Path, installed_port: str = "", stubs: str = "") -> int:
+    """The port an installer takes without --port: its own lines, as a full run says it only on a real Mac."""
+    text = installer.read_text(encoding="utf-8")
+    start = text.index('if [[ -z "$port" ]]; then')
+    lines = text[start : text.index("\nfi\n", start) + len("\nfi")]
+    script = f"""set -euo pipefail
+source ./_common.sh
+{stubs}
+port=""; old_port="{installed_port}"
+{lines}
+echo "$port"
+"""
+    env = {**os.environ, "HOME": str(mac / "home"), "PATH": f"{mac / 'bin'}:{os.environ['PATH']}"}
+    result = run_bash(script, env=env)
+    assert result.returncode == 0, result.stderr
+    return int(result.stdout)
+
+
+def test_the_command_from_add_node_runs_beside_a_plex_database_node(mac, port_9494_taken):
     result = _install(mac, "--app", APP, "--code", CODE)
     assert "is in use" not in result.stderr
     assert (mac / "downloads").exists(), result.stderr
 
 
-@pytest.mark.parametrize("installed_port", [None, "9500"], ids=["a first install", "an update"])
-def test_the_plex_database_node_installs_beside_a_worker_node(mac, port_9494_taken, installed_port):
-    label = "dev.mediapreviewgenerator.plexdbnode"
-    if installed_port:
-        _agent(mac, label, {"ProgramArguments": ["PlexDbNode", "--port", installed_port]})
-    build = mac / "PlexDbNode"
-    _stub(build, "PlexDbNode", "#!/bin/sh\nexit 0\n")
-    (build / "_internal").mkdir()
-    env = {**os.environ, "HOME": str(mac / "home"), "PATH": f"{mac / 'bin'}:{os.environ['PATH']}"}
-    result = subprocess.run(
-        ["bash", str(MACOS / "install.sh"), "--source", str(build), "--no-icon"],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-        timeout=BASH_TIMEOUT_S,
-    )
-    assert "is in use" not in result.stderr
-    # The login item is written before the first step that needs a real Mac.
-    command = plistlib.loads((mac / f"home/Library/LaunchAgents/{label}.plist").read_bytes())["ProgramArguments"]
-    program = mac / "home/Library/Application Support/MediaPreviewGenerator/PlexDbNode/PlexDbNode"
-    assert command[0] == str(program), result.stderr
-    port = command[2]
-    assert port == "9500" if installed_port else 9494 < int(port) < 9514, result.stderr
+def test_the_worker_node_installs_beside_a_plex_database_node(mac, port_9494_taken):
+    assert 9494 < _picked_port(mac, INSTALLER) < 9514
+    assert _picked_port(mac, INSTALLER, "9500") == 9500
+
+
+def test_the_worker_node_leaves_a_stopped_plex_database_nodes_port_alone(mac, port_9494_taken):
+    _agent(mac, DATABASE_NODE, {"ProgramArguments": ["PlexDbNode", "--port", "9495"]})
+    assert 9495 < _picked_port(mac, INSTALLER) < 9514
+
+
+@pytest.mark.parametrize("script", ["install.sh", "install-worker.sh"])
+def test_a_port_the_installer_picked_is_not_refused_a_moment_later(mac, script):
+    # Free on the first look and busy on the next, as when another program takes it in between.
+    port_busy = 'port_busy() { [[ -e "$HOME/looked" ]] || { : >"$HOME/looked"; return 1; }; }'
+    assert _picked_port(mac, MACOS / script, stubs=port_busy) == 9494
 
 
 def test_a_port_the_user_picked_is_never_swapped_for_another(mac, port_9494_taken):
@@ -241,7 +286,6 @@ def _login_item(tmp_path: Path, mac: Path, *, old: dict[str, str] | None = None,
 source ./_common.sh
 agent="{agent}"; ffmpeg_dir=/f; env_dir=/e; config_dir=/c; temp_dir=/t; port=9494; git_sha=""; model_env=()
 {assignments}
-{function_source(INSTALLER, "plist_value")}
 {function_source(INSTALLER, "keep_link_settings")}
 {keep}
 {block}

@@ -122,8 +122,8 @@ def unreachable_advice(
         )
     if reason == UNREACHABLE_REFUSED:
         return (
-            f"Nothing is listening on that port. Check the port ({protocol.DEFAULT_PORT} unless you set NODE_PORT), and that the node "
-            "is running."
+            f"Nothing is listening on that port. Check the port ({protocol.DEFAULT_PORT} unless the installer printed "
+            "another or you set NODE_PORT), and that the node is running."
         )
     if reason == UNREACHABLE_TIMEOUT:
         return (

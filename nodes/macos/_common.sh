@@ -9,6 +9,9 @@ readonly icon_name="Media Preview Node.app"
 readonly icon_zip_name="media-preview-node-icon-macos.zip"
 readonly icon_app="${HOME:-}/Applications/$icon_name"
 readonly icon_agent="${HOME:-}/Library/LaunchAgents/$icon_label.plist"
+# The login items of the two nodes; one Mac can have both.
+readonly worker_agent="${HOME:-}/Library/LaunchAgents/dev.mediapreviewgenerator.workernode.plist"
+readonly database_agent="${HOME:-}/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist"
 # For the nodes' login items: System Settings then lists them under the app's name.
 readonly icon_association="    <key>AssociatedBundleIdentifiers</key><string>$icon_label</string>"
 
@@ -63,9 +66,25 @@ fail_port_busy() {
     fail "Port $1 is in use. Pass --port with another number."
 }
 
-# default_port <installed node's port, or nothing>: the port when --port isn't given. An installed node keeps its own;
-# a new one gets the first free port from 9494, so both kinds of node install on one Mac. Anything but a number counts as
-# nothing: plutil prints its error where the port would be.
+# plist_value <key path> <plist or JSON file>: nothing when the file or the key isn't there.
+plist_value() {
+    local _value
+    _value="$(plutil -extract "$1" raw -o - "$2" 2>/dev/null)" || return 0
+    printf '%s' "$_value"
+}
+
+# The port in each node's login item, or nothing: install-worker.sh writes it there as NODE_PORT, and install.sh as
+# <program> --port <port>.
+worker_node_port() {
+    plist_value EnvironmentVariables.NODE_PORT "$worker_agent"
+}
+database_node_port() {
+    plist_value ProgramArguments.2 "$database_agent"
+}
+
+# default_port <installed node's port, or nothing> <the same for this Mac's other node>: the port when --port isn't given.
+# An installed node keeps its own. A new one gets the first free port from 9494, so both kinds of node install on one Mac;
+# the other node's is never free, as that node may only be stopped. Anything but a number counts as nothing.
 default_port() {
     local _c_port
     if [[ "$1" =~ ^[0-9]+$ ]]; then
@@ -73,7 +92,7 @@ default_port() {
         return 0
     fi
     for (( _c_port = 9494; _c_port < 9514; _c_port++ )); do
-        port_busy "$_c_port" || { echo "$_c_port"; return 0; }
+        [[ "$_c_port" == "$2" ]] || port_busy "$_c_port" || { echo "$_c_port"; return 0; }
     done
     fail "Ports 9494 to 9513 are all in use. Pass --port with another number."
 }

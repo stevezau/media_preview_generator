@@ -580,7 +580,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | On Plex, needs the confirmation in the third row. |
+| `enabled` | bool | `false` | On Plex, needs `plex.db_write_confirmed_at`. |
 | `library_ids` | array of strings or `null` | `null` | `null` = every library except sports and Plex Photo libraries. |
 | `plex.db_write_confirmed_at` | ISO-8601 or `null` | `null` | Set when you accept "Send intro & credits markers to Plex?". |
 | `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** |

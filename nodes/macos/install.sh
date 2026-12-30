@@ -13,7 +13,7 @@
 # The download's menu bar icon goes to ~/Applications/Media Preview Node.app; --no-icon leaves it out.
 # The node uses port 9494, or the next free one, and an update keeps its port; --port sets another.
 #
-# Usage: ./install.sh [--port 9500] [--plex-config-dir "<folder>"] [--allow-firewall] [--no-icon]
+# Usage: ./install.sh [--port NUMBER] [--plex-config-dir "<folder>"] [--allow-firewall] [--no-icon]
 #                     [--source <PlexDbNode folder>]
 set -euo pipefail
 # Not part of --help: it needs _common.sh next to it (the download has both).
@@ -71,11 +71,11 @@ if [[ -n "$plex_config_dir" ]]; then
     plex_config_dir="$(cd "$plex_config_dir" && pwd)"
 fi
 
-# The node's current port, when it is installed: arguments are <program> --port <port> ...
-old_port=""
-[[ ! -f "$agent" ]] || old_port="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
-[[ -n "$port" ]] || port="$(default_port "$old_port")"
-if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
+# The node's current port, when it is installed.
+old_port="$(database_node_port)"
+if [[ -z "$port" ]]; then
+    port="$(default_port "$old_port" "$(worker_node_port)")"
+elif [[ "$old_port" != "$port" ]] && port_busy "$port"; then
     fail_port_busy "$port"
 fi
 # For a failure after the stop below: the node would otherwise stay down until the next login.
