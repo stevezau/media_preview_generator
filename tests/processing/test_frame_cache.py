@@ -19,6 +19,7 @@ from media_preview_generator.processing.ffmpeg_exits import (
     CodecNotSupportedError,
     WorkingFolderError,
 )
+from media_preview_generator.processing.file_waits import FileMustWait
 from media_preview_generator.processing.frame_cache import (
     _DEFAULT_MAX_DISK_MB,
     _DEFAULT_TTL_SECONDS,
@@ -708,6 +709,37 @@ class TestDispatcherIntegration:
             assert other_job.locked(), "the waiting job must not release a lock it never took"
 
         gen.assert_not_called()
+
+    def test_a_file_another_job_is_making_is_given_back_instead_of_waited_for(self, mock_config, tmp_path):
+        media_root = tmp_path / "movies"
+        media = media_root / "Test.mkv"
+        seed_canonical_file(media.parent, name=media.name)
+        other_job = get_frame_cache(base_dir=os.path.join(mock_config.tmp_folder, "frame_cache")).generation_lock(
+            str(media)
+        )
+
+        def process():
+            return process_canonical_path(
+                canonical_path=str(media),
+                registry=emby_registry(tmp_path, media_root=media_root),
+                config=mock_config,
+                may_wait=True,
+            )
+
+        with patch(
+            "media_preview_generator.processing.preview_frames.generate_images",
+            side_effect=self._recording_generate_images([]),
+        ) as gen:
+            with other_job:
+                with pytest.raises(FileMustWait) as wait:
+                    process()
+                assert other_job.locked(), "the waiting job must not release a lock it never took"
+                assert not wait.value.ready()
+            gen.assert_not_called()
+
+            assert wait.value.ready()
+            assert wait.value.resume is None, "nothing of it is done"
+            assert process().status is MultiServerStatus.PUBLISHED
 
     @staticmethod
     def _recording_generate_images(calls: list[dict]):

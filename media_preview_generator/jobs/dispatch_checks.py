@@ -246,6 +246,9 @@ class CheckMixin(DispatcherState):
                     )
                 elif not tracker.done_event.is_set():
                     tracker.record_check_result(item, result)
+                    if tracker.file_state(item.canonical_path).released:
+                        with self._trackers_lock:
+                            tracker.forget_file(item.canonical_path)
             except Exception as exc:
                 # ANYTHING the check stage raises — the cheap probe itself, an
                 # unexpected/malformed result (e.g. no .status), or recording —

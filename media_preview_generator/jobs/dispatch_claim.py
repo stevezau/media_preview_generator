@@ -195,7 +195,7 @@ class ClaimMixin(DispatcherState):
 
     def _hold_file(self, worker: Worker, tracker: JobTracker, item: "ProcessableItem", delay_s: float) -> None:
         """Keep the file of a task that asked to run again (``Worker.last_task_held``), counting nothing of it but a
-        CPU fallback.
+        CPU fallback. One that waits for something (``Worker.last_task_wait``) goes on as soon as that is done.
 
         The file is held and ``active_processing`` drops together under ``_trackers_lock``, so a parking snapshot never
         misses it.
@@ -207,7 +207,11 @@ class ClaimMixin(DispatcherState):
                     record.cpu_fallback_counted = True
                     with tracker._counts_lock:
                         tracker.cpu_fallback_files += 1
-            tracker.hold(item, delay_s)
+            if tracker.hold(item, delay_s) and (wait := worker.last_task_wait) is not None:
+                if wait.resume is not None:
+                    # What is left of it needs no GPU and no node, whatever its frames needed.
+                    tracker.forget_file(item.canonical_path)
+                tracker.file_record(item.canonical_path).wait = wait
             tracker.active_processing = max(0, tracker.active_processing - 1)
 
     def _merge_worker_outcome(self, worker: Worker, tracker: JobTracker) -> None:
@@ -566,6 +570,7 @@ class ClaimMixin(DispatcherState):
                                 tracker.kind,
                                 exclude_nodes=frozenset(nodes_off(tracker, item.canonical_path)),
                             ),
+                            resumes=record.wait,
                         )
                     except Exception as exc:
                         return tracker, worker, item, exc

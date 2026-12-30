@@ -32,6 +32,7 @@ from ..processing.ffmpeg_exits import (
     CodecNotSupportedError,
     gpu_fallback_advice,
 )
+from ..processing.file_waits import FileMustWait
 from ..processing.retry_queue import SAVED_PREVIEW_STATUSES
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
@@ -290,6 +291,10 @@ class Worker:
         self.last_task_handed_off: CodecNotSupportedError | None = None
         # Seconds after which the last task's file runs again (``ItemOutcome.retry_in_s``), else None.
         self.last_task_held: float | None = None
+        # Why, when the file waits for Plex or another job rather than for the time alone.
+        self.last_task_wait: FileMustWait | None = None
+        # Set per task by the dispatcher: the wait this task picks its file up after, when part of it is done.
+        self.resumes: FileMustWait | None = None
         # The GPUs (``group_resource`` -> name) that couldn't run the current file before, this GPU's own error when it
         # was one of them, and the pool's check for a worker on any other GPU that runs the file's kind; all set per
         # task by the dispatcher.
@@ -428,6 +433,7 @@ class Worker:
         gpus_refused: dict[str, str] | None = None,
         gpu_error: CodecNotSupportedError | None = None,
         other_gpu_runs: Callable[[Collection[str]], bool] | None = None,
+        resumes: FileMustWait | None = None,
     ) -> None:
         """Assign a :class:`ProcessableItem` to this worker.
 
@@ -459,6 +465,8 @@ class Worker:
             other_gpu_runs: Whether a worker on a GPU outside the given
                 ``group_resource`` set runs this file's kind; None never hands
                 the file to another GPU.
+            resumes: The wait whose ``resume`` runs what is left of the file;
+                None runs it from the start.
         """
         # Pre-claimed workers (is_busy=True but no current_task yet) are
         # acceptable — find_available_worker(claim=True) atomically reserves
@@ -480,6 +488,8 @@ class Worker:
         self.last_task_requeue = None
         self.last_task_handed_off = None
         self.last_task_held = None
+        self.last_task_wait = None
+        self.resumes = resumes
         self.gpus_refused = dict(gpus_refused or {})
         self.gpu_error = gpu_error
         self.other_gpu_runs = other_gpu_runs
@@ -577,7 +587,8 @@ class Worker:
         Handles GPU→CPU fallback on :class:`CodecNotSupportedError`: the file
         goes to another GPU first when one can take it
         (:meth:`_hand_off_to_another_gpu`), else this worker reruns it on its
-        CPU in place.
+        CPU in place. A file that has to wait (:class:`FileMustWait`) ends the
+        task with nothing counted; the one that resumes it counts it.
         """
         from ..processing.multi_server import process_canonical_path
 
@@ -606,7 +617,11 @@ class Worker:
             # check, or FFmpeg invocation. The actual encoding-start log lives
             # in preview_frames.py ("<path>: starting FFmpeg on ..."); this
             # one only signals the worker is now responsible for the item.
-            ctx_logger.info("{} picked up: {}", self.display_name, display_name)
+            resumes = self.resumes
+            if resumes is None:
+                ctx_logger.info("{} picked up: {}", self.display_name, display_name)
+            else:
+                ctx_logger.info("{} picked up what is left of: {}", self.display_name, display_name)
 
             def _phase_cb(text: str) -> None:
                 # Single-writer (worker thread) → no lock needed.
@@ -628,6 +643,14 @@ class Worker:
             _webhook_source = config.webhook_source or None
 
             def _run_once(gpu: str | None, gpu_device: str | None) -> "MultiServerResult":
+                if resumes is not None and resumes.resume is not None:
+                    return resumes.resume(
+                        cancel_check=self.cancel_check,
+                        pause_check=self.pause_check,
+                        phase_callback=_phase_cb,
+                        progress_callback=_chapter_progress_cb,
+                        ffmpeg_threads_override=self.ffmpeg_threads if gpu else None,
+                    )
                 return process_canonical_path(
                     canonical_path=item.canonical_path,
                     registry=registry,
@@ -652,6 +675,8 @@ class Worker:
                     # find no matching artifacts and become no-ops.
                     deleted_paths=config.webhook_deleted_paths or None,
                     source=_webhook_source,
+                    # A CPU rerun waits in place: started again from the queue, the file would try the GPU again.
+                    may_wait=not self.rerunning_on_cpu,
                 )
 
             # Persist the per-file outcome via the job-runner-installed
@@ -672,7 +697,7 @@ class Worker:
                     item.canonical_path,
                     outcome,
                     effective_reason,
-                    self.display_name,
+                    resumes.worker_name if resumes is not None else self.display_name,
                     servers=list(self.last_publishers or []),
                 )
 
@@ -705,12 +730,20 @@ class Worker:
             try:
                 attempt = self._run_with_gpu_fallback(_attempt, display_name, ctx_logger)
                 if attempt is None:
+                    made = self.last_task_wait.result if self.last_task_wait is not None else None
+                    gpu_decoded = self.gpu is not None and made is not None and _extracted_frames(made)
                     return
                 if attempt.error is not None:
                     self._count_outcome(ProcessingResult.FAILED.value, failed=True)
                     _persist(ProcessingResult.FAILED, attempt.error)
                     return
-                gpu_decoded = not self.rerunning_on_cpu and self.gpu is not None and _extracted_frames(attempt.value)
+                # A resumed file's frames were counted for the GPU that made them, by the task that gave it back.
+                gpu_decoded = (
+                    resumes is None
+                    and not self.rerunning_on_cpu
+                    and self.gpu is not None
+                    and _extracted_frames(attempt.value)
+                )
                 result = outcome_for_multi_server_status(attempt.value.status, attempt.value.publishers)
                 failed = result in (ProcessingResult.FAILED, ProcessingResult.PARTLY_FAILED)
                 self._count_outcome(result.value, failed=failed)
@@ -752,8 +785,8 @@ class Worker:
             log: The task's logger.
 
         Returns:
-            What happened, or None when the file was given back to the queue (its node couldn't run it, or another GPU
-            gets it): no outcome is recorded for it.
+            What happened, or None when the file was given back to its job (its node couldn't run it, another GPU gets
+            it, or it has to wait): no outcome is recorded for it.
         """
         try:
             self._skip_gpu_that_failed_it()
@@ -765,6 +798,12 @@ class Worker:
             return self._rerun_on_cpu(exc, run, display_name, log)
         except (NodeUnavailableError, FileNotVisibleError) as exc:
             self._give_back(exc, display_name)
+            return None
+        except FileMustWait as wait:
+            wait.worker_name = self.display_name
+            # It can be kept for minutes, and the stack's frames would be kept with it.
+            self.last_task_wait = wait.with_traceback(None)
+            self.last_task_held = wait.limit_s
             return None
         except Exception as exc:
             return self._failed_attempt(exc, display_name, log)
