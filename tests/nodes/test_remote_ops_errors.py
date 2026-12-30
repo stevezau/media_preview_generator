@@ -121,6 +121,7 @@ FRAME_ERRORS = (
     frames.ReadStalledError,
     frames.GpuDecodeError,
     frames.GpuReadNothingError,
+    frames.SideDataTwiceError,
     frames.NoDecoderError,
     frames.DamagedVideoError,
     frames.DecodeTimeoutError,
