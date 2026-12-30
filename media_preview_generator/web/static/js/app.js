@@ -3835,9 +3835,9 @@ function _isMarkersVerifyJob(job) {
 
 // The words of a wait countdown: ``wait`` before the time left, ``done`` once it has run out, ``why`` in its tooltip.
 // A verify job checks again and a webhook's Intro & Credits or loudness job waits out the webhook delay; the rest are
-// retries.
+// retries, a verify job's own included.
 function _countdownWords(job) {
-    if (_isMarkersVerifyJob(job)) {
+    if (_isMarkersVerifyJob(job) && !job.config.retry_attempt) {
         return {
             wait: 'Checking again', done: 'Waiting to check again',
             why: 'Servers often rescan a replaced file after its markers are sent, so this app checks them again.',
@@ -3851,7 +3851,7 @@ function _countdownWords(job) {
     }
     return {
         wait: 'Retry starting', done: 'Waiting to retry',
-        why: 'A file in this job wasn\'t ready. For example, it wasn\'t on disk yet, or a server hadn\'t added it to its library. This app tries again when the countdown ends.',
+        why: 'Some of this job couldn\'t be finished yet. For example, a file wasn\'t on disk, a server hadn\'t added it to its library, or Plex was busy. This app tries again when the countdown ends.',
     };
 }
 

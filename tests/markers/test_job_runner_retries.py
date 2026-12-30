@@ -666,7 +666,7 @@ class TestRetryWait:
     @pytest.mark.parametrize(
         ("kind", "waiting_for"),
         [
-            ({"retry_attempt": 2}, "Waiting for these files to appear on disk or on a server."),
+            ({"retry_attempt": 2}, "Waiting to try these files again."),
             (
                 {"verify": True},
                 "Servers often rescan a replaced file after its markers are sent.",

@@ -565,7 +565,7 @@ class TestQueueRows:
                 "outcome": None,
                 "retry_eta": eta,
                 "retry_wait_total": 300,
-                "current_item": "Waiting for these files to appear on disk or on a server.",
+                "current_item": "Waiting to try these files again.",
             },
         )
         soon_eta = (datetime.now(UTC) + timedelta(seconds=80)).isoformat()
@@ -581,12 +581,12 @@ class TestQueueRows:
         # Minutes from 90 s up (rounded), seconds below.
         expect(row).to_contain_text("Retry starting in 5 min")
         # The time is said once: why it waits is in the countdown's tooltip and in the job's details.
-        reason = "Waiting for these files to appear on disk or on a server."
+        reason = "Waiting to try these files again."
         expect(row).not_to_contain_text(reason)
         countdown = row.locator("[data-scheduled-at]")
         countdown.hover()
         tip = page.locator(".tooltip.show")
-        expect(tip).to_contain_text("it wasn't on disk yet, or a server hadn't added it to its library")
+        expect(tip).to_contain_text("a file wasn't on disk, a server hadn't added it to its library, or Plex was busy")
         row.get_by_role("button", name="Job details", exact=True).click()
         expect(page.locator(f"#job-detail-{retry['id']} .job-current-activity p")).to_have_text(reason)
         expect(page.locator(f"#job-row-{soon['id']}")).to_contain_text(re.compile(r"Retry starting in [67]\d s"))
@@ -697,14 +697,28 @@ class TestQueueRows:
         expect(row).not_to_contain_text("Retry starting")
 
     @pytest.mark.parametrize(
-        ("retry", "label", "ended"),
+        ("wait", "label", "ended", "why"),
         [
-            pytest.param({}, "Starting in", "Pending", id="webhook-start"),
-            pytest.param({"retry_attempt": 1, "is_retry": True}, "Retry starting in", "Waiting to retry", id="retry"),
+            pytest.param({}, "Starting in", "Pending", "gives the servers time to add", id="webhook-start"),
+            pytest.param({"verify": True}, "Checking again in", "Waiting to check again", "rescan", id="verify"),
+            pytest.param(
+                {"verify": True, "retry_attempt": 1, "is_retry": True, "is_retry_chain": True},
+                "Retry starting in",
+                "Waiting to retry",
+                "tries again",
+                id="verify-retry",
+            ),
+            pytest.param(
+                {"retry_attempt": 1, "is_retry": True},
+                "Retry starting in",
+                "Waiting to retry",
+                "tries again",
+                id="retry",
+            ),
         ],
     )
-    def test_a_countdown_that_reaches_zero_says_what_the_job_is(
-        self, dashboard, retry: dict, label: str, ended: str
+    def test_a_countdown_says_what_the_job_is_why_it_waits_and_when_it_reached_zero(
+        self, dashboard, wait: dict, label: str, ended: str, why: str
     ) -> None:
         eta = (datetime.now(UTC) + timedelta(seconds=80)).isoformat()
         job = _markers_job(
@@ -718,13 +732,14 @@ class TestQueueRows:
                 "file_paths": ["/a.mkv"],
                 "retry_not_before": eta,
                 "scheduled_at": eta,
-                **retry,
+                **wait,
             },
             progress={"percent": 0, "outcome": None, "retry_eta": eta, "retry_wait_total": 80},
         )
         page = dashboard([job])
         countdown = f"#job-row-{job['id']} [data-scheduled-at]"
         expect(page.locator(countdown)).to_contain_text(label)
+        assert why in (_tooltip(page.locator(countdown)) or "")
 
         assert page.evaluate(_EXPIRE_AND_READ, countdown) == ended
 

@@ -443,7 +443,7 @@ def wait_for_retry_time(
         elif not cfg.get("retry_attempt"):
             waiting_for = "Giving the servers time to add these files."
         else:
-            waiting_for = "Waiting for these files to appear on disk or on a server."
+            waiting_for = "Waiting to try these files again."
         update_wait(
             percent=0,
             processed_items=0,
