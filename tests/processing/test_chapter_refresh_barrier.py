@@ -365,10 +365,11 @@ def test_the_worker_waits_here_while_plex_has_many_files_to_analyse_first(monkey
             if number == 0:
                 wait_for(lambda: not queue._pending)
         with ThreadPoolExecutor(1) as pool:
-            waited = pool.submit(queue.wait_for_turn, "plex", "10", ahead=ahead, timeout=5 if ahead else 0.3)
-            if ahead == 9:
+            waited = pool.submit(queue.wait_for_turn, "plex", "10", ahead=ahead, timeout=5 if ahead else 0.8)
+            if ahead < 10:
                 with pytest.raises(TimeoutError):
                     waited.result(timeout=0.5)
+            if ahead == 9:
                 turns[0].set()
             waited.result(timeout=2)
         assert queue.is_queued("plex", "10"), expected

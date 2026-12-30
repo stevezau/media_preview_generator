@@ -173,8 +173,9 @@ class JobTracker:
         # directly. Files are added (``queue_item``) and taken (``take_queued``) under ``_counts_lock``, because
         # ``cancel`` clears it from a web thread under that lock.
         self.item_queue: deque = deque()
-        # Files waiting to be tried again (``ItemOutcome.retry_in_s``) as ``(monotonic due time, item)``: unfinished,
-        # and outside both queues so no worker is offered one early. Guarded by ``_counts_lock``.
+        # Files waiting to be tried again (``ItemOutcome.retry_in_s``), or for Plex or another job, which can end sooner
+        # (``FileState.wait``), as ``(monotonic due time, item)``: unfinished, and outside both queues so no worker is
+        # offered one early. Guarded by ``_counts_lock``.
         self.held: list[tuple[float, Any]] = []
         # Path -> what is remembered about a file a worker gave back, until it is recorded. Written under the
         # dispatcher's ``_trackers_lock``.
