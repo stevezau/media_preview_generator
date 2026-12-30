@@ -37,6 +37,7 @@ from media_preview_generator.markers.sources.chapters import CHAPTER_RULES_VERSI
 from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.media.ffprobe import Chapter, MediaProbe, ProbeError, ProbeStalledError
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.waiting import wait_for
 from tests.markers.audio.helpers import (
     DUR,
     IDB_ALONE,
@@ -191,10 +192,10 @@ class TestFailures:
         real_ensure = fingerprint.ensure_fingerprint
 
         def ensure(store_, rec_, **kwargs):
-            if rec_.canonical_path == broken:
+            if rec_.canonical_path == broken and kwargs.get("wait", True):
                 with guard:
                     waiting.append(rec_.canonical_path)
-                    if len(waiting) == len(siblings):
+                    if len(waiting) == len(siblings) - 1:  # all but the one running ffmpeg on it
                         all_waiting.set()
             return real_ensure(store_, rec_, **kwargs)
 
@@ -733,6 +734,84 @@ class TestConcurrentChanges:
         assert abs(b_intro.start_ms - 1_400 * POINT_S * 1000) <= 500 and b_intro.origin == "2/2"
         assert abs(a_intro.start_ms - 300 * POINT_S * 1000) <= 500 and a_intro.origin == "2/2"
         assert season.season_audio_due(a, ctx) is False
+
+
+class TestSiblingsAnotherWorkerIsFingerprinting:
+    """Several workers on one season each walked the siblings in the same order and waited on whichever one another of
+    them was reading, while files nobody had were left to fingerprint."""
+
+    @staticmethod
+    def _detect_while_held(store, paths, held, *, before_release=lambda _rec: None, cancel_check=None):
+        """Run the first episode's step while ``held``'s fingerprint lock is taken; release it once the step has done
+        everything else. Returns what ffmpeg ran on by then and in all, what matching saw, and the step's errors."""
+        records = {path: record(store, path) for path in paths}
+        seen: list[tuple[list[str], list[str]]] = []
+        errors: list[Exception] = []
+        real_match = season.match_season
+
+        def match(ctx, rec, members, points, **kwargs):
+            seen.append((list(members), list(points)))
+            return real_match(ctx, rec, members, points, **kwargs)
+
+        def detect():
+            try:
+                ctx = season_context(store, paths[0])
+                season.detect_season_audio(records[paths[0]], ctx=ctx, cancel_check=cancel_check)
+            except Exception as exc:
+                errors.append(exc)
+
+        with Audio() as audio, patch.object(season, "match_season", side_effect=match):
+            thread = threading.Thread(target=detect, daemon=True)
+            with fingerprint._FILE_LOCKS.hold(records[held].id):
+                thread.start()
+                wait_for(lambda: len(audio.computed) == len(paths) - 1)
+                assert thread.is_alive()
+                computed_while_held = list(audio.computed)
+                before_release(records[held])
+                if cancel_check is not None:
+                    thread.join(10)
+                    assert not thread.is_alive()
+            thread.join(10)
+        assert not thread.is_alive()
+        return computed_while_held, audio.computed, seen, errors
+
+    def test_the_others_are_fingerprinted_first_and_matching_sees_them_in_the_same_order(self, store, show):
+        e1, e2, e3, e4 = paths = show(1, 4)
+
+        while_held, computed, seen, errors = self._detect_while_held(store, paths, e2)
+
+        assert errors == []
+        assert while_held == [e1, e3, e4]
+        assert computed == [e1, e3, e4, e2]
+        assert seen == [(paths, paths)]
+
+    def test_a_held_sibling_its_holder_fingerprinted_is_read_from_the_cache(self, store, show):
+        e1, e2, e3 = paths = show(1, 3)
+
+        def cache(rec):
+            assert store.set_fingerprint(
+                rec.id, size=rec.size, mtime_ns=rec.mtime_ns, window=fingerprint.WINDOW, start_s=0.0,
+                length_s=fingerprint.window_s(DUR), algorithm=fingerprint.ALGORITHM, points=fake_points(e2).tobytes(),
+            )  # fmt: skip
+
+        _, computed, seen, errors = self._detect_while_held(store, paths, e2, before_release=cache)
+
+        assert errors == []
+        assert computed == [e1, e3]
+        assert seen == [(paths, paths)]
+
+    def test_a_cancel_ends_the_wait_for_a_held_sibling(self, store, show):
+        e1, e2, e3 = paths = show(1, 3)
+        cancelled = threading.Event()
+
+        _, computed, seen, errors = self._detect_while_held(
+            store, paths, e2, before_release=lambda _rec: cancelled.set(), cancel_check=cancelled.is_set
+        )
+
+        assert [type(e) for e in errors] == [pipeline_context.DetectorUnavailableError]
+        assert str(errors[0]) == "cancelled"
+        assert computed == [e1, e3]
+        assert seen == []
 
 
 class TestUnreadableMembers:
