@@ -132,7 +132,7 @@ FROM linuxserver/ffmpeg:8.1.2-cli-ls76
 ARG JELLYFIN_FFMPEG_VERSION=8.1.4-1
 # The other packages aren't pinned, and CI caches this layer by its text: without a change here they stay as old as
 # the cached layer. The release skill sets the date, which rebuilds the layer with current packages.
-ARG APT_PACKAGES_DATE=2026-12-25
+ARG APT_PACKAGES_DATE=2026-12-31
 RUN echo "apt packages as of ${APT_PACKAGES_DATE}" && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
