@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 import numpy as np
 from loguru import logger
 
+from ...media.ffprobe import ProbeError, StreamStarts, ffprobe_path_for, stream_starts
 from ...subprocesses.freeze import Freeze
 from ..credits import credit_words, frames
 from ..progress import WorkerProgress
@@ -129,7 +130,9 @@ def read_opening(
         cancel_check=cancel_check,
     )
 
-    start_time_s = _container_start_s(path, ffmpeg)
+    starts = _starts(path, ffmpeg)
+    # Copied off the GPU only after two frames a second are picked: every frame of a 4K file is a lot to copy.
+    download_format = frames.surface_format(starts.pix_fmt, turned=starts.turned) if starts else None
 
     def decoded(device: str | None, device_path: str | None, threads: int | None) -> FramesRead:
         words: list[list[str]] = []
@@ -141,11 +144,11 @@ def read_opening(
         rows = frames.decode_rows(
             path, ffmpeg=ffmpeg, start_s=start_s, length_s=end_s + PAST_END_S - start_s, keyframes_only=False, fps=FPS, gpu=device,
             gpu_device_path=device_path, detect_boxes=read, cancel_check=cancel_check,
-            start_time_s=start_time_s or 0.0, scale=SCALE,
+            start_time_s=starts.container_s if starts else 0.0, scale=SCALE, download_format=download_format,
             pause_check=pause_check, ffmpeg_threads=threads, progress_callback=progress_callback,
         )  # fmt: skip
         times = [row[0] for row in rows]
-        return FramesRead(words, times if start_time_s is not None and len(times) == len(words) else None)
+        return FramesRead(words, times if starts is not None and len(times) == len(words) else None)
 
     return gpu_decode.decode_or_on_cpu(
         decoded,
@@ -159,12 +162,12 @@ def read_opening(
     )
 
 
-def _container_start_s(path: str, ffmpeg: str) -> float | None:
-    """The container's first timestamp, which the decode's row times count from; None when it can't be read, which
-    doesn't stop the read."""
+def _starts(path: str, ffmpeg: str) -> StreamStarts | None:
+    """The container's first timestamp, which the decode's row times count from, and the picture's format; None when
+    they can't be read, which doesn't stop the read."""
     try:
-        return frames.container_start_s(path, ffmpeg)
-    except frames.FrameDecodeError as exc:
+        return stream_starts(path, ffprobe=ffprobe_path_for(ffmpeg), timeout_s=frames.PROBE_TIMEOUT_S)
+    except ProbeError as exc:
         logger.debug("No start time for {}, so its frames are timed by number: {}", os.path.basename(path), exc)
         return None
 
