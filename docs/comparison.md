@@ -52,7 +52,7 @@ This app uses NVIDIA, Intel and AMD GPUs on Linux and NVIDIA on Windows. A Mac w
 
 ### HDR and Dolby Vision
 
-This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA, Intel or Apple silicon GPU, or another GPU with a hardware Vulkan driver.
+This app converts HDR10, HLG and HDR10+. For Dolby Vision Profiles 7 and 8 it uses the HDR10 layer. Dolby Vision Profile 5 needs [a GPU that can read it](hdr-dolby-vision-thumbnails.md).
 
 - Plex users report washed-out HDR and green Dolby Vision. [P3][p3]
 - Jellyfin follows its transcoding tone mapping setting. With it off, Dolby Vision can look green. [J4][j4]
@@ -67,7 +67,7 @@ So this app needs write access to Plex's config folder for Plex, and to the medi
 
 ### Skip Intro and Skip Credits
 
-This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. Emby and Jellyfin need this app's plugin, and Skip Intro in Emby needs Emby Premiere. See [what each server needs](skip-intro-credits.md).
+This app finds intros and credits once per file and sends them to every server. You can move, add or lock a marker by hand. Emby and Jellyfin need this app's plugin. See [what each server needs](skip-intro-credits.md).
 
 - Plex finds TV intros, and credits on episodes and movies. The server's admin and each viewer (or their Plex Home) need Plex Pass, with this app too. [P7][p7] [P8][p8]
 - Jellyfin 10.10 and later shows skip buttons but needs a plugin to find the times. Jellyfin's own plugin takes them from chapter names. [J6][j6]

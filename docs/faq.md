@@ -313,4 +313,4 @@ If you don't use webhooks, or every container uses the same media paths, leave t
 
 ---
 
-[Back to Docs](README.md) | [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)
+[Back to Docs](README.md) · [Main README](https://github.com/stevezau/media_preview_generator/blob/dev/README.md)

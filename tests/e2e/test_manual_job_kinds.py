@@ -178,7 +178,7 @@ def test_start_dialog_keeps_the_filters_for_every_kind_and_the_order_for_preview
     page.locator(".dashboard-quick-card").get_by_role("button", name="Start new job", exact=True).click()
     expect(page.locator("#jobScanFiltersGroup")).to_be_visible()
     expect(page.locator("#jobSortBy option")).to_have_text(
-        ["Default (server order)", "Newest added first", "Oldest added first", "Random"]
+        ["Default", "Newest added first", "Oldest added first", "Random"]
     )
     page.locator("#jobScanFiltersGroup summary").click()
     expect(page.locator("#jobAddedFilter")).to_be_visible()
