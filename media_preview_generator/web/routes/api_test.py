@@ -219,12 +219,13 @@ def __test_reset() -> Any:
     errors: list[str] = []
     _step("ScheduleManager", lambda: _stop_scheduler(errors), cleared, errors)
     _step("JobManager", lambda: _close_job_manager(errors), cleared, errors)
-    _step("SettingsManager", _reset_settings, cleared, errors)
     _step("JobGate", _reset_gate, cleared, errors)
     _step("Stores", _close_stores, cleared, errors)
 
     config_dir = get_config_dir()
     files_deleted = _delete_state_files(config_dir, errors)
+    # After its file is gone: a background thread that reads settings before that loads the old ones again.
+    _step("SettingsManager", _reset_settings, cleared, errors)
 
     # After the file clean-up, so the new scheduler reads a clean jobstore.
     _step(
