@@ -565,7 +565,7 @@ class TestQueueRows:
                 "outcome": None,
                 "retry_eta": eta,
                 "retry_wait_total": 300,
-                "current_item": "Retry starting in 300s — waiting for these files to appear on disk or on a server",
+                "current_item": "Waiting for these files to appear on disk or on a server.",
             },
         )
         soon_eta = (datetime.now(UTC) + timedelta(seconds=80)).isoformat()
@@ -580,6 +580,15 @@ class TestQueueRows:
         expect(row.locator(".markers-retry-chip")).to_contain_text("Retry 2")
         # Minutes from 90 s up (rounded), seconds below.
         expect(row).to_contain_text("Retry starting in 5 min")
+        # The time is said once: why it waits is in the countdown's tooltip and in the job's details.
+        reason = "Waiting for these files to appear on disk or on a server."
+        expect(row).not_to_contain_text(reason)
+        countdown = row.locator("[data-scheduled-at]")
+        countdown.hover()
+        tip = page.locator(".tooltip.show")
+        expect(tip).to_contain_text("it wasn't on disk yet, or a server hadn't added it to its library")
+        row.get_by_role("button", name="Job details", exact=True).click()
+        expect(page.locator(f"#job-detail-{retry['id']} .job-current-activity p")).to_have_text(reason)
         expect(page.locator(f"#job-row-{soon['id']}")).to_contain_text(re.compile(r"Retry starting in [67]\d s"))
         expect(row.locator('button[aria-label="Retry now"]')).to_have_count(0)
         expect(row).to_contain_text("Rick and Morty S01")

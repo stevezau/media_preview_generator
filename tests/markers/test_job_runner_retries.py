@@ -666,12 +666,12 @@ class TestRetryWait:
     @pytest.mark.parametrize(
         ("kind", "waiting_for"),
         [
-            ({"retry_attempt": 2}, "Retry starting in 120s. Waiting for these files to appear on disk or on a server."),
+            ({"retry_attempt": 2}, "Waiting for these files to appear on disk or on a server."),
             (
                 {"verify": True},
-                "Check starting in 120s. Servers often rescan a replaced file after its markers are sent.",
+                "Servers often rescan a replaced file after its markers are sent.",
             ),
-            ({}, "Starting in 120s to give the servers time to add these files"),
+            ({}, "Giving the servers time to add these files."),
         ],
         ids=["retry", "verify", "webhook-delay"],
     )

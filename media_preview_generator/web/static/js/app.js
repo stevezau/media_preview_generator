@@ -2508,15 +2508,17 @@ function updateJobQueue(force) {
         // Retry-now button appear without the corresponding countdown
         // (or vice versa).
         let progressCell;
+        let countingDown = false;
         if (isWaitingWebhookRow) {
             const remaining = Math.max(0, Math.ceil((new Date(webhookFireAt).getTime() - Date.now()) / 1000));
             const label = remaining > 0 ? `Starting in ${remaining} s` : 'Starting…';
             progressCell = `<span class="text-warning small" data-webhook-fire-at="${escapeHtml(webhookFireAt)}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isWaitingRetryRow) {
             const remaining = Math.max(0, Math.ceil((new Date(countdownTarget).getTime() - Date.now()) / 1000));
-            const { wait: waitWord, done: doneWord } = _countdownWords(job);
+            const { wait: waitWord, done: doneWord, why } = _countdownWords(job);
+            countingDown = remaining > 0;
             const label = remaining > 0 ? `${waitWord} ${_formatCountdown(remaining)}` : doneWord;
-            progressCell = `<span class="text-warning small" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${waitWord}" data-countdown-done="${doneWord}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
+            progressCell = `<span class="text-warning small queue-countdown" tabindex="0" data-bs-toggle="tooltip" title="${escapeHtml(why)}" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${waitWord}" data-countdown-done="${doneWord}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isActiveRetryChain) {
             const checked = `<span class="queue-phase text-body-secondary" data-queue-checked>${_queueFilesText(job.progress, ' checked')}</span>`;
             const chapterRetry = (job.publishers || []).some(publisher => Number(publisher.retryable_counts?.published_chapters_failed) > 0);
@@ -2551,7 +2553,8 @@ function updateJobQueue(force) {
         if (phase.detail && !isWaitingRetryRow && !isWaitingWebhookRow && !isActiveRetryChain) progressCell = '';
         const phaseEl = document.createElement('span');
         phaseEl.className = 'queue-phase text-body-secondary';
-        _fillQueuePhase(phaseEl, phase);
+        // The countdown's tooltip says what it waits for.
+        if (!countingDown) _fillQueuePhase(phaseEl, phase);
         html += `
             <tr id="job-row-${escapeHtml(job.id)}" class="job-row${followsId ? ' job-row-follow-up' : ''}${isFilesExpanded ? ' open' : ''}">
                 <td class="queue-select" data-label="Select">${_isSelectableJob(job) ? `<input type="checkbox" class="form-check-input job-select-cb" aria-label="Select job ${escapeHtml(job.id.substring(0, 8))}" data-job-id="${escapeHtml(job.id)}" onclick="event.stopPropagation()"${selectedJobIds.has(String(job.id)) ? ' checked' : ''}>` : ''}</td>
@@ -3830,12 +3833,26 @@ function _isMarkersVerifyJob(job) {
     return _isMarkersJob(job) && !!(job.config && job.config.verify);
 }
 
-// The words of a wait countdown: ``wait`` before the time left, ``done`` once it has run out. A verify job checks
-// again and a webhook's Intro & Credits or loudness job waits out the webhook delay; the rest are retries.
+// The words of a wait countdown: ``wait`` before the time left, ``done`` once it has run out, ``why`` in its tooltip.
+// A verify job checks again and a webhook's Intro & Credits or loudness job waits out the webhook delay; the rest are
+// retries.
 function _countdownWords(job) {
-    if (_isMarkersVerifyJob(job)) return { wait: 'Checking again', done: 'Waiting to check again' };
-    if (_isWebhookStartWait(job)) return { wait: 'Starting', done: 'Pending' };
-    return { wait: 'Retry starting', done: 'Waiting to retry' };
+    if (_isMarkersVerifyJob(job)) {
+        return {
+            wait: 'Checking again', done: 'Waiting to check again',
+            why: 'Servers often rescan a replaced file after its markers are sent, so this app checks them again.',
+        };
+    }
+    if (_isWebhookStartWait(job)) {
+        return {
+            wait: 'Starting', done: 'Pending',
+            why: 'This gives the servers time to add these files to their libraries first.',
+        };
+    }
+    return {
+        wait: 'Retry starting', done: 'Waiting to retry',
+        why: 'A file in this job wasn\'t ready. For example, it wasn\'t on disk yet, or a server hadn\'t added it to its library. This app tries again when the countdown ends.',
+    };
 }
 
 function _isWebhookStartWait(job) {

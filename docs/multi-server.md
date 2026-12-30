@@ -250,7 +250,7 @@ The waits before the retries are 1, 2, 5, 15 and 60 minutes, about 83 minutes in
 Retries after the fifth wait as long as the fifth. A delay of 60 s doubles every wait, and 15 s or less halves them.
 
 A retry covers only the files still waiting. The job keeps its row in the jobs list, with a **Retry n/N** badge and a
-countdown such as "Retry starting in 2 min".
+countdown such as "Retry starting in 2 min". Hover over the countdown to see why it waits.
 
 ![The Jobs queue with four rows: Tears of Steel running at 62%, Sintel pending with Retry 2/5 and Retry starting in 4 min, Big Buck Bunny completed, and Elephants Dream pending](images/tour-retry.webp)
 

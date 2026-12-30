@@ -437,14 +437,13 @@ def wait_for_retry_time(
 
     def show_countdown() -> None:
         remaining = int((due - _utcnow()).total_seconds())
+        # No time left in the words: they are written once, and the page counts down to ``retry_eta`` beside them.
         if cfg.get("verify"):
-            waiting_for = (
-                f"Check starting in {remaining}s. Servers often rescan a replaced file after its markers are sent."
-            )
+            waiting_for = "Servers often rescan a replaced file after its markers are sent."
         elif not cfg.get("retry_attempt"):
-            waiting_for = f"Starting in {remaining}s to give the servers time to add these files"
+            waiting_for = "Giving the servers time to add these files."
         else:
-            waiting_for = f"Retry starting in {remaining}s. Waiting for these files to appear on disk or on a server."
+            waiting_for = "Waiting for these files to appear on disk or on a server."
         update_wait(
             percent=0,
             processed_items=0,
