@@ -74,11 +74,10 @@ class TestReadme:
         # makes shields.io pick the newest matching tag by date instead, and that was an emby-plugin tag.
         assert "filter" not in parse_qs(urlsplit(_shields()["release"]).query)
 
-    def test_hero_opens_the_video_and_is_credited_under_its_licence(self) -> None:
-        # CC BY 3.0 requires the credit wherever Caminandes frames are shown.
-        assert "](docs/images/video-play.webp)](https://www.youtube.com/watch?v=rbiE7f-SCQs)" in README
+    def test_hero_is_the_video_with_a_link_to_its_credits(self) -> None:
+        # GitHub shows a player only for a video uploaded to GitHub, and only when its address is alone on a line.
         assert re.search(
-            r"<sub>Caminandes: Gran Dillama, \(CC\) Blender Foundation \| caminandes\.com,[^<]*CC BY 3\.0[^<]*</sub>",
+            r"\n\nhttps://github\.com/user-attachments/assets/[0-9a-f-]+\n\n<sub>\[[^\]]+\]\(docs/credits\.md#the-video\)</sub>\n",
             README,
         )
 
@@ -95,6 +94,13 @@ class TestReadme:
 
 
 class TestDockerHubReadme:
+    def test_hero_picture_opens_the_video_and_is_credited_under_its_licence(self) -> None:
+        # Docker Hub has no player. CC BY 3.0 requires the credit wherever Caminandes frames are shown.
+        assert "/docs/images/video-play.webp)](https://www.youtube.com/watch?v=rbiE7f-SCQs)" in DOCKERHUB
+        assert re.search(
+            r"_Caminandes: Gran Dillama, \(CC\) Blender Foundation \| caminandes\.com,[^_]*CC BY 3\.0[^_]*_", DOCKERHUB
+        )
+
     def test_every_link_and_image_is_absolute(self) -> None:
         relative = [t for t in _targets(DOCKERHUB) if not t.startswith(("http://", "https://", "#", "mailto:"))]
         assert relative == []

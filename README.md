@@ -30,10 +30,9 @@
   </p>
 </div>
 
-[![Watch the video: a new episode is processed once on a gaming PC, and Plex, Jellyfin and Emby all get its previews, intro and credits](docs/images/video-play.webp)](https://www.youtube.com/watch?v=rbiE7f-SCQs)
+https://github.com/user-attachments/assets/f14377e5-ca01-4c30-8614-ae596c5fae3e
 
-<sub>Caminandes: Gran Dillama, (CC) Blender Foundation | caminandes.com,
-[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
+<sub>[Credits for the films and music](docs/credits.md#the-video)</sub>
 
 ## What it takes over
 
