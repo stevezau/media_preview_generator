@@ -1,0 +1,18 @@
+# What happens to one new file, in order: the steps under the landing page's video.
+- title: A new file arrives
+  body: >-
+    Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the
+    Automation page gives it. Sonarr, Radarr, Plex, Emby and Jellyfin can share one URL. Scheduled scans
+    and a hand-picked list work too.
+- title: Your GPU makes the previews
+  body: >-
+    FFmpeg reads the file once on the GPU and tone-maps HDR, however many servers hold it. If one GPU
+    can't decode a file, your other GPUs try it, then the CPU. The GPU can be in another machine.
+- title: Each server gets its previews
+  body: >-
+    The app finds each Plex, Emby and Jellyfin library that holds the file, writes that server's own
+    format and tells the server to pick it up.
+- title: It waits for slow servers
+  body: >-
+    A server that hasn't indexed the new file yet is tried again after 1, 2, 5, 15 and 60 minutes by
+    default. Files whose previews are current are skipped next time.

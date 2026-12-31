@@ -7448,6 +7448,15 @@ The screenshots on this site show these films, used under their Creative Commons
 
 Changes made: frames were extracted and scaled down to make preview thumbnails, and screenshots were taken of the players showing those thumbnails. The HDR comparison places a plain frame grab next to a tone-mapped one.
 
+## The video
+
+The video on the home page shows short excerpts from Tears of Steel, Sintel, Big Buck Bunny, Elephants Dream and Cosmos Laundromat, under the licences above, and from these. The films were cropped, scaled and shortened.
+
+- **Caminandes: Llama Drama** (2013), by Pablo Vazquez, Beorn Leonard and Francesco Siddi. (CC) Caminandes \| caminandes.com. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://commons.wikimedia.org/wiki/File:Caminandes-_Llama_Drama_-_Short_Movie.ogv).
+- **Caminandes: Gran Dillama** (2013). (CC) Blender Foundation \| caminandes.com. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://studio.blender.org/films/caminandes-2/).
+- **Caminandes: Llamigos** (2016). (CC) Blender Foundation \| caminandes.com. Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Source](https://studio.blender.org/films/caminandes-3/).
+- Music: an excerpt of **Day Bird** (2011) by Broke For Free. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://freemusicarchive.org/music/Broke_For_Free/Directionless_EP/Broke_For_Free_-_Directionless_EP_-_03_Day_Bird/).
+
 ## Dashboard screenshots
 
 - **Spring** (2019), directed by Andy Goralczyk. (CC) Blender Foundation \| Blender Studio, studio.blender.org. Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Source](https://studio.blender.org/films/spring/). Its title appears in the Dashboard screenshots; no frames are used.

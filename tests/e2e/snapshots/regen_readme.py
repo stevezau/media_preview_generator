@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the app tour, Nodes and Inspector screenshots — dark mode, no real data, WebP, 2x.
+"""Regenerate the app screenshots — dark mode, no real data, WebP, 2x.
 
 Usage:
     OPENFILMS_DIR=<folder> python tests/e2e/snapshots/regen_readme.py --out docs/images/
@@ -14,9 +14,7 @@ Playwright to capture one idea per shot, each one element, no full-page
 scrolls:
 
     /           -> dashboard.webp     (the Dashboard: workers and job queue, for the README)
-    /automation -> tour-trigger.webp  (Sonarr/Radarr webhook setup)
     /servers    -> tour-resolve.webp  (one card per server)
-    /           -> tour-extract.webp  (GPU workers making previews)
     /           -> tour-retry.webp    (a job waiting out a retry)
     /?job=...   -> tour-publish.webp  (one file's per-server publish pills)
     /nodes      -> nodes.webp         (two Ready remote nodes: a GPU worker and a Windows Plex database)
@@ -231,8 +229,7 @@ def _fake_library_rows(server_id: str | None = None) -> list[dict]:
 
 
 # The first three GPU workers are shown mid-extraction, one per lab film, so
-# the dashboard tour shot (tour-extract.webp, "GPU workers making previews
-# for three films") reads as a real job in flight instead of an idle pool.
+# the Dashboard shot reads as a real job in flight instead of an idle pool.
 # Matches three of ``readme_fixture.seed_jobs``' single-file jobs.
 BUSY_WORKER_SPECS: list[dict] = [
     {
@@ -800,22 +797,13 @@ def _capture_element(
     _clip_padded(page, selector, out_path, full_width=full_width)
 
 
-TOUR_SHOTS = [
+ELEMENT_SHOTS = [
     # (file, app path, element, ready condition, full 1280px width)
-    ("tour-trigger", "/automation", "#section-webhooks-sonarr-radarr", None, False),
     (
         "tour-resolve",
         "/servers",
         "#serverList",
         "() => document.querySelectorAll('#serverList .card').length >= 3",
-        True,
-    ),
-    (
-        "tour-extract",
-        "/",
-        ".card:has(#workerStatusContainer)",
-        "() => document.querySelectorAll('#workerStatusContainer .progress').length >= 6"
-        " && [...document.querySelectorAll('#workerStatusContainer .node-chip')].some(c => c.textContent === 'gpu-box')",
         True,
     ),
     (
@@ -825,7 +813,7 @@ TOUR_SHOTS = [
         "() => /Retry starting/.test(document.getElementById('jobQueue').innerText)",
         True,
     ),
-    # Not a tour step: the Settings -> Nodes list, for the remote-nodes docs.
+    # The Settings -> Nodes list, for the remote-nodes docs.
     ("nodes", "/nodes", "#nodeList", "() => document.querySelectorAll('#nodeList .nd-row').length >= 2", False),
 ]
 
@@ -936,7 +924,7 @@ def regenerate(out_dir: Path) -> int:
                 _capture_dashboard(page, app_url, dashboard_png, current_version)
                 written_pngs.append(dashboard_png)
 
-                for name, path, selector, ready, full_width in TOUR_SHOTS:
+                for name, path, selector, ready, full_width in ELEMENT_SHOTS:
                     png_path = out_dir / f"{name}.png"
                     _capture_element(page, app_url, path, selector, png_path, ready=ready, full_width=full_width)
                     written_pngs.append(png_path)

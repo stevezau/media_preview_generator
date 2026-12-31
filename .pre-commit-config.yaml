@@ -21,6 +21,7 @@ repos:
         exclude: ^docs/search\.json$
       - id: check-added-large-files
         args: [--maxkb=500]
+        exclude: ^docs/videos/
       - id: detect-private-key
       - id: check-merge-conflict
 

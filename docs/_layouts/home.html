@@ -6,8 +6,7 @@ The landing page. House style: plain words,
 no em dashes, one concrete example per section, nothing every self-hosted app has, and no speed
 number (tests/test_site_claims.py). Copy lives here and in _data/*.yml. The player and HDR pictures
 are captures from test servers playing freely licensed films (tests/data/site_films.json has each
-film's attribution and licence); the tour's app pictures come from the screenshot harness and its
-fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x capture's pixels
+film's attribution and licence). Every <img> carries width/height at half its 2x capture's pixels
 (tested).
 {%- endcomment -%}
 <main id="main">
@@ -51,7 +50,37 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
     </div>
   </section>
 
-  <section class="section section--tint" id="jobs">
+  <section class="section section--tint" id="how-it-works">
+    <div class="wrap">
+      <div class="section__head">
+        <h2>How it works</h2>
+      </div>
+      <figure class="video">
+        <div class="frame video__frame">
+          <video controls playsinline preload="none" width="1920" height="1080"
+                 poster="{{ '/images/video-poster.webp' | relative_url }}"
+                 aria-label="Video: a media server making previews one file at a time while people watch, the work shared out to a GPU and other computers, then preview thumbnails in Plex, and Skip Intro and Skip Credits in Jellyfin">
+            <source src="{{ '/videos/media-preview-generator.mp4' | relative_url }}" type="video/mp4">
+            <a href="{{ '/videos/media-preview-generator.mp4' | relative_url }}">Download the video</a>
+          </video>
+          <button class="video__play" type="button" aria-label="Play the video" hidden>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6L19 12z"/></svg>
+          </button>
+        </div>
+        <figcaption>68 seconds, with music. The films and the music are on the <a href="{{ '/credits/#the-video' | relative_url }}">credits page</a>.</figcaption>
+      </figure>
+      <ol class="steps">
+        {%- for s in site.data.steps %}
+        <li>
+          <h3>{{ s.title }}</h3>
+          <p>{{ s.body }}</p>
+        </li>
+        {%- endfor %}
+      </ol>
+    </div>
+  </section>
+
+  <section class="section" id="jobs">
     <div class="wrap">
       <div class="section__head">
         <h2>What it takes over from Plex, Emby and Jellyfin</h2>
@@ -78,7 +107,7 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
     </div>
   </section>
 
-  <section class="section" id="control">
+  <section class="section section--tint" id="control">
     <div class="wrap">
       <div class="section__head">
         <h2>You decide how it's done</h2>
@@ -90,40 +119,6 @@ fixture (see _data/tour.yml). Every <img> carries width/height at half its 2x ca
           <p>{{ c.body }}</p>
           <a class="card__more" href="{{ c.url | relative_url }}">{{ c.link }}<span aria-hidden="true">→</span></a>
         </div>
-        {%- endfor %}
-      </div>
-    </div>
-  </section>
-
-  <section class="section section--tint" id="how-it-works">
-    <div class="wrap">
-      <div class="section__head">
-        <h2>From a new file to a preview on every server</h2>
-        <p class="section__lede">What happens to one new file.</p>
-      </div>
-      {%- comment -%}
-      Markup and behaviour are Shortlist's tour: see its comments in main.css and site.js. Additions:
-      each picture links to the full-size capture; --shot-w (its CSS width) lets a phone show it at a
-      readable size and scroll.
-      {%- endcomment %}
-      <div class="tour" style="--tour-steps:{{ site.data.tour | size }}">
-        <div class="tour__rail" aria-hidden="true"><span class="tour__rail-fill"></span></div>
-        {%- for s in site.data.tour %}
-        <div class="tour-step">
-          <p class="tour-step__num" aria-hidden="true">{{ forloop.index }}</p>
-          <h3 class="tour-step__title">{{ s.title }}</h3>
-          <p class="tour-step__body">{{ s.body }}</p>
-        </div>
-        <figure class="tour-panel">
-          <div class="frame frame--chrome">
-            <div class="frame__bar">
-              <span class="frame__title">{{ site.demo_host }}{{ s.path }}</span>
-            </div>
-            <a class="tour-panel__shot" href="{{ s.image | prepend: '/images/' | relative_url }}" title="Open the full-size picture">
-              <img src="{{ s.image | prepend: '/images/' | relative_url }}" alt="{{ s.alt }}" loading="lazy" width="{{ s.width }}" height="{{ s.height }}" style="--shot-w: {{ s.width }}px">
-            </a>
-          </div>
-        </figure>
         {%- endfor %}
       </div>
     </div>
@@ -358,3 +353,4 @@ services:
 </main>
 
 {% include faq-jsonld.html %}
+{% include video-jsonld.html %}

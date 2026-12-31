@@ -94,6 +94,12 @@ class TestDrift:
         faq_path.write_text(yaml.safe_dump(faq, sort_keys=False, allow_unicode=True), encoding="utf-8")
         assert "Sentinel question 7f3a?" in generate(docs)
 
+    def test_a_missing_data_file_is_an_error(self, tmp_path: Path) -> None:
+        docs = _docs_copy(tmp_path)
+        (docs / "_data" / "steps.yml").unlink()
+        with pytest.raises(LlmsFullError, match=r"_data/steps\.yml"):
+            generate(docs)
+
     def test_a_page_missing_from_nav_is_an_error(self, tmp_path: Path) -> None:
         docs = _docs_copy(tmp_path)
         config_path = docs / "_config.yml"

@@ -25,7 +25,7 @@ EXT = r"(?:png|jpe?g|webp|svg|gif|ico)"
 # images/x.webp or assets/img/x.svg after any prefix: Markdown, HTML src/href, Liquid
 # '/images/x.webp' | relative_url, and raw.githubusercontent.com / github.com URLs.
 PATH_REF = re.compile(rf"(?<![\w-])(images|assets/img)/([A-Za-z0-9._-]+\.{EXT})\b")
-# _data/*.yml names a bare file that the layout prefixes with /images/: `image: tour-extract.webp`.
+# _data/*.yml names a bare file that the layout prefixes with /images/: `image: dashboard.webp`.
 DATA_REF = re.compile(rf"^\s*-?\s*image:\s*['\"]?([A-Za-z0-9._-]+\.{EXT})['\"]?\s*$", re.MULTILINE)
 MAX_BYTES = 500 * 1024  # .pre-commit-config.yaml check-added-large-files --maxkb=500
 SOCIAL_TEMPLATE = REPO_ROOT / "tests" / "e2e" / "snapshots" / "assets" / "social_preview.html"
