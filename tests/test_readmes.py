@@ -74,11 +74,9 @@ class TestReadme:
         # makes shields.io pick the newest matching tag by date instead, and that was an emby-plugin tag.
         assert "filter" not in parse_qs(urlsplit(_shields()["release"]).query)
 
-    def test_hero_is_the_video_clip_credited_under_its_licence(self) -> None:
+    def test_hero_opens_the_video_and_is_credited_under_its_licence(self) -> None:
         # CC BY 3.0 requires the credit wherever Caminandes frames are shown.
-        assert re.search(
-            r"\]\(docs/images/video-clip\.webp\)\]\(https://mediapreviewgenerator\.dev/#how-it-works\)", README
-        )
+        assert "](docs/images/video-play.webp)](https://www.youtube.com/watch?v=rbiE7f-SCQs)" in README
         assert re.search(
             r"<sub>Caminandes: Gran Dillama, \(CC\) Blender Foundation \| caminandes\.com,[^<]*CC BY 3\.0[^<]*</sub>",
             README,
