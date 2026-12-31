@@ -6,7 +6,7 @@ companion an agent fetches when it wants the whole corpus in one request.
 
 - Page order comes from `nav` in docs/_config.yml, the list that drives the sidebar, pager and
   breadcrumbs. A published page missing from nav is an error, never a silent drop.
-- The landing page is built from docs/_data/*.yml, so its tour, features, works-with and FAQ
+- The landing page is built from docs/_data/*.yml, so its steps, features, works-with and FAQ
   are flattened from those files into the home section. Editing a data file changes this output,
   and the drift test catches a forgotten regeneration.
 - Front matter, HTML comments and heading anchors are stripped; `.md` and image links (inline,
@@ -158,8 +158,8 @@ def _render(body: str, front: dict, source: Path, docs_dir: Path, root: str) -> 
 
 def _data(docs_dir: Path, name: str) -> list:
     path = docs_dir / "_data" / f"{name}.yml"
-    if not path.is_file():
-        return []
+    if not path.is_file():  # renamed or deleted: its section would vanish from the output unnoticed
+        raise LlmsFullError(f"_data/{name}.yml does not exist")
     return yaml.safe_load(path.read_text(encoding="utf-8")) or []
 
 
@@ -170,8 +170,8 @@ def _squash(text: object) -> str:
 def _landing_text(docs_dir: Path, root: str) -> str:
     """The landing page's data-driven sections, in page order, as Markdown."""
     parts: list[str] = []
-    if tour := _data(docs_dir, "tour"):
-        rows = [f"{i}. **{s['title']}.** {_squash(s['body'])}" for i, s in enumerate(tour, 1)]
+    if steps := _data(docs_dir, "steps"):
+        rows = [f"{i}. **{s['title']}.** {_squash(s['body'])}" for i, s in enumerate(steps, 1)]
         parts.append("## How it works\n\n" + "\n".join(rows))
     if features := _data(docs_dir, "features"):
         parts.append("## Features\n\n" + "\n".join(f"- **{f['title']}.** {_squash(f['body'])}" for f in features))

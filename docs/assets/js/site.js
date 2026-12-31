@@ -163,80 +163,21 @@
     }
   }
 
-  /* ---------------------------------------------------------------- tour */
+  /* --------------------------------------------------------------- video */
 
-  /* The landing page's guided tour. CSS already lays the steps and pictures out
-     two readable ways on its own; this block adds the third, where the pictures
-     collapse into one pinned frame that changes as you scroll.
-
-     .js-tour-ready is the ONLY thing that lets CSS hide a panel, and it is
-     added after the observer exists and the first panel is already marked
-     active. A thrown error, a blocked script or an old
-     browser therefore leaves every step and every picture on the page rather
-     than hiding all but one. */
-  var reduceMotion =
-    window.matchMedia &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var tour = document.querySelector(".tour");
-  var tourSteps = tour ? tour.querySelectorAll(".tour-step") : [];
-  var tourPanels = tour ? tour.querySelectorAll(".tour-panel") : [];
-
-  if (
-    tourSteps.length &&
-    tourSteps.length === tourPanels.length &&
-    !reduceMotion &&
-    "IntersectionObserver" in window
-  ) {
-    var setActiveStep = function (index) {
-      for (var i = 0; i < tourSteps.length; i++) {
-        tourSteps[i].classList.toggle("is-active", i === index);
-        tourPanels[i].classList.toggle("is-active", i === index);
-      }
-    };
-
-    setActiveStep(0);
-
-    /* Collapses the viewport to a band across its middle, so the step that owns
-       the frame is the one the reader is actually looking at. */
-    var tourObserver = new IntersectionObserver(
-      function (entries) {
-        entries.forEach(function (entry) {
-          if (!entry.isIntersecting) return;
-          setActiveStep(Array.prototype.indexOf.call(tourSteps, entry.target));
-        });
-      },
-      { rootMargin: "-45% 0px -45% 0px", threshold: 0 },
-    );
-    tourSteps.forEach(function (step) {
-      tourObserver.observe(step);
+  /* Until the video starts, one big play button stands in for the browser's own controls, which
+     would cover the caption in the poster. Without this script the controls are there from the start. */
+  var play = document.querySelector(".video__play");
+  if (play) {
+    var video = play.parentNode.querySelector("video");
+    video.controls = false;
+    play.hidden = false;
+    play.addEventListener("click", function () {
+      play.hidden = true;
+      video.controls = true;
+      video.focus();
+      video.play();
     });
-
-    /* Last, not first: this is the line that lets CSS hide every picture
-       but the active one, so nothing above it may be able to throw after it has run. */
-    root.classList.add("js-tour-ready");
-
-    /* The rail fills to wherever the middle of the viewport has reached in the
-       tour. Read in a rAF rather than in the scroll handler: getBoundingClientRect
-       forces layout, and doing that on every scroll event janks the sticky frame. */
-    var rail = tour.querySelector(".tour__rail-fill");
-    if (rail) {
-      var railQueued = false;
-      var paintRail = function () {
-        railQueued = false;
-        var box = tour.getBoundingClientRect();
-        if (!box.height) return;
-        var progress = (window.innerHeight / 2 - box.top) / box.height;
-        rail.style.transform = "scaleY(" + Math.max(0, Math.min(1, progress)) + ")";
-      };
-      var queueRail = function () {
-        if (railQueued) return;
-        railQueued = true;
-        window.requestAnimationFrame(paintRail);
-      };
-      window.addEventListener("scroll", queueRail, { passive: true });
-      window.addEventListener("resize", queueRail);
-      queueRail();
-    }
   }
 
   /* The Getting Started chooser narrows the reader's route through the complete guide. It links

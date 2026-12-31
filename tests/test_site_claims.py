@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.tooling, pytest.mark.docs]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = REPO_ROOT / "docs"
-TOUR = DOCS / "_data" / "tour.yml"
+STEPS = DOCS / "_data" / "steps.yml"
 # Any multiplier ("15–60×", "~17×", "3x") or frame rate, not only a number followed by "faster": the
 # figures a review had to remove by hand were bare multipliers, and the old pattern missed them all.
 CLAIM = re.compile(
@@ -70,8 +70,8 @@ def _sources() -> list[Path]:
     )
 
 
-def _tour() -> list[dict]:
-    return yaml.safe_load(TOUR.read_text(encoding="utf-8"))
+def _steps() -> list[dict]:
+    return yaml.safe_load(STEPS.read_text(encoding="utf-8"))
 
 
 def _kind_at_the_universal_url(sender: str) -> str:
@@ -124,8 +124,8 @@ def test_the_universal_url_recognises_each_sender_it_should() -> None:
 def test_the_one_webhook_url_claim_names_only_senders_that_url_recognises() -> None:
     # "can share one URL" is true for the senders POST /api/webhooks/incoming tells apart by payload, and
     # for nobody else: Tdarr and FileFlows post {"file_path": ...}, which only /custom accepts.
-    (claim,) = [s for s in _tour()[0]["body"].split(". ") if "share one URL" in s]
+    (claim,) = [s for s in _steps()[0]["body"].split(". ") if "share one URL" in s]
     named = [sender for sender in [*SENDER_BODIES, *OTHER_SENDERS] if sender in claim]
-    assert named, "the tour should say which senders share the URL"
+    assert named, "the steps should say which senders share the URL"
     recognised = {sender for sender in SENDER_BODIES if _kind_at_the_universal_url(sender) != "unknown"}
     assert [sender for sender in named if sender not in recognised] == []

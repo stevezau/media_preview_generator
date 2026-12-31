@@ -1,0 +1,13 @@
+{%- comment -%} The landing page's video, for search engines. {%- endcomment -%}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "VideoObject",
+  "name": "How Media Preview Generator works",
+  "description": "A new episode is processed once on a spare GPU, then Plex, Jellyfin and Emby get its preview thumbnails, Skip Intro and Skip Credits.",
+  "thumbnailUrl": {{ '/images/video-poster.webp' | absolute_url | jsonify }},
+  "contentUrl": {{ '/videos/media-preview-generator.mp4' | absolute_url | jsonify }},
+  "uploadDate": "2026-12-31T00:00:00+00:00",
+  "duration": "PT1M8S"
+}
+</script>

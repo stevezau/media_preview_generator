@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import struct
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -596,7 +597,7 @@ class TestFaq:
         assert [old for old in OLD_FAQ_IDS if old not in ids] == []
 
 
-LANDING_SECTIONS = ["jobs", "control", "how-it-works", "three-servers", "hdr", "features", "works-with", "compare",
+LANDING_SECTIONS = ["how-it-works", "jobs", "control", "three-servers", "hdr", "features", "works-with", "compare",
                     "install", "faq"]  # fmt: skip
 COMPOSE_BLOCK = re.compile(r"<span>docker-compose\.yml</span>.*?<pre><code>(.*?)</code></pre>", re.DOTALL)
 
@@ -679,6 +680,63 @@ class TestLanding:
     def test_the_moving_picture_has_a_still_for_people_who_turned_motion_off(self, site: Path) -> None:
         home = (site / "index.html").read_text(encoding="utf-8")
         assert '<source media="(prefers-reduced-motion: reduce)" srcset="/images/player-plex.webp">' in home
+
+    def test_the_video_and_what_search_engines_are_told_about_it_are_the_same_files(self, site: Path) -> None:
+        home = (site / "index.html").read_text(encoding="utf-8")
+        (tag,) = re.findall(r"<video.*?</video>", home, re.DOTALL)
+        source = re.search(r'<source src="([^"]+)" type="video/mp4">', tag).group(1)
+        poster = re.search(r'poster="([^"]+)"', tag).group(1)
+        described = [
+            json.loads(block)
+            for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', home, re.DOTALL)
+        ]
+        (video,) = [block for block in described if block["@type"] == "VideoObject"]
+        assert video["contentUrl"] == CONFIG["url"] + source
+        assert video["thumbnailUrl"] == CONFIG["url"] + poster
+        assert _exists(site, source.lstrip("/")) and _exists(site, poster.lstrip("/"))
+
+    def test_the_steps_are_under_the_video(self, site: Path) -> None:
+        home = (site / "index.html").read_text(encoding="utf-8")
+        section = home.split('id="how-it-works"', 1)[1].split("</section>", 1)[0]
+        steps = yaml.safe_load((DOCS_DIR / "_data" / "steps.yml").read_text(encoding="utf-8"))
+        assert re.findall(r"<h3>(.*?)</h3>", section.split("</figure>", 1)[1]) == [step["title"] for step in steps]
+
+    def test_the_video_plays_without_the_script(self, site: Path) -> None:
+        # site.js swaps the browser's controls for the big button until the video starts.
+        home = (site / "index.html").read_text(encoding="utf-8")
+        assert re.search(r"<video\b[^>]* controls\b", home)
+        assert re.search(r'<button class="video__play"[^>]* hidden>', home)
+
+    def test_the_video_starts_playing_before_it_has_all_downloaded(self) -> None:
+        # The index ("moov") has to come before the picture data ("mdat"), or a browser fetches it all first.
+        (path,) = (DOCS_DIR / "videos").iterdir()
+        head = path.read_bytes()[:4096]
+        assert b"moov" in head and b"mdat" not in head[: head.index(b"moov")]
+        assert path.stat().st_size <= 10 * 1024 * 1024
+
+    def test_the_length_the_page_gives_is_the_videos(self, site: Path) -> None:
+        # The "mvhd" box: version and flags, two dates, then the timescale and the duration in it, 4 bytes each.
+        (path,) = (DOCS_DIR / "videos").iterdir()
+        data = path.read_bytes()
+        start = data.index(b"mvhd") + 4
+        assert data[start] == 0, "a version 1 box has 8-byte fields"
+        timescale, duration = struct.unpack(">II", data[start + 12 : start + 20])
+        minutes, seconds = divmod(round(duration / timescale), 60)
+        home = (site / "index.html").read_text(encoding="utf-8")
+        assert f'"duration": "PT{minutes}M{seconds}S"' in home
+        assert f"<figcaption>{minutes * 60 + seconds} seconds, " in home
+
+    def test_the_credits_page_names_the_series_and_the_music_in_the_video(self, site: Path) -> None:
+        page = html.unescape((site / "credits" / "index.html").read_text(encoding="utf-8"))
+        video = page.split('id="the-video"', 1)[1].split("<h2", 1)[0]
+        items = LIST_ITEM.findall(video)
+        licences = [
+            re.search(r'href="(https://creativecommons\.org/[^"]+)"', item).group(1).split("/")[-3:-1] for item in items
+        ]
+        assert [re.search(r"<strong>(.*?)</strong>", item).group(1) for item in items] == [
+            "Caminandes: Llama Drama", "Caminandes: Gran Dillama", "Caminandes: Llamigos", "Day Bird",
+        ]  # fmt: skip
+        assert licences == [["by", "3.0"], ["by", "3.0"], ["by", "4.0"], ["by", "3.0"]]
 
 
 class TestDocsContent:

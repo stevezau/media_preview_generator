@@ -4,7 +4,7 @@ heading: Credits
 description: The open films in this site's screenshots and preview thumbnails, their licences and authors, and the work this site builds on.
 ---
 
-The screenshots on this site show these films, used under their Creative Commons licences.
+The screenshots and the video on this site show these films, used under their Creative Commons licences.
 
 ## Films
 
@@ -18,6 +18,15 @@ The screenshots on this site show these films, used under their Creative Commons
 - **Cosmos Laundromat HDR** (2015). Cosmos Laundromat, an Open Movie project created by Blender Studio and directed by Mathieu Auvray; HDR re-grade by Netflix with Blender Foundation and Fotokem's Keep Me Posted (Netflix Open Content). Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) ([licence notice](https://s3.amazonaws.com/download.opencontent.netflix.com/CosmosLaundromat/creative-commons-attribution-4-intl-public-license.txt)). [Source](https://opencontent.netflix.com/).
 
 Changes made: frames were extracted and scaled down to make preview thumbnails, and screenshots were taken of the players showing those thumbnails. The HDR comparison places a plain frame grab next to a tone-mapped one.
+
+## The video
+
+The video on the home page shows short excerpts from Tears of Steel, Sintel, Big Buck Bunny, Elephants Dream and Cosmos Laundromat, credited above, and from the three Caminandes films below. All were cropped, scaled and shortened.
+
+- **Caminandes: Llama Drama** (2013), by Pablo Vazquez, Beorn Leonard and Francesco Siddi. (CC) Caminandes \| caminandes.com. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://commons.wikimedia.org/wiki/File:Caminandes-_Llama_Drama_-_Short_Movie.ogv).
+- **Caminandes: Gran Dillama** (2013). (CC) Blender Foundation \| caminandes.com. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://studio.blender.org/films/caminandes-2/).
+- **Caminandes: Llamigos** (2016). (CC) Blender Foundation \| caminandes.com. Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Source](https://studio.blender.org/films/caminandes-3/).
+- Music: an excerpt of **Day Bird** (2011) by Broke For Free. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://freemusicarchive.org/music/Broke_For_Free/Directionless_EP/Broke_For_Free_-_Directionless_EP_-_03_Day_Bird/).
 
 ## Dashboard screenshots
 

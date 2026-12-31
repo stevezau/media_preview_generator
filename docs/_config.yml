@@ -17,9 +17,6 @@ author:
   name: Steven Adams
   url: https://github.com/stevezau
 
-# The host in the landing page's fake address bars: the LAN address the app screenshots' fixture
-# uses (tests/e2e/snapshots/readme_fixture.py APP_HOST:APP_PORT), with the real default port.
-demo_host: 192.168.1.10:8080
 # The Docker Hub account doubles the z (stevezzau); GitHub is stevezau. Don't "fix" it.
 docker_image: stevezzau/media_preview_generator
 docker_image_url: https://hub.docker.com/r/stevezzau/media_preview_generator

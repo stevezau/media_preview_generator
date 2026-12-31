@@ -2,8 +2,7 @@
 
 Two failures nothing else catches: a reference to an image that isn't there (Jekyll and GitHub both
 render a broken picture without failing the build), and an image in docs/images/ or
-docs/assets/img/ that nothing uses (dead weight, or a stray capture). Sources write references in
-two shapes, each with its own pattern; one that missed a shape would hide a whole file's worth.
+docs/assets/img/ that nothing uses (dead weight, or a stray capture).
 """
 
 from __future__ import annotations
@@ -25,8 +24,6 @@ EXT = r"(?:png|jpe?g|webp|svg|gif|ico)"
 # images/x.webp or assets/img/x.svg after any prefix: Markdown, HTML src/href, Liquid
 # '/images/x.webp' | relative_url, and raw.githubusercontent.com / github.com URLs.
 PATH_REF = re.compile(rf"(?<![\w-])(images|assets/img)/([A-Za-z0-9._-]+\.{EXT})\b")
-# _data/*.yml names a bare file that the layout prefixes with /images/: `image: tour-extract.webp`.
-DATA_REF = re.compile(rf"^\s*-?\s*image:\s*['\"]?([A-Za-z0-9._-]+\.{EXT})['\"]?\s*$", re.MULTILINE)
 MAX_BYTES = 500 * 1024  # .pre-commit-config.yaml check-added-large-files --maxkb=500
 SOCIAL_TEMPLATE = REPO_ROOT / "tests" / "e2e" / "snapshots" / "assets" / "social_preview.html"
 
@@ -51,10 +48,7 @@ def _sources() -> list[Path]:
 
 def _references(source: Path) -> set[Path]:
     text = source.read_text(encoding="utf-8", errors="ignore")
-    refs = {IMAGE_DIRS[folder] / name for folder, name in PATH_REF.findall(text)}
-    if source.parent.name == "_data":
-        refs |= {IMAGE_DIRS["images"] / name for name in DATA_REF.findall(text)}
-    return refs
+    return {IMAGE_DIRS[folder] / name for folder, name in PATH_REF.findall(text)}
 
 
 def _committed_images() -> list[Path]:

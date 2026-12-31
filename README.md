@@ -30,9 +30,11 @@
   </p>
 </div>
 
-![A media server's web player playing Tears of Steel: the pointer moves along the seek bar and a preview thumbnail of each scene follows it](docs/images/scrub.webp)
+[![A new episode is processed on a gaming PC, then Plex, Jellyfin and Emby get its previews, intro and credits. Then the players: preview thumbnails while scrubbing in Plex, and Skip Intro and Skip Credits in Jellyfin](docs/images/video-clip.webp)](https://mediapreviewgenerator.dev/#how-it-works)
 
-<sub>Tears of Steel, (CC) Blender Foundation | mango.blender.org,
+[Watch the whole video](https://mediapreviewgenerator.dev/#how-it-works).
+
+<sub>Caminandes: Gran Dillama, (CC) Blender Foundation | caminandes.com,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
 ## What it takes over

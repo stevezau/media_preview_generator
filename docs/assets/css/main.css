@@ -651,8 +651,7 @@ hr {
 
 /* --------------------------------------------------------- media frames -- */
 
-/* Screenshots need a container or they read as loose rectangles on the page.
-   Player captures get a plain frame; app captures get a faux title bar. */
+/* Screenshots need a container or they read as loose rectangles on the page. */
 .frame {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -663,26 +662,6 @@ hr {
 
 .frame img {
   width: 100%;
-}
-
-.frame--chrome .frame__bar {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.6rem 0.85rem;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--border);
-}
-
-.frame__title {
-  margin-left: 0.5rem;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.76rem;
-  color: var(--muted);
-  font-family: var(--font-mono);
 }
 
 figure {
@@ -815,44 +794,76 @@ figcaption {
   line-height: 1.5;
 }
 
-/* ----------------------------------------------------------------- tour -- */
-/* One grid, three layouts, no duplicated content. The steps and the pictures are
-   siblings in reading order, so:
-     narrow            one column, each step followed by its own picture
-     wide, no script   two columns, each step beside its own picture
-     wide, with script every picture moves into one pinned frame that changes
-   Only the third is scoped under .js-tour-ready, and only site.js adds that class
-   (after proving it can drive it). Nothing here is hidden or dimmed by CSS alone, so a blocked script leaves
-   every step readable and every picture visible instead of a page of grey. */
+/* ---------------------------------------------------------------- video -- */
 
-/* `minmax(0, 1fr)`, not the implicit `auto`: an auto column is at least as wide
-   as its widest item's min-content, and at 320 the address bar's monospace path
-   pushed that to 321px inside a 275px page. Measured. */
-.tour {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: clamp(2rem, 1.25rem + 3vw, 3.25rem);
+.video {
+  max-width: 60rem;
+  margin-inline: auto;
 }
 
-/* Decoration for the pinned layout only. Hidden until site.js turns that on, so
-   nobody else gets an empty groove down the page. */
-.tour__rail {
+.video__frame {
+  position: relative;
+}
+
+.video video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+/* site.js shows this until the video starts, in place of the browser's controls. */
+.video__play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: clamp(3.25rem, 2rem + 4vw, 5rem);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--amber);
+  color: #1a1200;
+  cursor: pointer;
+}
+
+.video__play[hidden] {
   display: none;
 }
 
-.tour-step {
-  display: grid;
-  grid-template-columns: 2.25rem minmax(0, 1fr);
-  column-gap: 1.05rem;
-  row-gap: 0.5rem;
-  align-content: start;
+.video__play svg {
+  width: 55%;
 }
 
-.tour-step__num {
-  grid-column: 1;
-  grid-row: 1 / span 2;
-  margin: 0;
+.video__play:hover {
+  background: var(--amber-bright);
+}
+
+/* ---------------------------------------------------------------- steps -- */
+
+.steps {
+  counter-reset: step;
+  list-style: none;
+  margin: clamp(2.5rem, 1.5rem + 3vw, 4rem) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: clamp(1.75rem, 1.25rem + 1.5vw, 2.5rem);
+}
+
+.steps li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 3.3rem;
+}
+
+.steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 2.25rem;
   height: 2.25rem;
   display: grid;
@@ -863,149 +874,17 @@ figcaption {
   color: var(--text-soft);
   font-size: 0.95rem;
   font-weight: 680;
-  font-variant-numeric: tabular-nums;
 }
 
-.tour-step__title {
-  grid-column: 2;
-  grid-row: 1;
-  align-self: center;
-  margin: 0;
-  font-size: clamp(1.2rem, 1.05rem + 0.7vw, 1.5rem);
-  text-wrap: balance;
+.steps h3 {
+  margin: 0.2rem 0 0.5rem;
 }
 
-.tour-step__body {
-  grid-column: 2;
-  grid-row: 2;
+.steps p {
   margin: 0;
   color: var(--muted);
   font-size: 0.97rem;
   text-wrap: pretty;
-}
-
-.tour-panel {
-  margin: 0;
-}
-
-.tour-panel img {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
-@media (min-width: 901px) {
-  /* Wider pictures than Shortlist's 0.92fr / 1.08fr: the captures are much wider than they are
-     tall, and at Shortlist's split their text came out too small to read. */
-  .tour {
-    grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
-    column-gap: clamp(2rem, 1rem + 3.5vw, 4rem);
-    align-items: center;
-  }
-
-  .tour-step {
-    grid-column: 1;
-  }
-
-  .tour-panel {
-    grid-column: 2;
-  }
-
-  /* --- pinned layout, script only ------------------------------------- */
-
-  .js-tour-ready .tour {
-    grid-template-rows: repeat(var(--tour-steps), auto);
-    align-items: start;
-  }
-
-  .js-tour-ready .tour__rail {
-    display: block;
-    position: absolute;
-    left: calc(1.125rem - 1px);
-    top: 0.5rem;
-    bottom: 0.5rem;
-    width: 2px;
-    border-radius: 2px;
-    background: var(--border);
-    overflow: hidden;
-  }
-
-  .js-tour-ready .tour__rail-fill {
-    display: block;
-    width: 100%;
-    height: 100%;
-    transform: scaleY(0);
-    transform-origin: top;
-    background: var(--accent);
-    transition: transform 0.12s linear;
-  }
-
-  .js-tour-ready .tour-step {
-    min-height: 66vh;
-    align-content: center;
-    opacity: 0.42;
-    transition: opacity 0.35s var(--ease);
-  }
-
-  .js-tour-ready .tour-step.is-active {
-    opacity: 1;
-  }
-
-  .js-tour-ready .tour-step.is-active .tour-step__num {
-    background: var(--accent);
-    border-color: transparent;
-    color: #1a1200;
-  }
-
-  /* Every panel occupies the whole second column and sticks inside it. `1 / -1`
-     needs the rows to be explicit, which is what --tour-steps is for. */
-  /* Stacked in one grid area, so each is its own box and none of them affects
-     any other's size. Giving them all ONE fixed shape is the trap: the
-     captures differ in shape, and one shared frame would either shrink the
-     tallest until the app's text is unreadable or leave the widest floating in
-     a box of empty space.
-     `object-fit: contain` stops a picture being cropped, not being shrunk. Each
-     panel keeps its own shape instead; only the height cap below ever makes one
-     letterbox, and only on a viewport too short to show it whole. */
-  .js-tour-ready .tour-panel {
-    grid-column: 2;
-    grid-row: 1 / -1;
-    align-self: start;
-    position: sticky;
-    top: calc(var(--nav-h) + 7vh);
-    /* One box for every panel, with the picture centred in it, so the frame stops
-       jumping up and down the viewport as the pictures swap. */
-    height: calc(100vh - var(--nav-h) - 14vh);
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    opacity: 0;
-    visibility: hidden;
-    transition:
-      opacity 0.35s var(--ease),
-      visibility 0.35s;
-  }
-
-  .js-tour-ready .tour-panel.is-active {
-    opacity: 1;
-    visibility: visible;
-  }
-
-  .js-tour-ready .tour-panel .frame {
-    min-height: 0;
-    max-height: 100%;
-    display: flex;
-    flex-direction: column;
-    background: var(--surface-2);
-  }
-
-  /* Only bites on a viewport too short to show a picture whole: the frame hits
-     the box height, the picture shrinks inside it, and `contain` letterboxes it
-     rather than cropping. */
-  .js-tour-ready .tour-panel img {
-    min-height: 0;
-    object-fit: contain;
-  }
 }
 
 /* -------------------------------------------------------- closing call -- */
@@ -2088,8 +1967,7 @@ figcaption {
   margin: 0;
 }
 /* The three players side by side are 4.5 times as wide as they are tall: across a phone each player
-   is a postage stamp. Below 901px the strip keeps a readable width and scrolls sideways, as the
-   tour's pictures do; the caption links each player at full size. */
+   is a postage stamp. Below 901px the strip keeps a readable width and scrolls sideways; the caption links each player at full size. */
 @media (max-width: 900px) {
   .players__scroll {
     overflow-x: auto;
@@ -2109,7 +1987,8 @@ figcaption {
   margin-inline: auto;
 }
 .players figcaption,
-.pair figcaption {
+.pair figcaption,
+.video figcaption {
   margin-top: 0.9rem;
   text-align: center;
   color: var(--muted);
@@ -2158,44 +2037,6 @@ figcaption {
 }
 .hero__meta a:hover {
   color: var(--text);
-}
-
-/* Each tour picture links to the full-size capture, for a closer look. */
-.tour-panel__shot {
-  display: block;
-  cursor: zoom-in;
-}
-
-/* In the pinned layout the frame is a flex column that shrinks the picture to fit a short
-   viewport; the link sits between them, so it has to pass that on. */
-@media (min-width: 901px) {
-  .js-tour-ready .tour-panel__shot {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-}
-
-/* One column (phones, small tablets): fitted to the width, a capture's app text came out a third of
-   its size and couldn't be read. Below 901px each picture is shown at 0.6 of its own size or the
-   column width, whichever is larger, and scrolls sideways inside its frame. The cut-off edge shows
-   there is more; a tap opens the whole capture. --shot-w is the capture's CSS width (tour.yml). */
-@media (max-width: 900px) {
-  .tour-panel__shot {
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-  }
-  .tour-panel__shot img {
-    width: max(100%, calc(var(--shot-w) * 0.6));
-    max-width: none;
-  }
-}
-/* The pinned tour's rail runs down through the centre of every step number. The rail is positioned
-   and the numbers weren't, so it painted over them and struck each digit through. */
-.tour-step__num {
-  position: relative;
-  z-index: 1;
 }
 
 /* The compose file is three times the docker run's length; each block keeps its own height rather
