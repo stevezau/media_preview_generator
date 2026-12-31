@@ -4,7 +4,7 @@ heading: Credits
 description: The open films in this site's screenshots and preview thumbnails, their licences and authors, and the work this site builds on.
 ---
 
-The screenshots on this site show these films, used under their Creative Commons licences.
+The screenshots and the video on this site show these films, used under their Creative Commons licences.
 
 ## Films
 
@@ -21,7 +21,7 @@ Changes made: frames were extracted and scaled down to make preview thumbnails, 
 
 ## The video
 
-The video on the home page shows short excerpts from Tears of Steel, Sintel, Big Buck Bunny, Elephants Dream and Cosmos Laundromat, under the licences above, and from these. The films were cropped, scaled and shortened.
+The video on the home page shows short excerpts from Tears of Steel, Sintel, Big Buck Bunny, Elephants Dream and Cosmos Laundromat, credited above, and from the three Caminandes films below. All were cropped, scaled and shortened.
 
 - **Caminandes: Llama Drama** (2013), by Pablo Vazquez, Beorn Leonard and Francesco Siddi. (CC) Caminandes \| caminandes.com. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://commons.wikimedia.org/wiki/File:Caminandes-_Llama_Drama_-_Short_Movie.ogv).
 - **Caminandes: Gran Dillama** (2013). (CC) Blender Foundation \| caminandes.com. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://studio.blender.org/films/caminandes-2/).

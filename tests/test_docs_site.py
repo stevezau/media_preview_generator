@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import struct
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -712,6 +713,18 @@ class TestLanding:
         head = path.read_bytes()[:4096]
         assert b"moov" in head and b"mdat" not in head[: head.index(b"moov")]
         assert path.stat().st_size <= 10 * 1024 * 1024
+
+    def test_the_length_the_page_gives_is_the_videos(self, site: Path) -> None:
+        # The "mvhd" box: version and flags, two dates, then the timescale and the duration in it, 4 bytes each.
+        (path,) = (DOCS_DIR / "videos").iterdir()
+        data = path.read_bytes()
+        start = data.index(b"mvhd") + 4
+        assert data[start] == 0, "a version 1 box has 8-byte fields"
+        timescale, duration = struct.unpack(">II", data[start + 12 : start + 20])
+        minutes, seconds = divmod(round(duration / timescale), 60)
+        home = (site / "index.html").read_text(encoding="utf-8")
+        assert f'"duration": "PT{minutes}M{seconds}S"' in home
+        assert f"<figcaption>{minutes * 60 + seconds} seconds, " in home
 
     def test_the_credits_page_names_the_series_and_the_music_in_the_video(self, site: Path) -> None:
         page = html.unescape((site / "credits" / "index.html").read_text(encoding="utf-8"))

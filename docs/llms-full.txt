@@ -56,7 +56,7 @@ Takes preview thumbnails, Skip Intro and Skip Credits detection and audio analys
 
 ## How it works
 
-1. **A new file arrives.** Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the Automation page gives it. Sonarr, Radarr, Plex, Emby and Jellyfin can share one URL. Scheduled scans and a hand-picked list work too.
+1. **A new file arrives.** Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the Automation page gives it. Sonarr, Radarr, Plex, Emby and Jellyfin can share one URL. Schedules and a hand-picked list work too.
 2. **Your GPU makes the previews.** FFmpeg reads the file once on the GPU and tone-maps HDR, however many servers hold it. If one GPU can't decode a file, your other GPUs try it, then the CPU. The GPU can be in another machine.
 3. **Each server gets its previews.** The app finds each Plex, Emby and Jellyfin library that holds the file, writes that server's own format and tells the server to pick it up.
 4. **It waits for slow servers.** A server that hasn't indexed the new file yet is tried again after 1, 2, 5, 15 and 60 minutes by default. Files whose previews are current are skipped next time.
@@ -7435,7 +7435,7 @@ Source: https://mediapreviewgenerator.dev/credits/
 
 The open films in this site's screenshots and preview thumbnails, their licences and authors, and the work this site builds on.
 
-The screenshots on this site show these films, used under their Creative Commons licences.
+The screenshots and the video on this site show these films, used under their Creative Commons licences.
 
 ## Films
 
@@ -7450,7 +7450,7 @@ Changes made: frames were extracted and scaled down to make preview thumbnails, 
 
 ## The video
 
-The video on the home page shows short excerpts from Tears of Steel, Sintel, Big Buck Bunny, Elephants Dream and Cosmos Laundromat, under the licences above, and from these. The films were cropped, scaled and shortened.
+The video on the home page shows short excerpts from Tears of Steel, Sintel, Big Buck Bunny, Elephants Dream and Cosmos Laundromat, credited above, and from the three Caminandes films below. All were cropped, scaled and shortened.
 
 - **Caminandes: Llama Drama** (2013), by Pablo Vazquez, Beorn Leonard and Francesco Siddi. (CC) Caminandes \| caminandes.com. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://commons.wikimedia.org/wiki/File:Caminandes-_Llama_Drama_-_Short_Movie.ogv).
 - **Caminandes: Gran Dillama** (2013). (CC) Blender Foundation \| caminandes.com. Licence: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). [Source](https://studio.blender.org/films/caminandes-2/).

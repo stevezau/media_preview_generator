@@ -2,8 +2,8 @@
 - title: A new file arrives
   body: >-
     Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the
-    Automation page gives it. Sonarr, Radarr, Plex, Emby and Jellyfin can share one URL. Scheduled scans
-    and a hand-picked list work too.
+    Automation page gives it. Sonarr, Radarr, Plex, Emby and Jellyfin can share one URL. Schedules and
+    a hand-picked list work too.
 - title: Your GPU makes the previews
   body: >-
     FFmpeg reads the file once on the GPU and tone-maps HDR, however many servers hold it. If one GPU

@@ -22,7 +22,7 @@ This app does that work on your spare GPUs and CPUs, on the same machine or anot
 
 [![A new episode is processed on a gaming PC, then Plex, Jellyfin and Emby get its previews, intro and credits. Then the players: preview thumbnails while scrubbing in Plex, and Skip Intro and Skip Credits in Jellyfin](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/video-clip.webp)](https://mediapreviewgenerator.dev/#how-it-works)
 
-[Watch the whole video](https://mediapreviewgenerator.dev/#how-it-works) (68 seconds).
+[Watch the whole video](https://mediapreviewgenerator.dev/#how-it-works).
 
 _Caminandes: Gran Dillama, (CC) Blender Foundation | caminandes.com,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)._
