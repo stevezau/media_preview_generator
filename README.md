@@ -30,7 +30,7 @@
   </p>
 </div>
 
-https://github.com/user-attachments/assets/f14377e5-ca01-4c30-8614-ae596c5fae3e
+[![Watch the video: a new episode is processed once on a gaming PC, and Plex, Jellyfin and Emby all get its previews, intro and credits](docs/images/video-play.webp)](https://github.com/user-attachments/assets/f14377e5-ca01-4c30-8614-ae596c5fae3e)
 
 <sub>[Credits for the films and music](docs/credits.md#the-video)</sub>
 

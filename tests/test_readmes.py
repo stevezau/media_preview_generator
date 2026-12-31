@@ -75,9 +75,11 @@ class TestReadme:
         assert "filter" not in parse_qs(urlsplit(_shields()["release"]).query)
 
     def test_hero_is_the_video_with_a_link_to_its_credits(self) -> None:
-        # GitHub shows a player only for a video uploaded to GitHub, and only when its address is alone on a line.
+        # github.com swaps a link to a video uploaded to GitHub for a player when it is alone in its paragraph. The
+        # GitHub app doesn't, and shows what the link holds: a picture here, where a bare address was a line of text.
         assert re.search(
-            r"\n\nhttps://github\.com/user-attachments/assets/[0-9a-f-]+\n\n<sub>\[[^\]]+\]\(docs/credits\.md#the-video\)</sub>\n",
+            r"\n\n\[!\[[^\]]+\]\(docs/images/video-play\.webp\)\]\(https://github\.com/user-attachments/assets/[0-9a-f-]+\)"
+            r"\n\n<sub>\[[^\]]+\]\(docs/credits\.md#the-video\)</sub>\n",
             README,
         )
 
