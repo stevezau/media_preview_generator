@@ -30,9 +30,7 @@
   </p>
 </div>
 
-[![A new episode is processed on a gaming PC, then Plex, Jellyfin and Emby get its previews, intro and credits. Then the players: preview thumbnails while scrubbing in Plex, and Skip Intro and Skip Credits in Jellyfin](docs/images/video-clip.webp)](https://mediapreviewgenerator.dev/#how-it-works)
-
-[Watch the whole video](https://mediapreviewgenerator.dev/#how-it-works).
+[![Watch the video: a new episode is processed once on a gaming PC, and Plex, Jellyfin and Emby all get its previews, intro and credits](docs/images/video-play.webp)](https://www.youtube.com/watch?v=rbiE7f-SCQs)
 
 <sub>Caminandes: Gran Dillama, (CC) Blender Foundation | caminandes.com,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
