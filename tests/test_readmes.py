@@ -79,7 +79,8 @@ class TestReadme:
         # GitHub app doesn't, and shows what the link holds: a picture here, where a bare address was a line of text.
         assert re.search(
             r"\n\n\[!\[[^\]]+\]\(docs/images/video-play\.webp\)\]\(https://github\.com/user-attachments/assets/[0-9a-f-]+\)"
-            r"\n\n<sub>\[[^\]]+\]\(docs/credits\.md#the-video\)</sub>\n",
+            r"\n\n<sub>\[Watch on YouTube\]\(https://www\.youtube\.com/watch\?v=rbiE7f-SCQs\) &middot; "
+            r"\[[^\]]+\]\(docs/credits\.md#the-video\)</sub>\n",
             README,
         )
 
