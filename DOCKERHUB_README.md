@@ -1,8 +1,8 @@
 <!-- The Docker Hub "Full Description", synced by CI (ci.yml update-dockerhub-description) on each
      release tag. It is README.md with every link and image made absolute (Docker Hub has no repository
-     to resolve a relative path against) and without the badge block or centred HTML. Three differences
-     are deliberate: the logo is a sized <img> of the PNG, the captions are _italics_ rather than
-     HTML sub tags, and the Image tags section is Docker-only. tests/test_readmes.py fails when the
+     to resolve a relative path against) and without the badge block or centred HTML. Four differences
+     are deliberate: the logo is a sized <img> of the PNG, a picture that opens YouTube stands in for the
+     video, the captions are _italics_ rather than HTML sub tags, and the Image tags section is Docker-only. tests/test_readmes.py fails when the
      sections the two files share drift apart, so edit both. -->
 
 <img src="https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/icon.png" alt="" width="96" height="96">
