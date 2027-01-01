@@ -90,12 +90,14 @@ def job_verdict(
         parts = [left_text, *([f"{other_failures} file(s) failed"] if other_failures > 0 else []), *details]
         return Verdict(successes, not successes, " | ".join(parts))
     if (failed or missing) and not successes:
+        # "All" only when the job had no file besides these.
+        every = "" if not_run else "All "
         if not missing:
-            message = f"All {failed} file(s) failed. See the Files panel."
+            message = f"{every}{failed} file(s) failed. See the Files panel."
         elif not failed:
-            message = f"All {missing} file(s) weren't found on disk. See each file's reason in the Files panel."
+            message = f"{every}{missing} file(s) weren't found on disk. See each file's reason in the Files panel."
         else:
-            message = f"All {failed + missing} file(s) failed or weren't found on disk. See the Files panel."
+            message = f"{every}{failed + missing} file(s) failed or weren't found on disk. See the Files panel."
         return Verdict(0, True, " | ".join([message, *details]))
     parts = ([f"{failed} file(s) failed"] if failed else []) + details
     return Verdict(successes, False, " | ".join(parts) or None)

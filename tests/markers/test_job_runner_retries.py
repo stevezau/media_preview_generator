@@ -371,13 +371,26 @@ class TestLibraryRetry:
         store.get_file.assert_not_called()
 
     @pytest.mark.parametrize(
-        ("outcome", "failed"),
-        [({"markers_left_to_job": 1}, False), ({"markers_left_to_job": 1, "failed": 1}, True)],
-        ids=["alone", "beside-a-failed-file"],
+        ("outcome", "failed", "text"),
+        [
+            ({"markers_left_to_job": 1}, False, None),
+            ({"markers_left_to_job": 5, "failed": 1}, True, "1 file(s) failed. See the Files panel."),
+            (
+                {"markers_left_to_job": 5, "skipped_file_not_found": 1},
+                True,
+                "1 file(s) weren't found on disk. See each file's reason in the Files panel.",
+            ),
+            (
+                {"markers_left_to_job": 5, "failed": 1, "skipped_file_not_found": 2},
+                True,
+                "3 file(s) failed or weren't found on disk. See the Files panel.",
+            ),
+        ],
+        ids=["alone", "beside-a-failed-file", "beside-a-missing-file", "beside-both"],
     )
-    def test_a_file_left_to_a_paused_job_is_not_counted_as_done(self, outcome, failed):
+    def test_a_file_left_to_a_paused_job_is_not_counted_as_done(self, outcome, failed, text):
         verdict = job_verdict(outcome, [])
-        assert (verdict.successes, verdict.failed) == (0, failed)
+        assert verdict == (0, failed, text)
         assert "markers_left_to_job" in NOT_DECIDED_OUTCOMES
 
     def test_stable_reason_code_is_recognised_whatever_the_message(self, env, retry_env):
