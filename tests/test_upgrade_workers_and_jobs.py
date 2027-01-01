@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,8 @@ _JOBS_TABLE = """CREATE TABLE jobs (
     publishers_json TEXT NOT NULL DEFAULT '[]', parent_schedule_id TEXT NOT NULL DEFAULT '',
     kind TEXT NOT NULL DEFAULT 'previews')"""
 
-_CREATED = "2026-12-01T10:00:00+00:00"
+# Today, because the job store deletes finished jobs older than its retention when it opens.
+_CREATED = datetime.now(UTC).isoformat()
 
 
 def _write_jobs(config_dir, *rows: dict) -> None:
