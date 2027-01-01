@@ -8,12 +8,12 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from itertools import pairwise
 
+from ..allowed_paths import server_library_roots
 from ..audio_jobs.settings import library_chosen
 from ..config.paths import is_path_excluded
 from ..loudness.settings import load_server_loudness, loudness_libraries
 from ..markers.ownership import marker_libraries
 from ..markers.settings import library_allowed, load_server
-from ..path_mapping import local_folders
 from ..processing.preview_sources import MOVIE_LIBRARY_KINDS
 from ..servers.base import PHOTO_LIBRARY_KIND, Library, ServerConfig, ServerType, chapter_thumbnails_on
 from ..servers.ownership import paths_in_libraries
@@ -173,12 +173,6 @@ def _excludes(rule: str, path: str) -> bool:
     return is_path_excluded(path, [{"value": rule, "type": "path"}])
 
 
-def _inside_saved(folder: str, saved: Collection[str]) -> bool:
-    """Whether ``folder`` is a saved library folder or lies in one."""
-    # The matcher takes a rule of "/" to match nothing, but a library saved as "/" holds every folder.
-    return any(held == "/" or _excludes(held, f"{folder}/{_PROBE}") for held in saved)
-
-
 def _reaches_saved(folder: str, saved: Collection[str]) -> bool:
     """Whether excluding ``folder`` would skip files in a saved library folder."""
     return any(_excludes(folder, f"{held.rstrip('/')}/{_PROBE}") for held in saved)
@@ -204,7 +198,7 @@ def name_folders(cfg: ServerConfig, paths: Collection[str]) -> tuple[tuple[str, 
         Up to three folders, the one with the most files first; True when there are more, or when some files are in
         no folder that can be named.
     """
-    saved = [folder for library in cfg.libraries for folder in local_folders(library.remote_paths, cfg.path_mappings)]
+    saved = server_library_roots(cfg)
     by_root: defaultdict[str, list[tuple[str, ...]]] = defaultdict(list)
     unnamed = 0
     for path in paths:
@@ -227,7 +221,8 @@ def name_folders(cfg: ServerConfig, paths: Collection[str]) -> tuple[tuple[str, 
         # A bare root is never worth excluding, so it is only ever split.
         if shared:
             folder = "/".join((root.rstrip("/"), *shared) if root else shared)
-            if _inside_saved(folder, saved):
+            # In a saved folder of any library, whichever features go to it.
+            if paths_in_libraries([f"{folder}/{_PROBE}"], cfg):
                 unnamed += len(folders)
                 return
             if not _reaches_saved(folder, saved) and not _cannot_retype(folder):

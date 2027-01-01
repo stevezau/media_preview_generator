@@ -469,10 +469,9 @@ def _tally_library(
     voice_unavailable: str = "",
     older: Mapping[Feature, frozenset[str]] | None = None,
     kept_items: Mapping[Feature, frozenset[str]] | None = None,
-    outside: Mapping[Feature, frozenset[str]] | None = None,
 ) -> tuple[LibraryResult, list[TodoFile]]:
     unreadable = unreadable or {}
-    outside = outside or {}
+    outside = outside_folders(cfg, [part.path for part in parts])
     older = older or {}
     kept_items = kept_items or {}
     cells = scope.cells(Cell(CellState.COUNTED))
@@ -493,7 +492,7 @@ def _tally_library(
         todo.append(TodoFile(feature, part.path, part.title, str(part.item_id), not_showing, scope.library_id))
 
     def add_unfinished(feature: Feature, part: _Part) -> None:
-        if part.path in outside.get(feature, ()):
+        if part.path in outside[feature]:
             not_covered[feature].append(part.path)
         else:
             add_todo(feature, part)
@@ -562,7 +561,7 @@ def _tally_library(
                     add_unfinished(feature, part)
                 continue
             # A redo skips a file no saved folder holds, so counting it would never clear.
-            if part.path not in outside.get(feature, ()):
+            if part.path not in outside[feature]:
                 cell.older += key in older.get(feature, ()) and str(part.item_id) not in kept_items.get(feature, ())
     set_not_covered(cfg, cells, not_covered)
     return LibraryResult(scope.library_id, scope.name, scope.kind, len(parts), cells), todo
@@ -635,10 +634,9 @@ def _count_from_db(
             libraries.append(scope.uncounted(CellState.UNAVAILABLE, reason))
             continue
         try:
-            library_parts = by_library.get(scope.library_id, [])
             result, library_todo = _tally_library(
                 scope,
-                library_parts,
+                by_library.get(scope.library_id, []),
                 rows,
                 nothing_found,
                 cfg=cfg,
@@ -650,7 +648,6 @@ def _count_from_db(
                 voice_unavailable=voice_unavailable,
                 older=older,
                 kept_items=kept_items,
-                outside=outside_folders(cfg, [part.path for part in library_parts]),
             )
         except Exception as exc:  # one library failing must not hide the others
             logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
