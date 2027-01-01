@@ -1624,9 +1624,9 @@ You can also [share chapter times and times you set](https://mediapreviewgenerat
 - It runs on any [worker group](https://mediapreviewgenerator.dev/guides/#worker-groups-and-availability) that allows Intro & Credits, in the same job queue
   and with the same priorities as previews.
 
-When another Intro & Credits job is already detecting a file's markers, this job waits for it and checks the file again
-once that job has finished. If that job has been stopped by its schedule's stop time, this job leaves the file to it and
-finishes without it.
+When another Intro & Credits job is already detecting a file's markers, this job waits and checks the file again once
+that job is done with the file. If that job has been stopped by its schedule's stop time, this job leaves the file to it
+and finishes without it.
 
 After an update improves detection, older results are kept unless you choose to redo them. See
 [After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)
@@ -1704,7 +1704,7 @@ New files in enabled libraries get a loudness job from webhooks. A schedule make
 
 The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
 
-When another loudness job is already analysing a file, this job waits for it and checks the file again once that job has finished. A file that job analysed is not analysed again.
+When another loudness job is already analysing a file, this job waits and checks the file again once that job is done with the file. A file that job analysed is not analysed again.
 If that job has been stopped by its schedule's stop time, this job leaves the file to it and finishes without it.
 
 | To analyse | On the Dashboard |
@@ -1855,7 +1855,7 @@ New files in enabled libraries get a voice activity job from webhooks. A schedul
 
 The job doesn't wait for the file's previews. A webhook's job first waits for the webhook delay.
 
-When another voice activity job is already analysing a file, this job waits for it and checks the file again once that job has finished. A file that job analysed is not analysed again.
+When another voice activity job is already analysing a file, this job waits and checks the file again once that job is done with the file. A file that job analysed is not analysed again.
 If that job has been stopped by its schedule's stop time, this job leaves the file to it and finishes without it.
 
 | To process | On the Dashboard |
@@ -5347,7 +5347,8 @@ Per-file outcomes, in the job's Files panel and progress breakdown:
 | `markers_no_owners` | No server with Intro & Credits on | No such server holds this file. |
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
 | `skipped_source_gone` | Gone from disk | A newer file replaced it. No retry. |
-| `markers_skipped` | Skipped | No owning server can take markers now ([capability states](https://mediapreviewgenerator.dev/guides/#troubleshooting-intro--credits)), the file is an extra, or a paused job is detecting its markers. |
+| `markers_skipped` | Skipped | No owning server can take markers now ([capability states](https://mediapreviewgenerator.dev/guides/#troubleshooting-intro--credits)), or the file is an extra. |
+| `markers_left_to_job` | Left to another job | A paused job is detecting this file's markers. Run the job again later if the file still needs it. |
 | `failed` | Failed | Processing failed. |
 | `partly_failed` | Partly failed | One server has the markers and another failed. |
 
@@ -5635,7 +5636,8 @@ Loudness jobs have `kind` `loudness` and share the queue, priorities, pause and 
 | `loudness_no_owners` | No Plex server with loudness on has the file in a chosen library. |
 | `loudness_not_in_library` | Plex hasn't added the file yet. A retry job checks again. |
 | `loudness_waiting` | Plex's database couldn't be written just then. A retry job checks again. |
-| `loudness_skipped` | A trailer or other extra, or a file a paused job is analysing. |
+| `loudness_skipped` | A trailer or other extra. |
+| `loudness_left_to_job` | A paused job is analysing this file. Run the job again later if the file still needs it. |
 | `skipped_file_not_found` | The file isn't on disk. A retry job checks a webhook's file again. |
 | `skipped_source_gone` | A newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | A track couldn't be analysed or written (the reason names it). |
@@ -5684,7 +5686,8 @@ Voice activity jobs have `kind` `voice`, share the queue and hold the same `conf
 | `voice_no_owners` | No Plex server with voice activity on has the file in a chosen library. |
 | `voice_not_in_library` | Plex hasn't added the file yet. A retry job checks again. |
 | `voice_waiting` | Plex's database couldn't be written just then. A retry job checks again. |
-| `voice_skipped` | A trailer or other extra, or a file a paused job is analysing. |
+| `voice_skipped` | A trailer or other extra. |
+| `voice_left_to_job` | A paused job is analysing this file. Run the job again later if the file still needs it. |
 | `skipped_file_not_found` | The file isn't on disk. A retry job checks a webhook's file again. |
 | `skipped_source_gone` | A newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | The audio couldn't be analysed or stored (the reason says why). |

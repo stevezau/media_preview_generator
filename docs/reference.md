@@ -660,7 +660,8 @@ Per-file outcomes, in the job's Files panel and progress breakdown:
 | `markers_no_owners` | No server with Intro & Credits on | No such server holds this file. |
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
 | `skipped_source_gone` | Gone from disk | A newer file replaced it. No retry. |
-| `markers_skipped` | Skipped | No owning server can take markers now ([capability states](guides.md#troubleshooting-intro--credits)), the file is an extra, or a paused job is detecting its markers. |
+| `markers_skipped` | Skipped | No owning server can take markers now ([capability states](guides.md#troubleshooting-intro--credits)), or the file is an extra. |
+| `markers_left_to_job` | Left to another job | A paused job is detecting this file's markers. Run the job again later if the file still needs it. |
 | `failed` | Failed | Processing failed. |
 | `partly_failed` | Partly failed | One server has the markers and another failed. |
 
@@ -948,7 +949,8 @@ Loudness jobs have `kind` `loudness` and share the queue, priorities, pause and 
 | `loudness_no_owners` | No Plex server with loudness on has the file in a chosen library. |
 | `loudness_not_in_library` | Plex hasn't added the file yet. A retry job checks again. |
 | `loudness_waiting` | Plex's database couldn't be written just then. A retry job checks again. |
-| `loudness_skipped` | A trailer or other extra, or a file a paused job is analysing. |
+| `loudness_skipped` | A trailer or other extra. |
+| `loudness_left_to_job` | A paused job is analysing this file. Run the job again later if the file still needs it. |
 | `skipped_file_not_found` | The file isn't on disk. A retry job checks a webhook's file again. |
 | `skipped_source_gone` | A newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | A track couldn't be analysed or written (the reason names it). |
@@ -997,7 +999,8 @@ Voice activity jobs have `kind` `voice`, share the queue and hold the same `conf
 | `voice_no_owners` | No Plex server with voice activity on has the file in a chosen library. |
 | `voice_not_in_library` | Plex hasn't added the file yet. A retry job checks again. |
 | `voice_waiting` | Plex's database couldn't be written just then. A retry job checks again. |
-| `voice_skipped` | A trailer or other extra, or a file a paused job is analysing. |
+| `voice_skipped` | A trailer or other extra. |
+| `voice_left_to_job` | A paused job is analysing this file. Run the job again later if the file still needs it. |
 | `skipped_file_not_found` | The file isn't on disk. A retry job checks a webhook's file again. |
 | `skipped_source_gone` | A newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | The audio couldn't be analysed or stored (the reason says why). |

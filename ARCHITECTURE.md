@@ -79,12 +79,14 @@ Inside `media_preview_generator/`, start here:
   list (`FileMustWait`) but goes on as soon as what it waits for is done. One whose chapter thumbnails need Plex to
   analyse it first then goes straight to a worker, after 5 minutes at the latest. One that another job is making is
   checked again, after 10 minutes at the latest. While more than 10 files are ahead of it at Plex, a file keeps its
-  worker for up to 30 seconds first, which slows a big scan down to Plex's pace.
+  worker for up to 30 seconds first, which slows a big scan down to Plex's pace. A preview's CPU rerun waits on its
+  worker.
 - **A file another job of its kind has is waited for without a worker.** For loudness, voice activity and Intro &
   Credits, a file that another job of the same kind is working on is held the same way (`FileMustWait`) and checked again
-  when that job is done with it. When that job is paused with the file stopped where it is
-  (`file_waits.holder_paused`), the waiting job leaves the file to it and finishes without it, with no retry. A CPU
-  rerun waits on its worker.
+  when that job is done with it. When that job is paused with the file stopped where it is, and the waiting job isn't
+  paused too (`file_waits.left_to_paused_job`), the waiting job finishes without it (outcome `*_left_to_job`), with no
+  retry; an Intro & Credits file already held for Plex's busy database keeps that retry. An Intro & Credits CPU rerun
+  waits for the file on its worker.
 - **Atomic writes.** A preview is built beside its target and renamed over it, so a crash leaves the old one.
 - **Skip what is current.** The `.meta` note beside an Emby or Jellyfin preview records the source file's identity. Plex's
   path comes from the file's hash, so a changed file lands at a new path.
