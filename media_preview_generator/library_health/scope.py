@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import unicodedata
+from collections import defaultdict
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
+from itertools import pairwise
 
 from ..audio_jobs.settings import library_chosen
 from ..config.paths import is_path_excluded
-from ..loudness.settings import load_server_loudness
+from ..loudness.settings import load_server_loudness, loudness_libraries
+from ..markers.ownership import marker_libraries
 from ..markers.settings import library_allowed, load_server
+from ..path_mapping import local_folders
 from ..processing.preview_sources import MOVIE_LIBRARY_KINDS
-from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType, chapter_thumbnails_on
-from ..voice.settings import load_server_voice
+from ..servers.base import PHOTO_LIBRARY_KIND, Library, ServerConfig, ServerType, chapter_thumbnails_on
+from ..servers.ownership import paths_in_libraries
+from ..utils import normalise_server_path
+from ..voice.settings import load_server_voice, voice_libraries
 from .models import Cell, CellState, Feature, LibraryResult, error_reason
+
+_NAMED_FOLDERS = 3
+# A file name no real folder has: a probe called "x" would take a library saved as ".../x" for one of its files.
+_PROBE = "\x01"
 
 
 @dataclass(frozen=True)
@@ -114,3 +125,132 @@ def excluded(cfg: ServerConfig) -> Callable[[str], bool]:
     """A predicate for paths this server's exclude rules skip."""
     rules = cfg.exclude_paths
     return lambda path: is_path_excluded(path, rules)
+
+
+def outside_folders(cfg: ServerConfig, paths: Collection[str]) -> dict[Feature, frozenset[str]]:
+    """Per feature whose job matches files to libraries by their saved folders, the paths no such folder holds.
+
+    Matched the way the jobs match, so a file counted as to do is one a job will take.
+
+    Args:
+        cfg: The server's saved configuration.
+        paths: Local paths of the files.
+
+    Returns:
+        Intro and credits, and on Plex loudness and voice activity too, each with its uncovered paths.
+    """
+
+    def uncovered(libraries: list[Library]) -> frozenset[str]:
+        return frozenset(paths) - paths_in_libraries(paths, replace(cfg, libraries=libraries))
+
+    markers = uncovered(marker_libraries(cfg))
+    outside = {Feature.INTRO: markers, Feature.CREDITS: markers}
+    if cfg.type == ServerType.PLEX:
+        outside[Feature.LOUDNESS] = uncovered(loudness_libraries(cfg))
+        outside[Feature.VOICE] = uncovered(voice_libraries(cfg))
+    return outside
+
+
+# A folder as its root ("/", a drive, a "//server/share") and the names below it.
+_Folder = tuple[str, tuple[str, ...]]
+
+
+def _split_folder(path: str) -> _Folder:
+    """``path`` in the form the exclude rules compare, so a folder put together from it works as a rule."""
+    text = unicodedata.normalize("NFC", normalise_server_path(path))
+    parts = [part for part in text.split("/") if part]
+    if text.startswith("//"):
+        return "//" + "/".join(parts[:2]), tuple(parts[2:])
+    if text.startswith("/"):
+        return "/", tuple(parts)
+    if parts and parts[0].endswith(":"):
+        return parts[0], tuple(parts[1:])
+    return "", tuple(parts)
+
+
+def _excludes(rule: str, path: str) -> bool:
+    """Whether typing ``rule`` into Exclude paths would skip ``path``, as the jobs decide it."""
+    return is_path_excluded(path, [{"value": rule, "type": "path"}])
+
+
+def _inside_saved(folder: str, saved: Collection[str]) -> bool:
+    """Whether ``folder`` is a saved library folder or lies in one."""
+    # The matcher takes a rule of "/" to match nothing, but a library saved as "/" holds every folder.
+    return any(held == "/" or _excludes(held, f"{folder}/{_PROBE}") for held in saved)
+
+
+def _reaches_saved(folder: str, saved: Collection[str]) -> bool:
+    """Whether excluding ``folder`` would skip files in a saved library folder."""
+    return any(_excludes(folder, f"{held.rstrip('/')}/{_PROBE}") for held in saved)
+
+
+def _cannot_retype(folder: str) -> bool:
+    """Whether someone reading ``folder`` on the page could not type it back as a rule that means the same."""
+    # The tooltip shows a run of spaces as one, and a saved rule loses the spaces at its ends.
+    return any(
+        part != part.strip() or any(a.isspace() and b.isspace() for a, b in pairwise(part))
+        for part in folder.split("/")
+    )
+
+
+def name_folders(cfg: ServerConfig, paths: Collection[str]) -> tuple[tuple[str, ...], bool]:
+    """A few folders that say where files are, each safe to type into Exclude paths.
+
+    Args:
+        cfg: The server's saved configuration.
+        paths: Files outside the saved library folders.
+
+    Returns:
+        Up to three folders, the one with the most files first; True when there are more, or when some files are in
+        no folder that can be named.
+    """
+    saved = [folder for library in cfg.libraries for folder in local_folders(library.remote_paths, cfg.path_mappings)]
+    by_root: defaultdict[str, list[tuple[str, ...]]] = defaultdict(list)
+    unnamed = 0
+    for path in paths:
+        root, parts = _split_folder(path)
+        if parts:
+            by_root[root].append(parts[:-1])
+        else:
+            unnamed += 1
+
+    named: list[tuple[int, str]] = []
+
+    def visit(root: str, folders: list[tuple[str, ...]]) -> None:
+        nonlocal unnamed
+        depth = 0
+        for names in zip(*folders, strict=False):
+            if len(set(names)) > 1:
+                break
+            depth += 1
+        shared = folders[0][:depth]
+        # A bare root is never worth excluding, so it is only ever split.
+        if shared:
+            folder = "/".join((root.rstrip("/"), *shared) if root else shared)
+            if _inside_saved(folder, saved):
+                unnamed += len(folders)
+                return
+            if not _reaches_saved(folder, saved) and not _cannot_retype(folder):
+                named.append((len(folders), folder))
+                return
+        children: defaultdict[str, list[tuple[str, ...]]] = defaultdict(list)
+        for parts in folders:
+            if len(parts) > depth:
+                children[parts[depth]].append(parts)
+            else:
+                unnamed += 1
+        for child in children.values():
+            visit(root, child)
+
+    for root, folders in by_root.items():
+        visit(root, folders)
+    ranked = [folder for _count, folder in sorted(named, key=lambda item: (-item[0], item[1]))]
+    return tuple(ranked[:_NAMED_FOLDERS]), len(ranked) > _NAMED_FOLDERS or unnamed > 0
+
+
+def set_not_covered(cfg: ServerConfig, cells: Mapping[Feature, Cell], paths: Mapping[Feature, Collection[str]]) -> None:
+    """Record on each cell the files its job skips for being outside the saved library folders."""
+    for feature, skipped in paths.items():
+        cell = cells[feature]
+        cell.not_covered = len(skipped)
+        cell.not_covered_folders, cell.not_covered_more_folders = name_folders(cfg, skipped)

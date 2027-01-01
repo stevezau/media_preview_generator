@@ -52,7 +52,7 @@ def check(tmp_path, monkeypatch, video, store):
             enabled=True,
             url="http://x",
             auth={},
-            libraries=[Library(id="2", name="TV", remote_paths=(), enabled=True, kind="show")],
+            libraries=[Library(id="2", name="TV", remote_paths=("/",), enabled=True, kind="show")],
             output={"plex_config_folder": str(tmp_path / "plex")},
             markers=_MARKERS_ON,
         )

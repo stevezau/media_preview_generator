@@ -75,12 +75,15 @@ class Cell:
     waiting: int = 0  # Plex previews only: made, and Plex hasn't read them yet
     cant_do: int = 0  # files a job can't do as they are now: unreadable, or refused by the chapter step
     older: int = 0  # of done and nothing_found: results an earlier version made (intro and credits only)
+    not_covered: int = 0  # files no saved library folder holds, which the feature's job therefore skips
+    not_covered_folders: tuple[str, ...] = ()  # where they are, at most three folders
+    not_covered_more_folders: bool = False  # they are in more folders than those
     reason: str = ""  # shown for OFF / NOT_APPLICABLE / UNAVAILABLE / ERROR
 
     @property
     def todo(self) -> int:
-        """Files still to do: not done, not already searched with nothing found, and not impossible."""
-        return max(self.total - self.done - self.nothing_found - self.cant_do, 0)
+        """Files still to do: not done, not searched with nothing found, not impossible and not skipped by the job."""
+        return max(self.total - self.done - self.nothing_found - self.cant_do - self.not_covered, 0)
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-ready form, including the computed ``todo``."""
@@ -93,6 +96,9 @@ class Cell:
             "waiting": self.waiting,
             "cant_do": self.cant_do,
             "older": self.older,
+            "not_covered": self.not_covered,
+            "not_covered_folders": list(self.not_covered_folders),
+            "not_covered_more_folders": self.not_covered_more_folders,
             "reason": self.reason,
             "todo": self.todo,
         }
@@ -112,6 +118,9 @@ class Cell:
             waiting=data.get("waiting", 0),
             cant_do=data.get("cant_do", 0),
             older=data.get("older", 0),
+            not_covered=data.get("not_covered", 0),
+            not_covered_folders=tuple(data.get("not_covered_folders", ())),
+            not_covered_more_folders=data.get("not_covered_more_folders", False),
             reason=data.get("reason", ""),
         )
 

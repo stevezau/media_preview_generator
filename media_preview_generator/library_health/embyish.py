@@ -24,7 +24,7 @@ from ..servers.base import MediaServer, ServerConfig, ServerType
 from .disk import UNANSWERED_LIMIT, DiskLook, unseen_previews
 from .markers_db import nfc_path
 from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile
-from .scope import LibraryScope, excluded, library_scopes
+from .scope import LibraryScope, excluded, library_scopes, outside_folders, set_not_covered
 
 ACCESS_API = "Reads the server's library over its web API"
 
@@ -316,6 +316,9 @@ def _count_library(
             counted.discard(Feature.PREVIEWS)
             cells[Feature.PREVIEWS] = failed
 
+    outside = outside_folders(cfg, [item.path for item in items])
+    not_covered: defaultdict[Feature, list[str]] = defaultdict(list)
+
     def add_todo(feature: Feature, item: _Item) -> None:
         todo.append(TodoFile(feature, item.path, item.title, item.item_id, False, scope.library_id))
 
@@ -343,8 +346,13 @@ def _count_library(
             else:
                 if key in unreadable.get(feature, ()):
                     cell.cant_do += 1
+                elif item.path in outside[feature]:
+                    not_covered[feature].append(item.path)
                 else:
                     add_todo(feature, item)
                 continue
-            cell.older += key in older.get(feature, ()) and item.item_id not in kept_items.get(feature, ())
+            # A redo skips a file no saved folder holds, so counting it would never clear.
+            if item.path not in outside[feature]:
+                cell.older += key in older.get(feature, ()) and item.item_id not in kept_items.get(feature, ())
+    set_not_covered(cfg, cells, not_covered)
     return LibraryResult(scope.library_id, scope.name, scope.kind, len(items), cells), todo

@@ -2222,8 +2222,8 @@ finish their file first.
 | POST | `/api/library-health/chapters-job` | Make a library's missing chapter thumbnails. `{"server_id", "library_id"}`. |
 
 `GET /api/library-health` returns `servers`, `servers_configured`, `running`, `last_error`, `next_nightly_at`,
-`nightly_enabled` and `path_job_limit`. Every cell in `servers` has `older`, and `intro` and `credits` cells have
-`redo_running`.
+`nightly_enabled` and `path_job_limit`. Every cell in `servers` has `older`, `not_covered`, `not_covered_folders` (at
+most three) and `not_covered_more_folders`, and `intro` and `credits` cells have `redo_running`.
 
 `started` is `false` when a check is already running.
 
