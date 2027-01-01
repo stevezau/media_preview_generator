@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -17,7 +16,6 @@ from media_preview_generator.markers import (
 )
 from media_preview_generator.markers.locks import KeyedLocks
 from media_preview_generator.markers.outcomes import (
-    FILE_BUSY,
     PLEX_DB_BUSY,
     FileOutcome,
     ServerStatus,
@@ -29,7 +27,9 @@ from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.media.ffprobe import MediaProbe
 from media_preview_generator.plex_db import locks as locks_mod
 from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
+from media_preview_generator.processing.file_waits import FileMustWait, holding
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.waiting import wait_for
 from tests.markers.fakes import (
     FakeClient,
     ready_publisher,
@@ -79,6 +79,9 @@ class TestConcurrentJobs:
             def release(self):
                 self._lock.release()
 
+            def locked(self):
+                return self._lock.locked()
+
         results = {}
         clients = _clients()
         ctx_n = _ctx(store, reg, settings_raw=raw, clients=clients)
@@ -99,7 +102,11 @@ class TestConcurrentJobs:
 
                 def job_n_stages():
                     results["N_check"] = check_item(_item(media), ctx=ctx_n)
-                    results["N"] = process_item(_item(media), ctx=ctx_n)
+                    try:
+                        results["N"] = process_item(_item(media), ctx=ctx_n)
+                    except FileMustWait as wait:
+                        wait_for(wait.ready, timeout=10)
+                        results["N"] = process_item(_item(media), ctx=ctx_n)
 
                 job_n = threading.Thread(target=job_n_stages, name="N")
                 results["N"] = None
@@ -500,99 +507,130 @@ class TestFileRunLockStages:
         plex.write.assert_not_called()
         assert store.get_file(media) is None
 
-    def test_the_worker_runs_the_file_once_the_other_job_lets_it_go(self, store, media):
-        reg = _registry(media, ServerType.PLEX)
-        plex = ready_publisher()
-        other = threading.Lock()
-        other.acquire()
-        locks = KeyedLocks(lock_factory=lambda: other)
-        release = threading.Timer(0.15, other.release)
-        release.start()
-        with patch.object(pipeline_item, "PATH_LOCKS", locks):
-            out, _ = _run(_ctx(store, reg), media, {"plex-1": plex}, stage="process", probe=_probe(CHAPTERS_BOTH))
-        release.join(5)
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert locks._locks == {}
-
-    @pytest.mark.parametrize(
-        "pin", [None, "plex-1", "emby-1", "jellyfin-1"], ids=["no-pin", "plex", "emby", "jellyfin"]
+    WAITING_LINE = (
+        "another job is detecting this file's markers. This job checks it again when that one is done; "
+        "the worker takes other files meanwhile"
     )
-    @pytest.mark.parametrize("why", ["waited-long-enough", "paused", "frozen"])
-    def test_a_worker_whose_job_retries_gives_the_file_back_for_the_retry(self, store, media, monkeypatch, why, pin):
-        # The other job holds the file for good (a long season step, or it is paused): the worker frees itself for
-        # previews, and the job's retry runs the file a few minutes later. "paused" is the dispatcher's pause for the
-        # job; "frozen" is Pause all or the job's schedule's stop time (ctx.freeze_check), which the detectors get.
-        # A pinned job's rows name only the server it publishes to, as its other outcomes do.
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.2 if why == "waited-long-enough" else 30.0)
+    PAUSED_LINE = (
+        "another job is detecting this file's markers and is paused. This job leaves the file to it. "
+        "Run this job again later if the file still needs it"
+    )
+    PAUSED_REASON = "Another job is detecting this file's markers and is paused"
+
+    @staticmethod
+    def _key(media):
+        return ("intro_credits", media)
+
+    @staticmethod
+    def _lines(caplog, text):
+        return [r.getMessage() for r in caplog.records if text in r.getMessage()]
+
+    def _in_thread(self, ctx, media, publishers, **kwargs):
+        """A worker stage on its own thread; returns what it came to (filled in) and the thread."""
+        out: list = []
+
+        def run():
+            out.append(_run(ctx, media, publishers, stage="process", probe=_probe(CHAPTERS_BOTH), **kwargs)[0])
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return out, thread
+
+    @staticmethod
+    def _waiting_on(media):
+        entry = pipeline_item.PATH_LOCKS._locks.get(media)
+        return entry is not None and entry[1] >= 2  # the holder and the waiter
+
+    @pytest.mark.parametrize("own_pause", [False, True], ids=["running", "own-job-paused"])
+    def test_a_worker_hands_back_the_wait_for_a_file_whose_holder_runs(self, store, media, own_pause):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg)
+        ctx.busy_writes_retried = True
+        plex = ready_publisher()
+        with pipeline_item.PATH_LOCKS.hold(media), holding(self._key(media), lambda: False):
+            with pytest.raises(FileMustWait) as raised:
+                _run(ctx, media, {"plex-1": plex}, stage="process", pause_check=lambda: own_pause)
+            wait = raised.value
+            assert (wait.waits_for, wait.resume) == ("another job", None)
+            assert wait.ready() is False
+        assert wait.ready() is True
+        assert ctx.busy_promised() == set()
+        plex.write.assert_not_called()
+        assert store.get_file(media) is None
+        assert pipeline_item.PATH_LOCKS._locks == {}
+
+    def test_the_waiting_line_is_said_once_per_file(self, store, media, loguru_caplog):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg)
+        with pipeline_item.PATH_LOCKS.hold(media):
+            for _ in range(2):
+                with pytest.raises(FileMustWait):
+                    _run(ctx, media, {"plex-1": ready_publisher()}, stage="process")
+        assert len(self._lines(loguru_caplog, self.WAITING_LINE)) == 1
+        _run(ctx, media, {"plex-1": ready_publisher()}, stage="process", probe=_probe(CHAPTERS_BOTH))
+        with pipeline_item.PATH_LOCKS.hold(media):
+            with pytest.raises(FileMustWait):
+                _run(ctx, media, {"plex-1": ready_publisher()}, stage="process")
+        assert len(self._lines(loguru_caplog, self.WAITING_LINE)) == 2  # a new run of the file says it again
+
+    @pytest.mark.parametrize("retries", [True, False], ids=["job-retries", "no-retry-follows"])
+    @pytest.mark.parametrize("where", ["check", "worker", "cpu-rerun"])
+    def test_a_paused_holder_keeps_the_file_and_this_job_ends_it_skipped(
+        self, store, media, loguru_caplog, where, retries
+    ):
         reg = _registry(media, ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN)
         ctx = _ctx(store, reg)
-        ctx.config.server_id_filter = pin
-        ctx.busy_writes_retried = True
-        ctx.freeze_check = lambda: why == "frozen"
+        ctx.busy_writes_retried = retries
         publishers = {sid: ready_publisher() for sid in ("plex-1", "emby-1", "jellyfin-1")}
-        started = time.monotonic()
-        with pipeline_item.PATH_LOCKS.hold(media):
-            out, probe = _run(ctx, media, publishers, stage="process", pause_check=lambda: why == "paused")
-        assert time.monotonic() - started < 5
-        assert out.outcome_key == FileOutcome.WAITING.value
-        rows = _rows(out)
-        assert set(rows) == ({pin} if pin else {"plex-1", "emby-1", "jellyfin-1"})
-        for row in rows.values():
-            assert (row["status"], row["reason_code"]) == (ServerStatus.WAITING.value, FILE_BUSY)
-            assert row["message"] == (
-                "Another Intro & Credits job is running this file; this job tries again in a few minutes"
-            )
+        kwargs = {"gpu_worker": True} if where == "cpu-rerun" else {}
+        stage = "check" if where == "check" else "process"
+        with pipeline_item.PATH_LOCKS.hold(media), holding(self._key(media), lambda: True):
+            out, probe = _run(ctx, media, publishers, stage=stage, **kwargs)
+        assert (out.outcome_key, out.message) == (FileOutcome.SKIPPED.value, self.PAUSED_REASON)
+        assert out.publisher_rows == []
+        assert out.retry_in_s is None
+        assert ctx.busy_promised() == set()
         probe.assert_not_called()
         for publisher in publishers.values():
             publisher.write.assert_not_called()
         assert store.get_file(media) is None
         assert pipeline_item.PATH_LOCKS._locks == {}
-        assert ctx.busy_promised() == {media}
+        assert len(self._lines(loguru_caplog, self.PAUSED_LINE)) == 1
+        assert not self._lines(loguru_caplog, self.WAITING_LINE)
 
-    def test_a_pinned_worker_gives_back_a_file_its_server_doesnt_own_as_no_owner(self, store, media, monkeypatch):
-        # The same answer the pinned job gives the file when it runs it (_attempt): no row for servers it never writes.
-        reg = _registry(media, ServerType.PLEX, ServerType.EMBY)
-        reg.configs_by_id["emby-1"].markers.update({"enabled": False})
-        ctx = _ctx(store, reg)
-        ctx.config.server_id_filter = "emby-1"
-        ctx.busy_writes_retried = True
-        with pipeline_item.PATH_LOCKS.hold(media):
-            out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, stage="process", pause_check=lambda: True)
-        assert out.outcome_key == FileOutcome.NO_OWNERS.value
-        assert out.publisher_rows == []
-        assert "publishes to" in out.message and "only" in out.message
-        # No retry follows a file the job doesn't publish: the promise taken to give it back is handed back.
-        assert ctx.busy_promised() == set()
+    def test_a_holder_paused_after_the_wait_began_ends_the_wait(self, store, media):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+        paused = [False]
+        with pipeline_item.PATH_LOCKS.hold(media), holding(self._key(media), lambda: paused[0]):
+            with pytest.raises(FileMustWait) as raised:
+                _run(ctx, media, {"plex-1": ready_publisher()}, stage="process")
+            assert raised.value.ready() is False
+            paused[0] = True
+            assert raised.value.ready() is True
 
-    def test_a_worker_whose_job_retries_nothing_waits_for_the_file_even_while_paused(self, store, media):
-        # Nothing would run the file again soon, and an old file's answer must not be written over a new file's.
+    def test_a_cpu_rerun_waits_on_its_worker_for_the_file(self, store, media):
+        # The worker would report a wait raised by its CPU rerun as a failed file.
         reg = _registry(media, ServerType.PLEX)
-        plex = ready_publisher()
-        other = threading.Lock()
-        other.acquire()
-        locks = KeyedLocks(lock_factory=lambda: other)
-        release = threading.Timer(0.15, other.release)
-        release.start()
-        with patch.object(pipeline_item, "PATH_LOCKS", locks):
-            out, _ = _run(
-                _ctx(store, reg),
-                media,
-                {"plex-1": plex},
-                stage="process",
-                probe=_probe(CHAPTERS_BOTH),
-                pause_check=lambda: True,
-            )
-        release.join(5)
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        with pipeline_item.PATH_LOCKS.hold(media):
+            out, thread = self._in_thread(_ctx(store, reg), media, {"plex-1": ready_publisher()}, gpu_worker=True)
+            wait_for(lambda: self._waiting_on(media), timeout=5)
+            assert thread.is_alive() and out == []
+        thread.join(10)
+        assert out[0].outcome_key == FileOutcome.PUBLISHED.value
+        assert pipeline_item.PATH_LOCKS._locks == {}
 
-    def test_a_cancel_stops_the_workers_wait_for_the_file(self, store, media):
+    def test_a_cancel_stops_the_cpu_reruns_wait_for_the_file(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         plex = ready_publisher()
         cancelled = threading.Event()
-        threading.Timer(0.2, cancelled.set).start()
         with pipeline_item.PATH_LOCKS.hold(media):
-            out, probe = _run(_ctx(store, reg), media, {"plex-1": plex}, stage="process", cancel_check=cancelled.is_set)
-        assert out.outcome_key == FileOutcome.FAILED.value and out.message == "cancelled by user"
-        probe.assert_not_called()
+            out, thread = self._in_thread(
+                _ctx(store, reg), media, {"plex-1": plex}, gpu_worker=True, cancel_check=cancelled.is_set
+            )
+            wait_for(lambda: self._waiting_on(media), timeout=5)
+            cancelled.set()
+            thread.join(10)
+            assert not thread.is_alive()
+        assert (out[0].outcome_key, out[0].message) == (FileOutcome.FAILED.value, "cancelled by user")
         plex.write.assert_not_called()
         assert pipeline_item.PATH_LOCKS._locks == {}

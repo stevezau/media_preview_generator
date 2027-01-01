@@ -393,7 +393,7 @@ def _times_of(decisions: dict[MarkerType, TypeDecision]) -> dict[MarkerType, tup
 
 def early_outcome(notes: RunNotes | None) -> ItemOutcome | None:
     """The outcome of a file the checking stage already sent when its worker stage ends without reading it (the job was
-    cancelled, or another job holds the file): published, with the rows of what it sent. None when nothing was sent."""
+    cancelled, or a paused job holds the file): published, with the rows of what it sent. None when nothing was sent."""
     if notes is None or not notes.sent_early:
         return None
     return ItemOutcome(FileOutcome.PUBLISHED.value, notes.early_summary, list(notes.early_rows))

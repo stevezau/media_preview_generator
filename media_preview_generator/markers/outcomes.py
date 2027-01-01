@@ -86,20 +86,18 @@ NOT_IN_LIBRARY = "not_in_library"
 LOOKUP_FAILED = "lookup_failed"
 # Plex answered its database checks but not the Plex Pass check (restarting, an HTTP blip).
 PLEX_PASS_UNKNOWN = "plex_pass_unknown"
-# Another job kept running the file past a worker's wait for it (``pipeline.WORKER_FILE_WAIT_S``): nothing was done.
-FILE_BUSY = "file_busy"
 # The server's Plex database node didn't answer, is paused or is still to be checked: the row's message says which.
 PLEX_DB_NODE_AWAY = "plex_db_node_away"
-RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, LOOKUP_FAILED, PLEX_PASS_UNKNOWN, FILE_BUSY, PLEX_DB_NODE_AWAY})
+RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, LOOKUP_FAILED, PLEX_PASS_UNKNOWN, PLEX_DB_NODE_AWAY})
 # ``reason_code`` of a failed row the job retries: the write gave up waiting for Plex's database (another program, or
 # another task of this app, held it past the wait). The row stays failed, and so does the file once the retries run out.
 PLEX_DB_BUSY = "plex_db_busy"
 
 
 def has_busy_row(rows: Iterable[dict]) -> bool:
-    """Whether one of a file's per-server rows waits for something that is let go within minutes: Plex's database, or
-    another job's run of the file. A job holds such a file and tries it again (``PipelineContext.busy_hold``)."""
-    return any(row.get("reason_code") in (PLEX_DB_BUSY, FILE_BUSY) for row in rows)
+    """Whether one of a file's per-server rows waits for Plex's database, which is let go within minutes. A job holds
+    such a file and tries it again (``PipelineContext.busy_hold``)."""
+    return any(row.get("reason_code") == PLEX_DB_BUSY for row in rows)
 
 
 # Skipped-file message for trailers and other extras (``external_ids.is_extra``).

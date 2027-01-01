@@ -4,7 +4,6 @@ follow-ups."""
 from __future__ import annotations
 
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -19,12 +18,12 @@ from media_preview_generator.markers.decide_chapters import AUDIO_OVER_CHAPTER_R
 from media_preview_generator.markers.decide_model import DecisionStatus
 from media_preview_generator.markers.decide_sources import SHARED_PART_REASON
 from media_preview_generator.markers.importers import imported_detail
-from media_preview_generator.markers.outcomes import FILE_BUSY, FileOutcome, ServerStatus
+from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline_context import DetectorUnavailableError, LocalDetectorSpec
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.media.ffprobe import Chapter
+from media_preview_generator.processing.file_waits import FileMustWait, holder_paused
 from media_preview_generator.servers.base import ServerType
-from tests.helpers.waiting import wait_for
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
 from tests.markers.pipeline_helpers import (
@@ -498,7 +497,7 @@ class TestWhatTheWorkerHandsTheDetector:
         assert (kwargs["gpu"], kwargs["ffmpeg_threads"], kwargs["fallback_callback"]) == (None, None, None)
         assert kwargs["pause_check"] is None
 
-    # Only a worker waits: the checking stage hands a file another job runs to a worker at once
+    # Only a CPU rerun waits on its worker: the checking stage hands a file another job runs to a worker at once
     # (test_pipeline_concurrency's test_the_checking_stage_hands_a_file_another_job_runs_to_a_worker_without_waiting).
     def test_a_cancel_ends_the_wait_for_another_jobs_run_of_the_file(self, store, media):
         # Another job's run holds the file; one frozen by its schedule's stop time holds it until the next start.
@@ -518,7 +517,7 @@ class TestWhatTheWorkerHandsTheDetector:
         try:
             assert holding.wait(5)
             threading.Timer(0.2, cancelled.set).start()
-            out, _ = _run(ctx, media, _pubs(), stage="process", cancel_check=cancelled.is_set)
+            out, _ = _run(ctx, media, _pubs(), stage="process", gpu_worker=True, cancel_check=cancelled.is_set)
             assert not let_go.is_set()  # the wait ended while the other job still held the file
         finally:
             release.set()
@@ -639,11 +638,8 @@ class TestRunMemo:
 
 
 class TestAnotherJobsRunOfTheFile:
-    """A worker whose file another job's worker is running (the file run lock): how long it waits and how it gives the
-    file back. The holder is a real worker run whose detector blocks until the test lets it go."""
-
-    NEXT_RUN_ROW = "Another Intro & Credits job is running this file; trying again on the next job"
-    RETRY_ROW = "Another Intro & Credits job is running this file; this job tries again in a few minutes"
+    """A worker whose file another job's worker is running (the file run lock). The holder is a real worker run whose
+    detector blocks until the test lets it go."""
 
     @pytest.fixture
     def scene(self, store, media):
@@ -656,9 +652,9 @@ class TestAnotherJobsRunOfTheFile:
             release.wait(20)
             return detector_answer(AUDIO_INTRO)
 
-        def hold(*, frozen: bool = False, freeze_check=None) -> None:
+        def hold(*, paused=lambda: False) -> None:
             holder = _ctx(store, reg, detectors=(_spec(blocking_detector),), settings_raw=INTRO_ONLY)
-            holder.freeze_check = freeze_check or (lambda: frozen)
+            holder.freeze_check = paused
             thread = threading.Thread(
                 target=pipeline.process_item, args=(pipeline_helpers._item(media),), kwargs={"ctx": holder}, daemon=True
             )
@@ -666,138 +662,62 @@ class TestAnotherJobsRunOfTheFile:
             threads.append(thread)
             assert entered.wait(5)
 
-        def wait_for_it(waiter, **kwargs) -> tuple[list, threading.Thread]:
-            out: list = []
-            thread = threading.Thread(
-                target=lambda: out.append(pipeline.process_item(pipeline_helpers._item(media), ctx=waiter, **kwargs)),
-                daemon=True,
-            )
-            thread.start()
-            threads.append(thread)
-            return out, thread
-
-        def waiting_now() -> bool:
-            entry = pipeline_item.PATH_LOCKS._locks.get(media)
-            return entry is not None and entry[1] >= 2  # the holder and the waiter
+        def finish() -> None:
+            release.set()
+            for thread in threads:
+                thread.join(10)
 
         with (
             patch.object(pipeline, "probe_media", return_value=pipeline_helpers._probe()),
             patched_publisher_for(side_effect=lambda server, cfg, **kw: ready_publisher()),
         ):
-            yield SimpleNamespace(reg=reg, hold=hold, wait_for_it=wait_for_it, release=release, waiting_now=waiting_now)
-            release.set()
-            for thread in threads:
-                thread.join(10)
+            yield SimpleNamespace(reg=reg, hold=hold, finish=finish)
+            finish()
 
-    def _waiter(self, store, scene, *, retries: bool, cap: int = 500):
-        waiter = _ctx(
-            store,
-            scene.reg,
-            detectors=(_spec(MagicMock(return_value=detector_answer(AUDIO_INTRO))),),
-            settings_raw=INTRO_ONLY,
-        )
-        waiter.busy_writes_retried = retries
-        waiter.retry_file_cap = cap
-        waiter.freeze_check = lambda: False
-        return waiter
+    def _waiter(self, store, scene, *, force: bool = False):
+        detect = MagicMock(return_value=detector_answer(AUDIO_INTRO))
+        waiter = _ctx(store, scene.reg, detectors=(_spec(detect),), settings_raw=INTRO_ONLY)
+        waiter.force = force
+        return waiter, detect
 
-    def _given_back(self, out, wording):
-        (outcome,) = out
-        assert outcome.outcome_key == FileOutcome.WAITING.value
-        (row,) = outcome.publisher_rows
-        assert (row["server_id"], row["status"], row["reason_code"]) == (
-            "plex-1",
-            ServerStatus.WAITING.value,
-            FILE_BUSY,
-        )
-        assert row["message"] == wording
+    @pytest.mark.parametrize("force", [False, True], ids=["reuses", "forced-reads-again"])
+    def test_the_run_after_the_wait_uses_what_the_holder_stored(self, store, media, scene, force):
+        scene.hold()
+        waiter, detect = self._waiter(store, scene, force=force)
+        with pytest.raises(FileMustWait) as raised:
+            pipeline.process_item(pipeline_helpers._item(media), ctx=waiter)
+        assert raised.value.ready() is False
+        scene.finish()
+        assert raised.value.ready() is True
 
-    def test_a_frozen_holder_with_no_retry_gets_the_file_back_at_once_for_the_next_run(self, store, media, scene):
-        scene.hold(frozen=True)  # frozen by its schedule's stop time: it holds the file until the next start
-        waiter = self._waiter(store, scene, retries=False)
-        out, thread = scene.wait_for_it(waiter)
-        thread.join(3)
-        assert not thread.is_alive()
-        self._given_back(out, self.NEXT_RUN_ROW)
-        assert waiter.busy_promised() == set()
+        out = pipeline.process_item(pipeline_helpers._item(media), ctx=waiter)
 
-    def test_a_running_holder_with_no_retry_is_waited_for_at_most_the_cap(self, store, media, scene, monkeypatch):
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_NO_RETRY_S", 0.6)
-        scene.hold(frozen=False)
-        waiter = self._waiter(store, scene, retries=False)
-        started = time.monotonic()
-        out, thread = scene.wait_for_it(waiter)
-        thread.join(5)
-        assert not thread.is_alive()
-        assert time.monotonic() - started >= 0.6
-        self._given_back(out, self.NEXT_RUN_ROW)
+        assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+        assert detect.call_count == (1 if force else 0)
 
-    def test_a_holder_whose_freeze_check_fails_is_waited_for_and_the_failure_logged_once(
-        self, store, media, scene, monkeypatch, loguru_caplog
-    ):
-        # The waiter asks at every slice of its wait: one line says why it waits on, not one per slice.
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_NO_RETRY_S", 0.5)
-        monkeypatch.setattr(pipeline_item, "_PATH_LOCK_SLICE_S", 0.05)
-        broken_check = MagicMock(side_effect=RuntimeError("tracker gone"))
-        scene.hold(freeze_check=broken_check)
-        out, thread = scene.wait_for_it(self._waiter(store, scene, retries=False))
-        thread.join(5)
-        assert not thread.is_alive()
-        self._given_back(out, self.NEXT_RUN_ROW)
-        assert broken_check.call_count > 1
-        said = [r for r in loguru_caplog.records if "Couldn't tell whether the job running" in r.getMessage()]
-        assert [(r.levelname, r.getMessage().endswith(": RuntimeError('tracker gone')")) for r in said] == [
-            ("DEBUG", True)
-        ]
+    def test_a_holder_records_that_its_job_is_paused_while_it_has_the_file(self, store, media, scene):
+        # Its schedule's stop time froze it where it is: waiting for it could last until the next start.
+        scene.hold(paused=lambda: True)
+        waiter, detect = self._waiter(store, scene)
+        out = pipeline.process_item(pipeline_helpers._item(media), ctx=waiter)
+        assert out.outcome_key == FileOutcome.SKIPPED.value
+        detect.assert_not_called()
+        scene.finish()
+        assert not holder_paused(("intro_credits", media))
 
-    def test_a_frozen_holder_with_a_retry_gets_the_file_back_at_once_with_the_retry(self, store, media, scene):
-        scene.hold(frozen=True)
-        waiter = self._waiter(store, scene, retries=True)
-        out, thread = scene.wait_for_it(waiter)
-        thread.join(3)
-        assert not thread.is_alive()
-        self._given_back(out, self.RETRY_ROW)
-        assert waiter.busy_promised() == {media}
-
-    def test_the_checking_stage_hands_the_file_on_without_taking_a_retry_promise(self, store, media, scene):
-        # The check stage never waits and never gives a file back: a promise taken there would hold one of the job's
-        # retry places for a file its worker may still run.
-        scene.hold(frozen=True)
-        waiter = self._waiter(store, scene, retries=True, cap=1)
-        assert pipeline.check_item(pipeline_helpers._item(media), ctx=waiter) is None
-        assert waiter.busy_promised() == set()
-        assert waiter.may_promise_busy_retry("/media/other.mkv")
-
-    def test_a_retry_promise_gone_by_the_give_back_keeps_the_worker_waiting(self, store, media, scene):
-        # The promise is taken when the file is given back, not when the wait starts: the job's last retry place went
-        # to another file meanwhile, so giving this one back would leave it with no retry at all.
-        scene.hold(frozen=False)
-        waiter = self._waiter(store, scene, retries=True, cap=1)
-        paused = threading.Event()
-        out, thread = scene.wait_for_it(waiter, pause_check=paused.is_set)
-        wait_for(scene.waiting_now, timeout=5)
-        assert waiter.promise_busy_retry("/media/other.mkv")  # the only place left
-        paused.set()  # a paused job gives a file back at once when it can promise a retry
-        thread.join(1.5)
-        assert thread.is_alive(), "gave the file back with no retry to run it"
-        scene.release.set()
-        thread.join(10)
-        (outcome,) = out
-        # It ran the file once the holder let go (the holder had just sent the same markers).
-        assert outcome.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert waiter.busy_promised() == {"/media/other.mkv"}
-
-    def test_with_no_promise_left_the_wait_still_ends_at_the_cap(self, store, media, scene, monkeypatch):
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_NO_RETRY_S", 0.6)
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.2)
-        scene.hold(frozen=False)
-        waiter = self._waiter(store, scene, retries=True, cap=1)
-        assert waiter.promise_busy_retry("/media/other.mkv")
-        out, thread = scene.wait_for_it(waiter, pause_check=lambda: True)
-        thread.join(5)
-        assert not thread.is_alive()
-        self._given_back(out, self.NEXT_RUN_ROW)
-        assert waiter.busy_promised() == {"/media/other.mkv"}
+    def test_the_checking_stage_records_no_holder(self, store, media):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), settings_raw=INTRO_ONLY)
+        ctx.freeze_check = lambda: True
+        seen: list[bool] = []
+        with patch.object(
+            pipeline,
+            "probe_media",
+            side_effect=lambda *a, **k: (
+                seen.append(holder_paused(("intro_credits", media))) or pipeline_helpers._probe()
+            ),
+        ):
+            pipeline.check_item(pipeline_helpers._item(media), ctx=ctx)
+        assert seen == [False]
 
 
 class TestSeasonAudioChecksAnIntroChapter:

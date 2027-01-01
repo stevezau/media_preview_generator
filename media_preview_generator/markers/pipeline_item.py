@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import threading
-import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -14,7 +12,8 @@ from loguru import logger
 
 from ..job_kinds import ItemOutcome
 from ..marker_types import Candidate, MarkerType, MediaIds
-from ..plex_db.errors import NEXT_RUN, RETRY_AT_END, RETRY_SOON
+from ..plex_db.errors import RETRY_AT_END, RETRY_SOON
+from ..processing.file_waits import FileMustWait, another_job_wait
 from ..processing.types import ProcessableItem
 from ..servers.base import different_title
 from ..utils import log_swallowed, redact_secrets
@@ -22,132 +21,46 @@ from . import pipeline_context
 from .external_ids import ServerIdentity, server_identity
 from .job_log import RunNotes
 from .locks import FILE_RUN_LOCKS
-from .outcomes import FILE_BUSY, PLEX_DB_BUSY, FileOutcome, ServerStatus
 from .pipeline_context import PipelineContext
-from .pipeline_facts import Owning, publisher_row, publishing_owners
+from .pipeline_facts import Owning
 from .sources.server_markers import read_server_markers
 from .titles import NO_TITLE, title_of
 
 # A job's whole run of one file (``locks.FILE_RUN_LOCKS``).
 PATH_LOCKS = FILE_RUN_LOCKS
-# How long a worker waits for a file's run lock between asking whether to stop waiting.
+# How long a CPU rerun waits for a file's run lock between asking whether to stop waiting.
 _PATH_LOCK_SLICE_S = 0.5
-FILE_BUSY_MESSAGE = "Another Intro & Credits job is running this file"
-
-# The run lock holders' freeze checks (``PipelineContext.freeze_check`` of a worker's run), so a waiter can tell a
-# holder stopped where it is (Pause all, its schedule's stop time) from one still running.
-_FILE_RUN_HOLDERS: dict[str, Callable[[], bool]] = {}
-_FILE_RUN_HOLDERS_GUARD = threading.Lock()
 
 
-def is_holder_frozen(path: str, logged: set[str]) -> bool:
-    """Whether the run holding ``path``'s lock is frozen: it keeps the file until its job resumes.
+def holder_key(path: str) -> tuple[str, str]:
+    """The file as ``file_waits.holding`` records the job whose worker runs it."""
+    return ("intro_credits", path)
 
-    Args:
-        path: The file.
-        logged: The errors of its freeze check this wait has logged, added to in place: a waiter asks twice a second.
-    """
-    with _FILE_RUN_HOLDERS_GUARD:
-        frozen = _FILE_RUN_HOLDERS.get(path)
-    try:
-        return bool(frozen is not None and frozen())
-    except Exception as exc:  # another job's check failing must not end this job's run
-        error = type(exc).__name__
-        if error not in logged:
-            logged.add(error)
-            log_swallowed(
-                "DEBUG",
-                "Couldn't tell whether the job running {} is paused: {!r}",
-                os.path.basename(path),
-                exc,
-                exc=exc,
-            )
-        return False
+
+def file_run_wait(path: str) -> FileMustWait:
+    """The wait of a file another job is running: over when its run lock is free, or that job is paused with it."""
+    return another_job_wait(holder_key(path), lambda: PATH_LOCKS.is_held(path))
 
 
 @contextmanager
-def file_run_lock(
-    path: str,
-    *,
-    wait_s: float | None,
-    stop: Callable[[float], bool],
-    frozen: Callable[[], bool] | None = None,
-) -> Iterator[bool]:
+def file_run_lock(path: str, *, stop: Callable[[], bool] | None = None) -> Iterator[bool]:
     """Hold a file's run lock (``PATH_LOCKS``) for the block; yields whether it is held.
 
-    Another job's worker can hold it for minutes. The checking stage doesn't wait for it (``wait_s`` 0): the file goes
-    to a worker, as a preview check hands on a file it can't finish, and the checking thread is free for the job's other
-    files. A worker waits for it in slices, until ``wait_s`` runs out or ``stop`` says so.
+    Another job's worker can hold it for minutes, so the lock is tried once. Only a caller that can't hand the file
+    back (a CPU rerun) waits for it, in slices, until ``stop`` says so.
 
     Args:
         path: The file.
-        wait_s: The longest wait; 0 tries once, None waits until ``stop``.
-        stop: Asked between slices with the seconds waited so far; True gives up.
-        frozen: The holder's freeze check while it holds the lock (``is_holder_frozen``); None: never frozen.
+        stop: Asked between slices; True gives up. None tries once.
 
     Yields:
         True while holding the lock; False when it wasn't taken.
     """
-    started = time.monotonic()
-    deadline = None if wait_s is None else started + wait_s
     while True:
-        left = (
-            _PATH_LOCK_SLICE_S if deadline is None else max(0.0, min(_PATH_LOCK_SLICE_S, deadline - time.monotonic()))
-        )
-        with PATH_LOCKS.try_hold(path, left) as held:
-            if not held and deadline is not None and time.monotonic() >= deadline:
-                # Out of time (the check stage tries once): nothing to ask ``stop``, which may take a retry promise.
-                yield False
+        with PATH_LOCKS.try_hold(path, 0 if stop is None else _PATH_LOCK_SLICE_S) as held:
+            if held or stop is None or stop():
+                yield held
                 return
-            if held:
-                if frozen is not None:
-                    with _FILE_RUN_HOLDERS_GUARD:
-                        _FILE_RUN_HOLDERS[path] = frozen
-                try:
-                    yield True
-                finally:
-                    if frozen is not None:
-                        with _FILE_RUN_HOLDERS_GUARD:
-                            _FILE_RUN_HOLDERS.pop(path, None)
-                return
-            if stop(time.monotonic() - started):
-                yield False
-                return
-
-
-def run_by_another_job(item: ProcessableItem, ctx: PipelineContext, *, retried: bool) -> ItemOutcome:
-    """The outcome of a file a worker gave back because another job kept running it (``_run``): every server the job
-    publishes it to waits (``FILE_BUSY``), for the job's retry when it promised one, else for the next run. Nothing
-    about the file was read or stored (a file the checking stage already sent never gets here: ``_run`` ends it
-    published).
-
-    Args:
-        item: The file.
-        ctx: The job's context.
-        retried: Whether the job promised the file a retry (``PipelineContext.promise_busy_retry``).
-
-    Returns:
-        The file's outcome.
-    """
-    path = item.canonical_path
-    owners = publishing_owners(item, ctx)
-    if isinstance(owners, ItemOutcome):
-        return owners
-    then = NEXT_RUN
-    if retried:
-        then = RETRY_SOON if ctx.busy_holds_left(path) else RETRY_AT_END
-    message = f"{FILE_BUSY_MESSAGE}; {then}"
-    logger.info("{}: {}", os.path.basename(path), message)
-    rows = [
-        publisher_row(owner.config, "", ServerStatus.WAITING, message, path, reason_code=FILE_BUSY) for owner in owners
-    ]
-    outcome = ItemOutcome(FileOutcome.WAITING.value, message, rows)
-    retry_in_s = hold_if_busy(ctx, path, item.title or os.path.basename(path), rows) if retried else None
-    if retry_in_s is None:
-        return outcome
-    notes = ctx._run_notes.setdefault(path, RunNotes())
-    notes.held_outcome = notes.held_outcome or outcome
-    return replace(outcome, retry_in_s=retry_in_s)
 
 
 def end_as_held(ctx: PipelineContext, path: str, notes: RunNotes, *, why: str = "", error: str = "") -> ItemOutcome:
@@ -192,19 +105,17 @@ def hold_if_busy(ctx: PipelineContext, path: str, title: str, rows: list[dict], 
         path: The file.
         title: How the log names it.
         rows: The run's per-server rows.
-        why: What the log line says is in the way; "" reads it from the rows.
+        why: What the log line says is in the way; "" says Plex's database is busy.
 
     Returns:
         ``ItemOutcome.retry_in_s`` for the run.
     """
     delay = ctx.busy_hold(path, rows)
     if delay is not None:
-        codes = {row.get("reason_code") for row in rows}
-        why = why or ("Plex's database is busy" if PLEX_DB_BUSY in codes else FILE_BUSY_MESSAGE)
         logger.info(
             "{}: {}; trying again in {:g} min (try {} of {})",
             title,
-            why,
+            why or "Plex's database is busy",
             delay / 60,
             ctx.busy_holds_taken(path),
             pipeline_context.BUSY_HOLDS,
@@ -224,6 +135,7 @@ def forget_run(ctx: PipelineContext, path: str, *, held: bool = False) -> None:
     ctx._fitted_logged.pop(path, None)
     if held:
         return
+    ctx._said_waiting.discard(path)
     ctx._refreshed.pop(path, None)
     ctx._pending_skips.pop(path, None)
     ctx._run_notes.pop(path, None)

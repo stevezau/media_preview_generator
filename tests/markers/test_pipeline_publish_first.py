@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import contextlib
-
 import pytest
 
 from media_preview_generator.marker_types import Candidate, Marker, MarkerType, Source
-from media_preview_generator.markers import pipeline
+from media_preview_generator.markers import pipeline_item
 from media_preview_generator.markers.credits import detector, detector_reads, frames
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.plex_db.errors import Capability, CapabilityReport
+from media_preview_generator.processing.file_waits import FileMustWait, holding
 from media_preview_generator.servers.base import ServerType
 from tests.markers.fakes import ready_publisher, ready_publisher_for
 from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run, capture_write_line, settings
@@ -314,18 +313,32 @@ def test_a_busy_database_at_the_worker_fails_the_file_when_the_read_changed_the_
     assert ctx._sent == {"PLEX-1": 1}  # the early write did happen, once
 
 
-def test_a_file_another_job_holds_at_the_worker_stage_ends_published_and_counts_once(store, media, find, monkeypatch):
+def test_a_file_another_job_holds_at_the_worker_stage_waits_and_then_ends_published_with_one_write(store, media, find):
     ctx = ctx_for(store, media)
     publisher = {"plex-1": ready_publisher()}
     _run(ctx, media, publisher, stage="check")
 
-    @contextlib.contextmanager
-    def held_by_another_job(*args, **kwargs):
-        yield False
+    find.answer = 1_289.75  # agrees with the decided start
 
-    monkeypatch.setattr(pipeline, "file_run_lock", held_by_another_job)
-
+    with pipeline_item.PATH_LOCKS.hold(media), pytest.raises(FileMustWait) as raised:
+        _run(ctx, media, publisher, stage="process")
+    assert raised.value.ready() is True
     out, _ = _run(ctx, media, publisher, stage="process")
+
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert [r["status"] for r in out.publisher_rows] == ["markers_written"]
+    assert len(find.calls) == 1
+    assert publisher["plex-1"].write.call_count == 1
+    assert ctx._sent == {"PLEX-1": 1}
+
+
+def test_a_file_a_paused_job_holds_keeps_what_was_sent_early_as_its_result(store, media, find):
+    ctx = ctx_for(store, media)
+    publisher = {"plex-1": ready_publisher()}
+    _run(ctx, media, publisher, stage="check")
+
+    with pipeline_item.PATH_LOCKS.hold(media), holding(("intro_credits", media), lambda: True):
+        out, _ = _run(ctx, media, publisher, stage="process")
 
     assert out.outcome_key == FileOutcome.PUBLISHED.value
     assert [r["status"] for r in out.publisher_rows] == ["markers_written"]
