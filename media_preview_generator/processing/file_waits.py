@@ -1,9 +1,15 @@
-"""A file that can't go on yet, handed back to its job so no worker is held meanwhile."""
+"""A file that can't go on yet, handed back to its job so no worker is held meanwhile, and which job working on a
+file is paused, so another job doesn't wait hours for it."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Hashable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from ..utils import log_swallowed
 
 if TYPE_CHECKING:
     from .publish_results import MultiServerResult
@@ -44,3 +50,64 @@ class FileMustWait(Exception):
         self.resume = resume
         self.result = result
         self.worker_name = ""
+
+
+@dataclass
+class _Holder:
+    paused: Callable[[], bool]
+    # ``holder_paused`` is asked on every pass of the dispatch loop, so a check that raises is logged once.
+    logged: bool = False
+
+
+# Kept apart from the files' locks: a lock says a file is taken, and only its holder can say it has stopped.
+_HOLDERS: dict[Hashable, _Holder] = {}
+_HOLDERS_GUARD = threading.Lock()
+
+
+@contextmanager
+def holding(key: Hashable, paused: Callable[[], bool] | None) -> Iterator[None]:
+    """Record for the block how to tell whether the job working on ``key`` is paused.
+
+    Enter it after taking the file's lock and leave it before releasing that lock, so one holder's record never
+    outlives its turn or drops the next one's.
+
+    Args:
+        key: The file, as the caller's lock names it. Features that lock a file separately use distinct keys.
+        paused: True while the job is stopped where it is with the file in hand; None records nothing.
+    """
+    if paused is None:
+        yield
+        return
+    with _HOLDERS_GUARD:
+        _HOLDERS[key] = _Holder(paused)
+    try:
+        yield
+    finally:
+        with _HOLDERS_GUARD:
+            _HOLDERS.pop(key, None)
+
+
+def holder_paused(key: Hashable) -> bool:
+    """Whether the job recorded as working on ``key`` is paused; False when none is recorded."""
+    with _HOLDERS_GUARD:
+        holder = _HOLDERS.get(key)
+    if holder is None:
+        return False
+    try:
+        # Outside the guard: a job's check reads its settings and its row.
+        return bool(holder.paused())
+    except Exception as exc:  # another job's check failing must not end this job's run
+        if not holder.logged:
+            holder.logged = True
+            log_swallowed("DEBUG", "Couldn't tell whether the job working on {} is paused: {!r}", key, exc, exc=exc)
+        return False
+
+
+def another_job_wait(key: Hashable, is_held: Callable[[], bool]) -> FileMustWait:
+    """The wait of a file another job is working on: over when that job lets go of it, or is paused with it.
+
+    Args:
+        key: The file, as ``holding`` was given it.
+        is_held: Whether the file's lock is still taken. It only looks.
+    """
+    return FileMustWait("another job", lambda: not is_held() or holder_paused(key), OTHER_JOB_LIMIT_S)
