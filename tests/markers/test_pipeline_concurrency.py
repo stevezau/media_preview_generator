@@ -27,8 +27,9 @@ from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.media.ffprobe import MediaProbe
 from media_preview_generator.plex_db import locks as locks_mod
 from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
-from media_preview_generator.processing.file_waits import FileMustWait, holding
+from media_preview_generator.processing.file_waits import LEAVE_AFTER_S, FileMustWait, holding
 from media_preview_generator.servers.base import ServerType
+from tests.helpers.fake_clock import patch_wait_clock
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import (
     FakeClient,
@@ -517,6 +518,10 @@ class TestFileRunLockStages:
     )
     PAUSED_REASON = "Another job is detecting this file's markers and is paused"
 
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        return patch_wait_clock(monkeypatch, pipeline_item)
+
     @staticmethod
     def _key(media):
         return ("intro_credits", media)
@@ -598,7 +603,7 @@ class TestFileRunLockStages:
         assert len(self._lines(loguru_caplog, self.PAUSED_LINE)) == 1
         assert not self._lines(loguru_caplog, self.WAITING_LINE)
 
-    def test_a_holder_paused_after_the_wait_began_ends_the_wait(self, store, media):
+    def test_a_holder_paused_after_the_wait_began_ends_the_wait(self, store, media, clock):
         ctx = _ctx(store, _registry(media, ServerType.PLEX))
         paused = [False]
         with pipeline_item.PATH_LOCKS.hold(media), holding(self._key(media), lambda: paused[0]):
@@ -606,10 +611,12 @@ class TestFileRunLockStages:
                 _run(ctx, media, {"plex-1": ready_publisher()}, stage="process")
             assert raised.value.ready() is False
             paused[0] = True
+            assert raised.value.ready() is False
+            clock.advance(LEAVE_AFTER_S)
             assert raised.value.ready() is True
 
     @pytest.mark.parametrize("holder_lets_go_first", [False, True], ids=["this-job-resumes", "both-resume"])
-    def test_nothing_is_given_up_while_this_job_is_paused_too(self, store, media, holder_lets_go_first):
+    def test_nothing_is_given_up_while_this_job_is_paused_too(self, store, media, clock, holder_lets_go_first):
         ctx = _ctx(store, _registry(media, ServerType.PLEX))
         holder_paused, own_paused = [True], [True]
         ctx.freeze_check = lambda: own_paused[0]
@@ -625,6 +632,8 @@ class TestFileRunLockStages:
                 holder_paused[0] = False
                 assert raised.value.ready() is False  # the holder runs on
             else:
+                assert raised.value.ready() is False
+                clock.advance(LEAVE_AFTER_S)
                 assert raised.value.ready() is True
                 out, _probe_mock = _run(ctx, media, plex, stage="process")
                 assert out.outcome_key == FileOutcome.LEFT_TO_JOB.value

@@ -21,12 +21,14 @@ from media_preview_generator.loudness import job as shared
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.plex_db.errors import Capability, PublishError
+from media_preview_generator.processing.file_waits import LEAVE_AFTER_S
 from media_preview_generator.voice import job
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
 from media_preview_generator.web.jobs import JobManager
 from tests.audio_jobs import lifecycle as audio_lifecycle
 from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
+from tests.helpers.fake_clock import patch_wait_clock
 from tests.helpers.waiting import wait_for
 from tests.voice.conftest import execute, query
 from tests.voice.job_env import _cfg
@@ -233,10 +235,15 @@ def test_a_job_that_checked_before_the_other_finished_does_not_analyse_again(lif
 
 
 @pytest.mark.parametrize("lifecycle", [2], indirect=True)
-def test_a_held_file_is_left_to_the_first_job_once_its_schedule_stops_it(lifecycle):
+def test_a_held_file_is_left_to_the_first_job_once_its_schedule_stops_it(lifecycle, monkeypatch):
+    clock = patch_wait_clock(monkeypatch, audio_runner)
     path, release, (first, first_thread), (second, second_thread) = _two_jobs_one_file(lifecycle)
     try:
         assert lifecycle.manager.request_pause(first.id, by_schedule=True)
+        # The dispatch loop has seen the pause, and keeps the file until the delay is over.
+        wait_for(lambda: clock.looks >= 3, timeout=20, what="the second job to look at the paused holder")
+        assert second_thread.is_alive()
+        clock.advance(LEAVE_AFTER_S)
         _join(second_thread)
         assert first_thread.is_alive()
         assert second.status is JobStatus.COMPLETED, second.error

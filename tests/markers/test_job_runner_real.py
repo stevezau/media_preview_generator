@@ -43,13 +43,14 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.media.ffprobe import Chapter, MediaProbe
 from media_preview_generator.plex_db import errors
 from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
-from media_preview_generator.processing.file_waits import holding
+from media_preview_generator.processing.file_waits import LEAVE_AFTER_S, holding
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
 from media_preview_generator.web.jobs import JobManager
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import groups_from_legacy
+from tests.helpers.fake_clock import patch_wait_clock
 from tests.helpers.processes import is_running
 from tests.helpers.waiting import wait_for
 from tests.markers.fakes import FakeClient, FakeRegistry, ready_publisher, ready_publisher_for, server_config
@@ -1140,14 +1141,19 @@ class TestTwoJobsOnOneFile(_JobsThroughThePipeline):
         assert self._retries(engine.jm) == []
 
     @pytest.mark.parametrize("paused", ["before-the-second-job", "while-it-waits"])
-    def test_the_second_job_leaves_the_file_to_a_paused_first_job(self, engine, setup, first, paused):
+    def test_the_second_job_leaves_the_file_to_a_paused_first_job(self, engine, setup, first, monkeypatch, paused):
+        clock = patch_wait_clock(monkeypatch, pipeline_item)
         if paused == "before-the-second-job":
             assert engine.jm.request_pause(first.id, by_schedule=True)
             second = first.start()
         else:
             second = first.start()
-            self._wait_until_held(second)
+            dispatcher = self._wait_until_held(second)
             assert engine.jm.request_pause(first.id, by_schedule=True)
+            # The dispatch loop has seen the pause, and keeps the file until the delay is over.
+            wait_for(lambda: clock.looks >= 3, timeout=20, what="the second job to look at the paused holder")
+            assert dispatcher._trackers[second].held
+            clock.advance(LEAVE_AFTER_S)
         first.end(second)
 
         job = engine.jm.get_job(second)

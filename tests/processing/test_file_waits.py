@@ -5,12 +5,14 @@ from __future__ import annotations
 import pytest
 
 from media_preview_generator.processing.file_waits import (
+    LEAVE_AFTER_S,
     OTHER_JOB_LIMIT_S,
     another_job_wait,
     holder_paused,
     holding,
     left_to_paused_job,
 )
+from tests.helpers.fake_clock import FakeClock
 
 KEY = ("loudness", "/data/x.mkv")
 
@@ -28,12 +30,68 @@ def test_the_wait_is_not_ready_while_the_holder_runs() -> None:
 
 
 def test_the_wait_is_ready_once_the_holder_pauses() -> None:
-    paused = [False]
-    wait = another_job_wait(KEY, lambda: True, None)
+    paused, clock = [False], FakeClock()
+    wait = another_job_wait(KEY, lambda: True, None, clock)
     with holding(KEY, lambda: paused[0]):
         assert wait.ready() is False
         paused[0] = True
         assert holder_paused(KEY) is True
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S - 0.1)
+        assert wait.ready() is False
+        clock.advance(0.1)
+        assert wait.ready() is True
+
+
+def test_jobs_that_pause_and_resume_a_moment_apart_keep_the_file() -> None:
+    holder, own, held = [False], [False], [True]
+    clock = FakeClock()
+    wait = another_job_wait(KEY, lambda: held[0], lambda: own[0], clock)
+    with holding(KEY, lambda: holder[0]):
+        holder[0] = True
+        assert wait.ready() is False
+        clock.advance(1)
+        own[0] = True
+        # Both stay paused far longer than the delay.
+        for _ in range(3):
+            assert wait.ready() is False
+            clock.advance(LEAVE_AFTER_S * 100)
+        own[0] = False
+        assert wait.ready() is False
+        clock.advance(1)
+        holder[0] = False
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S * 2)
+        assert wait.ready() is False
+        held[0] = False
+        assert wait.ready() is True
+
+
+@pytest.mark.parametrize("interruption", ["holder-resumes", "this-job-pauses"])
+def test_a_look_that_would_not_leave_the_file_starts_the_delay_again(interruption) -> None:
+    holder, own = [True], [False]
+    clock = FakeClock()
+    wait = another_job_wait(KEY, lambda: True, lambda: own[0], clock)
+    with holding(KEY, lambda: holder[0]):
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S - 1)
+        holder[0], own[0] = (False, False) if interruption == "holder-resumes" else (True, True)
+        assert wait.ready() is False
+        holder[0], own[0] = True, False
+        clock.advance(1)
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S - 0.1)
+        assert wait.ready() is False
+        clock.advance(0.1)
+        assert wait.ready() is True
+
+
+def test_a_file_freed_during_the_delay_goes_on_at_once() -> None:
+    held, clock = [True], FakeClock()
+    wait = another_job_wait(KEY, lambda: held[0], None, clock)
+    with holding(KEY, lambda: True):
+        assert wait.ready() is False
+        held[0] = False
         assert wait.ready() is True
 
 
@@ -83,7 +141,11 @@ def test_a_file_is_left_to_a_paused_job_only_by_a_job_that_runs(holder, own, giv
     own_paused = None if own is None else lambda: own
     with holding(KEY, lambda: holder):
         assert left_to_paused_job(KEY, own_paused) is given_up
-        assert another_job_wait(KEY, lambda: True, own_paused).ready() is given_up
+        clock = FakeClock()
+        wait = another_job_wait(KEY, lambda: True, own_paused, clock)
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S)
+        assert wait.ready() is given_up
         # A file nobody holds goes on, paused or not.
         assert another_job_wait(KEY, lambda: False, own_paused).ready() is True
 
@@ -93,7 +155,10 @@ def test_an_own_check_that_raises_counts_as_not_paused_and_is_logged_once(loguru
         raise RuntimeError("no job")
 
     with holding(KEY, lambda: True):
-        wait = another_job_wait(KEY, lambda: True, broken)
+        clock = FakeClock()
+        wait = another_job_wait(KEY, lambda: True, broken, clock)
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S)
         assert (wait.ready(), wait.ready()) == (True, True)
 
     lines = [r.getMessage() for r in loguru_caplog.records if "is paused" in r.getMessage()]

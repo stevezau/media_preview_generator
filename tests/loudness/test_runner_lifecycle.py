@@ -21,9 +21,12 @@ from media_preview_generator.jobs import lifecycle as job_lifecycle
 from media_preview_generator.jobs.lifecycle import FILES_SEALED, SlotWait
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
+from media_preview_generator.processing.file_waits import LEAVE_AFTER_S
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.web.job_models import RETRY_HELD_UNTIL, RETRY_WAIT_LEFT, Job, JobStatus
+from tests.helpers.fake_clock import patch_wait_clock
+from tests.helpers.waiting import wait_for
 
 from .conftest import Lifecycle
 
@@ -473,13 +476,19 @@ def test_a_job_whose_worker_finds_the_holder_paused_leaves_the_file_to_it(lifecy
 
 
 @pytest.mark.parametrize("lifecycle", [2], indirect=True)
-def test_a_file_put_aside_is_given_up_when_the_holding_job_is_paused(lifecycle: Lifecycle, monkeypatch) -> None:
+def test_a_file_put_aside_is_given_up_once_the_holding_job_has_stayed_paused(lifecycle: Lifecycle, monkeypatch) -> None:
+    clock = patch_wait_clock(monkeypatch, audio_runner)
     path, release, first, thread = _blocked_first_job(lifecycle, monkeypatch)
     try:
         second = lifecycle.create([path])
         second_thread = lifecycle.run_in_thread(second.id)
         lifecycle.wait_until_held(second.id)
         assert lifecycle.manager.request_pause(first.id, by_schedule=True)
+        # The dispatch loop has seen the pause, and keeps the file until the delay is over.
+        wait_for(lambda: clock.looks >= 3, timeout=20, what="the second job to look at the paused holder")
+        assert second_thread.is_alive()
+        assert lifecycle.dispatcher._trackers[second.id].held
+        clock.advance(LEAVE_AFTER_S)
         second_thread.join(20)
         assert not second_thread.is_alive()
         assert thread.is_alive()

@@ -85,7 +85,7 @@ Inside `media_preview_generator/`, start here:
   Credits, a file that another job of the same kind is working on is held the same way (`FileMustWait`) and checked again
   when that job is done with it. When that job is paused with the file stopped where it is, and the waiting job isn't
   paused too (`file_waits.left_to_paused_job`), the waiting job finishes without it (outcome `*_left_to_job`), with no
-  retry; an Intro & Credits file already held for Plex's busy database keeps that retry. An Intro & Credits CPU rerun
+  retry (a file already put aside is left only once that has lasted 30 seconds); an Intro & Credits file already held for Plex's busy database keeps that retry. An Intro & Credits CPU rerun
   waits for the file on its worker.
 - **Atomic writes.** A preview is built beside its target and renamed over it, so a crash leaves the old one.
 - **Skip what is current.** The `.meta` note beside an Emby or Jellyfin preview records the source file's identity. Plex's

@@ -4,6 +4,7 @@ file is paused, so another job doesn't wait hours for it."""
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,6 +18,10 @@ if TYPE_CHECKING:
 # How long a file is kept aside for another job that is working on it, before a worker looks again. The job's lock
 # coming free ends the wait, so this is only a fallback: long enough that a running job is rarely asked again.
 OTHER_JOB_LIMIT_S = 600.0
+
+# How long the holder alone has to stay paused before a file put aside for it is left to it. Schedules that stop or
+# start together pause and resume their jobs a moment apart, which mustn't give the file up.
+LEAVE_AFTER_S = 30.0
 
 
 class FileMustWait(Exception):
@@ -129,16 +134,36 @@ def left_to_paused_job(key: Hashable, own_paused: Callable[[], bool] | None) -> 
         return True
 
 
-def another_job_wait(key: Hashable, is_held: Callable[[], bool], own_paused: Callable[[], bool] | None) -> FileMustWait:
+def another_job_wait(
+    key: Hashable,
+    is_held: Callable[[], bool],
+    own_paused: Callable[[], bool] | None,
+    clock: Callable[[], float] = time.monotonic,
+) -> FileMustWait:
     """The wait of a file another job is working on: over when that job lets go of it, or when this job is to leave
-    the file to it (``left_to_paused_job``).
+    the file to it: ``left_to_paused_job`` on every look for ``LEAVE_AFTER_S``.
 
     Args:
         key: The file, as ``holding`` was given it.
         is_held: Whether the file's lock is still taken. It only looks.
         own_paused: As for ``left_to_paused_job``.
+        clock: Seconds, for the time between looks.
     """
-    return FileMustWait("another job", lambda: not is_held() or left_to_paused_job(key, own_paused), OTHER_JOB_LIMIT_S)
+    leaving_since: float | None = None
+
+    def ready() -> bool:
+        nonlocal leaving_since
+        if not is_held():
+            return True
+        if not left_to_paused_job(key, own_paused):
+            leaving_since = None
+            return False
+        now = clock()
+        if leaving_since is None:
+            leaving_since = now
+        return now - leaving_since >= LEAVE_AFTER_S
+
+    return FileMustWait("another job", ready, OTHER_JOB_LIMIT_S)
 
 
 def waiting_line(activity: str) -> str:

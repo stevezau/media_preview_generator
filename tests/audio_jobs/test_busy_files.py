@@ -15,8 +15,9 @@ from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.audio_jobs.kind import read_source
 from media_preview_generator.audio_jobs.ledger import CompletionLedger
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.processing.file_waits import OTHER_JOB_LIMIT_S, FileMustWait
+from media_preview_generator.processing.file_waits import LEAVE_AFTER_S, OTHER_JOB_LIMIT_S, FileMustWait
 from media_preview_generator.processing.types import ProcessableItem
+from tests.helpers.fake_clock import FakeClock, patch_wait_clock
 
 UP_TO_DATE = "up_to_date"
 WAITING_LINE = (
@@ -34,6 +35,11 @@ LEFT_REASON = "Another job is analysing this file and is paused"
 @pytest.fixture(autouse=True)
 def _no_files_finished_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(audio_runner, "_finished", Counter())
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    return patch_wait_clock(monkeypatch, audio_runner)
 
 
 def _item(tmp_path: Path) -> ProcessableItem:
@@ -367,7 +373,7 @@ def test_a_file_a_paused_job_holds_is_left_to_it_by_both_stages_and_logged_once(
     assert lines == [f"Film (2020) · {LEFT_LINE}"]
 
 
-def test_a_wait_is_over_when_the_holding_job_pauses(tmp_path: Path) -> None:
+def test_a_wait_is_over_once_the_holding_job_has_stayed_paused(tmp_path: Path, clock: FakeClock) -> None:
     item = _item(tmp_path)
     paused = [False]
     second = _handlers(lambda item, **kwargs: None)
@@ -377,6 +383,8 @@ def test_a_wait_is_over_when_the_holding_job_pauses(tmp_path: Path) -> None:
             second.process_fn(item)
         assert refused.value.ready() is False
         paused[0] = True
+        assert refused.value.ready() is False
+        clock.advance(LEAVE_AFTER_S)
         assert refused.value.ready() is True
     finally:
         first.finish()
@@ -385,7 +393,7 @@ def test_a_wait_is_over_when_the_holding_job_pauses(tmp_path: Path) -> None:
 @pytest.mark.parametrize("holder_lets_go_first", [False, True], ids=["this-job-resumes", "both-resume"])
 @pytest.mark.parametrize("kind", ["loudness", "voice"])
 def test_nothing_is_given_up_while_this_job_is_paused_too(
-    tmp_path: Path, kind: str, holder_lets_go_first: bool
+    tmp_path: Path, clock: FakeClock, kind: str, holder_lets_go_first: bool
 ) -> None:
     # Pause all and Pause schedule stop every job, and they resume together.
     item = _item(tmp_path)
@@ -409,6 +417,8 @@ def test_nothing_is_given_up_while_this_job_is_paused_too(
             holder_paused[0] = False
             assert refused.value.ready() is False  # the holder runs on
         else:
+            assert refused.value.ready() is False
+            clock.advance(LEAVE_AFTER_S)
             assert refused.value.ready() is True
             assert second.check_fn(item).outcome_key == f"{kind}_left_to_job"
     finally:
