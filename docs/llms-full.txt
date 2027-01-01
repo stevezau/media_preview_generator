@@ -1624,9 +1624,8 @@ You can also [share chapter times and times you set](https://mediapreviewgenerat
 - It runs on any [worker group](https://mediapreviewgenerator.dev/guides/#worker-groups-and-availability) that allows Intro & Credits, in the same job queue
   and with the same priorities as previews.
 
-When another Intro & Credits job is already detecting a file's markers, this job waits and checks the file again once
-that job is done with the file. If that job has been stopped by its schedule's stop time, this job leaves the file to it
-and finishes without it.
+For what happens when another Intro & Credits job is already detecting a file's markers, see
+[Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 After an update improves detection, older results are kept unless you choose to redo them. See
 [After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)
@@ -1704,8 +1703,7 @@ New files in enabled libraries get a loudness job from webhooks. A schedule make
 
 The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
 
-When another loudness job is already analysing a file, this job waits and checks the file again once that job is done with the file. A file that job analysed is not analysed again.
-If that job has been stopped by its schedule's stop time, this job leaves the file to it and finishes without it.
+For what happens when another loudness job is already analysing a file, see [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 | To analyse | On the Dashboard |
 |---|---|
@@ -1855,8 +1853,7 @@ New files in enabled libraries get a voice activity job from webhooks. A schedul
 
 The job doesn't wait for the file's previews. A webhook's job first waits for the webhook delay.
 
-When another voice activity job is already analysing a file, this job waits and checks the file again once that job is done with the file. A file that job analysed is not analysed again.
-If that job has been stopped by its schedule's stop time, this job leaves the file to it and finishes without it.
+For what happens when another voice activity job is already analysing a file, see [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 | To process | On the Dashboard |
 |---|---|
@@ -2220,6 +2217,13 @@ Your pauses and schedule pauses are separate:
 - Resuming by hand doesn't clear a schedule's stop time or a [pause schedule](https://mediapreviewgenerator.dev/guides/#pause-schedule) window.
 - A schedule starting doesn't clear a pause you set.
 - **Resume** in the Workers header doesn't resume a job you paused on its own.
+
+### Two jobs on the same file
+
+An Intro & Credits, loudness or voice activity job that reaches a file another job of the same type is working on
+waits, and checks the file again once that job is done with the file. Work that job did is not done again. If that job
+is paused and this one isn't, for example because that job's schedule reached its stop time, this job leaves the file to
+it and finishes without it. The file shows as **Left to another job**.
 
 ### Schedules
 
