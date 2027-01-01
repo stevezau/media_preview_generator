@@ -120,6 +120,11 @@ class PlexAudioContext:
         """The server's guarded database for this feature (loudness or voice activity)."""
         raise NotImplementedError
 
+    def forget_cached_reads(self) -> None:
+        """Drop what another job of this kind can have changed since it was read, so its next use reads it again: a
+        subclass drops its copies of this app's records, and of what Plex already holds for a file."""
+        raise NotImplementedError
+
     def request_plex_scan(self, cfg: ServerConfig, path: str) -> None:
         """Ask Plex to scan the file's folder, once per folder in the job, so a file it hasn't added yet turns up before
         the retry instead of whenever Plex's own scan gets to it. A failure is logged and never fails the file."""

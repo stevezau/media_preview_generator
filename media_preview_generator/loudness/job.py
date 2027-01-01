@@ -150,7 +150,8 @@ class LoudnessContext(PlexAudioContext):
             self._silent = None
         with self._measured_lock:
             self._measured = None
-        self._undecodable = None
+        with self._undecodable_lock:
+            self._undecodable = None
 
     def silent_keys(self) -> frozenset[tuple[str, int, str]]:
         """The ``(part hash, stream index, codec)`` keys already measured silent over their whole length."""
@@ -843,11 +844,9 @@ def kind_handlers(
     """The loudness kind's handlers for one job."""
     return audio_handlers(
         ctx,
-        kind=LOUDNESS_KIND.kind,
-        up_to_date=LOUDNESS_KIND.up_to_date,
+        LOUDNESS_KIND,
         check=lambda item, **kwargs: check_item(item, **kwargs),
         process=lambda item, **kwargs: process_item(item, **kwargs),
-        forget_cached_reads=lambda: ctx.forget_cached_reads(),
         outcome_keys=OUTCOME_KEYS,
         check_label="Checking Plex loudness…",
         check_worker_label="Loudness",

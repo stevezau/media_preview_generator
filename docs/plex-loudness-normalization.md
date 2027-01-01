@@ -62,7 +62,9 @@ Trailers and other extras are skipped, because Plex doesn't take loudness for th
 
 New files in enabled libraries get a loudness job from webhooks. A schedule makes one when **Plex loudness** is ticked on it.
 
-The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay. If another job is already analysing the file, this one waits for it and then skips what is done.
+The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
+
+When another loudness job is already analysing a file, the job sets the file aside and checks it again once that job is done with it. Tracks that job analysed are not analysed again.
 
 | To analyse | On the Dashboard |
 |---|---|

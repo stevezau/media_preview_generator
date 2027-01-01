@@ -586,11 +586,9 @@ def kind_handlers(
     """The voice activity kind's handlers for one job."""
     return audio_handlers(
         ctx,
-        kind=VOICE_KIND.kind,
-        up_to_date=VOICE_KIND.up_to_date,
+        VOICE_KIND,
         check=lambda item, **kwargs: check_item(item, **kwargs),
         process=lambda item, **kwargs: process_item(item, **kwargs),
-        forget_cached_reads=lambda: ctx.forget_cached_reads(),
         outcome_keys=OUTCOME_KEYS,
         check_label="Checking Plex voice activity…",
         check_worker_label="Voice activity",

@@ -59,7 +59,7 @@ from ..jobs.worker import JOB_LOG_SKIP, register_job_thread, unregister_job_thre
 from ..markers.job_log import display_name, titled, write_line
 from ..markers.locks import KeyedLocks
 from ..processing.failures import clear_failures, failure_scope
-from ..processing.file_waits import FileMustWait
+from ..processing.file_waits import OTHER_JOB_LIMIT_S, FileMustWait
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
@@ -85,9 +85,6 @@ CHECK_SHARE = 0.5
 
 # The files being analysed now, by (kind, path).
 _ANALYSING = KeyedLocks()
-# The lock's release wakes a waiting file, so this is only a fallback: long enough that a running analysis is rarely
-# asked again, as previews' ``OTHER_JOB_LIMIT_S``.
-ANALYSING_WAIT_LIMIT_S = 600.0
 # Files finished, by kind, across every job. A job that sees another job's count move reads Plex and this app's records
 # again, so it never analyses a file on what it read before that job wrote.
 _finished: Counter[str] = Counter()
@@ -123,12 +120,10 @@ def _log_failure(what: str, exc: Exception) -> str:
 
 def audio_handlers(
     ctx: Any,
+    spec: AudioJobKind,
     *,
-    kind: str,
-    up_to_date: str,
     check: Callable[..., ItemOutcome | None],
     process: Callable[..., ItemOutcome],
-    forget_cached_reads: Callable[[], None],
     outcome_keys: tuple[str, ...],
     check_label: str,
     check_worker_label: str,
@@ -138,25 +133,28 @@ def audio_handlers(
     """The dispatcher handlers of an audio kind: its check and process stages, each reporting the file as active and
     saving its outcome in the job's ledger.
 
-    A file another job of this ``kind`` is analysing raises ``FileMustWait`` from the process stage, so no worker is
+    A file another job of this kind is analysing raises ``FileMustWait`` from the process stage, so no worker is
     held; once it is free, the check stage usually finds it ``up_to_date``.
 
-    A job calls ``forget_cached_reads`` before it checks or analyses a file whenever another job of its kind has
-    finished one since it last looked.
+    A job calls ``ctx.forget_cached_reads`` before the first file it checks or analyses, and again whenever another job
+    of its kind has finished one since it last looked.
     """
+    kind = spec.kind
     waited: set[str] = set()
     own = 0
-    with _finished_lock:
-        others_seen = _finished[kind]
+    # None: the first look always drops, as a resumed job's restore filled the caches before these handlers existed.
+    others_seen: int | None = None
+    # Held over the drop too, so no other thread of the job goes on with what is still being dropped.
+    fresh_lock = threading.Lock()
 
     def read_fresh_after_other_jobs() -> None:
         nonlocal others_seen
-        with _finished_lock:
-            others = _finished[kind] - own
-            moved = others != others_seen
-            others_seen = others
-        if moved:
-            forget_cached_reads()
+        with fresh_lock:
+            with _finished_lock:
+                others = _finished[kind] - own
+            if others != others_seen:
+                others_seen = others
+                ctx.forget_cached_reads()
 
     def say(path: str, text: str) -> None:
         write_line(titled(display_name(path), text))
@@ -176,10 +174,14 @@ def audio_handlers(
                 active_files_callback(path, False)
 
     def check_stage(item: ProcessableItem, *, cancel_check: Callable[[], bool] | None = None) -> ItemOutcome | None:
+        path = item.canonical_path
+        # The other job is part way through the file: a check of what it has written so far can take its new values for
+        # Plex's own, and a Redo job would then drop that job's record. The file goes to a worker and waits there.
+        if _ANALYSING.is_held((kind, os.path.normpath(path))):
+            return None
         read_fresh_after_other_jobs()
         result = call(item, check)
-        path = item.canonical_path
-        if path in waited and result is not None and result.outcome_key == up_to_date:
+        if path in waited and result is not None and result.outcome_key == spec.up_to_date:
             waited.discard(path)
             say(path, "the other job analysed it, so there is nothing left to do")
         return result
@@ -205,7 +207,7 @@ def audio_handlers(
                 "another job is analysing this file. This job checks it again when that one is done; "
                 "the worker takes other files meanwhile",
             )
-        raise FileMustWait("another job", lambda: not _ANALYSING.is_held(key), ANALYSING_WAIT_LIMIT_S)
+        raise FileMustWait("another job", lambda: not _ANALYSING.is_held(key), OTHER_JOB_LIMIT_S)
 
     return KindHandlers(
         check_fn=check_stage,

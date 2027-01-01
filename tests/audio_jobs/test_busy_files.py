@@ -6,12 +6,13 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
-from media_preview_generator.processing.file_waits import FileMustWait
+from media_preview_generator.processing.file_waits import OTHER_JOB_LIMIT_S, FileMustWait
 from media_preview_generator.processing.types import ProcessableItem
 
 UP_TO_DATE = "up_to_date"
@@ -24,7 +25,7 @@ SKIP_LINE = "the other job analysed it, so there is nothing left to do"
 
 @pytest.fixture(autouse=True)
 def _no_files_finished_yet(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(audio_runner, "_finished", Counter(), raising=False)
+    monkeypatch.setattr(audio_runner, "_finished", Counter())
 
 
 def _item(tmp_path: Path) -> ProcessableItem:
@@ -40,12 +41,10 @@ def _handlers(
     forget_cached_reads: Callable[[], None] = lambda: None,
 ) -> KindHandlers:
     return audio_runner.audio_handlers(
-        None,
-        kind=kind,
-        up_to_date=UP_TO_DATE,
+        SimpleNamespace(forget_cached_reads=forget_cached_reads),
+        SimpleNamespace(kind=kind, up_to_date=UP_TO_DATE),
         check=check,
         process=process,
-        forget_cached_reads=forget_cached_reads,
         outcome_keys=("written", UP_TO_DATE),
         check_label="Checking",
         check_worker_label="Audio",
@@ -97,7 +96,7 @@ def test_a_second_run_of_the_same_file_and_kind_raises_file_must_wait(tmp_path: 
             second.process_fn(item)
         wait = refused.value
         assert wait.waits_for == "another job"
-        assert wait.limit_s == audio_runner.ANALYSING_WAIT_LIMIT_S
+        assert wait.limit_s == OTHER_JOB_LIMIT_S
         assert wait.resume is None
         assert wait.ready() is False
         assert processed == []
@@ -177,19 +176,28 @@ def _recording(events: list[str], name: str, kind: str = "loudness") -> KindHand
     )
 
 
-def test_a_job_whose_own_files_finish_keeps_what_it_cached(tmp_path: Path) -> None:
+def test_a_job_reads_fresh_at_its_first_look_and_keeps_it_while_only_its_own_files_finish(tmp_path: Path) -> None:
     events: list[str] = []
     handlers = _recording(events, "a")
     for _ in range(3):
         handlers.check_fn(_item(tmp_path))
         handlers.process_fn(_item(tmp_path))
 
-    assert events == ["a check", "a process"] * 3
+    assert events == ["a forget", *["a check", "a process"] * 3]
+
+
+def _after_both_looked(events: list[str], other_kind: str = "loudness") -> tuple[KindHandlers, KindHandlers]:
+    """This job's handlers and another's, each past its first look, with ``events`` empty."""
+    mine, other = _recording(events, "mine"), _recording(events, "other", kind=other_kind)
+    for handlers in (mine, other):
+        handlers.check_fn(ProcessableItem(canonical_path="/nowhere/first.mkv", server_id="", title="first"))
+    events.clear()
+    return mine, other
 
 
 def test_a_file_another_job_finished_is_read_fresh_once_by_the_next_check(tmp_path: Path) -> None:
     events: list[str] = []
-    mine, other = _recording(events, "mine"), _recording(events, "other")
+    mine, other = _after_both_looked(events)
     other.process_fn(_item(tmp_path))
     events.clear()
 
@@ -201,7 +209,7 @@ def test_a_file_another_job_finished_is_read_fresh_once_by_the_next_check(tmp_pa
 
 def test_a_file_another_job_finished_is_read_fresh_before_the_next_analysis(tmp_path: Path) -> None:
     events: list[str] = []
-    mine, other = _recording(events, "mine"), _recording(events, "other")
+    mine, other = _after_both_looked(events)
     other.process_fn(_item(tmp_path))
     events.clear()
 
@@ -213,7 +221,7 @@ def test_a_file_another_job_finished_is_read_fresh_before_the_next_analysis(tmp_
 
 def test_a_file_the_other_kind_finished_changes_nothing(tmp_path: Path) -> None:
     events: list[str] = []
-    mine, other = _recording(events, "mine"), _recording(events, "other", kind="voice")
+    mine, other = _after_both_looked(events, other_kind="voice")
     other.process_fn(_item(tmp_path))
     events.clear()
 
@@ -221,3 +229,51 @@ def test_a_file_the_other_kind_finished_changes_nothing(tmp_path: Path) -> None:
     mine.process_fn(_item(tmp_path))
 
     assert events == ["mine check", "mine process"]
+
+
+def test_no_thread_analyses_while_another_is_still_dropping_the_cached_reads(tmp_path: Path) -> None:
+    dropping, dropped, analysed = threading.Event(), threading.Event(), threading.Event()
+
+    def forget() -> None:
+        dropping.set()
+        assert dropped.wait(10)
+
+    def process(item, **kwargs):
+        analysed.set()
+        return ItemOutcome("written", "")
+
+    handlers = _handlers(process, forget_cached_reads=forget)
+    other_file = ProcessableItem(canonical_path=str(tmp_path / "Other.mkv"), server_id="", title="Other")
+    checking = threading.Thread(target=handlers.check_fn, args=(other_file,), daemon=True)
+    analysing = threading.Thread(target=handlers.process_fn, args=(_item(tmp_path),), daemon=True)
+    checking.start()
+    try:
+        assert dropping.wait(10)
+        analysing.start()
+        assert not analysed.wait(0.3)
+    finally:
+        dropped.set()
+    checking.join(10)
+    analysing.join(10)
+    assert not checking.is_alive() and not analysing.is_alive()
+    assert analysed.is_set()
+
+
+def test_a_file_another_job_is_analysing_goes_to_a_worker_unchecked(tmp_path: Path) -> None:
+    item = _item(tmp_path)
+    checked: list[str] = []
+
+    def check(item, **kwargs):
+        checked.append(item.canonical_path)
+        return ItemOutcome(UP_TO_DATE, "")
+
+    second = _handlers(lambda item, **kwargs: None, check=check)
+    first = _Run(item)
+    try:
+        assert second.check_fn(item) is None
+        assert checked == []
+    finally:
+        first.finish()
+
+    assert second.check_fn(item).outcome_key == UP_TO_DATE
+    assert checked == [item.canonical_path]
