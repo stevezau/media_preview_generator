@@ -7,10 +7,13 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.audio_jobs.kind import read_source
+from media_preview_generator.audio_jobs.ledger import CompletionLedger
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.processing.file_waits import OTHER_JOB_LIMIT_S, FileMustWait
 from media_preview_generator.processing.types import ProcessableItem
@@ -277,3 +280,51 @@ def test_a_file_another_job_is_analysing_goes_to_a_worker_unchecked(tmp_path: Pa
 
     assert second.check_fn(item).outcome_key == UP_TO_DATE
     assert checked == [item.canonical_path]
+
+
+def test_a_resume_leaves_a_saved_file_another_job_is_analysing_to_the_job(tmp_path: Path, monkeypatch) -> None:
+    item = _item(tmp_path)
+    Path(item.canonical_path).write_bytes(b"film")
+
+    def on_plex(status: str) -> ItemOutcome:
+        row = {"server_id": "plex", "server_name": "Plex", "server_type": "plex", "status": status}
+        return ItemOutcome(status, "", [row])
+
+    ledger = CompletionLedger(tmp_path, "resume", success=frozenset({"written", UP_TO_DATE}), up_to_date=UP_TO_DATE)
+    ledger.record(item, on_plex("written"), read_source(item.canonical_path))
+    checked: list[str] = []
+
+    def check_item(item, **kwargs):
+        checked.append(item.canonical_path)
+        return on_plex(UP_TO_DATE)
+
+    spec = SimpleNamespace(kind="loudness", noun="loudness", check_item=check_item)
+    monkeypatch.setattr(audio_runner, "runtime_capacity", lambda kind: {"open": 1})
+
+    def resume() -> tuple[list[ProcessableItem], dict]:
+        return audio_runner._restore_progress(
+            MagicMock(),
+            "resume",
+            ledger,
+            [item],
+            ctx=None,
+            spec=spec,
+            slot={"held": False},
+            cancel_check=lambda: False,
+            held_by_pause=lambda: False,
+        )
+
+    first = _Run(item)
+    try:
+        remaining, state = resume()
+        assert checked == []
+        assert remaining == [item]
+        assert state["successful"] == 0
+    finally:
+        first.finish()
+
+    remaining, state = resume()
+    ledger.close()
+    assert checked == [item.canonical_path]
+    assert remaining == []
+    assert state["successful"] == 1

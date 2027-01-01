@@ -14,7 +14,6 @@ from typing import ClassVar
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
-from media_preview_generator.jobs import group_runtime
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
@@ -23,6 +22,7 @@ from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.job_models import Job
 from media_preview_generator.web.jobs import JobManager
+from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.helpers.pools import counted_groups, counted_pool
 from tests.helpers.waiting import wait_for
 
@@ -93,8 +93,7 @@ def lifecycle_env(
     media.mkdir()
     manager = JobManager(config_dir=str(tmp_path))
     # The dispatcher resizes its pool to the saved worker groups, so they have to say the same.
-    groups = counted_groups(cpu_workers=cpu_workers)
-    monkeypatch.setattr(group_runtime, "current_group_policy", lambda config=None: (groups, None))
+    get_settings_manager().set("worker_groups", counted_groups(cpu_workers=cpu_workers))
     dispatcher = JobDispatcher(counted_pool(cpu_workers=cpu_workers, gpu_workers=0, selected_gpus=[]))
     try:
         yield env_type(manager=manager, dispatcher=dispatcher, media=media, **own_fields)

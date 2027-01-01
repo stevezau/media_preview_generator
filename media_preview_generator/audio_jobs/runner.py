@@ -90,6 +90,18 @@ _ANALYSING = KeyedLocks()
 _finished: Counter[str] = Counter()
 _finished_lock = threading.Lock()
 
+
+def _analysing_key(kind: str, path: str) -> tuple[str, str]:
+    return kind, os.path.normpath(path)
+
+
+def _held_by_another_job(kind: str, path: str) -> bool:
+    """Whether a job of ``kind`` is analysing the file now, so it mustn't be checked: that job is part way through it,
+    and a check of what it has written so far can take its new values for Plex's own (a Redo job would then drop that
+    job's record)."""
+    return _ANALYSING.is_held(_analysing_key(kind, path))
+
+
 # The progress fields a retry chain's head keeps from its own run.
 HEAD_COUNT_KEYS = ("percent", "processed_items", "total_items")
 
@@ -177,10 +189,8 @@ def audio_handlers(
         path = item.canonical_path
         # Before the look at the file's lock: this can wait on another thread's drop, and a job can take the file then.
         read_fresh_after_other_jobs()
-        # The other job is part way through the file: a check of what it has written so far can take its new values for
-        # Plex's own, and a Redo job would then drop that job's record. The file goes to a worker and waits there.
-        if _ANALYSING.is_held((kind, os.path.normpath(path))):
-            return None
+        if _held_by_another_job(kind, path):
+            return None  # the file goes to a worker and waits there
         result = call(item, check)
         if path in waited and result is not None and result.outcome_key == spec.up_to_date:
             waited.discard(path)
@@ -190,7 +200,7 @@ def audio_handlers(
     def process_stage(item: ProcessableItem, **kwargs) -> ItemOutcome | None:
         nonlocal own
         path = item.canonical_path
-        key = (kind, os.path.normpath(path))
+        key = _analysing_key(kind, path)
         # Held around ``call``, so the ledger has the outcome before a waiting job looks again.
         with _ANALYSING.try_hold(key, 0) as free:
             if free:
@@ -298,6 +308,8 @@ def _restore_progress(
                 release_slot(slot, get_job_gate())
                 if not wait_for_capacity(jm, job_id, spec.kind, cancel_check, held_by_pause):
                     raise InterruptedError(f"{noun} resume cancelled")
+        if _held_by_another_job(spec.kind, item.canonical_path):
+            return None  # not carried over: the job checks it like any other file
         return spec.check_item(item, ctx=ctx)
 
     def report_restore_progress(restored: int, total: int) -> None:
