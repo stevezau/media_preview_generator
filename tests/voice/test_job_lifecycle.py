@@ -29,6 +29,7 @@ from tests.audio_jobs import lifecycle as audio_lifecycle
 from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
 from tests.helpers.waiting import wait_for
 from tests.voice.conftest import execute, query
+from tests.voice.job_env import _cfg
 
 
 @dataclass(kw_only=True)
@@ -148,9 +149,8 @@ def test_cancelling_a_running_job_removes_its_ledger(lifecycle):
     assert not lifecycle.ledger(parent.id).exists()
 
 
-def _two_jobs_one_file(lifecycle, first_error: Exception | None = None, *, wait_for_second=None):
-    """Job one blocked in its analysis and job two holding the same file (or wherever ``wait_for_second`` leaves it);
-    returns both with their threads."""
+def _two_jobs_one_file(lifecycle, first_error: Exception | None = None):
+    """Job one blocked in its analysis and job two holding the same file; returns both with their threads."""
     lifecycle.api_ready = True
     path = lifecycle.add_file("a.mkv")
     started, release = threading.Event(), threading.Event()
@@ -169,7 +169,7 @@ def _two_jobs_one_file(lifecycle, first_error: Exception | None = None, *, wait_
     assert started.wait(20)
     second = lifecycle.create([path])
     second_thread = lifecycle.run_in_thread(second.id)
-    (wait_for_second or lifecycle.wait_until_held)(second.id)
+    lifecycle.wait_until_held(second.id)
     return path, release, (first, first_thread), (second, second_thread)
 
 
@@ -195,18 +195,35 @@ def test_two_jobs_on_one_file_analyse_it_once(lifecycle):
     assert _outcome(second) == {job.UP_TO_DATE: 1}
 
 
-def test_a_job_that_checked_before_the_other_finished_does_not_analyse_again(lifecycle):
-    def checked_and_queued(job_id: str) -> None:
-        def queued() -> bool:
-            tracker = lifecycle.dispatcher._trackers.get(job_id)
-            return tracker is not None and bool(tracker.item_queue) and not tracker.active_checks
+def test_a_job_that_checked_before_the_other_finished_does_not_analyse_again(lifecycle, monkeypatch):
+    lifecycle.api_ready = True
+    path = lifecycle.add_file("a.mkv")
+    at_the_lock, take_it = threading.Event(), threading.Event()
+    real_try_hold = audio_runner._ANALYSING.try_hold
 
-        wait_for(queued, what="the second job to queue the file for the one worker")
+    def try_hold(key, timeout):
+        # Job one's worker stops short of the file's lock, so job two's check sees the file free and reads Plex.
+        if not at_the_lock.is_set():
+            at_the_lock.set()
+            assert take_it.wait(20)
+        return real_try_hold(key, timeout)
 
-    path, release, (first, first_thread), (second, second_thread) = _two_jobs_one_file(
-        lifecycle, wait_for_second=checked_and_queued
-    )
-    release.set()
+    monkeypatch.setattr(audio_runner._ANALYSING, "try_hold", try_hold)
+    first = lifecycle.create([path])
+    first_thread = lifecycle.run_in_thread(first.id)
+    assert at_the_lock.wait(20)
+    second = lifecycle.create([path])
+    second_thread = lifecycle.run_in_thread(second.id)
+
+    def checked_and_queued() -> bool:
+        tracker = lifecycle.dispatcher._trackers.get(second.id)
+        return tracker is not None and bool(tracker.item_queue) and not tracker.active_checks
+
+    try:
+        wait_for(checked_and_queued, what="the second job to queue the file for the one worker")
+        assert lifecycle.analyses == []
+    finally:
+        take_it.set()
     _join(first_thread)
     _join(second_thread)
     assert lifecycle.analyses == [(path, 1)]
@@ -343,10 +360,18 @@ def test_restart_revives(lifecycle, monkeypatch):
 
 def test_dropping_cached_reads_shows_what_another_job_recorded(lifecycle):
     ctx = job.VoiceContext(registry=MagicMock(), ffmpeg="ffmpeg")
+    cfg = _cfg("plex")
     assert ctx.records() == {}
+    assert ctx.blob_ids(cfg) == frozenset()
     assert job.written.record("plex", "abc", "sha")
+    execute(
+        lifecycle.plex.blobs,
+        "INSERT INTO blobs (blob, linked_type, linked_id, blob_type) VALUES (x'00', 'media_part', 7, 8)",
+    )
     assert ctx.records() == {}  # kept for the job until dropped
+    assert ctx.blob_ids(cfg) == frozenset()
 
     ctx.forget_cached_reads()
 
     assert set(ctx.records()) == {("plex", "abc")}
+    assert ctx.blob_ids(cfg) == {7}

@@ -365,8 +365,11 @@ def test_two_jobs_on_one_file_analyse_it_once(lifecycle: Lifecycle, monkeypatch)
     started, release = threading.Event(), threading.Event()
 
     def blocked_popen(command: list[str], **kwargs: object) -> SimpleNamespace:
-        started.set()
-        assert release.wait(20)
+        # Only the analysis: a check starts processes too (plexapi's first import, ffmpeg -version), and job one
+        # blocked there holds no lock and keeps the one checking thread from job two.
+        if "-map" in command:
+            started.set()
+            assert release.wait(20)
         return lifecycle.popen(command, **kwargs)
 
     monkeypatch.setattr(job.analyze.subprocess, "Popen", blocked_popen)

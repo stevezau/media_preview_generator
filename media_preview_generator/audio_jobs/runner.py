@@ -175,11 +175,12 @@ def audio_handlers(
 
     def check_stage(item: ProcessableItem, *, cancel_check: Callable[[], bool] | None = None) -> ItemOutcome | None:
         path = item.canonical_path
+        # Before the look at the file's lock: this can wait on another thread's drop, and a job can take the file then.
+        read_fresh_after_other_jobs()
         # The other job is part way through the file: a check of what it has written so far can take its new values for
         # Plex's own, and a Redo job would then drop that job's record. The file goes to a worker and waits there.
         if _ANALYSING.is_held((kind, os.path.normpath(path))):
             return None
-        read_fresh_after_other_jobs()
         result = call(item, check)
         if path in waited and result is not None and result.outcome_key == spec.up_to_date:
             waited.discard(path)
