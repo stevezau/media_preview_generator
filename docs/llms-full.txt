@@ -1624,6 +1624,10 @@ You can also [share chapter times and times you set](https://mediapreviewgenerat
 - It runs on any [worker group](https://mediapreviewgenerator.dev/guides/#worker-groups-and-availability) that allows Intro & Credits, in the same job queue
   and with the same priorities as previews.
 
+When another Intro & Credits job is already detecting a file's markers, this job waits for it and checks the file again
+once that job has finished. If that job has been stopped by its schedule's stop time, this job leaves the file to it and
+finishes without it.
+
 After an update improves detection, older results are kept unless you choose to redo them. See
 [After an upgrade, will files be redone?](https://mediapreviewgenerator.dev/faq/#after-an-upgrade-will-files-be-redone)
 
@@ -5343,7 +5347,7 @@ Per-file outcomes, in the job's Files panel and progress breakdown:
 | `markers_no_owners` | No server with Intro & Credits on | No such server holds this file. |
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
 | `skipped_source_gone` | Gone from disk | A newer file replaced it. No retry. |
-| `markers_skipped` | Skipped | No owning server can take markers now ([capability states](https://mediapreviewgenerator.dev/guides/#troubleshooting-intro--credits)), or the file is an extra. |
+| `markers_skipped` | Skipped | No owning server can take markers now ([capability states](https://mediapreviewgenerator.dev/guides/#troubleshooting-intro--credits)), the file is an extra, or a paused job is detecting its markers. |
 | `failed` | Failed | Processing failed. |
 | `partly_failed` | Partly failed | One server has the markers and another failed. |
 

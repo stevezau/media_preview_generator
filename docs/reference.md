@@ -660,7 +660,7 @@ Per-file outcomes, in the job's Files panel and progress breakdown:
 | `markers_no_owners` | No server with Intro & Credits on | No such server holds this file. |
 | `skipped_file_not_found` | Not found | The file isn't on disk. |
 | `skipped_source_gone` | Gone from disk | A newer file replaced it. No retry. |
-| `markers_skipped` | Skipped | No owning server can take markers now ([capability states](guides.md#troubleshooting-intro--credits)), or the file is an extra. |
+| `markers_skipped` | Skipped | No owning server can take markers now ([capability states](guides.md#troubleshooting-intro--credits)), the file is an extra, or a paused job is detecting its markers. |
 | `failed` | Failed | Processing failed. |
 | `partly_failed` | Partly failed | One server has the markers and another failed. |
 
