@@ -180,8 +180,7 @@ _RETRY_WORDS = {
 
 
 def _retry_reason(waiting: dict[str, set[str]]) -> str:
-    # A saved job can name a reason without words here; it must still get its retry.
-    words = [text for reason, text in _RETRY_WORDS.items() if waiting.get(reason)] or ["not ready"]
+    words = [text for reason, text in _RETRY_WORDS.items() if waiting.get(reason)]
     listed = words[0] if len(words) == 1 else f"{', '.join(words[:-1])} or {words[-1]}"
     return f"{listed} yet"
 

@@ -564,8 +564,8 @@ class TestRetryThroughThePipeline(_JobsThroughThePipeline):
 
 
 class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
-    """A file Plex's busy database refused, or another job kept running, is tried again inside the running job, and
-    counted once: by its last run."""
+    """A file Plex's busy database refused is tried again inside the running job, and counted once: by its last
+    run."""
 
     @pytest.fixture(autouse=True)
     def no_wait(self, monkeypatch):

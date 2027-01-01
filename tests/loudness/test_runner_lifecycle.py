@@ -500,6 +500,7 @@ def test_a_file_put_aside_is_given_up_once_the_holding_job_has_stayed_paused(lif
 
 @pytest.mark.parametrize("lifecycle", [2], indirect=True)
 def test_a_file_stays_aside_while_the_holding_job_is_paused_by_hand(lifecycle: Lifecycle, monkeypatch) -> None:
+    clock = patch_wait_clock(monkeypatch, audio_runner)
     path, release, first, thread = _blocked_first_job(lifecycle, monkeypatch)
     try:
         second = lifecycle.create([path])
@@ -509,7 +510,10 @@ def test_a_file_stays_aside_while_the_holding_job_is_paused_by_hand(lifecycle: L
         assert lifecycle.manager.request_pause(first.id)
         tracker = lifecycle.dispatcher._trackers[second.id]
         ((_due, item),) = tracker.held
-        assert tracker.file_state(item.canonical_path).wait.ready() is False
+        wait = tracker.file_state(item.canonical_path).wait
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S)
+        assert wait.ready() is False
     finally:
         release.set()
     for running in (thread, second_thread):

@@ -547,7 +547,7 @@ class TestFileRunLockStages:
         return entry is not None and entry[1] >= 2  # the holder and the waiter
 
     @pytest.mark.parametrize("own_pause", [False, True], ids=["running", "own-job-paused"])
-    def test_a_worker_hands_back_the_wait_for_a_file_whose_holder_runs(self, store, media, own_pause):
+    def test_a_worker_hands_back_the_wait_for_a_file_whose_holder_runs(self, store, media, clock, own_pause):
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(store, reg)
         ctx.busy_writes_retried = True
@@ -557,6 +557,8 @@ class TestFileRunLockStages:
                 _run(ctx, media, {"plex-1": plex}, stage="process", pause_check=lambda: own_pause)
             wait = raised.value
             assert (wait.waits_for, wait.resume) == ("another job", None)
+            assert wait.ready() is False
+            clock.advance(LEAVE_AFTER_S)
             assert wait.ready() is False
         assert wait.ready() is True
         assert ctx.busy_promised() == set()
@@ -627,9 +629,13 @@ class TestFileRunLockStages:
             with pytest.raises(FileMustWait) as raised:
                 _run(ctx, media, plex, stage="process")
             assert raised.value.ready() is False
+            clock.advance(LEAVE_AFTER_S)
+            assert raised.value.ready() is False
             own_paused[0] = False
             if holder_lets_go_first:
                 holder_paused[0] = False
+                assert raised.value.ready() is False
+                clock.advance(LEAVE_AFTER_S)
                 assert raised.value.ready() is False  # the holder runs on
             else:
                 assert raised.value.ready() is False

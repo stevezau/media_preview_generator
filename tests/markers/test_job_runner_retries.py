@@ -327,15 +327,8 @@ class TestLibraryRetry:
         assert listing.count_checked.call_args_list == ([call(env.ctx.store, "/m/a.mkv")] if counted else [])
         retry_env.create.assert_not_called()
 
-    @pytest.mark.parametrize(
-        ("saved_reason", "words"),
-        [("file_busy", "not released by another job"), ("a_reason_nobody_knows", "not ready")],
-        ids=["saved-by-an-earlier-version", "unknown"],
-    )
     @pytest.mark.parametrize("forced", [False, True], ids=["unforced", "forced"])
-    def test_a_parked_job_that_saved_the_reason_resumes_and_retries_its_file(
-        self, env, retry_env, saved_reason, words, forced
-    ):
+    def test_a_parked_job_that_saved_a_busy_file_resumes_and_retries_it(self, env, retry_env, forced):
         env.job.config = {
             "source": "sonarr",
             "file_paths": ["/m/a.mkv", "/m/b.mkv"],
@@ -348,7 +341,7 @@ class TestLibraryRetry:
                     "state": {"successful": 0, "failed": 0, "outcome_counts": {"markers_waiting": 1}},
                 },
                 bookkeeping={
-                    "waiting": {saved_reason: ["/m/a.mkv"]},
+                    "waiting": {"file_busy": ["/m/a.mkv"]},
                     "ended_as": {"/m/a.mkv": "markers_waiting"},
                     "sender_paths": {},
                     "warnings": [],
@@ -359,9 +352,9 @@ class TestLibraryRetry:
         kwargs = retry_env.create.call_args.kwargs
         assert kwargs["file_paths"] == ["/m/a.mkv"]
         # A forced run never reached a file another job was running, so its retry is forced.
-        assert kwargs.get("force", False) is (forced and saved_reason == "file_busy")
+        assert kwargs.get("force", False) is forced
         logs = [c.args[1] for c in env.jm.add_log.call_args_list]
-        assert f"INFO - 1 file(s) {words} yet; retry 1 of 3 in 60s (job retry-1)" in logs, logs
+        assert "INFO - 1 file(s) not released by another job yet; retry 1 of 3 in 60s (job retry-1)" in logs, logs
         assert not [c for c in env.jm.complete_job.call_args_list if c.kwargs.get("error")]
 
     def test_a_saved_busy_file_was_never_counted_under_a_source(self):

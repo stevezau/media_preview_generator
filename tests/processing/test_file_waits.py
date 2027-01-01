@@ -24,9 +24,13 @@ def test_the_wait_is_ready_when_the_file_is_free() -> None:
 
 
 def test_the_wait_is_not_ready_while_the_holder_runs() -> None:
+    clock = FakeClock()
     with holding(KEY, lambda: False):
         assert holder_paused(KEY) is False
-        assert another_job_wait(KEY, lambda: True, None).ready() is False
+        wait = another_job_wait(KEY, lambda: True, None, clock)
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S)
+        assert wait.ready() is False
 
 
 def test_the_wait_is_ready_once_the_holder_pauses() -> None:
@@ -116,9 +120,13 @@ def test_a_check_that_raises_counts_as_not_paused_and_is_logged_once(loguru_capl
     def broken() -> bool:
         raise RuntimeError("no job")
 
+    clock = FakeClock()
     with holding(KEY, broken):
         assert holder_paused(KEY) is False
-        assert another_job_wait(KEY, lambda: True, None).ready() is False
+        wait = another_job_wait(KEY, lambda: True, None, clock)
+        assert wait.ready() is False
+        clock.advance(LEAVE_AFTER_S)
+        assert wait.ready() is False
 
     lines = [r.getMessage() for r in loguru_caplog.records if "is paused" in r.getMessage()]
     assert len(lines) == 1, lines

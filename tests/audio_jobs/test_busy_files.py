@@ -411,10 +411,14 @@ def test_nothing_is_given_up_while_this_job_is_paused_too(
         with pytest.raises(FileMustWait) as refused:
             second.process_fn(item)
         assert refused.value.ready() is False
+        clock.advance(LEAVE_AFTER_S)
+        assert refused.value.ready() is False
         assert checked == []
         own_paused[0] = False
         if holder_lets_go_first:
             holder_paused[0] = False
+            assert refused.value.ready() is False
+            clock.advance(LEAVE_AFTER_S)
             assert refused.value.ready() is False  # the holder runs on
         else:
             assert refused.value.ready() is False
