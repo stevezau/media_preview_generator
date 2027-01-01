@@ -241,9 +241,9 @@ def test_a_held_file_is_left_to_the_first_job_once_its_schedule_stops_it(lifecyc
         assert first_thread.is_alive()
         assert second.status is JobStatus.COMPLETED, second.error
         assert second.error is None
-        assert _outcome(second) == {job.SKIPPED: 1}
+        assert _outcome(second) == {job.LEFT_TO_JOB: 1}
         (row,) = lifecycle.manager.get_file_results(second.id)
-        assert (row["outcome"], row["reason"]) == (job.SKIPPED, "Another job is analysing this file and is paused")
+        assert (row["outcome"], row["reason"]) == (job.LEFT_TO_JOB, "Another job is analysing this file and is paused")
         assert not [j for j in lifecycle.manager._jobs.values() if j.config.get("parent_job_id") == second.id]
         log = lifecycle.manager.get_logs(second.id)
         assert len([line for line in log if "This job leaves the file to it" in line]) == 1, log

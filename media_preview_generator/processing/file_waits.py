@@ -22,8 +22,8 @@ OTHER_JOB_LIMIT_S = 600.0
 class FileMustWait(Exception):
     """The file waits for something no worker can speed up; its job keeps it aside and the worker takes another.
 
-    Raised by ``process_canonical_path(may_wait=True)`` and by an audio job's process stage
-    (``audio_jobs.runner.audio_handlers``).
+    Raised by ``process_canonical_path(may_wait=True)``, by an audio job's process stage
+    (``audio_jobs.runner.audio_handlers``) and by Intro & Credits' worker stage (``markers.pipeline.process_item``).
 
     Attributes:
         waits_for: What the file waits for, as the job says it: "1 file waiting for Plex".
@@ -57,6 +57,8 @@ class _Holder:
     paused: Callable[[], bool]
     # ``holder_paused`` is asked on every pass of the dispatch loop, so a check that raises is logged once.
     logged: bool = False
+    # The same for the check of a job that asks about this holder.
+    own_logged: bool = False
 
 
 # Kept apart from the files' locks: a lock says a file is taken, and only its holder can say it has stopped.
@@ -103,11 +105,58 @@ def holder_paused(key: Hashable) -> bool:
         return False
 
 
-def another_job_wait(key: Hashable, is_held: Callable[[], bool]) -> FileMustWait:
-    """The wait of a file another job is working on: over when that job lets go of it, or is paused with it.
+def left_to_paused_job(key: Hashable, own_paused: Callable[[], bool] | None) -> bool:
+    """Whether a job that finds another on ``key`` leaves the file to it: that job is paused and this one isn't.
+
+    Pause all and a schedule's stop time can pause both, and they then resume together.
+
+    Args:
+        key: The file, as ``holding`` was given it.
+        own_paused: True while the asking job is paused; None when it can't be. A failing check counts as not paused.
+    """
+    if not holder_paused(key):
+        return False
+    if own_paused is None:
+        return True
+    try:
+        return not own_paused()
+    except Exception as exc:  # the dispatch loop asks through a wait's ``ready``, which must not raise
+        with _HOLDERS_GUARD:
+            holder = _HOLDERS.get(key)
+        if holder is not None and not holder.own_logged:
+            holder.own_logged = True
+            log_swallowed("DEBUG", "Couldn't tell whether the job waiting for {} is paused: {!r}", key, exc, exc=exc)
+        return True
+
+
+def another_job_wait(key: Hashable, is_held: Callable[[], bool], own_paused: Callable[[], bool] | None) -> FileMustWait:
+    """The wait of a file another job is working on: over when that job lets go of it, or when this job is to leave
+    the file to it (``left_to_paused_job``).
 
     Args:
         key: The file, as ``holding`` was given it.
         is_held: Whether the file's lock is still taken. It only looks.
+        own_paused: As for ``left_to_paused_job``.
     """
-    return FileMustWait("another job", lambda: not is_held() or holder_paused(key), OTHER_JOB_LIMIT_S)
+    return FileMustWait("another job", lambda: not is_held() or left_to_paused_job(key, own_paused), OTHER_JOB_LIMIT_S)
+
+
+def waiting_line(activity: str) -> str:
+    """The job log line of a file put aside for another job; ``activity`` is what that job is doing with it."""
+    return (
+        f"another job is {activity}. This job checks it again when that one is done; "
+        "the worker takes other files meanwhile"
+    )
+
+
+def left_line(activity: str) -> str:
+    """The job log line of a file left to a paused job (``waiting_line`` for ``activity``)."""
+    return (
+        f"another job is {activity} and is paused. This job leaves the file to it. "
+        "Run this job again later if the file still needs it"
+    )
+
+
+def left_reason(activity: str) -> str:
+    """The reason the Files panel shows for a file left to a paused job."""
+    return f"Another job is {activity} and is paused"

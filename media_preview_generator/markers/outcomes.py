@@ -18,6 +18,7 @@ class FileOutcome(str, Enum):
     UP_TO_DATE = "markers_up_to_date"
     WAITING = "markers_waiting"
     SKIPPED = "markers_skipped"
+    LEFT_TO_JOB = "markers_left_to_job"
     NO_MARKERS = "markers_none"
     NO_OWNERS = "markers_no_owners"
     FILE_NOT_FOUND = "skipped_file_not_found"
@@ -88,6 +89,8 @@ LOOKUP_FAILED = "lookup_failed"
 PLEX_PASS_UNKNOWN = "plex_pass_unknown"
 # The server's Plex database node didn't answer, is paused or is still to be checked: the row's message says which.
 PLEX_DB_NODE_AWAY = "plex_db_node_away"
+# Another job was running the file, so nothing was done. No row gets it now; a parked job's checkpoint can name it.
+FILE_BUSY = "file_busy"
 RETRY_REASON_CODES = frozenset({NOT_IN_LIBRARY, LOOKUP_FAILED, PLEX_PASS_UNKNOWN, PLEX_DB_NODE_AWAY})
 # ``reason_code`` of a failed row the job retries: the write gave up waiting for Plex's database (another program, or
 # another task of this app, held it past the wait). The row stays failed, and so does the file once the retries run out.

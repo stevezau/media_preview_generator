@@ -35,6 +35,7 @@ ALL_OUTCOMES = [
     ("markers_no_owners", True),
     ("markers_waiting", False),  # the server may have indexed the item while the app was down
     ("markers_skipped", False),  # a plugin or setting may have been fixed meanwhile
+    ("markers_left_to_job", False),  # the paused job may have let go of it
     ("skipped_file_not_found", False),  # a stale mount often comes back with a restart
     ("skipped_source_gone", False),  # only previews settle a replaced file
     ("failed", False),

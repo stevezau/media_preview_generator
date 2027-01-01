@@ -51,7 +51,7 @@ def _handlers(
 ) -> KindHandlers:
     return audio_runner.audio_handlers(
         SimpleNamespace(forget_cached_reads=forget_cached_reads, freeze_check=freeze_check),
-        SimpleNamespace(kind=kind, up_to_date=UP_TO_DATE, skipped=f"{kind}_skipped"),
+        SimpleNamespace(kind=kind, up_to_date=UP_TO_DATE, skipped=f"{kind}_skipped", left_to_job=f"{kind}_left_to_job"),
         check=check,
         process=process,
         outcome_keys=("written", UP_TO_DATE),
@@ -360,7 +360,7 @@ def test_a_file_a_paused_job_holds_is_left_to_it_by_both_stages_and_logged_once(
         first.finish()
 
     assert [(o.outcome_key, o.message, o.publisher_rows) for o in outcomes] == [
-        (f"{kind}_skipped", LEFT_REASON, [])
+        (f"{kind}_left_to_job", LEFT_REASON, [])
     ] * 2
     assert ran == []
     lines = [r.getMessage() for r in loguru_caplog.records if "this file" in r.getMessage()]
@@ -380,3 +380,40 @@ def test_a_wait_is_over_when_the_holding_job_pauses(tmp_path: Path) -> None:
         assert refused.value.ready() is True
     finally:
         first.finish()
+
+
+@pytest.mark.parametrize("holder_lets_go_first", [False, True], ids=["this-job-resumes", "both-resume"])
+@pytest.mark.parametrize("kind", ["loudness", "voice"])
+def test_nothing_is_given_up_while_this_job_is_paused_too(
+    tmp_path: Path, kind: str, holder_lets_go_first: bool
+) -> None:
+    # Pause all and Pause schedule stop every job, and they resume together.
+    item = _item(tmp_path)
+    holder_paused, own_paused = [True], [True]
+    checked: list[str] = []
+    second = _handlers(
+        lambda item, **kwargs: None,
+        kind=kind,
+        check=lambda item, **kwargs: checked.append("check"),
+        freeze_check=lambda: own_paused[0],
+    )
+    first = _Run(item, kind=kind, freeze_check=lambda: holder_paused[0])
+    try:
+        assert second.check_fn(item) is None
+        with pytest.raises(FileMustWait) as refused:
+            second.process_fn(item)
+        assert refused.value.ready() is False
+        assert checked == []
+        own_paused[0] = False
+        if holder_lets_go_first:
+            holder_paused[0] = False
+            assert refused.value.ready() is False  # the holder runs on
+        else:
+            assert refused.value.ready() is True
+            assert second.check_fn(item).outcome_key == f"{kind}_left_to_job"
+    finally:
+        first.finish()
+    if holder_lets_go_first:
+        assert refused.value.ready() is True
+        second.check_fn(item)
+        assert checked == ["check"]

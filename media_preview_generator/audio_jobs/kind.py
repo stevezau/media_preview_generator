@@ -42,7 +42,7 @@ class AudioJobKind:
         kind: The job kind (``job_kinds.JOB_KIND_*``).
         label: The title users read on the job and in its log ("Plex loudness").
         noun: The feature's name inside sentences ("loudness").
-        written, up_to_date, waiting, not_in_library, skipped: The kind's outcome keys.
+        written, up_to_date, waiting, not_in_library, skipped, left_to_job: The kind's outcome keys.
         enabled: Whether the feature is on for a server.
         libraries: The libraries the feature goes to on a server.
         enabled_anywhere: Whether any of the given servers has the feature on.
@@ -66,6 +66,7 @@ class AudioJobKind:
     waiting: str
     not_in_library: str
     skipped: str
+    left_to_job: str
     enabled: Callable[[ServerConfig], bool]
     libraries: Callable[[ServerConfig], list]
     enabled_anywhere: Callable[[list[ServerConfig]], bool]

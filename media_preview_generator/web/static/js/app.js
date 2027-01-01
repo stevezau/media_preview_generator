@@ -1611,7 +1611,8 @@ const STATUS_META = {
     markers_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'The server already shows these markers' },
     markers_none:           { label: 'No markers found', cls: 'bg-secondary', tip: 'No source found an intro or credits for this file' },
     markers_no_owners:      { footnote: true, label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
-    markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers now (for example a missing plugin), the file is a trailer or extra, or a paused job is detecting its markers.' },
+    markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers now (for example a missing plugin), or the file is a trailer or extra.' },
+    markers_left_to_job:    { label: 'Left to another job', cls: 'bg-secondary', tip: 'Another job that is paused is working on this file, so this job left it. Run this job again later if the file still needs it.' },
     markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet, or can\'t take its markers now. The job tries again later.' },
 
 
@@ -1621,7 +1622,8 @@ const STATUS_META = {
     loudness_no_owners:      { footnote: true, label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
     loudness_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
-    loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra, which isn\'t analysed for loudness, or a paused job is analysing it.' },
+    loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for loudness.' },
+    loudness_left_to_job:    { label: 'Left to another job', cls: 'bg-secondary', tip: 'Another job that is paused is working on this file, so this job left it. Run this job again later if the file still needs it.' },
 
     // Plex voice activity: file outcomes (voice/job.py).
     voice_written:        { label: 'Voice activity written', cls: 'bg-success', tip: 'Voice activity was saved to Plex.' },
@@ -1629,7 +1631,8 @@ const STATUS_META = {
     voice_no_owners:      { footnote: true, label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
     voice_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     voice_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
-    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra, which isn\'t analysed for voice activity, or a paused job is analysing it.' },
+    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for voice activity.' },
+    voice_left_to_job:    { label: 'Left to another job', cls: 'bg-secondary', tip: 'Another job that is paused is working on this file, so this job left it. Run this job again later if the file still needs it.' },
 };
 
 // What no picked library means, everywhere a job's or a schedule's libraries are named.

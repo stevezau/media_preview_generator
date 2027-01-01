@@ -15,6 +15,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import NamedTuple
 
+from ..job_kinds import is_left_to_job
 from ..marker_types import MarkerType
 from .outcomes import FileOutcome
 from .source_counts import DecidedByTally
@@ -24,13 +25,14 @@ from .source_counts import DecidedByTally
 CHAIN_BASELINE = "retry_baseline"
 
 # File outcomes whose markers a run doesn't count in "Decided by" (``pipeline`` counts a file unless it failed; no
-# owner or no file means nothing was decided).
+# owner or no file means nothing was decided, and a file left to a paused job wasn't run).
 NOT_DECIDED_OUTCOMES = frozenset(
     {
         FileOutcome.FAILED.value,
         FileOutcome.NO_OWNERS.value,
         FileOutcome.FILE_NOT_FOUND.value,
         FileOutcome.SOURCE_GONE.value,
+        FileOutcome.LEFT_TO_JOB.value,
     }
 )
 
@@ -80,7 +82,8 @@ def job_verdict(
         for name, count in left.items()
         if name not in (FileOutcome.FAILED.value, FileOutcome.PARTLY_FAILED.value, FileOutcome.FILE_NOT_FOUND.value)
     )
-    successes = max(0, sum(outcome.values()) - failed - missing - waiting)
+    not_run = sum(count for name, count in outcome.items() if is_left_to_job(name))
+    successes = max(0, sum(outcome.values()) - failed - missing - waiting - not_run)
     details = [*partly_text, *dict.fromkeys(warnings)]
     if left_text:
         other_failures = failed - left.get(FileOutcome.FAILED.value, 0)

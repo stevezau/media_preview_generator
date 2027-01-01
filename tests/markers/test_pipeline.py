@@ -703,6 +703,7 @@ def test_outcome_keys_are_every_file_outcome_in_order():
         "markers_up_to_date",
         "markers_waiting",
         "markers_skipped",
+        "markers_left_to_job",
         "markers_none",
         "markers_no_owners",
         "skipped_file_not_found",

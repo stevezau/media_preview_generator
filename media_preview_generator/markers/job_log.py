@@ -1177,6 +1177,7 @@ _OTHER_OUTCOMES = (
     (FileOutcome.UP_TO_DATE, "already up to date"),
     (FileOutcome.WAITING, "waiting for a server"),
     (FileOutcome.SKIPPED, "skipped"),
+    (FileOutcome.LEFT_TO_JOB, "left to another job"),
     (FileOutcome.NO_OWNERS, "on no server with Intro & Credits on"),
     (FileOutcome.FILE_NOT_FOUND, "not on disk"),
     (FileOutcome.SOURCE_GONE, "gone from disk"),

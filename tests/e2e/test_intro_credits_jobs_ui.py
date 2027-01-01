@@ -1049,6 +1049,7 @@ class TestFilesPanel:
             "markers_up_to_date",
             "markers_waiting",
             "markers_skipped",
+            "markers_left_to_job",
             "markers_none",
             "markers_no_owners",
             "failed",

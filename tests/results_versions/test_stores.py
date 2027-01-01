@@ -77,3 +77,38 @@ def test_a_store_that_cannot_be_read_counts_nothing(stores):
     stores["voice"].count_older.side_effect = RuntimeError("locked")
 
     assert report._count_older("voice") is None
+
+
+@pytest.mark.parametrize("key", ["intro_credits", "loudness", "voice"])
+def test_a_redo_that_left_a_file_to_a_paused_job_is_not_done(stores, monkeypatch, key):
+    monkeypatch.setattr(actions, "_live_redo_job_id", lambda *a, **kw: None)
+    marked = MagicMock()
+    monkeypatch.setattr(state, "mark_redone", marked)
+    job = _finished_redo(key)
+    job.progress.outcome = {f"{'markers' if key == 'intro_credits' else key}_left_to_job": 1}
+
+    actions.mark_redone_if_clean(job)
+
+    marked.assert_not_called()
+    for mock in stores.values():
+        mock.forget_older.assert_not_called()
+
+
+@pytest.mark.parametrize("key", ["intro_credits", "loudness", "voice"])
+def test_a_clean_retry_of_a_redo_that_left_a_file_does_not_finish_it(stores, monkeypatch, key):
+    monkeypatch.setattr(actions, "_live_redo_job_id", lambda *a, **kw: None)
+    marked = MagicMock()
+    monkeypatch.setattr(state, "mark_redone", marked)
+    head = _finished_redo(key)
+    head.progress.outcome = {f"{'markers' if key == 'intro_credits' else key}_left_to_job": 1}
+    manager = MagicMock()
+    manager.get_job.return_value = head
+    monkeypatch.setattr(actions.jobs, "get_job_manager", lambda: manager)
+    retry = _finished_redo(key)
+    retry.id, retry.config["parent_job_id"] = "j2", "j1"
+
+    actions.mark_redone_if_clean(retry)
+
+    marked.assert_not_called()
+    for mock in stores.values():
+        mock.forget_older.assert_not_called()

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, PRIORITY_LOW, is_left_to_job
 from ..scan_filters import reads_part_of_a_library
 from ..web import jobs
 from ..web.job_models import JobStatus
@@ -22,13 +22,14 @@ _redo_lock = threading.Lock()
 
 
 def _files_left_waiting(job: Job) -> bool:
-    """Whether the job ended with files it gave back (another job held them): the redo didn't reach them."""
+    """Whether the job ended with files still waiting or left to a paused job: the redo didn't reach them."""
     outcome = job.progress.outcome or {}
-    return any(count and "waiting" in name for name, count in outcome.items())
+    return any(count and ("waiting" in name or is_left_to_job(name)) for name, count in outcome.items())
 
 
 def _retry_chain_fell_short(head_id: str) -> bool:
-    """Whether the job a retry belongs to failed files of its own, was cancelled or ended with an error or warning."""
+    """Whether the job a retry belongs to failed files of its own, left one to a paused job, was cancelled or ended
+    with an error or warning."""
 
     head = jobs.get_job_manager().get_job(head_id)
     if head is None:
@@ -39,14 +40,17 @@ def _retry_chain_fell_short(head_id: str) -> bool:
         or (head.config or {}).get(registry.HEAD_WARNING_KEY)
     ):
         return True
-    return any(count and "failed" in name for name, count in (head.progress.outcome or {}).items())
+    outcome = head.progress.outcome or {}
+    # A retry runs only the waiting files, so one left to a paused job stays unreached.
+    return any(count and ("failed" in name or is_left_to_job(name)) for name, count in outcome.items())
 
 
 def mark_redone_if_clean(job: Job) -> None:
     """Record a redo as finished when its job ended completed with no error and no warning.
 
-    A retry chain counts as one redo: a job that has a retry pending, or left files waiting, changes nothing, and
-    the chain's last job marks it, unless the job that queued the retries failed files, was cancelled or warned.
+    A retry chain counts as one redo: a job that has a retry pending, or left files waiting or to a paused job,
+    changes nothing, and the chain's last job marks it, unless the job that queued the retries failed files, left one
+    to a paused job, was cancelled or warned.
 
     Args:
         job: Any job; one without the redo marker, or one that failed, was cancelled or warned, changes nothing.

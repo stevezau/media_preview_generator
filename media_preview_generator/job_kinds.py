@@ -32,6 +32,9 @@ JOB_KIND_SENTENCE_NAMES: dict[str, str] = {
 }
 # A file's outcome, in every kind of job, when one server got its result and another server failed.
 PARTLY_FAILED = "partly_failed"
+# How each kind's outcome key ends for a file this job left to a paused job that holds it. Nothing was done for it, so
+# it is neither done nor checked.
+LEFT_TO_JOB_SUFFIX = "_left_to_job"
 # A job's priority: lower runs first.
 PRIORITY_HIGH = 1
 PRIORITY_NORMAL = 2
@@ -55,6 +58,11 @@ def parse_job_kind(value: object) -> str:
         ``value`` when it names a known kind, else :data:`JOB_KIND_PREVIEWS`.
     """
     return value if isinstance(value, str) and value in JOB_KINDS else JOB_KIND_PREVIEWS
+
+
+def is_left_to_job(outcome_key: str) -> bool:
+    """Whether a file's outcome says it was left to a paused job (``LEFT_TO_JOB_SUFFIX``)."""
+    return outcome_key.endswith(LEFT_TO_JOB_SUFFIX)
 
 
 @dataclass

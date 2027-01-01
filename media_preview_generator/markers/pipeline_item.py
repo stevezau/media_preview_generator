@@ -10,7 +10,7 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ..job_kinds import ItemOutcome
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, ItemOutcome
 from ..marker_types import Candidate, MarkerType, MediaIds
 from ..plex_db.errors import RETRY_AT_END, RETRY_SOON
 from ..processing.file_waits import FileMustWait, another_job_wait
@@ -34,12 +34,13 @@ _PATH_LOCK_SLICE_S = 0.5
 
 def holder_key(path: str) -> tuple[str, str]:
     """The file as ``file_waits.holding`` records the job whose worker runs it."""
-    return ("intro_credits", path)
+    return (JOB_KIND_INTRO_CREDITS, path)
 
 
-def file_run_wait(path: str) -> FileMustWait:
-    """The wait of a file another job is running: over when its run lock is free, or that job is paused with it."""
-    return another_job_wait(holder_key(path), lambda: PATH_LOCKS.is_held(path))
+def file_run_wait(path: str, own_paused: Callable[[], bool] | None) -> FileMustWait:
+    """The wait of a file another job is running: over when its run lock is free, or the file is left to that job
+    (``file_waits.left_to_paused_job``, which ``own_paused`` is for)."""
+    return another_job_wait(holder_key(path), lambda: PATH_LOCKS.is_held(path), own_paused)
 
 
 @contextmanager

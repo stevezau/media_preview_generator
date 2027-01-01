@@ -700,7 +700,7 @@ class TestAnotherJobsRunOfTheFile:
         scene.hold(paused=lambda: True)
         waiter, detect = self._waiter(store, scene)
         out = pipeline.process_item(pipeline_helpers._item(media), ctx=waiter)
-        assert out.outcome_key == FileOutcome.SKIPPED.value
+        assert out.outcome_key == FileOutcome.LEFT_TO_JOB.value
         detect.assert_not_called()
         scene.finish()
         assert not holder_paused(("intro_credits", media))

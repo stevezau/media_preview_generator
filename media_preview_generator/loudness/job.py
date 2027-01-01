@@ -89,6 +89,7 @@ WAITING = "loudness_waiting"
 # A trailer or other extra, as Plex lists it (``plex_db.schema.PLEX_TYPE_EXTRA``), or by its path
 # (``external_ids.is_extra``) when Plex doesn't list the file: Plex reads no loudness for one, as markers check none.
 SKIPPED = "loudness_skipped"
+LEFT_TO_JOB = "loudness_left_to_job"
 EXTRAS_NOT_ANALYSED = "Extras aren't analysed for loudness"
 OUTCOME_KEYS = (
     WRITTEN,
@@ -97,6 +98,7 @@ OUTCOME_KEYS = (
     NOT_IN_LIBRARY,
     WAITING,
     SKIPPED,
+    LEFT_TO_JOB,
     FILE_NOT_FOUND,
     SOURCE_GONE,
     PARTLY_FAILED,
@@ -880,6 +882,7 @@ LOUDNESS_KIND = AudioJobKind(
     waiting=WAITING,
     not_in_library=NOT_IN_LIBRARY,
     skipped=SKIPPED,
+    left_to_job=LEFT_TO_JOB,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_loudness(server).enabled,
     enabled_anywhere=lambda configs: loudness_enabled_anywhere(configs),
     matches=lambda path, configs: loudness_matches(path, configs),

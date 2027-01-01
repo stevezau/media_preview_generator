@@ -4,12 +4,14 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
 from media_preview_generator.jobs import lifecycle
+from media_preview_generator.jobs.checkpoints import item_descriptor, write_checkpoint
 from media_preview_generator.markers import job_runner
+from media_preview_generator.markers.job_results import NOT_DECIDED_OUTCOMES, CountedFile, job_verdict
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from tests.markers.fakes import (
     NOT_IN_LIBRARY_ROW,
@@ -307,6 +309,76 @@ class TestLibraryRetry:
             "WARNING - 3 file(s) still not on disk, not in a server's library or not checked on Plex after 3 retries; "
             "a later job for them tries again"
         ) in logs, logs
+
+    @pytest.mark.parametrize(
+        ("outcome", "counted"),
+        [("markers_left_to_job", False), ("markers_skipped", True)],
+        ids=["left-to-a-paused-job", "skipped"],
+    )
+    def test_check_servers_counts_only_a_file_that_ran_as_checked(self, env, retry_env, outcome, counted):
+        from media_preview_generator.markers import reconcile
+
+        env.job.config = {"reconcile": True, "source": "reconcile"}
+        env.job.library_name = reconcile.RECONCILE_JOB_NAME
+        retry_env.results.append(("/m/a.mkv", outcome, []))
+        listing = MagicMock(spec=reconcile.CheckServersListing, items=[job_item("/m/a.mkv")], warnings=[])
+        listing.confirmed_gone_items.return_value = set()
+        self._run(listing=listing)
+        assert listing.count_checked.call_args_list == ([call(env.ctx.store, "/m/a.mkv")] if counted else [])
+        retry_env.create.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("saved_reason", "words"),
+        [("file_busy", "not released by another job"), ("a_reason_nobody_knows", "not ready")],
+        ids=["saved-by-an-earlier-version", "unknown"],
+    )
+    @pytest.mark.parametrize("forced", [False, True], ids=["unforced", "forced"])
+    def test_a_parked_job_that_saved_the_reason_resumes_and_retries_its_file(
+        self, env, retry_env, saved_reason, words, forced
+    ):
+        env.job.config = {
+            "source": "sonarr",
+            "file_paths": ["/m/a.mkv", "/m/b.mkv"],
+            **({"force": True} if forced else {}),
+            "parked_checkpoint": write_checkpoint(
+                env.jm.config_dir,
+                "j1",
+                {
+                    "items": [item_descriptor(job_item("/m/b.mkv"))],
+                    "state": {"successful": 0, "failed": 0, "outcome_counts": {"markers_waiting": 1}},
+                },
+                bookkeeping={
+                    "waiting": {saved_reason: ["/m/a.mkv"]},
+                    "ended_as": {"/m/a.mkv": "markers_waiting"},
+                    "sender_paths": {},
+                    "warnings": [],
+                },
+            ),
+        }
+        self._run(["/m/b.mkv"])
+        kwargs = retry_env.create.call_args.kwargs
+        assert kwargs["file_paths"] == ["/m/a.mkv"]
+        # A forced run never reached a file another job was running, so its retry is forced.
+        assert kwargs.get("force", False) is (forced and saved_reason == "file_busy")
+        logs = [c.args[1] for c in env.jm.add_log.call_args_list]
+        assert f"INFO - 1 file(s) {words} yet; retry 1 of 3 in 60s (job retry-1)" in logs, logs
+        assert not [c for c in env.jm.complete_job.call_args_list if c.kwargs.get("error")]
+
+    def test_a_saved_busy_file_was_never_counted_under_a_source(self):
+        store = MagicMock()
+        counted = job_runner._counted_files({"file_busy": {"/m/a.mkv"}}, {"/m/a.mkv": "markers_waiting"}, store)
+        assert counted == {"/m/a.mkv": CountedFile("markers_waiting", {})}
+        store.get_file.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("outcome", "failed"),
+        [({"markers_left_to_job": 1}, False), ({"markers_left_to_job": 1, "failed": 1}, True)],
+        ids=["alone", "beside-a-failed-file"],
+    )
+    def test_a_file_left_to_a_paused_job_is_not_counted_as_done(self, outcome, failed):
+        verdict = job_verdict(outcome, [])
+        assert (verdict.successes, verdict.failed) == (0, failed)
+        assert "markers_left_to_job" in NOT_DECIDED_OUTCOMES
 
     def test_stable_reason_code_is_recognised_whatever_the_message(self, env, retry_env):
         retry_env.results.append(

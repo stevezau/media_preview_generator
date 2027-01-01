@@ -575,7 +575,7 @@ class TestFileRunLockStages:
 
     @pytest.mark.parametrize("retries", [True, False], ids=["job-retries", "no-retry-follows"])
     @pytest.mark.parametrize("where", ["check", "worker", "cpu-rerun"])
-    def test_a_paused_holder_keeps_the_file_and_this_job_ends_it_skipped(
+    def test_a_paused_holder_keeps_the_file_and_this_job_leaves_it_to_that_job(
         self, store, media, loguru_caplog, where, retries
     ):
         reg = _registry(media, ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN)
@@ -586,7 +586,7 @@ class TestFileRunLockStages:
         stage = "check" if where == "check" else "process"
         with pipeline_item.PATH_LOCKS.hold(media), holding(self._key(media), lambda: True):
             out, probe = _run(ctx, media, publishers, stage=stage, **kwargs)
-        assert (out.outcome_key, out.message) == (FileOutcome.SKIPPED.value, self.PAUSED_REASON)
+        assert (out.outcome_key, out.message) == (FileOutcome.LEFT_TO_JOB.value, self.PAUSED_REASON)
         assert out.publisher_rows == []
         assert out.retry_in_s is None
         assert ctx.busy_promised() == set()
@@ -607,6 +607,49 @@ class TestFileRunLockStages:
             assert raised.value.ready() is False
             paused[0] = True
             assert raised.value.ready() is True
+
+    @pytest.mark.parametrize("holder_lets_go_first", [False, True], ids=["this-job-resumes", "both-resume"])
+    def test_nothing_is_given_up_while_this_job_is_paused_too(self, store, media, holder_lets_go_first):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+        holder_paused, own_paused = [True], [True]
+        ctx.freeze_check = lambda: own_paused[0]
+        plex = {"plex-1": ready_publisher()}
+        with pipeline_item.PATH_LOCKS.hold(media), holding(self._key(media), lambda: holder_paused[0]):
+            out, _probe_mock = _run(ctx, media, plex)
+            assert out is None
+            with pytest.raises(FileMustWait) as raised:
+                _run(ctx, media, plex, stage="process")
+            assert raised.value.ready() is False
+            own_paused[0] = False
+            if holder_lets_go_first:
+                holder_paused[0] = False
+                assert raised.value.ready() is False  # the holder runs on
+            else:
+                assert raised.value.ready() is True
+                out, _probe_mock = _run(ctx, media, plex, stage="process")
+                assert out.outcome_key == FileOutcome.LEFT_TO_JOB.value
+        if holder_lets_go_first:
+            assert raised.value.ready() is True
+            out, _probe_mock = _run(ctx, media, plex, stage="process", probe=_probe(CHAPTERS_BOTH))
+            assert out.outcome_key == FileOutcome.PUBLISHED.value
+
+    def test_a_pause_of_both_jobs_does_not_end_a_cpu_reruns_wait(self, store, media):
+        ctx = _ctx(store, _registry(media, ServerType.PLEX))
+        own_paused, asked = [True], []
+
+        def freeze_check():
+            asked.append(own_paused[0])
+            return own_paused[0]
+
+        ctx.freeze_check = freeze_check
+        with pipeline_item.PATH_LOCKS.hold(media), holding(self._key(media), lambda: True):
+            out, thread = self._in_thread(ctx, media, {"plex-1": ready_publisher()}, gpu_worker=True)
+            wait_for(lambda: len(asked) >= 2, timeout=5)
+            assert thread.is_alive() and out == []
+            own_paused[0] = False
+            thread.join(10)
+            assert not thread.is_alive()
+        assert out[0].outcome_key == FileOutcome.LEFT_TO_JOB.value
 
     def test_a_cpu_rerun_waits_on_its_worker_for_the_file(self, store, media):
         # The worker would report a wait raised by its CPU rerun as a failed file.

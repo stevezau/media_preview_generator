@@ -419,7 +419,7 @@ def _finish_first(lifecycle: Lifecycle, first: Job, release: threading.Event, th
 def _assert_left_to_the_paused_job(lifecycle: Lifecycle, second: Job, path: str) -> None:
     assert second.status is JobStatus.COMPLETED, second.error
     assert second.error is None
-    assert {k: n for k, n in second.progress.outcome.items() if n} == {job.SKIPPED: 1}
+    assert {k: n for k, n in second.progress.outcome.items() if n} == {job.LEFT_TO_JOB: 1}
     assert lifecycle.rows(second)[path]["reason"] == "Another job is analysing this file and is paused"
     assert lifecycle.children(second) == []
     log = lifecycle.manager.get_logs(second.id)

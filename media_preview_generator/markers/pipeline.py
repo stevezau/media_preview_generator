@@ -27,7 +27,7 @@ from ..library_health.models import Feature
 from ..marker_types import FileIdentity, MarkerType, MediaIds, Source
 from ..media.ffprobe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ProbeStalledError, ProbeTimeoutError, probe_media
 from ..plex_db.locks import cancellable_waits
-from ..processing.file_waits import holder_paused, holding
+from ..processing.file_waits import holding, left_line, left_reason, left_to_paused_job, waiting_line
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
 from ..utils import log_swallowed
@@ -158,15 +158,9 @@ from .store_rows import FileRecord
 # A file replaced while it is analysed is detected again from scratch; one that keeps changing is being written.
 MAX_ATTEMPTS = 3
 _CANCELLED = "cancelled by user"
-_PAUSED_HOLDER = "Another job is detecting this file's markers and is paused"
-_WAITING_LINE = (
-    "another job is detecting this file's markers. This job checks it again when that one is done; "
-    "the worker takes other files meanwhile"
-)
-_PAUSED_LINE = (
-    "another job is detecting this file's markers and is paused. This job leaves the file to it. "
-    "Run this job again later if the file still needs it"
-)
+# What the other job is doing with a file, in the lines about waiting for it or leaving it to that job.
+_ACTIVITY = "detecting this file's markers"
+_PAUSED_HOLDER = left_reason(_ACTIVITY)
 NAME_NOT_UTF8_MESSAGE = "Couldn't read the file: its name isn't valid UTF-8. Rename the file, then run the job again"
 # Outcomes of a file nothing was checked for: its job log line says which (``log_closing``).
 _NOTHING_CHECKED = frozenset(
@@ -930,7 +924,7 @@ def _kept_title(notes: RunNotes | None, path: str) -> str:
 def _leave_to_paused_job(ctx: PipelineContext, path: str) -> ItemOutcome:
     """End a file that a job paused with it is running: waiting could last until its schedule's next start.
 
-    What this job already has for the file stays its result; else the file is skipped, with no retry.
+    What this job already has for the file stays its result; else it ends as left to that job, with no retry.
 
     Args:
         ctx: The job's context.
@@ -949,10 +943,10 @@ def _leave_to_paused_job(ctx: PipelineContext, path: str) -> ItemOutcome:
         return ended
     if kept is not None:
         flush_held(kept)
-    write_line(titled(_kept_title(kept, path), _PAUSED_LINE))
+    write_line(titled(_kept_title(kept, path), left_line(_ACTIVITY)))
     early = early_outcome(kept)
     forget_run(ctx, path)
-    return early or ItemOutcome(FileOutcome.SKIPPED.value, _PAUSED_HOLDER)
+    return early or ItemOutcome(FileOutcome.LEFT_TO_JOB.value, _PAUSED_HOLDER)
 
 
 def _run(
@@ -997,7 +991,7 @@ def _run(
     cpu_rerun = local and gpu_worker and gpu is None
 
     def stop_waiting() -> bool:
-        return bool(cancel_check and cancel_check()) or holder_paused(key)
+        return bool(cancel_check and cancel_check()) or left_to_paused_job(key, ctx.freeze_check)
 
     notes: RunNotes | None = None
     for _ in range(MAX_ATTEMPTS):
@@ -1005,8 +999,8 @@ def _run(
             with file_run_lock(path, stop=stop_waiting if cpu_rerun else None) as held:
                 if not held:
                     cancelled = bool(cancel_check and cancel_check())
-                    # A CPU rerun stops waiting only for a cancel or a paused holder.
-                    if not cancelled and (cpu_rerun or holder_paused(key)):
+                    # A CPU rerun stops waiting only for a cancel or a file to leave to a paused job.
+                    if not cancelled and (cpu_rerun or left_to_paused_job(key, ctx.freeze_check)):
                         return _leave_to_paused_job(ctx, path)
                     if not local:
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
@@ -1015,8 +1009,8 @@ def _run(
                     if not cancelled:
                         if path not in ctx._said_waiting:
                             ctx._said_waiting.add(path)
-                            write_line(titled(_kept_title(kept, path), _WAITING_LINE))
-                        raise file_run_wait(path)
+                            write_line(titled(_kept_title(kept, path), waiting_line(_ACTIVITY)))
+                        raise file_run_wait(path, ctx.freeze_check)
                     early = early_outcome(kept)
                     forget_run(ctx, path)
                     return early or ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)

@@ -1152,7 +1152,7 @@ class TestTwoJobsOnOneFile(_JobsThroughThePipeline):
 
         job = engine.jm.get_job(second)
         assert (job.status, job.error) == (JobStatus.COMPLETED, None)
-        assert _outcome(engine.jm, second) == {FileOutcome.SKIPPED.value: 1}
+        assert _outcome(engine.jm, second) == {FileOutcome.LEFT_TO_JOB.value: 1}
         [row] = engine.jm.get_file_results(second)
         assert (row["reason"], row.get("servers") or []) == (self.PAUSED_REASON, [])
         assert self._retries(engine.jm) == []

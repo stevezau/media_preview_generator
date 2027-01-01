@@ -14,7 +14,7 @@ from typing import Any, TypedDict
 from loguru import logger
 
 from ..config import load_config
-from ..job_kinds import JOB_KIND_INTRO_CREDITS
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, is_left_to_job
 from ..jobs.admission import start_job_thread
 from ..jobs.checkpoints import checkpoint_items, read_checkpoint
 from ..jobs.dispatcher import get_or_create_dispatcher
@@ -79,6 +79,7 @@ from .job_log import start_line
 from .job_results import CHAIN_BASELINE, NOT_DECIDED_OUTCOMES, ChainResults, CountedFile, job_verdict
 from .missing import MISSING_LINE
 from .outcomes import (
+    FILE_BUSY,
     LOOKUP_FAILED,
     NOT_IN_LIBRARY,
     PLEX_DB_BUSY,
@@ -137,6 +138,12 @@ def _redo_older_of(config: object) -> dict[str, Any]:
     return {"redo_older": True, **({REDO_MARKER: marker} if marker else {})}
 
 
+def _force_of(config: dict, busy: bool) -> dict[str, Any]:
+    """``create_intro_credits_job``'s ``force`` for a retry of a forced job: only when it lists a file another job was
+    running (``FILE_BUSY``), which the forced run never reached. Empty otherwise."""
+    return {"force": True} if busy and config.get("force") else {}
+
+
 def retry_reason(row: object) -> str | None:
     """Why a per-server row's file is worth trying again later, if it is.
 
@@ -167,11 +174,14 @@ _RETRY_WORDS = {
     PLEX_PASS_UNKNOWN: "not checked on Plex",
     PLEX_DB_BUSY: "not written to Plex's busy database",
     PLEX_DB_NODE_AWAY: "not written through the Plex database node",
+    # Only a parked job's checkpoint names it.
+    FILE_BUSY: "not released by another job",
 }
 
 
 def _retry_reason(waiting: dict[str, set[str]]) -> str:
-    words = [text for reason, text in _RETRY_WORDS.items() if waiting.get(reason)]
+    # A saved job can name a reason without words here; it must still get its retry.
+    words = [text for reason, text in _RETRY_WORDS.items() if waiting.get(reason)] or ["not ready"]
     listed = words[0] if len(words) == 1 else f"{', '.join(words[:-1])} or {words[-1]}"
     return f"{listed} yet"
 
@@ -234,10 +244,12 @@ def _counted_files(waiting: dict[str, set[str]], ended_as: dict[str, str], store
     Returns:
         The files by local path.
     """
+    # A file another job was running wasn't run: what markers.db holds for it was never counted.
+    busy = waiting.get(FILE_BUSY, set())
     counted = {}
     for path in {path for files in waiting.values() for path in files}:
         outcome = ended_as.get(path, FileOutcome.WAITING.value)
-        decided = outcome not in NOT_DECIDED_OUTCOMES
+        decided = outcome not in NOT_DECIDED_OUTCOMES and path not in busy
         counted[path] = CountedFile(outcome, stored_groups(store, path) if decided else {})
     return counted
 
@@ -344,6 +356,7 @@ def _queue_retry(
             jm.add_log(job.id, f"INFO - {len(paths) - MAX_RETRY_FILES} more files {reason} get no retry; {again}")
             paths = paths[:MAX_RETRY_FILES]
         listed = set(paths)
+        busy = any(sender_paths.get(path, path) in listed for path in waiting.get(FILE_BUSY, ()))
         delay = scaled_backoff_delay(attempt, delay_setting)
         # A retry's own retry joins the same chain; any other job heads one.
         head_id = cfg.get("parent_job_id") or job.id
@@ -361,6 +374,7 @@ def _queue_retry(
                 parent_job_id=head_id,
                 max_retries=count,
                 start=False,
+                **_force_of(cfg, busy),
                 **_redo_older_of(cfg),
                 **_pinned_to(cfg),
             )
@@ -1220,7 +1234,7 @@ def _file_result_callback(
                 unchecked.setdefault(name, set()).add(file_path)
         # Before the row is kept: a restart in between runs the file again, which counts nothing twice.
         # A result that comes in after a cancel (the file stopped part way) leaves its checks due.
-        if listing is not None and not cancel_check():
+        if listing is not None and not cancel_check() and not is_left_to_job(outcome):
             listing.count_checked(ctx.store, file_path)
         # A retry's row replaces the one the chain head has, so the panel's per-outcome limit must not drop it.
         on_head: dict[str, Any] = {}

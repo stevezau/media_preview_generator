@@ -78,6 +78,7 @@ NOT_IN_LIBRARY = "voice_not_in_library"
 WAITING = "voice_waiting"
 # Extras and music, which Plex analyses no voice activity for.
 SKIPPED = "voice_skipped"
+LEFT_TO_JOB = "voice_left_to_job"
 OUTCOME_KEYS = (
     WRITTEN,
     UP_TO_DATE,
@@ -85,6 +86,7 @@ OUTCOME_KEYS = (
     NOT_IN_LIBRARY,
     WAITING,
     SKIPPED,
+    LEFT_TO_JOB,
     FILE_NOT_FOUND,
     SOURCE_GONE,
     PARTLY_FAILED,
@@ -622,6 +624,7 @@ VOICE_KIND = AudioJobKind(
     waiting=WAITING,
     not_in_library=NOT_IN_LIBRARY,
     skipped=SKIPPED,
+    left_to_job=LEFT_TO_JOB,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_voice(server).enabled,
     enabled_anywhere=lambda configs: voice_enabled_anywhere(configs),
     matches=lambda path, configs: voice_matches(path, configs),

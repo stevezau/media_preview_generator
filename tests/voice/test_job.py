@@ -187,6 +187,7 @@ def test_outcome_keys_are_the_shared_names():
         "voice_not_in_library",
         "voice_waiting",
         "voice_skipped",
+        "voice_left_to_job",
         FileOutcome.FILE_NOT_FOUND.value,
         FileOutcome.SOURCE_GONE.value,
         FileOutcome.PARTLY_FAILED.value,
