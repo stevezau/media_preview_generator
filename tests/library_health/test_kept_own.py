@@ -77,7 +77,7 @@ def _check(tmp_path, markers_db, server_type, server, markers):
         enabled=True,
         url="http://x",
         auth={},
-        libraries=[Library(id="2", name="TV", remote_paths=(), enabled=False, kind="show")],
+        libraries=[Library(id="2", name="TV", remote_paths=("/",), enabled=False, kind="show")],
         output={"plex_config_folder": str(tmp_path / "plex")},
         markers={"enabled": True, "library_ids": None, **markers},
     )

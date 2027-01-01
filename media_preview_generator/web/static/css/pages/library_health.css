@@ -157,7 +157,8 @@
 .lh-err { color: var(--bad); font-size: 0.8125rem; overflow-wrap: anywhere; }
 .lh-note { color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
 
-.lh-older {
+.lh-older,
+.lh-new {
     display: block;
     color: var(--muted);
     font-size: 0.8125rem;

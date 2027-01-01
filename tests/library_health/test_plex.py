@@ -26,6 +26,7 @@ from media_preview_generator.plex_db.database import LocalPlexDb
 from media_preview_generator.plex_db.errors import PublishError
 from media_preview_generator.plex_db.remote import RemotePlexDb
 from media_preview_generator.servers import plex_library
+from media_preview_generator.servers.base import Library
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.voice.guard import RemoteVoiceDb
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
@@ -1228,3 +1229,94 @@ def test_older_answers_match_a_path_in_another_unicode_form(monkeypatch, tmp_pat
     result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib("2", "TV", "show")]), items, older=older)
 
     assert _cell(result, "2", Feature.CREDITS).older == 1
+
+
+def _full_item(title, file, *, done=False, looked=False):
+    """An episode with audio and a missing chapter thumbnail: every feature counts it."""
+    item = _episode(title, file, tags=["intro", "credits"] if done else [])
+    mark = _VOICE_MARK if done else None
+    item["parts"] = [{"file": file, "hash": None, "extra_data": mark, "audio": [_FULL_LOUDNESS if done else None]}]
+    return _with_chapters(item, [(0, ""), (60_000, "")])
+
+
+def _folder_run(monkeypatch, tmp_path, items, *, voice_parts=(), **kwargs):
+    cfg = _cfg(
+        tmp_path,
+        [Library(id="2", name="TV", remote_paths=("/tv",), enabled=True, kind="show")],
+        voice=_VOICE_ON,
+        exclude_paths=[{"value": "/new/skip", "type": "path"}],
+    )
+    cfg.output["chapter_thumbnails"] = True
+    monkeypatch.setattr(plex, "create_voice_db", lambda cfg, server, **kw: _VoiceDb(set(voice_parts)))
+    return _run(monkeypatch, tmp_path, cfg, items, **kwargs)
+
+
+_SAVED_FOLDER_FEATURES = (Feature.LOUDNESS, Feature.VOICE, Feature.INTRO, Feature.CREDITS)
+
+
+def test_files_outside_the_saved_folders_are_not_to_do(monkeypatch, tmp_path):
+    items = [_full_item("In", "/tv/a.mkv"), _full_item("New", "/new/films/b.mkv")]
+
+    result = _folder_run(monkeypatch, tmp_path, items)
+
+    for feature in _SAVED_FOLDER_FEATURES:
+        cell = _cell(result, "2", feature)
+        assert (cell.total, cell.not_covered, cell.todo) == (2, 1, 1), feature
+        assert (cell.not_covered_folders, cell.not_covered_more_folders) == (("/new/films",), False), feature
+        assert [t.path for t in result.todo if t.feature == feature] == ["/tv/a.mkv"], feature
+    for feature in (Feature.PREVIEWS, Feature.CHAPTERS):
+        cell = _cell(result, "2", feature)
+        assert (cell.not_covered, cell.not_covered_folders, cell.todo) == (0, (), 2), feature
+        assert [t.path for t in result.todo if t.feature == feature] == ["/tv/a.mkv", "/new/films/b.mkv"], feature
+
+
+def test_done_nothing_found_and_unreadable_outside_files_keep_their_count(monkeypatch, tmp_path):
+    items = [
+        _full_item("Done", "/new/done.mkv", done=True),
+        _full_item("Looked", "/new/looked.mkv"),
+        _full_item("Broken", "/new/broken.mkv"),
+    ]
+    looked = {"/new/looked.mkv": {Feature.INTRO, Feature.CREDITS}}
+    unreadable = {feature: frozenset({"/new/broken.mkv"}) for feature in _SAVED_FOLDER_FEATURES}
+
+    result = _folder_run(monkeypatch, tmp_path, items, voice_parts={1}, nothing_found=looked, unreadable=unreadable)
+
+    for feature in (Feature.LOUDNESS, Feature.VOICE):
+        cell = _cell(result, "2", feature)
+        assert (cell.done, cell.cant_do, cell.not_covered, cell.todo) == (1, 1, 1, 0), feature
+    for feature in (Feature.INTRO, Feature.CREDITS):
+        cell = _cell(result, "2", feature)
+        assert (cell.done, cell.nothing_found, cell.cant_do, cell.not_covered) == (1, 1, 1, 0), feature
+        assert cell.not_covered_folders == (), feature
+
+
+def test_excluded_outside_file_is_not_counted_at_all(monkeypatch, tmp_path):
+    items = [_full_item("In", "/tv/a.mkv"), _full_item("Skipped", "/new/skip/b.mkv")]
+
+    result = _folder_run(monkeypatch, tmp_path, items)
+
+    for feature in _SAVED_FOLDER_FEATURES:
+        cell = _cell(result, "2", feature)
+        assert (cell.total, cell.not_covered, cell.not_covered_folders) == (1, 0, ()), feature
+
+
+def test_outside_files_are_not_counted_as_older_results(monkeypatch, tmp_path):
+    items = [
+        _full_item("In", "/tv/a.mkv", done=True),
+        _full_item("Done", "/new/done.mkv", done=True),
+        _full_item("Looked", "/new/looked.mkv"),
+    ]
+    looked = {"/new/looked.mkv": {Feature.INTRO, Feature.CREDITS}}
+    everything = frozenset({"/tv/a.mkv", "/new/done.mkv", "/new/looked.mkv"})
+
+    result = _folder_run(
+        monkeypatch,
+        tmp_path,
+        items,
+        nothing_found=looked,
+        older={Feature.INTRO: everything, Feature.CREDITS: everything},
+    )
+
+    for feature in (Feature.INTRO, Feature.CREDITS):
+        cell = _cell(result, "2", feature)
+        assert (cell.done, cell.nothing_found, cell.older) == (2, 1, 1), feature

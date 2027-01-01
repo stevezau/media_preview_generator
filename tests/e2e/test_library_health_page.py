@@ -587,3 +587,89 @@ class TestOlderResults:
 
         expect(authed_page.locator(".lh-older")).to_have_count(2)
         assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def _new_folders_tip(where: str = "", exclude: str = "", *, one: bool = False) -> str:
+    files, them = ("this file", "it") if one else ("these files", "them")
+    sentence = f" {where}." if where else ""
+    leave_out = f"To leave {them} out, add {exclude} under Edit → Exclude paths. " if exclude else ""
+    return (
+        f"Jobs skip {files}.{sentence} To include {them}, click Refresh libraries on the server's card on Servers. "
+        f"{leave_out}Then click Check again."
+    )
+
+
+@pytest.mark.e2e
+def test_files_in_new_folders(authed_page: Page, app_url: str, health_store: HealthStore) -> None:
+    result = _result()
+    cells = result.libraries[0].cells
+    cells[Feature.CREDITS] = Cell(
+        CellState.COUNTED,
+        total=400,
+        done=9,
+        not_covered=388,
+        not_covered_folders=("/media/.trailer-clips/films",),
+    )
+    cells[Feature.LOUDNESS] = Cell(
+        CellState.COUNTED, total=10, done=9, not_covered=1, not_covered_folders=('/a/"<img src=x>',)
+    )
+    cells[Feature.VOICE] = Cell(
+        CellState.COUNTED,
+        total=10,
+        done=5,
+        not_covered=5,
+        not_covered_folders=("/a/b", "/c/d", "/e/f"),
+        not_covered_more_folders=True,
+    )
+    cells[Feature.INTRO] = Cell(
+        CellState.ERROR,
+        total=10,
+        done=8,
+        not_covered=2,
+        not_covered_folders=("/a/b", "/c/d"),
+        reason="db locked",
+    )
+    cells[Feature.PREVIEWS] = Cell(CellState.COUNTED, total=10, done=7, not_covered=3, not_covered_more_folders=True)
+    one_and_more = Cell(
+        CellState.COUNTED,
+        total=10,
+        done=5,
+        not_covered=4,
+        not_covered_folders=("/a/b",),
+        not_covered_more_folders=True,
+    )
+    result.libraries.append(LibraryResult("2", "Shows", "show", 10, {Feature.PREVIEWS: one_and_more}))
+    health_store.replace_server(result)
+
+    authed_page.goto(f"{app_url}/library-health")
+
+    def column(label: str, library: str = "Movies"):
+        row = authed_page.locator(".lh-table tbody tr", has_text=library)
+        return row.locator(f'td[data-label="{label}"]')
+
+    def expect_tip(label: str, text: str, library: str = "Movies") -> None:
+        column(label, library).get_by_role("button", name="About files in new folders").hover()
+        expect(authed_page.locator(".tooltip")).to_have_text(text)
+        authed_page.mouse.move(0, 0)
+        expect(authed_page.locator(".tooltip")).to_have_count(0)
+
+    credits = column("Credits")
+    expect(credits.get_by_role("button", name="3 to do")).to_be_visible()
+    expect(credits.locator(".lh-new")).to_contain_text("388 in new folders")
+    expect(credits.get_by_role("link", name="Change in Servers")).to_have_attribute("href", "/servers")
+    loudness = column("Loudness")
+    expect(loudness.locator(".lh-new")).to_contain_text("1 in a new folder")
+    expect(loudness).not_to_contain_text("All measured")
+    expect(column("Voice")).not_to_contain_text("All analysed")
+    intro = column("Intro")
+    expect(intro.locator(".lh-new")).to_contain_text("2 in new folders")
+    expect(intro).to_contain_text("db locked")
+
+    several = "the folders named here"
+    expect_tip("Credits", _new_folders_tip("They are in /media/.trailer-clips/films", "that folder"))
+    expect_tip("Loudness", _new_folders_tip('It is in /a/"<img src=x>', "that folder", one=True))
+    expect_tip("Voice", _new_folders_tip("They are in /a/b, /c/d, /e/f and other folders", several))
+    expect_tip("Intro", _new_folders_tip("They are in /a/b and /c/d", several))
+    expect_tip("Previews", _new_folders_tip("They are in /a/b and other folders", several), "Shows")
+    expect_tip("Previews", _new_folders_tip())
+    expect(authed_page.locator(".lh-table img, .tooltip img")).to_have_count(0)

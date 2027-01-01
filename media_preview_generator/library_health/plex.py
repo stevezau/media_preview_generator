@@ -55,7 +55,7 @@ from .models import (
     error_reason,
 )
 from .plex_rows import PHOTO_LIBRARY_CAPABILITY, PartRow, query_rows
-from .scope import LibraryScope, excluded, library_scopes
+from .scope import LibraryScope, excluded, library_scopes, outside_folders, set_not_covered
 
 ACCESS_DIRECT = "Reads Plex's database directly"
 ACCESS_NODE = "Reads Plex's database through the Plex database node"
@@ -460,17 +460,18 @@ def _tally_library(
     rows: _PlexRows,
     nothing_found: dict[str, set[Feature]],
     *,
+    cfg: ServerConfig,
     folder: str = "",
     parts_per_media: Counter[int] | None = None,
     waiting_paths: frozenset[str] = frozenset(),
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
     voice_blobs: frozenset[int] = frozenset(),
     voice_unavailable: str = "",
-    server_name: str = "",
     older: Mapping[Feature, frozenset[str]] | None = None,
     kept_items: Mapping[Feature, frozenset[str]] | None = None,
 ) -> tuple[LibraryResult, list[TodoFile]]:
     unreadable = unreadable or {}
+    outside = outside_folders(cfg, [part.path for part in parts])
     older = older or {}
     kept_items = kept_items or {}
     cells = scope.cells(Cell(CellState.COUNTED))
@@ -480,14 +481,21 @@ def _tally_library(
         cells[Feature.VOICE] = Cell(CellState.UNAVAILABLE, reason=voice_unavailable)
     if Feature.PREVIEWS in counted:
         unseen = [part.bif_unseen for part in parts if part.bif_unseen]
-        failed = unseen_previews(unseen, len(parts), library=scope.name, server=server_name)
+        failed = unseen_previews(unseen, len(parts), library=scope.name, server=cfg.name)
         if failed is not None:
             counted.discard(Feature.PREVIEWS)
             cells[Feature.PREVIEWS] = failed
     todo: list[TodoFile] = []
+    not_covered: defaultdict[Feature, list[str]] = defaultdict(list)
 
     def add_todo(feature: Feature, part: _Part, *, not_showing: bool = False) -> None:
         todo.append(TodoFile(feature, part.path, part.title, str(part.item_id), not_showing, scope.library_id))
+
+    def add_unfinished(feature: Feature, part: _Part) -> None:
+        if part.path in outside[feature]:
+            not_covered[feature].append(part.path)
+        else:
+            add_todo(feature, part)
 
     for part in parts:
         if Feature.PREVIEWS in counted:
@@ -526,7 +534,7 @@ def _tally_library(
             elif nfc_path(part.path) in unreadable.get(Feature.LOUDNESS, ()):
                 cell.cant_do += 1
             else:
-                add_todo(Feature.LOUDNESS, part)
+                add_unfinished(Feature.LOUDNESS, part)
         if Feature.VOICE in counted and rows.audio_counts.get(part.part_id):
             cell = cells[Feature.VOICE]
             cell.total += 1
@@ -535,7 +543,7 @@ def _tally_library(
             elif nfc_path(part.path) in unreadable.get(Feature.VOICE, ()):
                 cell.cant_do += 1
             else:
-                add_todo(Feature.VOICE, part)
+                add_unfinished(Feature.VOICE, part)
         for feature in (Feature.INTRO, Feature.CREDITS):
             if feature not in counted:
                 continue
@@ -550,9 +558,12 @@ def _tally_library(
                 if key in unreadable.get(feature, ()):
                     cell.cant_do += 1
                 else:
-                    add_todo(feature, part)
+                    add_unfinished(feature, part)
                 continue
-            cell.older += key in older.get(feature, ()) and str(part.item_id) not in kept_items.get(feature, ())
+            # A redo skips a file no saved folder holds, so counting it would never clear.
+            if part.path not in outside[feature]:
+                cell.older += key in older.get(feature, ()) and str(part.item_id) not in kept_items.get(feature, ())
+    set_not_covered(cfg, cells, not_covered)
     return LibraryResult(scope.library_id, scope.name, scope.kind, len(parts), cells), todo
 
 
@@ -628,13 +639,13 @@ def _count_from_db(
                 by_library.get(scope.library_id, []),
                 rows,
                 nothing_found,
+                cfg=cfg,
                 folder=folder,
                 parts_per_media=parts_per_media,
                 waiting_paths=waiting_paths,
                 unreadable=unreadable,
                 voice_blobs=voice_blobs,
                 voice_unavailable=voice_unavailable,
-                server_name=cfg.name,
                 older=older,
                 kept_items=kept_items,
             )

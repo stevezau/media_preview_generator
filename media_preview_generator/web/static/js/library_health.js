@@ -220,6 +220,25 @@
         return line(`<button type="button" class="lh-redo" data-action="redo" data-server="${escapeHtml(server.server_id)}" data-library="${escapeHtml(lib.library_id)}" aria-label="${escapeHtml(label)}"${disabled}>Redo</button>`);
     }
 
+    // Files the jobs skip because the app's saved library folders don't hold them, so they are never "to do".
+    function notCoveredLine(cell) {
+        if (!cell.not_covered) return '';
+        const one = cell.not_covered === 1;
+        const folders = cell.not_covered_folders || [];
+        const named = cell.not_covered_more_folders ? `${folders.join(', ')} and other folders`
+            : folders.length > 1 ? `${folders.slice(0, -1).join(', ')} and ${folders[folders.length - 1]}`
+                : folders.join('');
+        const where = folders.length ? `${one ? 'It is' : 'They are'} in ${named}. ` : '';
+        const them = one ? 'it' : 'them';
+        // Only a folder named here is known to be safe to exclude.
+        const which = folders.length === 1 && !cell.not_covered_more_folders ? 'that folder' : 'the folders named here';
+        const leaveOut = folders.length ? `To leave ${them} out, add ${which} under Edit → Exclude paths. ` : '';
+        const text = `Jobs skip ${one ? 'this file' : 'these files'}. ${where}`
+            + `To include ${them}, click Refresh libraries on the server's card on Servers. `
+            + `${leaveOut}Then click Check again.`;
+        return `<span class="lh-new">${n(cell.not_covered)} in ${one ? 'a new folder' : 'new folders'} ${tip(text, 'files in new folders')} <a class="lh-link" href="/servers">Change in Servers</a></span>`;
+    }
+
     function renderCell(server, lib, feature) {
         const cell = lib.cells && lib.cells[feature];
         // A column the last check didn't count yet (a feature turned on since): say so instead of a bare dash.
@@ -237,18 +256,18 @@
             const lastKnown = cell.todo > 0
                 ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>`
                 : `<span class="lh-na">${n(cell.done)} done</span>`;
-            return `${lastKnown}${olderLine(server, lib, cell)}${failure}<span class="lh-note">Numbers from the last check that worked</span>`;
+            return `${lastKnown}${olderLine(server, lib, cell)}${notCoveredLine(cell)}${failure}<span class="lh-note">Numbers from the last check that worked</span>`;
         }
 
         const total = cell.total || 0;
         if (!total) return '<span class="lh-na">—</span>';
         const donePct = (cell.done / total) * 100;
         const nonePct = ((cell.nothing_found + (cell.cant_do || 0)) / total) * 100;
-        const older = olderLine(server, lib, cell);
-        // With older results and nothing to do, their line stands where "All checked" would.
+        const extra = olderLine(server, lib, cell) + notCoveredLine(cell);
+        // With nothing to do, these lines stand where "All checked" would.
         const head = cell.todo > 0
-            ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>${older}`
-            : (older || `<span class="lh-done"><i class="bi bi-check2" aria-hidden="true"></i> ${DONE_TEXT[feature]}</span>`);
+            ? `<span class="lh-big">${cellButton(server, lib, feature, `<span class="lh-num">${n(cell.todo)}</span> <small>to do</small>`, false, 'lh-todo')}</span>${extra}`
+            : (extra || `<span class="lh-done"><i class="bi bi-check2" aria-hidden="true"></i> ${DONE_TEXT[feature]}</span>`);
         const bar = `<div class="lh-bar" data-kind="${feature}" aria-hidden="true"><i class="lh-fill" style="width:${donePct.toFixed(2)}%"></i><i class="lh-hatch" style="width:${nonePct.toFixed(2)}%"></i></div>`;
         let note = '';
         const cantRead = cell.cant_do ? ` · ${n(cell.cant_do)} can't be read` : '';

@@ -28,7 +28,7 @@ def _cfg(server_type=ServerType.JELLYFIN, kind="show", markers=None, extra_libra
         enabled=True,
         url="http://x",
         auth={},
-        libraries=[Library(id="L1", name="Lib", remote_paths=(), enabled=True, kind=kind), *extra_libraries],
+        libraries=[Library(id="L1", name="Lib", remote_paths=("/",), enabled=True, kind=kind), *extra_libraries],
         markers=_MARKERS_ON if markers is None else markers,
         **kwargs,
     )
@@ -520,3 +520,46 @@ def test_older_answers_count_only_the_files_the_cell_counts_as_finished(server_t
     assert _cells(without)[Feature.INTRO].older == 0
     assert _cells(without)[Feature.INTRO].todo == intro.todo
     assert with_older.todo == without.todo
+
+
+@pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+def test_marker_files_outside_the_saved_folders(server_type, tmp_path):
+    inside, new = tmp_path / "tv" / "a.mkv", tmp_path / "new" / "b.mkv"
+    for video in (inside, new):
+        video.parent.mkdir()
+        video.write_bytes(b"v")
+    library = Library(id="L1", name="Lib", remote_paths=(str(inside.parent),), enabled=True, kind="show")
+    cfg = replace(_cfg(server_type), libraries=[library])
+    server = _Server([_item(1, str(inside)), _item(2, str(new))], segments={"i1": [], "i2": []})
+
+    result = _run(cfg, server)
+
+    for feature in (Feature.INTRO, Feature.CREDITS):
+        cell = _cells(result)[feature]
+        assert (cell.total, cell.not_covered, cell.todo) == (2, 1, 1), feature
+        assert cell.not_covered_folders == (str(new.parent),), feature
+        assert [t.path for t in result.todo if t.feature == feature] == [str(inside)], feature
+    previews = _cells(result)[Feature.PREVIEWS]
+    assert (previews.not_covered, previews.todo) == (0, 2)
+    assert [t.path for t in result.todo if t.feature == Feature.PREVIEWS] == [str(inside), str(new)]
+
+
+@pytest.mark.parametrize("server_type", [ServerType.EMBY, ServerType.JELLYFIN])
+def test_marker_results_outside_the_saved_folders_are_not_older(server_type):
+    library = Library(id="L1", name="Lib", remote_paths=("/media/tv",), enabled=True, kind="show")
+    cfg = replace(_cfg(server_type), libraries=[library])
+    paths = ["/media/tv/a.mkv", "/media/new/done.mkv", "/media/new/looked.mkv"]
+    server = _Server(
+        [_item(n, path, Chapters=[{"MarkerType": "IntroStart"}] if n < 3 else []) for n, path in enumerate(paths, 1)],
+        segments={"i1": [{"Type": "Intro"}], "i2": [{"Type": "Intro"}], "i3": []},
+    )
+
+    result = _run(
+        cfg,
+        server,
+        nothing_found={"/media/new/looked.mkv": {Feature.INTRO}},
+        older={Feature.INTRO: frozenset(paths)},
+    )
+
+    intro = _cells(result)[Feature.INTRO]
+    assert (intro.done, intro.nothing_found, intro.older) == (2, 1, 1)

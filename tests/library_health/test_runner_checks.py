@@ -152,3 +152,34 @@ def test_a_check_rewrites_a_stored_row_it_cant_read(store, monkeypatch):
 
     assert runner.server_error("a") == ""
     assert [result.server_id for result in store.load()] == ["a"]
+
+
+def test_errored_cell_keeps_not_covered(store, monkeypatch):
+    first = _catch_up_result("a", chapters=0)
+    first.libraries[0].cells = {
+        Feature.LOUDNESS: Cell(
+            CellState.COUNTED,
+            total=9,
+            done=2,
+            not_covered=7,
+            not_covered_folders=("/new/a",),
+            not_covered_more_folders=True,
+        )
+    }
+    store.replace_server(first)
+
+    def errored():
+        result = _catch_up_result("a", previews=0, chapters=0)
+        result.libraries[0].cells = {Feature.LOUDNESS: Cell(CellState.ERROR, reason="db locked")}
+        return result
+
+    _nightly(_runner(store, monkeypatch, errored, MagicMock()))
+
+    cell = store.load()[0].libraries[0].cells[Feature.LOUDNESS]
+    assert (cell.state, cell.not_covered, cell.not_covered_folders, cell.not_covered_more_folders, cell.todo) == (
+        CellState.ERROR,
+        7,
+        ("/new/a",),
+        True,
+        0,
+    )

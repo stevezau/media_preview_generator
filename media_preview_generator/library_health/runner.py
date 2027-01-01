@@ -422,6 +422,9 @@ class HealthRunner:
                 cell.waiting = old_cell.waiting
                 cell.cant_do = old_cell.cant_do
                 cell.older = old_cell.older
+                cell.not_covered = old_cell.not_covered
+                cell.not_covered_folders = old_cell.not_covered_folders
+                cell.not_covered_more_folders = old_cell.not_covered_more_folders
                 library.total = max(library.total, old_library.total)
                 result.todo.extend(self._store.todo_for(result.server_id, library.library_id, feature))
 

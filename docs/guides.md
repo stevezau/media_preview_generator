@@ -471,6 +471,9 @@ Checking only reads. **Check again** runs it, and so does the [nightly check](#b
   the striped part of the bar.
 - A preview counts when its file exists, or on Jellyfin when Jellyfin says it has one.
 - A file a job found broken counts as **can't be read** until the file changes.
+- **N in new folders** counts files in a server folder that this app hasn't loaded, so jobs skip them. To include them,
+  click **Refresh libraries** on the server's card on **Servers**. To leave them out, add the folder under
+  **Servers → Edit → Exclude paths**. Then click **Check again**.
 
 On Emby and Jellyfin, this page doesn't check that a preview was made from the current video. A preview job does, for
 previews this app made.

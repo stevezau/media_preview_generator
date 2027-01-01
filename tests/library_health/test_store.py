@@ -324,3 +324,29 @@ def test_a_damaged_database_file_is_replaced_by_a_new_store(tmp_path):
 
     assert [server.server_id for server in store.load()] == ["s1"]
     assert [path.name for path in tmp_path.glob("library_health.db.corrupt-*")] != []
+
+
+def test_not_covered_round_trips_and_defaults_to_zero(store):
+    result = _result()
+    result.libraries[0].cells[Feature.CREDITS] = Cell(
+        CellState.COUNTED,
+        total=10,
+        done=4,
+        not_covered=5,
+        not_covered_folders=("/new/a", "/new/b"),
+        not_covered_more_folders=True,
+    )
+    store.replace_server(result)
+
+    cells = store.load()[0].libraries[0].cells
+
+    cell = cells[Feature.CREDITS]
+    assert (cell.not_covered, cell.not_covered_folders, cell.not_covered_more_folders, cell.todo) == (
+        5,
+        ("/new/a", "/new/b"),
+        True,
+        1,
+    )
+    assert cell.to_dict()["not_covered_folders"] == ["/new/a", "/new/b"]
+    older_row = Cell.from_dict({"state": "counted", "total": 3})
+    assert (older_row.not_covered, older_row.not_covered_folders, older_row.not_covered_more_folders) == (0, (), False)

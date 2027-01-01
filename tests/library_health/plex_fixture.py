@@ -167,7 +167,7 @@ def _cfg(tmp_path, libraries, **kwargs) -> ServerConfig:
 
 
 def _lib(lib_id="1", name="Movies", kind="movie") -> Library:
-    return Library(id=lib_id, name=name, remote_paths=(), enabled=True, kind=kind)
+    return Library(id=lib_id, name=name, remote_paths=("/",), enabled=True, kind=kind)
 
 
 def _movie(title, file, bundle_hash=None, extra=None, audio=(), tags=(), section=1, parts=None):
