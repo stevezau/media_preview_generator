@@ -3,6 +3,7 @@ server's audio job. Each feature's ``Lifecycle`` adds its library's storage and 
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from typing import ClassVar
 import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.jobs import group_runtime
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
@@ -21,7 +23,8 @@ from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.job_models import Job
 from media_preview_generator.web.jobs import JobManager
-from tests.helpers.pools import counted_pool
+from tests.helpers.pools import counted_groups, counted_pool
+from tests.helpers.waiting import wait_for
 
 
 @dataclass(kw_only=True)
@@ -41,13 +44,30 @@ class AudioLifecycle:
     def run_job(self, job_id: str) -> None:
         raise NotImplementedError
 
-    def start(self, paths: list[str]) -> Job:
-        parent = self.manager.create_job(
+    def create(self, paths: list[str]) -> Job:
+        return self.manager.create_job(
             library_name=self.library_name,
             kind=self.kind,
             priority=2,
             config={"kind": self.kind, "source": "manual", "file_paths": paths, "server_id": "plex"},
         )
+
+    def run_in_thread(self, job_id: str) -> threading.Thread:
+        thread = threading.Thread(target=self.run_job, args=(job_id,), daemon=True)
+        thread.start()
+        return thread
+
+    def wait_until_held(self, job_id: str) -> None:
+        """Wait until the job keeps a file aside, off its workers."""
+
+        def held() -> bool:
+            tracker = self.dispatcher._trackers.get(job_id)
+            return tracker is not None and bool(tracker.held)
+
+        wait_for(held, what="the second job to keep the file aside")
+
+    def start(self, paths: list[str]) -> Job:
+        parent = self.create(paths)
         self.run_job(parent.id)
         return parent
 
@@ -61,14 +81,21 @@ class AudioLifecycle:
 
 @contextmanager
 def lifecycle_env(
-    env_type: type[AudioLifecycle], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **own_fields: object
+    env_type: type[AudioLifecycle],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cpu_workers: int = 1,
+    **own_fields: object,
 ) -> Iterator[AudioLifecycle]:
-    """An ``env_type`` with an empty media folder, its job manager and a one-CPU-worker dispatcher."""
+    """An ``env_type`` with an empty media folder, its job manager and a dispatcher of ``cpu_workers`` CPU workers."""
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     media = tmp_path / "media"
     media.mkdir()
     manager = JobManager(config_dir=str(tmp_path))
-    dispatcher = JobDispatcher(counted_pool(cpu_workers=1, gpu_workers=0, selected_gpus=[]))
+    # The dispatcher resizes its pool to the saved worker groups, so they have to say the same.
+    groups = counted_groups(cpu_workers=cpu_workers)
+    monkeypatch.setattr(group_runtime, "current_group_policy", lambda config=None: (groups, None))
+    dispatcher = JobDispatcher(counted_pool(cpu_workers=cpu_workers, gpu_workers=0, selected_gpus=[]))
     try:
         yield env_type(manager=manager, dispatcher=dispatcher, media=media, **own_fields)
     finally:

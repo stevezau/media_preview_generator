@@ -145,7 +145,8 @@ class Lifecycle(AudioLifecycle):
 
 
 @pytest.fixture
-def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def lifecycle(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """``indirect`` parametrising sets the number of CPU workers (one by default)."""
     folder = tmp_path / "Plex Media Server"
     database = Path(locks.plex_db_path(str(folder)))
     database.parent.mkdir(parents=True)
@@ -153,7 +154,8 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with sqlite3.connect(database) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript((FIX / "plex_schema_1_43.sql").read_text() + PLEX_ITEM_TRIGGERS)
-    with lifecycle_env(Lifecycle, tmp_path, monkeypatch, database=database) as env:
+    cpu_workers = getattr(request, "param", 1)
+    with lifecycle_env(Lifecycle, tmp_path, monkeypatch, cpu_workers=cpu_workers, database=database) as env:
         settings = wire_audio_job(
             env,
             monkeypatch,

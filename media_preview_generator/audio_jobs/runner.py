@@ -3,6 +3,7 @@ pool, job gate, pause and cancel, and keeps its retry chain."""
 
 from __future__ import annotations
 
+import os
 import threading
 from collections import Counter
 from collections.abc import Callable
@@ -55,8 +56,10 @@ from ..jobs.orchestrator import build_multi_server_registry, fold_publisher_rows
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.sources import sent_by_a_sender
 from ..jobs.worker import JOB_LOG_SKIP, register_job_thread, unregister_job_thread
-from ..markers.job_log import display_name
+from ..markers.job_log import display_name, titled, write_line
+from ..markers.locks import KeyedLocks
 from ..processing.failures import clear_failures, failure_scope
+from ..processing.file_waits import FileMustWait
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
@@ -79,6 +82,16 @@ _stopped_for_pause: set[str] = set()
 
 # Read-only lookups share the dispatcher's checking threads with preview checks: half of them at most.
 CHECK_SHARE = 0.5
+
+# The files being analysed now, by (kind, path).
+_ANALYSING = KeyedLocks()
+# The lock's release wakes a waiting file, so this is only a fallback: long enough that a running analysis is rarely
+# asked again, as previews' ``OTHER_JOB_LIMIT_S``.
+ANALYSING_WAIT_LIMIT_S = 600.0
+# Files finished, by kind, across every job. A job that sees another job's count move reads Plex and this app's records
+# again, so it never analyses a file on what it read before that job wrote.
+_finished: Counter[str] = Counter()
+_finished_lock = threading.Lock()
 
 # The progress fields a retry chain's head keeps from its own run.
 HEAD_COUNT_KEYS = ("percent", "processed_items", "total_items")
@@ -111,8 +124,11 @@ def _log_failure(what: str, exc: Exception) -> str:
 def audio_handlers(
     ctx: Any,
     *,
+    kind: str,
+    up_to_date: str,
     check: Callable[..., ItemOutcome | None],
     process: Callable[..., ItemOutcome],
+    forget_cached_reads: Callable[[], None],
     outcome_keys: tuple[str, ...],
     check_label: str,
     check_worker_label: str,
@@ -120,7 +136,30 @@ def audio_handlers(
     completion_ledger: CompletionLedger | None = None,
 ) -> KindHandlers:
     """The dispatcher handlers of an audio kind: its check and process stages, each reporting the file as active and
-    saving its outcome in the job's ledger."""
+    saving its outcome in the job's ledger.
+
+    A file another job of this ``kind`` is analysing raises ``FileMustWait`` from the process stage, so no worker is
+    held; once it is free, the check stage usually finds it ``up_to_date``.
+
+    A job calls ``forget_cached_reads`` before it checks or analyses a file whenever another job of its kind has
+    finished one since it last looked.
+    """
+    waited: set[str] = set()
+    own = 0
+    with _finished_lock:
+        others_seen = _finished[kind]
+
+    def read_fresh_after_other_jobs() -> None:
+        nonlocal others_seen
+        with _finished_lock:
+            others = _finished[kind] - own
+            moved = others != others_seen
+            others_seen = others
+        if moved:
+            forget_cached_reads()
+
+    def say(path: str, text: str) -> None:
+        write_line(titled(display_name(path), text))
 
     def call(item: ProcessableItem, fn: Callable, **kwargs) -> ItemOutcome | None:
         path = item.canonical_path
@@ -136,9 +175,41 @@ def audio_handlers(
             if active_files_callback:
                 active_files_callback(path, False)
 
+    def check_stage(item: ProcessableItem, *, cancel_check: Callable[[], bool] | None = None) -> ItemOutcome | None:
+        read_fresh_after_other_jobs()
+        result = call(item, check)
+        path = item.canonical_path
+        if path in waited and result is not None and result.outcome_key == up_to_date:
+            waited.discard(path)
+            say(path, "the other job analysed it, so there is nothing left to do")
+        return result
+
+    def process_stage(item: ProcessableItem, **kwargs) -> ItemOutcome | None:
+        nonlocal own
+        path = item.canonical_path
+        key = (kind, os.path.normpath(path))
+        # Held around ``call``, so the ledger has the outcome before a waiting job looks again.
+        with _ANALYSING.try_hold(key, 0) as free:
+            if free:
+                read_fresh_after_other_jobs()
+                try:
+                    return call(item, process, **kwargs)
+                finally:
+                    with _finished_lock:
+                        _finished[kind] += 1
+                        own += 1
+        if path not in waited:
+            waited.add(path)
+            say(
+                path,
+                "another job is analysing this file. This job checks it again when that one is done; "
+                "the worker takes other files meanwhile",
+            )
+        raise FileMustWait("another job", lambda: not _ANALYSING.is_held(key), ANALYSING_WAIT_LIMIT_S)
+
     return KindHandlers(
-        check_fn=lambda item, *, cancel_check=None: call(item, check),
-        process_fn=cast(Callable[..., ItemOutcome], lambda item, **kwargs: call(item, process, **kwargs)),
+        check_fn=check_stage,
+        process_fn=cast(Callable[..., ItemOutcome], process_stage),
         outcome_keys=outcome_keys,
         check_label=check_label,
         check_worker_label=check_worker_label,

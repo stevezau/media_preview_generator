@@ -355,3 +355,47 @@ def test_a_start_of_a_finished_job_runs_nothing(lifecycle: Lifecycle, monkeypatc
 
     thread.assert_not_called()
     assert claimed == set()
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_two_jobs_on_one_file_analyse_it_once(lifecycle: Lifecycle, monkeypatch) -> None:
+    lifecycle.api_ready = True
+    path = lifecycle.add_file("a.mkv")
+    started, release = threading.Event(), threading.Event()
+
+    def blocked_popen(command: list[str], **kwargs: object) -> SimpleNamespace:
+        started.set()
+        assert release.wait(20)
+        return lifecycle.popen(command, **kwargs)
+
+    monkeypatch.setattr(job.analyze.subprocess, "Popen", blocked_popen)
+    first = lifecycle.create([path])
+    first_thread = lifecycle.run_in_thread(first.id)
+    assert started.wait(20)
+    second = lifecycle.create([path])
+    second_thread = lifecycle.run_in_thread(second.id)
+    lifecycle.wait_until_held(second.id)
+    release.set()
+    for thread in (first_thread, second_thread):
+        thread.join(20)
+        assert not thread.is_alive()
+
+    assert lifecycle.analyses == [(path, 1)]
+    assert first.status is JobStatus.COMPLETED, first.error
+    assert second.status is JobStatus.COMPLETED, second.error
+    assert {k: n for k, n in second.progress.outcome.items() if n} == {job.UP_TO_DATE: 1}
+
+
+def test_dropping_cached_reads_shows_what_another_job_recorded(lifecycle: Lifecycle) -> None:
+    ctx = job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
+    assert ctx.measured_records() == {}
+    assert ctx.silent_keys() == frozenset()
+    assert job.measured.record("plex", "abc", 1, "aac", fingerprint="f")
+    assert job.silent.record("abc", 2, "aac")
+    assert ctx.measured_records() == {}  # kept for the job until dropped
+    assert ctx.silent_keys() == frozenset()
+
+    ctx.forget_cached_reads()
+
+    assert set(ctx.measured_records()) == {("plex", "abc", 1, "aac")}
+    assert ctx.silent_keys() == {("abc", 2, "aac")}

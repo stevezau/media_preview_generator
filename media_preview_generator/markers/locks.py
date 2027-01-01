@@ -75,6 +75,12 @@ class KeyedLocks:
                 finally:
                     lock.release()
 
+    def is_held(self, key: Hashable) -> bool:
+        """Whether a caller holds ``key``'s lock now. It only looks: nothing is taken and no caller is counted."""
+        with self._guard:
+            entry = self._locks.get(key)
+            return entry is not None and entry[0].locked()
+
     @contextmanager
     def try_hold(self, key: Hashable, timeout: float) -> Iterator[bool]:
         """Hold ``key``'s lock for the block when it can be taken within ``timeout``.

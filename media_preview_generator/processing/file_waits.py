@@ -12,7 +12,8 @@ if TYPE_CHECKING:
 class FileMustWait(Exception):
     """The file waits for something no worker can speed up; its job keeps it aside and the worker takes another.
 
-    Raised by ``process_canonical_path(may_wait=True)`` only.
+    Raised by ``process_canonical_path(may_wait=True)`` and by an audio job's process stage
+    (``audio_jobs.runner.audio_handlers``).
 
     Attributes:
         waits_for: What the file waits for, as the job says it: "1 file waiting for Plex".
