@@ -233,6 +233,29 @@ def test_a_job_that_checked_before_the_other_finished_does_not_analyse_again(lif
 
 
 @pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_a_held_file_is_left_to_the_first_job_once_its_schedule_stops_it(lifecycle):
+    path, release, (first, first_thread), (second, second_thread) = _two_jobs_one_file(lifecycle)
+    try:
+        assert lifecycle.manager.request_pause(first.id, by_schedule=True)
+        _join(second_thread)
+        assert first_thread.is_alive()
+        assert second.status is JobStatus.COMPLETED, second.error
+        assert second.error is None
+        assert _outcome(second) == {job.SKIPPED: 1}
+        (row,) = lifecycle.manager.get_file_results(second.id)
+        assert (row["outcome"], row["reason"]) == (job.SKIPPED, "Another job is analysing this file and is paused")
+        assert not [j for j in lifecycle.manager._jobs.values() if j.config.get("parent_job_id") == second.id]
+        log = lifecycle.manager.get_logs(second.id)
+        assert len([line for line in log if "This job leaves the file to it" in line]) == 1, log
+    finally:
+        lifecycle.manager.request_resume(first.id, only_paused_by_schedule=True)
+        release.set()
+    _join(first_thread)
+    assert first.status is JobStatus.COMPLETED, first.error
+    assert lifecycle.analyses == [(path, 1)]
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
 def test_a_cancelled_job_with_a_held_file_ends(lifecycle):
     path, release, (first, first_thread), (second, second_thread) = _two_jobs_one_file(lifecycle)
     try:

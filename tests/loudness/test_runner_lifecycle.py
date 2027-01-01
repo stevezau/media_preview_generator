@@ -390,6 +390,126 @@ def test_two_jobs_on_one_file_analyse_it_once(lifecycle: Lifecycle, monkeypatch)
     assert {k: n for k, n in second.progress.outcome.items() if n} == {job.UP_TO_DATE: 1}
 
 
+def _blocked_first_job(lifecycle: Lifecycle, monkeypatch) -> tuple[str, threading.Event, Job, threading.Thread]:
+    """Job one blocked in its analysis of a file; setting the event lets it finish."""
+    lifecycle.api_ready = True
+    path = lifecycle.add_file("a.mkv")
+    started, release = threading.Event(), threading.Event()
+
+    def blocked_popen(command: list[str], **kwargs: object) -> SimpleNamespace:
+        if "-map" in command:
+            started.set()
+            assert release.wait(20)
+        return lifecycle.popen(command, **kwargs)
+
+    monkeypatch.setattr(job.analyze.subprocess, "Popen", blocked_popen)
+    first = lifecycle.create([path])
+    thread = lifecycle.run_in_thread(first.id)
+    assert started.wait(20)
+    return path, release, first, thread
+
+
+def _finish_first(lifecycle: Lifecycle, first: Job, release: threading.Event, thread: threading.Thread) -> None:
+    lifecycle.manager.request_resume(first.id, only_paused_by_schedule=True)
+    release.set()
+    thread.join(20)
+    assert not thread.is_alive()
+
+
+def _assert_left_to_the_paused_job(lifecycle: Lifecycle, second: Job, path: str) -> None:
+    assert second.status is JobStatus.COMPLETED, second.error
+    assert second.error is None
+    assert {k: n for k, n in second.progress.outcome.items() if n} == {job.SKIPPED: 1}
+    assert lifecycle.rows(second)[path]["reason"] == "Another job is analysing this file and is paused"
+    assert lifecycle.children(second) == []
+    log = lifecycle.manager.get_logs(second.id)
+    assert len([line for line in log if "This job leaves the file to it" in line]) == 1, log
+
+
+def test_a_job_leaves_a_file_to_the_paused_job_holding_it_without_a_worker(lifecycle: Lifecycle, monkeypatch) -> None:
+    # One worker, and job one keeps it: job two can only end from the checking stage.
+    path, release, first, thread = _blocked_first_job(lifecycle, monkeypatch)
+    try:
+        assert lifecycle.manager.request_pause(first.id, by_schedule=True)
+        second = lifecycle.start([path])
+        assert thread.is_alive()
+        _assert_left_to_the_paused_job(lifecycle, second, path)
+    finally:
+        _finish_first(lifecycle, first, release, thread)
+    assert first.status is JobStatus.COMPLETED, first.error
+    assert lifecycle.analyses == [(path, 1)]
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_a_job_whose_worker_finds_the_holder_paused_leaves_the_file_to_it(lifecycle: Lifecycle, monkeypatch) -> None:
+    at_the_lock, take_it = threading.Event(), threading.Event()
+    real_try_hold = audio_runner._ANALYSING.try_hold
+    calls: list[object] = []
+
+    def try_hold(key, timeout):
+        calls.append(key)
+        # Job two's worker stops short of the lock, so job one is paused after job two's check let the file through.
+        if len(calls) == 2:
+            at_the_lock.set()
+            assert take_it.wait(20)
+        return real_try_hold(key, timeout)
+
+    monkeypatch.setattr(audio_runner._ANALYSING, "try_hold", try_hold)
+    path, release, first, thread = _blocked_first_job(lifecycle, monkeypatch)
+    try:
+        second = lifecycle.create([path])
+        second_thread = lifecycle.run_in_thread(second.id)
+        assert at_the_lock.wait(20)
+        assert lifecycle.manager.request_pause(first.id, by_schedule=True)
+        take_it.set()
+        second_thread.join(20)
+        assert not second_thread.is_alive()
+        _assert_left_to_the_paused_job(lifecycle, second, path)
+        assert not [line for line in lifecycle.manager.get_logs(second.id) if "checks it again" in line]
+    finally:
+        take_it.set()
+        _finish_first(lifecycle, first, release, thread)
+    assert lifecycle.analyses == [(path, 1)]
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_a_file_put_aside_is_given_up_when_the_holding_job_is_paused(lifecycle: Lifecycle, monkeypatch) -> None:
+    path, release, first, thread = _blocked_first_job(lifecycle, monkeypatch)
+    try:
+        second = lifecycle.create([path])
+        second_thread = lifecycle.run_in_thread(second.id)
+        lifecycle.wait_until_held(second.id)
+        assert lifecycle.manager.request_pause(first.id, by_schedule=True)
+        second_thread.join(20)
+        assert not second_thread.is_alive()
+        assert thread.is_alive()
+        _assert_left_to_the_paused_job(lifecycle, second, path)
+    finally:
+        _finish_first(lifecycle, first, release, thread)
+    assert lifecycle.analyses == [(path, 1)]
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_a_file_stays_aside_while_the_holding_job_is_paused_by_hand(lifecycle: Lifecycle, monkeypatch) -> None:
+    path, release, first, thread = _blocked_first_job(lifecycle, monkeypatch)
+    try:
+        second = lifecycle.create([path])
+        second_thread = lifecycle.run_in_thread(second.id)
+        lifecycle.wait_until_held(second.id)
+        # A pause by hand lets the running file finish, so the file is still on its way.
+        assert lifecycle.manager.request_pause(first.id)
+        tracker = lifecycle.dispatcher._trackers[second.id]
+        ((_due, item),) = tracker.held
+        assert tracker.file_state(item.canonical_path).wait.ready() is False
+    finally:
+        release.set()
+    for running in (thread, second_thread):
+        running.join(20)
+        assert not running.is_alive()
+    assert lifecycle.analyses == [(path, 1)]
+    assert {k: n for k, n in second.progress.outcome.items() if n} == {job.UP_TO_DATE: 1}
+
+
 def test_dropping_cached_reads_shows_what_another_job_recorded(lifecycle: Lifecycle) -> None:
     ctx = job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
     assert ctx.measured_records() == {}

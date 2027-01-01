@@ -24,6 +24,11 @@ WAITING_LINE = (
     "the worker takes other files meanwhile"
 )
 SKIP_LINE = "the other job analysed it, so there is nothing left to do"
+LEFT_LINE = (
+    "another job is analysing this file and is paused. This job leaves the file to it. "
+    "Run this job again later if the file still needs it"
+)
+LEFT_REASON = "Another job is analysing this file and is paused"
 
 
 @pytest.fixture(autouse=True)
@@ -42,10 +47,11 @@ def _handlers(
     check: Callable[..., ItemOutcome | None] = lambda item, **kwargs: None,
     active: list | None = None,
     forget_cached_reads: Callable[[], None] = lambda: None,
+    freeze_check: Callable[[], bool] | None = None,
 ) -> KindHandlers:
     return audio_runner.audio_handlers(
-        SimpleNamespace(forget_cached_reads=forget_cached_reads),
-        SimpleNamespace(kind=kind, up_to_date=UP_TO_DATE),
+        SimpleNamespace(forget_cached_reads=forget_cached_reads, freeze_check=freeze_check),
+        SimpleNamespace(kind=kind, up_to_date=UP_TO_DATE, skipped=f"{kind}_skipped"),
         check=check,
         process=process,
         outcome_keys=("written", UP_TO_DATE),
@@ -58,7 +64,13 @@ def _handlers(
 class _Run:
     """A process stage of one file, blocked in its analysis until released."""
 
-    def __init__(self, item: ProcessableItem, kind: str = "loudness", error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        item: ProcessableItem,
+        kind: str = "loudness",
+        error: Exception | None = None,
+        freeze_check: Callable[[], bool] | None = None,
+    ) -> None:
         self.started, self.release = threading.Event(), threading.Event()
         self.raised: BaseException | None = None
         self.error = error
@@ -70,7 +82,7 @@ class _Run:
                 raise self.error
             return ItemOutcome("written", "")
 
-        handlers = _handlers(process, kind=kind)
+        handlers = _handlers(process, kind=kind, freeze_check=freeze_check)
 
         def run():
             try:
@@ -328,3 +340,43 @@ def test_a_resume_leaves_a_saved_file_another_job_is_analysing_to_the_job(tmp_pa
     assert checked == [item.canonical_path]
     assert remaining == []
     assert state["successful"] == 1
+
+
+@pytest.mark.parametrize("kind", ["loudness", "voice"])
+def test_a_file_a_paused_job_holds_is_left_to_it_by_both_stages_and_logged_once(
+    tmp_path: Path, loguru_caplog, kind: str
+) -> None:
+    item = _item(tmp_path)
+    ran: list[str] = []
+    second = _handlers(
+        lambda item, **kwargs: ran.append("process"),
+        kind=kind,
+        check=lambda item, **kwargs: ran.append("check"),
+    )
+    first = _Run(item, kind=kind, freeze_check=lambda: True)
+    try:
+        outcomes = [second.check_fn(item), second.process_fn(item)]
+    finally:
+        first.finish()
+
+    assert [(o.outcome_key, o.message, o.publisher_rows) for o in outcomes] == [
+        (f"{kind}_skipped", LEFT_REASON, [])
+    ] * 2
+    assert ran == []
+    lines = [r.getMessage() for r in loguru_caplog.records if "this file" in r.getMessage()]
+    assert lines == [f"Film (2020) · {LEFT_LINE}"]
+
+
+def test_a_wait_is_over_when_the_holding_job_pauses(tmp_path: Path) -> None:
+    item = _item(tmp_path)
+    paused = [False]
+    second = _handlers(lambda item, **kwargs: None)
+    first = _Run(item, freeze_check=lambda: paused[0])
+    try:
+        with pytest.raises(FileMustWait) as refused:
+            second.process_fn(item)
+        assert refused.value.ready() is False
+        paused[0] = True
+        assert refused.value.ready() is True
+    finally:
+        first.finish()

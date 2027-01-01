@@ -948,7 +948,7 @@ Loudness jobs have `kind` `loudness` and share the queue, priorities, pause and 
 | `loudness_no_owners` | No Plex server with loudness on has the file in a chosen library. |
 | `loudness_not_in_library` | Plex hasn't added the file yet. A retry job checks again. |
 | `loudness_waiting` | Plex's database couldn't be written just then. A retry job checks again. |
-| `loudness_skipped` | A trailer or other extra. |
+| `loudness_skipped` | A trailer or other extra, or a file a paused job is analysing. |
 | `skipped_file_not_found` | The file isn't on disk. A retry job checks a webhook's file again. |
 | `skipped_source_gone` | A newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | A track couldn't be analysed or written (the reason names it). |
@@ -997,7 +997,7 @@ Voice activity jobs have `kind` `voice`, share the queue and hold the same `conf
 | `voice_no_owners` | No Plex server with voice activity on has the file in a chosen library. |
 | `voice_not_in_library` | Plex hasn't added the file yet. A retry job checks again. |
 | `voice_waiting` | Plex's database couldn't be written just then. A retry job checks again. |
-| `voice_skipped` | A trailer or other extra. |
+| `voice_skipped` | A trailer or other extra, or a file a paused job is analysing. |
 | `skipped_file_not_found` | The file isn't on disk. A retry job checks a webhook's file again. |
 | `skipped_source_gone` | A newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | The audio couldn't be analysed or stored (the reason says why). |

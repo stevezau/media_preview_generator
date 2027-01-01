@@ -59,7 +59,7 @@ from ..jobs.worker import JOB_LOG_SKIP, register_job_thread, unregister_job_thre
 from ..markers.job_log import display_name, titled, write_line
 from ..markers.locks import KeyedLocks
 from ..processing.failures import clear_failures, failure_scope
-from ..processing.file_waits import OTHER_JOB_LIMIT_S, FileMustWait
+from ..processing.file_waits import another_job_wait, holder_paused, holding
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
@@ -146,13 +146,16 @@ def audio_handlers(
     saving its outcome in the job's ledger.
 
     A file another job of this kind is analysing raises ``FileMustWait`` from the process stage, so no worker is
-    held; once it is free, the check stage usually finds it ``up_to_date``.
+    held; once it is free, the check stage usually finds it ``up_to_date``. While that job is stopped where it is
+    (``ctx.freeze_check``, which also stops its FFmpeg), either stage ends the file as ``spec.skipped`` instead: the
+    wait could last until the schedule's next start.
 
     A job calls ``ctx.forget_cached_reads`` before the first file it checks or analyses, and again whenever another job
     of its kind has finished one since it last looked.
     """
     kind = spec.kind
     waited: set[str] = set()
+    left: set[str] = set()
     own = 0
     # None: the first look always drops, as a resumed job's restore filled the caches before these handlers existed.
     others_seen: int | None = None
@@ -185,11 +188,30 @@ def audio_handlers(
             if active_files_callback:
                 active_files_callback(path, False)
 
+    def leave_to_paused_job(item: ProcessableItem) -> ItemOutcome:
+        path = item.canonical_path
+        waited.discard(path)
+        if path not in left:
+            left.add(path)
+            say(
+                path,
+                "another job is analysing this file and is paused. This job leaves the file to it. "
+                "Run this job again later if the file still needs it",
+            )
+        result = ItemOutcome(spec.skipped, "Another job is analysing this file and is paused")
+        # In the ledger so a retry's recount has this file's latest outcome; a resume still checks it again.
+        if completion_ledger is not None:
+            completion_ledger.record(item, result, read_source(path))
+        return result
+
     def check_stage(item: ProcessableItem, *, cancel_check: Callable[[], bool] | None = None) -> ItemOutcome | None:
         path = item.canonical_path
         # Before the look at the file's lock: this can wait on another thread's drop, and a job can take the file then.
         read_fresh_after_other_jobs()
         if _held_by_another_job(kind, path):
+            # A paused holder keeps its worker, so this file mustn't need one to be given up.
+            if holder_paused(_analysing_key(kind, path)):
+                return leave_to_paused_job(item)
             return None  # the file goes to a worker and waits there
         result = call(item, check)
         if path in waited and result is not None and result.outcome_key == spec.up_to_date:
@@ -204,13 +226,16 @@ def audio_handlers(
         # Held around ``call``, so the ledger has the outcome before a waiting job looks again.
         with _ANALYSING.try_hold(key, 0) as free:
             if free:
-                read_fresh_after_other_jobs()
-                try:
-                    return call(item, process, **kwargs)
-                finally:
-                    with _finished_lock:
-                        _finished[kind] += 1
-                        own += 1
+                with holding(key, ctx.freeze_check):
+                    read_fresh_after_other_jobs()
+                    try:
+                        return call(item, process, **kwargs)
+                    finally:
+                        with _finished_lock:
+                            _finished[kind] += 1
+                            own += 1
+        if holder_paused(key):
+            return leave_to_paused_job(item)
         if path not in waited:
             waited.add(path)
             say(
@@ -218,7 +243,7 @@ def audio_handlers(
                 "another job is analysing this file. This job checks it again when that one is done; "
                 "the worker takes other files meanwhile",
             )
-        raise FileMustWait("another job", lambda: not _ANALYSING.is_held(key), OTHER_JOB_LIMIT_S)
+        raise another_job_wait(key, lambda: _ANALYSING.is_held(key))
 
     return KindHandlers(
         check_fn=check_stage,
