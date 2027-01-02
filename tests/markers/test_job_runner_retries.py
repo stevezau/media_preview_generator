@@ -310,8 +310,18 @@ class TestLibraryRetry:
             "a later job for them tries again"
         ) in logs, logs
 
-    @pytest.mark.parametrize("forced", [False, True], ids=["unforced", "forced"])
-    def test_a_parked_job_that_saved_a_busy_file_resumes_and_retries_it(self, env, retry_env, forced):
+    @pytest.mark.parametrize(
+        ("forced", "cut_off"),
+        [(False, False), (True, False), (True, True)],
+        ids=["unforced", "forced", "forced-busy-file-past-the-limit"],
+    )
+    def test_a_parked_job_that_saved_a_busy_file_resumes_and_retries_it(
+        self, env, retry_env, monkeypatch, forced, cut_off
+    ):
+        waiting = {"file_busy": ["/m/c.mkv"]}
+        if cut_off:
+            monkeypatch.setattr(job_runner, "MAX_RETRY_FILES", 1)
+            waiting["not_in_library"] = ["/m/a.mkv"]
         env.job.config = {
             "source": "sonarr",
             "file_paths": ["/m/a.mkv", "/m/b.mkv"],
@@ -324,8 +334,8 @@ class TestLibraryRetry:
                     "state": {"successful": 0, "failed": 0, "outcome_counts": {"markers_waiting": 1}},
                 },
                 bookkeeping={
-                    "waiting": {"file_busy": ["/m/a.mkv"]},
-                    "ended_as": {"/m/a.mkv": "markers_waiting"},
+                    "waiting": waiting,
+                    "ended_as": {path: "markers_waiting" for paths in waiting.values() for path in paths},
                     "sender_paths": {},
                     "warnings": [],
                 },
@@ -333,11 +343,12 @@ class TestLibraryRetry:
         }
         self._run(["/m/b.mkv"])
         kwargs = retry_env.create.call_args.kwargs
-        assert kwargs["file_paths"] == ["/m/a.mkv"]
-        # A forced run never reached a file another job was running, so its retry is forced.
-        assert kwargs.get("force", False) is forced
+        assert kwargs["file_paths"] == (["/m/a.mkv"] if cut_off else ["/m/c.mkv"])
+        # A forced run never reached a file another job was running, so a retry that takes it is forced.
+        assert kwargs.get("force", False) is (forced and not cut_off)
         logs = [c.args[1] for c in env.jm.add_log.call_args_list]
-        assert "INFO - 1 file(s) not released by another job yet; retry 1 of 3 in 60s (job retry-1)" in logs, logs
+        if not cut_off:
+            assert "INFO - 1 file(s) not released by another job yet; retry 1 of 3 in 60s (job retry-1)" in logs, logs
         assert not [c for c in env.jm.complete_job.call_args_list if c.kwargs.get("error")]
 
     def test_a_saved_busy_file_was_never_counted_under_a_source(self):
