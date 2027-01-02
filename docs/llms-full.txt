@@ -1624,7 +1624,8 @@ You can also [share chapter times and times you set](https://mediapreviewgenerat
 - It runs on any [worker group](https://mediapreviewgenerator.dev/guides/#worker-groups-and-availability) that allows Intro & Credits, in the same job queue
   and with the same priorities as previews.
 
-For what happens when another Intro & Credits job is already detecting a file's markers, see
+When another Intro & Credits job is already detecting a file's markers, this job waits for it and checks the file again
+after it has finished that file. See
 [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 After an update improves detection, older results are kept unless you choose to redo them. See
@@ -1703,7 +1704,8 @@ New files in enabled libraries get a loudness job from webhooks. A schedule make
 
 The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
 
-For what happens when another loudness job is already analysing a file, see [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
+When another loudness job is already analysing a file, this job waits for it and checks the file again after it has finished that file.
+See [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 | To analyse | On the Dashboard |
 |---|---|
@@ -1853,7 +1855,8 @@ New files in enabled libraries get a voice activity job from webhooks. A schedul
 
 The job doesn't wait for the file's previews. A webhook's job first waits for the webhook delay.
 
-For what happens when another voice activity job is already analysing a file, see [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
+When another voice activity job is already analysing a file, this job waits for it and checks the file again after it has finished that file.
+See [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 | To process | On the Dashboard |
 |---|---|
@@ -2222,8 +2225,8 @@ Your pauses and schedule pauses are separate:
 
 Only one job of a type (previews, Intro & Credits, loudness or voice activity) works on a file at a time. In a second job
 of that type, the file waits and the workers take other files. When only waiting files are left, the job shows, for
-example, **1 file waiting for another job**. It then checks the file again and does only what is left, unless you asked
-it to redo the file.
+example, **1 file waiting for another job**. It then checks the file again and does only what is left, unless you chose
+**Regenerate all** (previews) or **Check files again** (Intro & Credits).
 
 If a schedule's stop time, a [pause schedule](https://mediapreviewgenerator.dev/guides/#pause-schedule) window or the Workers **Pause** stops the first job part
 way through the file, the second job waits until the first resumes. While it waits, the **Whole library** schedule that
