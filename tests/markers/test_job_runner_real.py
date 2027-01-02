@@ -1166,6 +1166,7 @@ class TestTwoJobsOnOneFile(_JobsThroughThePipeline):
         monkeypatch.setattr(pipeline_item.WORKER_RUNS, "is_held", lambda key: looks.append(1) or real(key))
 
         assert engine.jm.request_pause(first.id, by_schedule=True)
+        looks.clear()
         # The dispatch loop has looked again since the pause, and still keeps the file.
         wait_for(lambda: len(looks) >= 3, timeout=20, what="the second job to look at the file")
         assert engine.jm.get_job(second).status is JobStatus.RUNNING
