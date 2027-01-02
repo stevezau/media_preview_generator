@@ -14,6 +14,7 @@ import pytest
 
 from media_preview_generator.output.bif_reader import read_bif_metadata
 from media_preview_generator.output.plex_hash import get_source_fingerprint
+from media_preview_generator.processing import preview_frames
 from media_preview_generator.processing.ffmpeg_exits import (
     CancellationError,
     CodecNotSupportedError,
@@ -740,6 +741,34 @@ class TestDispatcherIntegration:
             assert wait.value.ready()
             assert wait.value.resume is None, "nothing of it is done"
             assert process().status is MultiServerStatus.PUBLISHED
+
+    def test_the_wait_for_another_jobs_previews_is_the_shared_one(self, mock_config, tmp_path, loguru_caplog):
+        media_root = tmp_path / "movies"
+        media = media_root / "Test.mkv"
+        seed_canonical_file(media.parent, name=media.name)
+        other_job = get_frame_cache(base_dir=os.path.join(mock_config.tmp_folder, "frame_cache")).generation_lock(
+            str(media)
+        )
+        shared = FileMustWait("another job", lambda: True, 1.0)
+
+        with patch.object(preview_frames, "another_job_wait", return_value=shared) as built, other_job:
+            with pytest.raises(FileMustWait) as raised:
+                process_canonical_path(
+                    canonical_path=str(media),
+                    registry=emby_registry(tmp_path, media_root=media_root),
+                    config=mock_config,
+                    may_wait=True,
+                )
+            ((is_held,), _) = built.call_args
+            assert is_held() is True
+
+        assert raised.value is shared
+        assert is_held() is False
+        line = (
+            f"{media}: another job is making this file's previews. This job checks it again when that one is done; "
+            "the worker takes other files meanwhile"
+        )
+        assert line in [record.getMessage() for record in loguru_caplog.records]
 
     @staticmethod
     def _recording_generate_images(calls: list[dict]):

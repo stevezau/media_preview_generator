@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -108,6 +108,23 @@ def test_a_second_run_of_the_same_file_and_kind_raises_file_must_wait(tmp_path: 
         first.finish()
     assert first.raised is None
     assert wait.ready() is True
+
+
+def test_the_wait_for_another_jobs_analysis_is_the_shared_one(tmp_path: Path) -> None:
+    item = _item(tmp_path)
+    shared = FileMustWait("another job", lambda: True, 1.0)
+    second = _handlers(lambda item, **kwargs: None)
+    first = _Run(item)
+    try:
+        with patch.object(audio_runner, "another_job_wait", return_value=shared) as built:
+            with pytest.raises(FileMustWait) as raised:
+                second.process_fn(item)
+        ((is_held,), _) = built.call_args
+        assert raised.value is shared
+        assert is_held() is True
+    finally:
+        first.finish()
+    assert is_held() is False
 
 
 def test_the_other_kind_on_the_same_file_is_not_blocked(tmp_path: Path) -> None:

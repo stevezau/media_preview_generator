@@ -59,7 +59,7 @@ from ..jobs.worker import JOB_LOG_SKIP, register_job_thread, unregister_job_thre
 from ..markers.job_log import display_name, titled, write_line
 from ..markers.locks import KeyedLocks
 from ..processing.failures import clear_failures, failure_scope
-from ..processing.file_waits import OTHER_JOB_LIMIT_S, FileMustWait
+from ..processing.file_waits import another_job_wait, waiting_line
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
@@ -213,12 +213,8 @@ def audio_handlers(
                         own += 1
         if path not in waited:
             waited.add(path)
-            say(
-                path,
-                "another job is analysing this file. This job checks it again when that one is done; "
-                "the worker takes other files meanwhile",
-            )
-        raise FileMustWait("another job", lambda: not _ANALYSING.is_held(key), OTHER_JOB_LIMIT_S)
+            say(path, waiting_line("analysing this file"))
+        raise another_job_wait(lambda: _ANALYSING.is_held(key))
 
     return KindHandlers(
         check_fn=check_stage,

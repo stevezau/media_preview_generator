@@ -16,8 +16,8 @@ OTHER_JOB_LIMIT_S = 600.0
 class FileMustWait(Exception):
     """The file waits for something no worker can speed up; its job keeps it aside and the worker takes another.
 
-    Raised by ``process_canonical_path(may_wait=True)`` and by an audio job's process stage
-    (``audio_jobs.runner.audio_handlers``).
+    Raised by ``process_canonical_path(may_wait=True)``, by an audio job's process stage
+    (``audio_jobs.runner.audio_handlers``) and by ``markers.pipeline.process_item``.
 
     Attributes:
         waits_for: What the file waits for, as the job says it: "1 file waiting for Plex".
@@ -44,3 +44,24 @@ class FileMustWait(Exception):
         self.resume = resume
         self.result = result
         self.worker_name = ""
+
+
+def another_job_wait(is_held: Callable[[], bool]) -> FileMustWait:
+    """The wait of a file another job of the same kind is working on.
+
+    Args:
+        is_held: Whether that job still has the file. It only looks.
+    """
+    return FileMustWait("another job", lambda: not is_held(), OTHER_JOB_LIMIT_S)
+
+
+def waiting_line(activity: str) -> str:
+    """The job log's words for that wait.
+
+    Args:
+        activity: What the other job is doing, as "analysing this file".
+    """
+    return (
+        f"another job is {activity}. This job checks it again when that one is done; "
+        "the worker takes other files meanwhile"
+    )
