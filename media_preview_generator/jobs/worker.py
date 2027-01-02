@@ -802,13 +802,17 @@ class Worker:
             self._give_back(exc, display_name)
             return None
         except FileMustWait as wait:
-            wait.worker_name = self.display_name
-            # It can be kept for minutes, and the stack's frames would be kept with it.
-            self.last_task_wait = wait.with_traceback(None)
-            self.last_task_held = wait.limit_s
+            self._give_to_wait(wait)
             return None
         except Exception as exc:
             return self._failed_attempt(exc, display_name, log)
+
+    def _give_to_wait(self, wait: FileMustWait) -> None:
+        """Hand a file that has to wait back to its job, which keeps it aside."""
+        wait.worker_name = self.display_name
+        # It can be kept for minutes, and the stack's frames would be kept with it.
+        self.last_task_wait = wait.with_traceback(None)
+        self.last_task_held = wait.limit_s
 
     def _rerun_on_cpu(
         self,
@@ -868,6 +872,9 @@ class Worker:
             return _Attempt(error="cancelled during CPU fallback", cancelled=True)
         except (NodeUnavailableError, FileNotVisibleError) as node_exc:
             self._give_back(node_exc, display_name)
+            return None
+        except FileMustWait as wait:
+            self._give_to_wait(wait)
             return None
         except Exception as fallback_exc:
             return self._failed_attempt(fallback_exc, display_name, log, prefix="CPU fallback failed: ")
@@ -1015,6 +1022,8 @@ class Worker:
         self.last_task_cpu_fallback = self.fallback_active
         if self.gpu_error is not None:
             return  # the GPU didn't run the file this time; its first try already counted
+        if self.rerunning_on_cpu and self.last_task_wait is not None:
+            return  # the file isn't finished: its next run tries the GPU again, and that counts
         fell_back = self.gpu_blame_reason is not None
         if not (fell_back or gpu_decoded):
             return

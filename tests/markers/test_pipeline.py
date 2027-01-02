@@ -68,7 +68,6 @@ from tests.markers.pipeline_helpers import (  # noqa: F401 - fixtures
     context_deps,
     detector_answer,
     patched_publisher_for,
-    short_path_lock_slice,
     store_file,
 )
 from tests.markers.store_seeds import lock_marker

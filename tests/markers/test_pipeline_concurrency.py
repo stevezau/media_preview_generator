@@ -51,7 +51,6 @@ from tests.markers.pipeline_helpers import (
     _state,
     detector_answer,
     patched_publisher_for,
-    short_path_lock_slice,  # noqa: F401 - fixtures
 )
 
 
@@ -475,7 +474,7 @@ class TestWorkerStageWaits:
 
 class TestFileRunLockStages:
     """Another job may run a file for minutes. The checking stage never waits for it: the item goes to a worker, as a
-    preview check hands on what it can't finish; the worker hands it back to its job, and only a CPU rerun waits."""
+    preview check hands on what it can't finish; the worker hands it back to its job."""
 
     class SpyLock:
         def __init__(self):
@@ -517,27 +516,11 @@ class TestFileRunLockStages:
     def _lines(caplog, text):
         return [r.getMessage() for r in caplog.records if text in r.getMessage()]
 
-    @staticmethod
-    def _waiting_on(media):
-        entry = pipeline_item.PATH_LOCKS._locks.get(media)
-        return entry is not None and entry[1] >= 2  # the holder and the waiter
-
-    def _in_thread(self, ctx, media, publishers, **kwargs):
-        """A worker stage on its own thread; returns what it came to (filled in) and the thread."""
-        out: list = []
-
-        def run():
-            out.append(_run(ctx, media, publishers, stage="process", probe=_probe(CHAPTERS_BOTH), **kwargs)[0])
-
-        thread = threading.Thread(target=run, daemon=True)
-        thread.start()
-        return out, thread
-
     @pytest.mark.parametrize("frozen", [False, True], ids=["holder-running", "holder-frozen"])
     @pytest.mark.parametrize(
         "worker",
-        [{}, {"gpu_worker": True, "gpu": "NVIDIA", "gpu_device_path": "cuda:0"}],
-        ids=["cpu-worker", "gpu-worker"],
+        [{}, {"gpu_worker": True, "gpu": "NVIDIA", "gpu_device_path": "cuda:0"}, {"gpu_worker": True}],
+        ids=["cpu-worker", "gpu-worker", "cpu-rerun"],
     )
     def test_a_worker_hands_back_a_file_another_jobs_worker_is_running(self, store, media, worker, frozen):
         # The holder is a real worker run, stopped in its read of the file.
@@ -605,37 +588,3 @@ class TestFileRunLockStages:
         assert (out.outcome_key, out.message) == (FileOutcome.FAILED.value, "cancelled by user")
         probe.assert_not_called()
         assert not self._lines(loguru_caplog, self.WAITING_LINE)
-
-    def test_a_cpu_rerun_waits_on_its_worker_for_the_file(self, store, media):
-        # The worker would report a wait raised by its CPU rerun as a failed file.
-        reg = _registry(media, ServerType.PLEX)
-        ctx = _ctx(store, reg)
-        ctx.busy_writes_retried = True
-        ctx.freeze_check = lambda: True
-        with pipeline_item.PATH_LOCKS.hold(media):
-            out, thread = self._in_thread(
-                ctx, media, {"plex-1": ready_publisher()}, gpu_worker=True, pause_check=lambda: True
-            )
-            wait_for(lambda: self._waiting_on(media), timeout=5)
-            thread.join(0.3)
-            assert thread.is_alive() and out == []
-        thread.join(10)
-        assert out[0].outcome_key == FileOutcome.PUBLISHED.value
-        assert ctx.busy_promised() == set()
-        assert pipeline_item.PATH_LOCKS._locks == {}
-
-    def test_a_cancel_stops_the_cpu_reruns_wait_for_the_file(self, store, media):
-        reg = _registry(media, ServerType.PLEX)
-        plex = ready_publisher()
-        cancelled = threading.Event()
-        with pipeline_item.PATH_LOCKS.hold(media):
-            out, thread = self._in_thread(
-                _ctx(store, reg), media, {"plex-1": plex}, gpu_worker=True, cancel_check=cancelled.is_set
-            )
-            wait_for(lambda: self._waiting_on(media), timeout=5)
-            cancelled.set()
-            thread.join(10)
-            assert not thread.is_alive()
-        assert (out[0].outcome_key, out[0].message) == (FileOutcome.FAILED.value, "cancelled by user")
-        plex.write.assert_not_called()
-        assert pipeline_item.PATH_LOCKS._locks == {}

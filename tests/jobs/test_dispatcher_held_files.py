@@ -11,6 +11,7 @@ import pytest
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
 from media_preview_generator.jobs.job_tracker import JobTracker
 from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
+from media_preview_generator.processing.file_waits import another_job_wait
 from media_preview_generator.processing.types import ProcessableItem
 from tests.helpers.pools import counted_pool
 from tests.helpers.waiting import wait_for
@@ -195,6 +196,40 @@ def test_a_held_file_that_fell_back_to_the_cpu_both_times_counts_once(make_dispa
     assert tracker.wait(timeout=10)
     assert answers == []
     assert tracker.cpu_fallback_files == 1
+
+
+def test_a_cpu_rerun_that_has_to_wait_frees_its_worker_and_counts_once(make_dispatcher, records):
+    gpus = [("nvidia", "cuda:0", {"name": "GPU 0"})]
+    dispatcher = make_dispatcher(counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=gpus))
+    held, runs = [True], []
+
+    def process(item, *, gpu, **kwargs):
+        runs.append(gpu)
+        if gpu is not None:
+            raise CodecNotSupportedError("the GPU can't decode this")
+        if held[0]:
+            raise another_job_wait(lambda: held[0])
+        return _done()
+
+    with patch("media_preview_generator.jobs.worker.get_gpu_fallback_tracker") as gpu_streak:
+        tracker = _submit(dispatcher, process, "/m/a.mkv")
+        wait_for(_is_held(tracker), timeout=10)
+        (worker,) = dispatcher.worker_pool.workers
+        assert not dispatcher.worker_pool.has_busy_workers()
+        assert worker.last_task_wait is not None and worker.last_task_wait.waits_for == "another job"
+        assert records == [] and (tracker.successful, tracker.failed) == (0, 0)
+        assert tracker.cpu_fallback_files == 1
+        gpu_streak.return_value.record.assert_not_called()
+
+        held[0] = False
+        assert tracker.wait(timeout=10)
+
+    assert runs == ["nvidia", None, "nvidia", None]
+    assert records == [("/m/a.mkv", "markers_published")]
+    assert (tracker.successful, tracker.failed) == (1, 0)
+    assert tracker.cpu_fallback_files == 1
+    gpu_streak.return_value.record.assert_called_once()  # the run that finished the file
+    assert worker.last_task_wait is None
 
 
 def test_a_file_held_by_a_worker_is_finished_by_the_checking_stage_without_a_worker(make_dispatcher, records):

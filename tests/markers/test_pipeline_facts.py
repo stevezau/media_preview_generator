@@ -61,7 +61,6 @@ from tests.markers.pipeline_helpers import (
     _state,
     capture_write_line,
     patched_publisher_for,
-    short_path_lock_slice,  # noqa: F401 - fixtures
     store_file,
 )
 from tests.markers.store_seeds import duration_remeasured, set_detector_run

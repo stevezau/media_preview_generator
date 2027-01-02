@@ -935,7 +935,7 @@ def _run(
     worker and its GPU in the file's job log lines.
 
     Raises:
-        FileMustWait: Another job is running the file a worker was handed (a CPU rerun waits for it instead).
+        FileMustWait: Another job is running the file a worker was handed.
     """
     started = ctx.monotonic()
     if cancel_check and cancel_check():
@@ -949,22 +949,16 @@ def _run(
         log_closing(ctx, item.canonical_path, RunNotes(), EXTRAS_NOT_CHECKED)
         return ItemOutcome(FileOutcome.SKIPPED.value, EXTRAS_NOT_CHECKED)
     path = item.canonical_path
-    # The worker reports anything a CPU rerun raises as a failed file, so only that run waits on its worker.
-    cpu_rerun = local and gpu_worker and gpu is None
-
-    def cancelled() -> bool:
-        return bool(cancel_check and cancel_check())
-
     notes: RunNotes | None = None
     for _ in range(MAX_ATTEMPTS):
         try:
-            with file_run_lock(path, stop=cancelled if cpu_rerun else None) as held:
+            with file_run_lock(path) as held:
                 if not held:
                     if not local:
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
                         return None
                     kept = ctx._run_notes.get(path)
-                    if not cancelled():
+                    if not (cancel_check and cancel_check()):
                         if path not in ctx._said_waiting:
                             ctx._said_waiting.add(path)
                             title = (kept.title if kept is not None else "") or display_name(path)
@@ -980,7 +974,7 @@ def _run(
                         notes,
                         started,
                         worker=(worker_name or "a worker") if local else "",
-                        cpu_rerun=cpu_rerun,
+                        cpu_rerun=local and gpu_worker and gpu is None,
                     )
                     try:
                         outcome = _FileRun(
@@ -1097,7 +1091,7 @@ def process_item(
     A job paused on its own doesn't block here: the running file finishes (holding a worker for it would keep previews
     from it). Everything paused, or the job's schedule's stop time, freezes the detectors' running ffmpeg where it is,
     as it freezes previews' (``ctx.freeze_check``). A file another job is running is handed back to the job
-    (``FileMustWait``); a CPU rerun waits for it here instead, in slices a cancel ends.
+    (``FileMustWait``).
 
     Args:
         item: The file.

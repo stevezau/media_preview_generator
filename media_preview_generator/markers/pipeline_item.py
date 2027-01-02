@@ -27,29 +27,22 @@ from .titles import NO_TITLE, title_of
 
 # A job's whole run of one file (``locks.FILE_RUN_LOCKS``).
 PATH_LOCKS = FILE_RUN_LOCKS
-# How long a CPU rerun waits for a file's run lock between asking whether to stop waiting.
-_PATH_LOCK_SLICE_S = 0.5
 
 
 @contextmanager
-def file_run_lock(path: str, *, stop: Callable[[], bool] | None = None) -> Iterator[bool]:
+def file_run_lock(path: str) -> Iterator[bool]:
     """Hold a file's run lock (``PATH_LOCKS``) for the block; yields whether it is held.
 
-    Another job's worker can hold it for minutes, so the lock is tried once. Only a caller that can't hand the file
-    back (a CPU rerun) waits for it, in slices, until ``stop`` says so.
+    Another job's worker can hold it for minutes, so the lock is tried once.
 
     Args:
         path: The file.
-        stop: Asked between slices; True gives up. None tries once.
 
     Yields:
         True while holding the lock; False when it wasn't taken.
     """
-    while True:
-        with PATH_LOCKS.try_hold(path, 0 if stop is None else _PATH_LOCK_SLICE_S) as held:
-            if held or stop is None or stop():
-                yield held
-                return
+    with PATH_LOCKS.try_hold(path, 0) as held:
+        yield held
 
 
 def end_as_held(ctx: PipelineContext, path: str, notes: RunNotes, *, error: str = "") -> ItemOutcome:
