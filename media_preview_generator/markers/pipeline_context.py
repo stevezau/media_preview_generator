@@ -299,6 +299,8 @@ class PipelineContext:
     _replaced_at_start: dict[str, bool] = field(default_factory=dict, repr=False)
     # Files whose job log already says they wait for another job, until their run ends.
     _said_waiting: set[str] = field(default_factory=set, repr=False)
+    # Files whose job log already says a worker waits in place for another job's check, until their run ends.
+    _said_held: set[str] = field(default_factory=set, repr=False)
     # For the job's last lines: files written per server name.
     _sent: dict[str, int] = field(default_factory=dict, repr=False)
     _summary_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)

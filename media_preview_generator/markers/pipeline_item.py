@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -29,10 +30,14 @@ from .titles import NO_TITLE, title_of
 PATH_LOCKS = FILE_RUN_LOCKS
 # How long a worker waits for a short holder of a file's run lock between asking whether its job was cancelled.
 _PATH_LOCK_SLICE_S = 0.5
+# A worker that has waited this long for one says so in the job log.
+_LONG_WAIT_S = 5.0
 
 
 @contextmanager
-def file_run_lock(path: str, *, cancelled: Callable[[], bool] | None = None) -> Iterator[bool]:
+def file_run_lock(
+    path: str, *, cancelled: Callable[[], bool] | None = None, on_long_wait: Callable[[], None] | None = None
+) -> Iterator[bool]:
     """Hold a file's run lock (``PATH_LOCKS``) for the block; yields whether it is held.
 
     The checking stage tries once. A worker run also holds ``WORKER_RUNS``: it gives up at once when another worker run
@@ -41,6 +46,7 @@ def file_run_lock(path: str, *, cancelled: Callable[[], bool] | None = None) -> 
     Args:
         path: The file.
         cancelled: A worker run's cancel check, asked between slices; None for the checking stage.
+        on_long_wait: Called after each slice once a worker run has waited ``_LONG_WAIT_S`` for another holder.
 
     Yields:
         True while holding the lock; False when it wasn't taken.
@@ -53,11 +59,14 @@ def file_run_lock(path: str, *, cancelled: Callable[[], bool] | None = None) -> 
         if not only_worker_run:
             yield False
             return
+        started = time.monotonic()
         while True:
             with PATH_LOCKS.try_hold(path, _PATH_LOCK_SLICE_S) as held:
                 if held or cancelled():
                     yield held
                     return
+            if on_long_wait is not None and time.monotonic() - started >= _LONG_WAIT_S:
+                on_long_wait()
 
 
 def end_as_held(ctx: PipelineContext, path: str, notes: RunNotes, *, error: str = "") -> ItemOutcome:
@@ -128,6 +137,7 @@ def forget_run(ctx: PipelineContext, path: str, *, held: bool = False) -> None:
     if held:
         return
     ctx._said_waiting.discard(path)
+    ctx._said_held.discard(path)
     ctx._refreshed.pop(path, None)
     ctx._pending_skips.pop(path, None)
     ctx._run_notes.pop(path, None)

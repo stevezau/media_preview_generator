@@ -27,6 +27,7 @@ from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.media.ffprobe import MediaProbe
 from media_preview_generator.plex_db import locks as locks_mod
 from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
+from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedError
 from media_preview_generator.processing.file_waits import FileMustWait
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.waiting import wait_for
@@ -542,6 +543,63 @@ class TestFileRunLockStages:
         assert out[0].outcome_key == FileOutcome.PUBLISHED.value
         assert not self._lines(loguru_caplog, self.WAITING_LINE)
         assert pipeline_item.PATH_LOCKS._locks == {}
+
+    HELD_LINE = "another job is checking this file. This worker waits until it is done"
+
+    @pytest.fixture
+    def short_long_wait(self, monkeypatch):
+        """A wait is long after 50 ms, and asked about every 10 ms."""
+        monkeypatch.setattr(pipeline_item, "_PATH_LOCK_SLICE_S", 0.01)
+        monkeypatch.setattr(pipeline_item, "_LONG_WAIT_S", 0.05)
+
+    def test_a_long_wait_in_place_is_said_once_per_run_of_the_file(self, store, media, loguru_caplog, short_long_wait):
+        # The run's GPU attempt and its CPU rerun each meet a holder; the next run of the file says it again.
+        def detect(rec, *, gpu, **kwargs):
+            if gpu is not None:
+                raise CodecNotSupportedError("the GPU can't decode this")
+            return detector_answer()
+
+        spec = LocalDetectorSpec(Source.CREDITS_TEXT, frozenset({T.CREDITS}), detect)
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=(spec,))
+
+        def behind_a_holder(**kwargs):
+            failed: list = []
+
+            def run():
+                try:
+                    _run(ctx, media, {"plex-1": ready_publisher()}, stage="process", gpu_worker=True, **kwargs)
+                except CodecNotSupportedError as exc:
+                    failed.append(exc)
+
+            thread = threading.Thread(target=run, daemon=True)
+            with pipeline_item.PATH_LOCKS.hold(media):
+                thread.start()
+                wait_for(lambda: self._waiting_on(media), timeout=5)
+                thread.join(0.3)  # many slices past the threshold
+                assert thread.is_alive()
+            thread.join(10)
+            assert not thread.is_alive()
+            return failed
+
+        assert behind_a_holder(gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert behind_a_holder() == []
+        line = f"Rick and Morty (2013) S01E01 · {self.HELD_LINE}"
+        assert self._lines(loguru_caplog, self.HELD_LINE) == [line]
+        assert behind_a_holder() == []
+        assert self._lines(loguru_caplog, self.HELD_LINE) == [line, line]
+
+    def test_a_short_wait_in_place_says_nothing(self, store, media, loguru_caplog, monkeypatch):
+        monkeypatch.setattr(pipeline_item, "_PATH_LOCK_SLICE_S", 0.01)  # many slices, all short of the threshold
+        with pipeline_item.PATH_LOCKS.hold(media):
+            out, thread = self._in_thread(
+                _ctx(store, _registry(media, ServerType.PLEX)), media, {"plex-1": ready_publisher()}
+            )
+            wait_for(lambda: self._waiting_on(media), timeout=5)
+            thread.join(0.15)
+            assert thread.is_alive()
+        thread.join(10)
+        assert out[0].outcome_key == FileOutcome.PUBLISHED.value
+        assert not self._lines(loguru_caplog, self.HELD_LINE)
 
     def test_a_cancel_ends_the_wait_for_a_holder_that_is_no_worker_run(self, store, media):
         plex = ready_publisher()

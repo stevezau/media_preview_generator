@@ -60,6 +60,7 @@ from .job_log import (
     titled,
     write_line,
 )
+from .locks import WORKER_RUNS
 from .missing import adopt_moved, mark_if_missing
 from .outcomes import (
     EXTRAS_NOT_CHECKED,
@@ -100,7 +101,6 @@ from .pipeline_facts import (
     publishing_owners,
 )
 from .pipeline_item import (
-    WORKER_RUNS,
     FileReplacedError,
     ItemServers,
     end_as_held,
@@ -953,10 +953,19 @@ def _run(
     def cancelled() -> bool:
         return bool(cancel_check and cancel_check())
 
+    def title() -> str:
+        kept = ctx._run_notes.get(path)
+        return (kept.title if kept is not None else "") or display_name(path)
+
+    def say_held() -> None:
+        if path not in ctx._said_held:
+            ctx._said_held.add(path)
+            write_line(titled(title(), "another job is checking this file. This worker waits until it is done"))
+
     notes: RunNotes | None = None
     for _ in range(MAX_ATTEMPTS):
         try:
-            with file_run_lock(path, cancelled=cancelled if local else None) as held:
+            with file_run_lock(path, cancelled=cancelled if local else None, on_long_wait=say_held) as held:
                 if not held:
                     if not local:
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
@@ -965,8 +974,7 @@ def _run(
                     if not cancelled():
                         if path not in ctx._said_waiting:
                             ctx._said_waiting.add(path)
-                            title = (kept.title if kept is not None else "") or display_name(path)
-                            write_line(titled(title, waiting_line("detecting this file's markers")))
+                            write_line(titled(title(), waiting_line("detecting this file's markers")))
                         raise another_job_wait(lambda: WORKER_RUNS.is_held(path))
                     # What this job already sent stays the file's result.
                     forget_run(ctx, path)
