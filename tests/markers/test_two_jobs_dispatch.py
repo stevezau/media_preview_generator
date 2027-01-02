@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +15,7 @@ from media_preview_generator.processing.ffmpeg_exits import CodecNotSupportedErr
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from tests.helpers.pools import counted_pool
+from tests.helpers.waiting import wait_for
 from tests.markers.fakes import ready_publisher
 from tests.markers.pipeline_helpers import (
     CHAPTERS_BOTH,
@@ -44,11 +46,12 @@ def _config():
 @pytest.mark.parametrize("gpus", [False, True], ids=["cpu-workers", "gpus-that-cant-decode"])
 def test_two_jobs_on_one_file_both_finish(store, media, make_dispatcher, gpus, apart_s):
     reads: list[str | None] = []
+    release = threading.Event()
 
     def detect(rec, *, gpu, **kwargs):
         if gpu is not None:
             raise CodecNotSupportedError("the GPU can't decode this")
-        time.sleep(0.05)
+        assert release.wait(CAP_S * 2)
         reads.append(gpu)
         return detector_answer()
 
@@ -72,24 +75,30 @@ def test_two_jobs_on_one_file_both_finish(store, media, make_dispatcher, gpus, a
         patch("media_preview_generator.web.jobs.get_job_manager"),
     ):
         trackers = []
-        for job_id in ("first", "second"):
-            ctx = _ctx(store, registry, detectors=(spec,))
-            ctx.busy_writes_retried = True
-            trackers.append(
-                dispatcher.submit_items(
-                    job_id,
-                    [item],
-                    _config(),
-                    MagicMock(),
-                    kind="intro_credits",
-                    handlers=pipeline.kind_handlers(ctx),
+        try:
+            for job_id in ("first", "second"):
+                ctx = _ctx(store, registry, detectors=(spec,))
+                ctx.busy_writes_retried = True
+                trackers.append(
+                    dispatcher.submit_items(
+                        job_id,
+                        [item],
+                        _config(),
+                        MagicMock(),
+                        kind="intro_credits",
+                        handlers=pipeline.kind_handlers(ctx),
+                    )
                 )
-            )
-            time.sleep(apart_s)
-        finished = [tracker.wait(timeout=CAP_S) for tracker in trackers]
-        for tracker in trackers:
-            tracker.cancel()  # a job that never finished mustn't run on
-        dispatcher.shutdown()
+                time.sleep(apart_s)
+            # The read goes on only once the other job's worker has met it, so the two jobs always contend.
+            wait_for(lambda: any(t.held for t in trackers), timeout=CAP_S, what="one job to keep the file aside")
+            release.set()
+            finished = [tracker.wait(timeout=CAP_S) for tracker in trackers]
+        finally:
+            release.set()
+            for tracker in trackers:
+                tracker.cancel()  # a job that never finished mustn't run on
+            dispatcher.shutdown()
 
     assert finished == [True, True]
     assert reads == [None]
