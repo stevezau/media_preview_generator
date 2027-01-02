@@ -85,6 +85,10 @@ You can also [share chapter times and times you set](guides.md#sharing-with-thei
 - It runs on any [worker group](guides.md#worker-groups-and-availability) that allows Intro & Credits, in the same job queue
   and with the same priorities as previews.
 
+When another Intro & Credits job is already detecting a file's markers, this job waits for it and checks the file again
+once that job has finished with it. See
+[Two jobs on the same file](guides.md#two-jobs-on-the-same-file).
+
 After an update improves detection, older results are kept unless you choose to redo them. See
 [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)
 

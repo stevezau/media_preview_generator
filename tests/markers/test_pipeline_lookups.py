@@ -41,7 +41,6 @@ from tests.markers.pipeline_helpers import (
     _run,
     another_episode,
     detector_answer,
-    short_path_lock_slice,  # noqa: F401 - fixtures
 )
 
 

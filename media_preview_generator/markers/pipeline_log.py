@@ -393,7 +393,7 @@ def _times_of(decisions: dict[MarkerType, TypeDecision]) -> dict[MarkerType, tup
 
 def early_outcome(notes: RunNotes | None) -> ItemOutcome | None:
     """The outcome of a file the checking stage already sent when its worker stage ends without reading it (the job was
-    cancelled, or another job holds the file): published, with the rows of what it sent. None when nothing was sent."""
+    cancelled): published, with the rows of what it sent. None when nothing was sent."""
     if notes is None or not notes.sent_early:
         return None
     return ItemOutcome(FileOutcome.PUBLISHED.value, notes.early_summary, list(notes.early_rows))
@@ -429,7 +429,7 @@ def publish_before_reading(
     ctx._note_finished(rows, counted=notes.sent_early)
     summary = decisions_summary(decisions, types, ())
     keep_sent(notes, rows, decisions, summary, rec)
-    # The read may never happen (another job holds the file, or it can't be read): a busy row is tried again then too.
+    # The read may never happen (the job is cancelled, or the file can't be read): a busy row is tried again then too.
     if has_busy_row(rows) or notes.held_outcome is not None:
         outcome = file_outcome({row["status"] for row in rows})
         keep_held_result(notes, ItemOutcome(outcome.value, summary, rows), counted_groups(decisions, outcome))

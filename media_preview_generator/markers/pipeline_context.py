@@ -31,7 +31,7 @@ from .store_rows import FileRecord
 
 ONLINE_LABELS = {source: SOURCE_LABELS[source] for source in ONLINE_SOURCES}
 LocalDetector = Callable[..., "DetectorAnswer"]
-# A file a busy database refused, or another job kept running, is tried again inside its running job this often, this
+# A file a busy database refused is tried again inside its running job this often, this
 # long after each try (``PipelineContext.busy_hold``), before it is left to the job's retry.
 BUSY_HOLDS = 3
 BUSY_HOLD_S = 180.0
@@ -212,9 +212,9 @@ class PipelineContext:
         db_timeout_s: The longest Plex's publisher waits for the database locks in one check or write; None leaves it
             at ``plex_db.locks.BUSY_TIMEOUT_S``. ``publish_now`` shortens it, since that wait alone outlasts the
             deadline a web request may take.
-        busy_writes_retried: The job queues a retry for a file whose write gave up on a busy database, or that another
-            job kept running past a worker's wait for it, so its row says this job tries again in a few minutes rather
-            than on the next run (``job_runner``), for up to ``retry_file_cap`` files (``promise_busy_retry``).
+        busy_writes_retried: The job queues a retry for a file whose write gave up on a busy database, so its row says
+            this job tries again in a few minutes rather than on the next run (``job_runner``), for up to
+            ``retry_file_cap`` files (``promise_busy_retry``).
         retry_file_cap: The most files one retry job takes (``jobs.job_files.MAX_RETRY_FILES``).
         freeze_check: True while the job's running work must stop where it is, as previews' FFmpeg does: all
             processing paused (Pause all, quiet hours) or this job paused by its schedule's stop time
@@ -297,6 +297,10 @@ class PipelineContext:
     # stored when the job's first stage of it began. The checking stage stores the new file before it hands it to a
     # worker, so the worker's stage can't tell on its own that it publishes a replaced file (``VERIFY_LATER``).
     _replaced_at_start: dict[str, bool] = field(default_factory=dict, repr=False)
+    # Files whose job log already says they wait for another job, until their run ends.
+    _said_waiting: set[str] = field(default_factory=set, repr=False)
+    # Files whose job log already says a worker waits in place for another job's check, until their run ends.
+    _said_held: set[str] = field(default_factory=set, repr=False)
     # For the job's last lines: files written per server name.
     _sent: dict[str, int] = field(default_factory=dict, repr=False)
     _summary_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)

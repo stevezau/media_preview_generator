@@ -28,7 +28,7 @@ from .ffmpeg_exits import (
     gpu_fallback_announcement,
     working_folder_failure,
 )
-from .file_waits import OTHER_JOB_LIMIT_S, FileMustWait
+from .file_waits import another_job_wait, waiting_line
 from .frame_cache import FrameCache, get_frame_cache
 from .generator import generate_images
 from .preview_sources import SourceFile, frame_extraction_key
@@ -122,12 +122,8 @@ def held_frame_slot(
         if cancel_check and cancel_check():
             raise CancellationError("Cancelled while waiting for another job on the same file")
         if may_wait:
-            logger.info(
-                "Another job is making the previews of {}. This job goes on with it once that is done; the worker "
-                "takes other files meanwhile.",
-                canonical_path,
-            )
-            raise FileMustWait("another job", lambda: not lock.locked(), OTHER_JOB_LIMIT_S)
+            logger.info("{}: {}", canonical_path, waiting_line("making this file's previews"))
+            raise another_job_wait(lock.locked)
 
     try:
         yield slot

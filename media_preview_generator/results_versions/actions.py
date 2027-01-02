@@ -22,7 +22,7 @@ _redo_lock = threading.Lock()
 
 
 def _files_left_waiting(job: Job) -> bool:
-    """Whether the job ended with files it gave back (another job held them): the redo didn't reach them."""
+    """Whether the job ended with files still waiting for a retry: the redo isn't done with them."""
     outcome = job.progress.outcome or {}
     return any(count and "waiting" in name for name, count in outcome.items())
 

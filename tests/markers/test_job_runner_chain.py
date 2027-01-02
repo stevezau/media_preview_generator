@@ -17,7 +17,7 @@ from media_preview_generator.jobs import admission, lifecycle
 from media_preview_generator.jobs.parking import JobParked
 from media_preview_generator.marker_types import MarkerType
 from media_preview_generator.markers import job_runner, triggers
-from media_preview_generator.markers.outcomes import FILE_BUSY, NOT_IN_LIBRARY, PLEX_DB_BUSY, PLEX_PASS_UNKNOWN
+from media_preview_generator.markers.outcomes import NOT_IN_LIBRARY, PLEX_DB_BUSY, PLEX_PASS_UNKNOWN
 from media_preview_generator.markers.source_counts import DecidedByTally
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.web.job_models import JobStatus
@@ -43,7 +43,6 @@ def server_row(status: str, code: str = "") -> dict:
 # What a run says about one file: its outcome and its servers' rows.
 WRITTEN = (PUBLISHED, [server_row("markers_written")])
 NOT_INDEXED = (WAITING, [server_row(WAITING, NOT_IN_LIBRARY)])
-BUSY_FILE = (WAITING, [server_row(WAITING, FILE_BUSY)])
 PLEX_PASS_UNCHECKED = (WAITING, [server_row(WAITING, PLEX_PASS_UNKNOWN)])
 BUSY_DATABASE = (FAILED, [server_row(FAILED, PLEX_DB_BUSY)])
 BROKEN = (FAILED, [])
@@ -68,7 +67,7 @@ class ScriptedDispatcher:
         for item in items:
             path = item.canonical_path
             outcome, rows = world.files[path]
-            if outcome not in (FAILED, MISSING) and rows != BUSY_FILE[1]:
+            if outcome not in (FAILED, MISSING):
                 world.ctx.decided_by.add(world.groups.get(path, {}))
             counts[outcome] += 1
             world.callbacks[job_id](path, outcome, "", "Lookup", servers=rows)
@@ -400,15 +399,6 @@ class TestWhatAChainCounts:
         head = world.run_retries(head)
         assert head.progress.marker_sources == {"intro": {"chapters": 1, "theintrodb": 1}}
 
-    def test_a_file_another_job_held_was_never_counted_and_takes_nothing_off(self, world):
-        # markers.db can hold what an earlier job decided for it; this job's first run counted nothing for it.
-        world.files = {"/m/a.mkv": WRITTEN, "/m/b.mkv": BUSY_FILE}
-        world.groups = {"/m/a.mkv": CHAPTERS, "/m/b.mkv": CHAPTERS}
-        head = world.run(world.job(world.files))
-        world.files["/m/b.mkv"] = WRITTEN
-        head = world.run_retries(head)
-        assert head.progress.marker_sources == {"intro": {"chapters": 2}}
-
     def test_a_job_past_the_files_panels_row_limit_counts_its_retried_file(self, world, monkeypatch):
         monkeypatch.setattr(JobManager, "FILE_RESULTS_PER_OUTCOME_CAP", 2)
         world.files = {**{f"/m/{n}.mkv": WRITTEN for n in range(4)}, "/m/b.mkv": NOT_INDEXED}
@@ -451,32 +441,18 @@ class TestWhatAChainCounts:
 
 
 class TestForcedRetry:
-    """A forced job's retry is forced only for a file its run never reached: another job was running it."""
+    """A forced job's run reaches every file it retries, so the retry only delivers what that run found."""
 
     @pytest.mark.parametrize(
-        ("result", "forced"),
-        [(BUSY_FILE, True), (NOT_INDEXED, False), (PLEX_PASS_UNCHECKED, False), (BUSY_DATABASE, False)],
-        ids=["busy-file", "not-indexed", "plex-pass", "busy-database"],
+        "result", [NOT_INDEXED, PLEX_PASS_UNCHECKED, BUSY_DATABASE], ids=["not-indexed", "plex-pass", "busy-database"]
     )
-    def test_by_what_the_file_waits_for(self, world, result, forced):
+    def test_the_retry_is_not_forced(self, world, result):
         world.files = {"/m/a.mkv": result}
         head = world.run(world.job(world.files, source="inspector", force=True))
         (retry,) = world.retries(head)
-        assert bool(retry.config.get("force")) is forced
+        assert not retry.config.get("force")
         world.run(retry)
-        assert world.contexts[-1].force is forced
-
-    def test_a_job_that_isnt_forced_never_forces_its_retry(self, world):
-        world.files = {"/m/a.mkv": BUSY_FILE}
-        head = world.run(world.job(world.files))
-        assert not world.retries(head)[0].config.get("force")
-
-    def test_a_busy_file_past_the_retrys_limit_forces_nothing(self, world, monkeypatch):
-        monkeypatch.setattr(job_runner, "MAX_RETRY_FILES", 1)
-        world.files = {"/m/a.mkv": NOT_INDEXED, "/m/b.mkv": BUSY_FILE}
-        head = world.run(world.job(world.files, source="manual", force=True))
-        (retry,) = world.retries(head)
-        assert retry.config["file_paths"] == ["/m/a.mkv"] and not retry.config.get("force")
+        assert world.contexts[-1].force is False
 
 
 class TestRetryThatCannotStart:

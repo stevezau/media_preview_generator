@@ -19,7 +19,7 @@ from media_preview_generator.processing.ffmpeg_exits import (
     CodecNotSupportedError,
     WorkingFolderError,
 )
-from media_preview_generator.processing.file_waits import FileMustWait
+from media_preview_generator.processing.file_waits import OTHER_JOB_LIMIT_S, FileMustWait
 from media_preview_generator.processing.frame_cache import (
     _DEFAULT_MAX_DISK_MB,
     _DEFAULT_TTL_SECONDS,
@@ -710,7 +710,9 @@ class TestDispatcherIntegration:
 
         gen.assert_not_called()
 
-    def test_a_file_another_job_is_making_is_given_back_instead_of_waited_for(self, mock_config, tmp_path):
+    def test_a_file_another_job_is_making_is_given_back_instead_of_waited_for(
+        self, mock_config, tmp_path, loguru_caplog
+    ):
         media_root = tmp_path / "movies"
         media = media_root / "Test.mkv"
         seed_canonical_file(media.parent, name=media.name)
@@ -734,8 +736,14 @@ class TestDispatcherIntegration:
                 with pytest.raises(FileMustWait) as wait:
                     process()
                 assert other_job.locked(), "the waiting job must not release a lock it never took"
+                assert (wait.value.waits_for, wait.value.limit_s) == ("another job", OTHER_JOB_LIMIT_S)
                 assert not wait.value.ready()
             gen.assert_not_called()
+            line = (
+                f"{media}: another job is making this file's previews. This job checks it again when that one is done; "
+                "the worker takes other files meanwhile"
+            )
+            assert line in [record.getMessage() for record in loguru_caplog.records]
 
             assert wait.value.ready()
             assert wait.value.resume is None, "nothing of it is done"

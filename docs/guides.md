@@ -172,6 +172,17 @@ Your pauses and schedule pauses are separate:
 - A schedule starting doesn't clear a pause you set.
 - **Resume** in the Workers header doesn't resume a job you paused on its own.
 
+### Two jobs on the same file
+
+Only one job of a type (previews, Intro & Credits, loudness or voice activity) works on a file at a time. In a second job
+of that type, the file waits and the workers take other files. When only waiting files are left, the job shows, for
+example, **1 file waiting for another job**. It then checks the file again and does only what is left, unless you chose
+**Regenerate all** (previews) or **Check files again** (Intro & Credits).
+
+If a schedule's stop time, a [Pause schedule](#pause-schedule) window or the Workers **Pause** stops the first job part
+way through the file, the second job waits until the first resumes. While it waits, the **Whole library** schedule that
+started it doesn't start another job of that type.
+
 ### Schedules
 
 Go to **Automation → Schedules** and choose **Add schedule**.

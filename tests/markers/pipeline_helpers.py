@@ -15,7 +15,6 @@ from media_preview_generator.marker_types import Candidate, FileIdentity, FileLi
 from media_preview_generator.markers import (
     intro_passes,
     pipeline,
-    pipeline_item,
     pipeline_log,
     pipeline_publish,
     pipeline_server_markers,
@@ -287,9 +286,3 @@ CREDITS_DEFAULTS = {"detect": {"intro": False, "credits": True}}
 
 
 INTRO_DEFAULTS = {"detect": {"intro": True, "credits": False}}
-
-
-@pytest.fixture(autouse=True)
-def short_path_lock_slice(monkeypatch):
-    """A worker waiting for another job's file asks whether to stop every 50 ms, not 0.5 s."""
-    monkeypatch.setattr(pipeline_item, "_PATH_LOCK_SLICE_S", 0.05)
