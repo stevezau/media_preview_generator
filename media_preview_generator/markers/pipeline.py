@@ -27,6 +27,7 @@ from ..library_health.models import Feature
 from ..marker_types import FileIdentity, MarkerType, MediaIds, Source
 from ..media.ffprobe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ProbeStalledError, ProbeTimeoutError, probe_media
 from ..plex_db.locks import cancellable_waits
+from ..processing.file_waits import another_job_wait, waiting_line
 from ..processing.types import ProcessableItem
 from ..shutdown import is_shutting_down
 from ..utils import log_swallowed
@@ -99,15 +100,13 @@ from .pipeline_facts import (
     publishing_owners,
 )
 from .pipeline_item import (
-    FILE_BUSY_MESSAGE,
+    PATH_LOCKS,
     FileReplacedError,
     ItemServers,
     end_as_held,
     file_run_lock,
     forget_run,
     hold_if_busy,
-    is_holder_frozen,
-    run_by_another_job,
 )
 from .pipeline_log import (
     built_line,
@@ -169,12 +168,6 @@ _NOTHING_CHECKED = frozenset(
 # file asks again (the weekly online re-check only lists files a source answered "no entry" for). The checking stage,
 # which holds no worker, keeps the limiter's own wait.
 WORKER_LOOKUP_WAIT_S = 1.0
-# The longest a worker waits for a file another job is running when its own job retries the file a few minutes later:
-# the worker holds a GPU or CPU worker previews need, and the other run may take minutes (a season step) or be paused.
-WORKER_FILE_WAIT_S = 60.0
-# The longest it waits when no retry can be promised: long enough for any running file (a season step), but a worker
-# must never wait out another job paused for hours (the file goes to the next run instead).
-WORKER_FILE_WAIT_NO_RETRY_S = 900.0
 
 
 class _Turns(Enum):
@@ -930,7 +923,6 @@ def _run(
     progress_callback: Callable[..., None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | None = None,
-    job_paused: Callable[[], bool] | None = None,
     ffmpeg_threads: int | None = None,
     fallback_callback: Callable[[str], None] | None = None,
     gpu_worker: bool = False,
@@ -939,9 +931,11 @@ def _run(
 ) -> ItemOutcome | None:
     """Run one stage of a file under its run lock (``check_item``, ``process_item``).
 
-    ``pause_check`` goes to the detectors (a worker's ``ctx.freeze_check``); ``job_paused`` is the dispatcher's pause
-    for the job, which only decides whether a worker waiting for another job's run of the file gives it back.
-    ``worker_name`` and ``gpu_label`` name the worker and its GPU in the file's job log lines.
+    ``pause_check`` goes to the detectors (a worker's ``ctx.freeze_check``). ``worker_name`` and ``gpu_label`` name the
+    worker and its GPU in the file's job log lines.
+
+    Raises:
+        FileMustWait: Another job is running the file a worker was handed (a CPU rerun waits for it instead).
     """
     started = ctx.monotonic()
     if cancel_check and cancel_check():
@@ -955,60 +949,30 @@ def _run(
         log_closing(ctx, item.canonical_path, RunNotes(), EXTRAS_NOT_CHECKED)
         return ItemOutcome(FileOutcome.SKIPPED.value, EXTRAS_NOT_CHECKED)
     path = item.canonical_path
-    # A worker waiting for another job's run of the file gives it back with a retry (taken as it gives it back) after
-    # WORKER_FILE_WAIT_S, or at once while its own job is paused or frozen or the holder is frozen; with no retry left
-    # it waits on, for the next run, until the holder is frozen or WORKER_FILE_WAIT_NO_RETRY_S. A cancel ends any wait.
-    retried = False
-    freeze_check_errors: set[str] = set()
+    # The worker reports anything a CPU rerun raises as a failed file, so only that run waits on its worker.
+    cpu_rerun = local and gpu_worker and gpu is None
 
-    def stop_waiting(waited_s: float) -> bool:
-        nonlocal retried
-        if cancel_check and cancel_check():
-            return True
-        if not local:
-            return False  # the check stage never waits (its ``wait_s`` is 0) and never takes a retry promise
-        holder_frozen = is_holder_frozen(path, freeze_check_errors)
-        paused = bool(job_paused and job_paused()) or bool(pause_check and pause_check())
-        if (waited_s >= WORKER_FILE_WAIT_S or paused or holder_frozen) and ctx.promise_busy_retry(path):
-            retried = True
-            return True
-        return holder_frozen or waited_s >= WORKER_FILE_WAIT_NO_RETRY_S
+    def cancelled() -> bool:
+        return bool(cancel_check and cancel_check())
 
     notes: RunNotes | None = None
     for _ in range(MAX_ATTEMPTS):
         try:
-            wait_s = None if local else 0.0
-            # The check stage is never frozen (``check_item``), so only a worker's run can hold a file frozen.
-            frozen = ctx.freeze_check if local else None
-            with file_run_lock(path, wait_s=wait_s, stop=stop_waiting, frozen=frozen) as held:
+            with file_run_lock(path, stop=cancelled if cpu_rerun else None) as held:
                 if not held:
                     if not local:
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
                         return None
                     kept = ctx._run_notes.get(path)
-                    if kept is not None and kept.held_outcome is not None and not (cancel_check and cancel_check()):
-                        ended = end_as_held(ctx, path, kept, why=FILE_BUSY_MESSAGE)
-                        if ended.retry_in_s is None:
-                            count_skipped(ctx, ctx._pending_skips.pop(path, {}))
-                        forget_run(ctx, path, held=ended.retry_in_s is not None)
-                        return ended
-                    early = early_outcome(kept)
-                    if early is not None:
-                        # What this job already sent stays the file's result; the other job's run reads it.
-                        forget_run(ctx, path)
-                        if retried:
-                            ctx.release_busy_retry(path)
-                        return early
-                    if cancel_check and cancel_check():
-                        forget_run(ctx, path)
-                        if retried:
-                            ctx.release_busy_retry(path)
-                        return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
-                    given_back = run_by_another_job(item, ctx, retried=retried)
-                    forget_run(ctx, path, held=given_back.retry_in_s is not None)
-                    if retried and given_back.outcome_key == FileOutcome.NO_OWNERS.value:
-                        ctx.release_busy_retry(path)  # nothing to publish for this job: no retry follows it
-                    return given_back
+                    if not cancelled():
+                        if path not in ctx._said_waiting:
+                            ctx._said_waiting.add(path)
+                            title = (kept.title if kept is not None else "") or display_name(path)
+                            write_line(titled(title, waiting_line("detecting this file's markers")))
+                        raise another_job_wait(lambda: PATH_LOCKS.is_held(path))
+                    # What this job already sent stays the file's result.
+                    forget_run(ctx, path)
+                    return early_outcome(kept) or ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
                 with ctx._running(path):
                     skipped = ctx._pending_skips.pop(path, {})
                     notes = ctx._run_notes.pop(path, None) or RunNotes()
@@ -1016,7 +980,7 @@ def _run(
                         notes,
                         started,
                         worker=(worker_name or "a worker") if local else "",
-                        cpu_rerun=local and gpu_worker and gpu is None,
+                        cpu_rerun=cpu_rerun,
                     )
                     try:
                         outcome = _FileRun(
@@ -1104,8 +1068,8 @@ def check_item(
 
     Returns:
         The item's outcome, or None when a local detector that needs a worker has to run, or another job is running the
-        file (send it to a worker, which waits for that run). A detector that doesn't need one runs here, unless
-        another detector that has to run at the same source needs a worker.
+        file (send it to a worker). A detector that doesn't need a worker runs here, unless another detector that has to
+        run at the same source needs one.
     """
     # Never frozen here: the detectors that run on a checking thread are the cheap ones (a season step from cached
     # fingerprints), and a job frozen by its schedule's stop time would otherwise keep checking threads other jobs need.
@@ -1132,10 +1096,8 @@ def process_item(
 
     A job paused on its own doesn't block here: the running file finishes (holding a worker for it would keep previews
     from it). Everything paused, or the job's schedule's stop time, freezes the detectors' running ffmpeg where it is,
-    as it freezes previews' (``ctx.freeze_check``). A file another job is running is waited for in slices a cancel
-    ends. It is given back for the job's retry (``FILE_BUSY``, the promise taken then) after ``WORKER_FILE_WAIT_S``, or
-    at once while this job is paused or frozen or the holder is frozen. With no retry to promise it is given back for
-    the next run at once when the holder is frozen, else after ``WORKER_FILE_WAIT_NO_RETRY_S``.
+    as it freezes previews' (``ctx.freeze_check``). A file another job is running is handed back to the job
+    (``FileMustWait``); a CPU rerun waits for it here instead, in slices a cancel ends.
 
     Args:
         item: The file.
@@ -1146,8 +1108,8 @@ def process_item(
             FFmpeg runs report through it as one bar for the file (:class:`.progress.FileProgress`).
         phase_callback: Shows the current step on the worker row.
         cancel_check: True once the job is cancelled.
-        pause_check: The dispatcher's pause for the job (its own pause included). Only a wait for another job's run of
-            the file uses it (``WORKER_FILE_WAIT_S``); the detectors get ``ctx.freeze_check`` instead.
+        pause_check: The dispatcher's pause for the job (its own pause included). Not used: the detectors get
+            ``ctx.freeze_check``.
         ffmpeg_threads: The GPU worker's own ``ffmpeg_threads`` (its GPU's ``gpu_config`` entry); None on a CPU worker
             and for a GPU worker's CPU rerun, which leave ffmpeg its own thread count, as previews do.
         fallback_callback: Shows on the worker's row that a step fell back from the GPU to the CPU inside a detector.
@@ -1158,6 +1120,9 @@ def process_item(
 
     Returns:
         The item's outcome.
+
+    Raises:
+        FileMustWait: Another job is running the file.
     """
     outcome = cast(
         ItemOutcome,
@@ -1171,7 +1136,6 @@ def process_item(
             progress_callback=progress_callback,
             cancel_check=cancel_check,
             pause_check=ctx.freeze_check,
-            job_paused=pause_check,
             ffmpeg_threads=ffmpeg_threads,
             fallback_callback=fallback_callback,
             gpu_worker=gpu_worker,

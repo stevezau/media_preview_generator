@@ -29,7 +29,7 @@ from media_preview_generator.markers import (
     triggers,
 )
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
-from media_preview_generator.markers.outcomes import FILE_BUSY, PLEX_DB_BUSY, VERIFY_LATER, FileOutcome
+from media_preview_generator.markers.outcomes import PLEX_DB_BUSY, VERIFY_LATER, FileOutcome
 from media_preview_generator.markers.pipeline_context import (
     DetectorUnavailableError,
     LocalDetectorSpec,
@@ -43,6 +43,7 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.media.ffprobe import Chapter, MediaProbe
 from media_preview_generator.plex_db import errors
 from media_preview_generator.plex_db.errors import ItemNotFoundError, PublishError
+from media_preview_generator.processing.file_waits import FileMustWait
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web.job_models import JobStatus, is_user_visible_job
@@ -562,8 +563,8 @@ class TestRetryThroughThePipeline(_JobsThroughThePipeline):
 
 
 class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
-    """A file Plex's busy database refused, or another job kept running, is tried again inside the running job, and
-    counted once: by its last run."""
+    """A file Plex's busy database refused is tried again inside the running job, and counted once: by its last
+    run."""
 
     @pytest.fixture(autouse=True)
     def no_wait(self, monkeypatch):
@@ -601,30 +602,22 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
     def _hold_lines(jm, job_id) -> list[str]:
         return [line for line in jm.get_logs(job_id) if "trying again in" in line]
 
-    @pytest.mark.parametrize("code", [PLEX_DB_BUSY, FILE_BUSY])
-    def test_busy_file_is_retried_in_job_then_left_to_end_retry(self, engine, setup, monkeypatch, code):
+    def test_busy_file_is_retried_in_job_then_left_to_end_retry(self, engine, setup, monkeypatch):
         _, publishers = setup.make([("plex-1", ServerType.PLEX)])
         publisher = publishers["plex-1"]
         runs: list = []
         real = pipeline.process_item
         monkeypatch.setattr(pipeline, "process_item", lambda *a, **k: runs.append(1) or real(*a, **k))
-        if code == PLEX_DB_BUSY:
-            publisher.write.side_effect = errors.plex_busy_error(121)
-            job_id = self._job(setup, publishers)
-            assert publisher.write.call_count == 4
-        else:
-            monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.0)
-            with pipeline_item.PATH_LOCKS.hold(setup.path):  # another job's run of the file
-                job_id = self._job(setup, publishers)
-            publisher.write.assert_not_called()
+        publisher.write.side_effect = errors.plex_busy_error(121)
+        job_id = self._job(setup, publishers)
 
-        # A held file goes back to the checking stage: a worker takes it only while another job runs the file.
-        assert len(runs) == (0 if code == PLEX_DB_BUSY else 4)
+        assert publisher.write.call_count == 4
+        assert runs == []  # a held file goes back to the checking stage, which needs no worker
         [row] = engine.jm.get_file_results(job_id)
         [server] = row["servers"]
-        assert server["reason_code"] == code
+        assert server["reason_code"] == PLEX_DB_BUSY
         assert server.get("message", row["reason"]).endswith("; this job tries again after its other files")
-        assert _outcome(engine.jm, job_id) == {("failed" if code == PLEX_DB_BUSY else "markers_waiting"): 1}
+        assert _outcome(engine.jm, job_id) == {"failed": 1}
         lines = self._hold_lines(engine.jm, job_id)
         assert [line[-len("(try 1 of 3)") :] for line in lines] == ["(try 1 of 3)", "(try 2 of 3)", "(try 3 of 3)"]
         (retry,) = self._retries(engine.jm)
@@ -737,24 +730,41 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
 
     TWO_SERVERS = (("jf-1", ServerType.JELLYFIN), ("plex-1", ServerType.PLEX))
 
-    @staticmethod
-    def _lock_taken(monkeypatch, *, once: bool = False) -> threading.Event:
-        """Once set, another job holds the file's run lock: for good, or until a worker was turned away once."""
-        taken = threading.Event()
+    @pytest.fixture
+    def lock_taken(self, monkeypatch, request):
+        """An event and a list. Once the event is set, another job takes the file's run lock as soon as this job's run
+        lets go of it, and lets go once a run of this job on a worker was turned away. The list gets one entry per turn
+        away."""
+        taken, turned_away = threading.Event(), []
         real = pipeline.file_run_lock
+        real_process = pipeline.process_item
+        other: list = []
+
+        def let_go() -> None:
+            while other:
+                other.pop().__exit__(None, None, None)
 
         @contextmanager
         def lock(path, **kwargs):
-            if not taken.is_set():
-                with real(path, **kwargs) as held:
-                    yield held
-                return
-            if once and kwargs["wait_s"] is None:
+            with real(path, **kwargs) as held:
+                yield held
+            if held and taken.is_set() and not other:
+                other.append(pipeline_item.PATH_LOCKS.hold(path))
+                other[0].__enter__()
+
+        def process(*args, **kwargs):
+            try:
+                return real_process(*args, **kwargs)
+            except FileMustWait:
+                turned_away.append(1)
                 taken.clear()
-            yield False
+                let_go()
+                raise
 
         monkeypatch.setattr(pipeline, "file_run_lock", lock)
-        return taken
+        monkeypatch.setattr(pipeline, "process_item", process)
+        request.addfinalizer(let_go)
+        return taken, turned_away
 
     @staticmethod
     def _unreadable(monkeypatch, *, once: bool = False) -> threading.Event:
@@ -793,17 +803,12 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
         assert {p["server_id"]: sum(p["counts"].values()) for p in job.publishers} == {"jf-1": 1, "plex-1": 1}
         return row
 
-    @pytest.mark.parametrize("cause", ["another-job-has-it", "unreadable"])
     @pytest.mark.parametrize("holds", ["left", "used-up"])
-    def test_a_rerun_with_nothing_of_its_own_keeps_the_held_result(
-        self, engine, setup, contexts, monkeypatch, cause, holds
-    ):
+    def test_a_rerun_with_nothing_of_its_own_keeps_the_held_result(self, engine, setup, contexts, monkeypatch, holds):
         _, publishers = setup.make(list(self.TWO_SERVERS))
         built = contexts()
         plex = publishers["plex-1"]
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.0)
-        fault = self._lock_taken if cause == "another-job-has-it" else self._unreadable
-        event = fault(monkeypatch, once=holds == "left")
+        event = self._unreadable(monkeypatch, once=holds == "left")
         self._busy_then(plex, event.set)
         job_id = self._job(setup, publishers)
 
@@ -824,11 +829,26 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
         assert servers["jf-1"]["status"] == "markers_written"
         assert (servers["plex-1"]["status"], servers["plex-1"]["reason_code"]) == ("failed", PLEX_DB_BUSY)
         assert servers["plex-1"]["message"].endswith("; this job tries again after its other files")
-        if cause == "unreadable":
-            assert row["reason"].startswith("Couldn't read the file: PermissionError; ")
+        assert row["reason"].startswith("Couldn't read the file: PermissionError; ")
         assert built[-1].busy_promised() == {setup.path}
         (retry,) = self._retries(engine.jm)
         assert retry.config["file_paths"] == [setup.path]
+
+    def test_a_held_file_another_job_then_takes_is_waited_for(self, engine, setup, contexts, lock_taken):
+        _, publishers = setup.make(list(self.TWO_SERVERS))
+        built = contexts()
+        taken, turned_away = lock_taken
+        self._busy_then(publishers["plex-1"], taken.set)
+        job_id = self._job(setup, publishers)
+
+        assert turned_away == [1]
+        row = self._assert_counted_once(engine, job_id, built, FileOutcome.PUBLISHED)
+        assert {s["id"]: s["status"] for s in row["servers"]} == {
+            "jf-1": "markers_written",
+            "plex-1": "markers_written",
+        }
+        assert built[-1].busy_promised() == set()
+        assert self._retries(engine.jm) == []
 
     def test_a_file_gone_while_it_was_held_ends_not_found_and_gives_back_the_promise(self, engine, setup, contexts):
         _, publishers = setup.make(list(self.TWO_SERVERS))
@@ -920,14 +940,13 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
 
     @pytest.mark.parametrize("plex_answers", ["written", "still-busy"])
     def test_what_a_rerun_published_before_the_read_is_the_files_result(
-        self, engine, setup, contexts, monkeypatch, plex_answers
+        self, engine, setup, contexts, monkeypatch, lock_taken, plex_answers
     ):
         _, publishers = setup.make(list(self.TWO_SERVERS))
         self._credit_text_reads_every_answer(monkeypatch, fails=True)
         built = contexts()
         plex = publishers["plex-1"]
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.0)
-        taken = self._lock_taken(monkeypatch)
+        taken, turned_away = lock_taken
 
         def write(*args, **kwargs):
             # The first run's publish before the read and its worker's meet a busy Plex; the third is the rerun's.
@@ -940,7 +959,9 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
         plex.write.side_effect = write
         job_id = self._job(setup, publishers)
 
-        assert plex.write.call_count == 3
+        assert turned_away == [1]
+        # Busy twice before the rerun's write; while Plex stays busy, the worker and each later hold write again.
+        assert plex.write.call_count == (3 if plex_answers == "written" else 9)
         [row] = engine.jm.get_file_results(job_id)
         servers = {s["id"]: s for s in row["servers"]}
         assert servers["jf-1"]["status"] == "markers_written"
@@ -959,24 +980,23 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
             assert retry.config["file_paths"] == [setup.path]
         assert built[-1]._sent["JF-1"] == 1
 
-    def test_a_busy_publish_before_the_read_is_kept_when_another_job_takes_the_file(
-        self, engine, setup, contexts, monkeypatch
+    def test_a_busy_publish_before_the_read_survives_the_wait_for_another_job(
+        self, engine, setup, contexts, monkeypatch, lock_taken
     ):
         _, publishers = setup.make(list(self.TWO_SERVERS))
         self._credit_text_reads_every_answer(monkeypatch)
         built = contexts()
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.0)
-        taken = self._lock_taken(monkeypatch, once=True)
+        taken, turned_away = lock_taken
         self._busy_then(publishers["plex-1"], taken.set)
         job_id = self._job(setup, publishers)
 
-        assert len(self._hold_lines(engine.jm, job_id)) == 1
+        assert turned_away == [1]
+        assert self._hold_lines(engine.jm, job_id) == []  # Plex takes the write after the wait
         row = self._assert_counted_once(engine, job_id, built, FileOutcome.PUBLISHED)
         assert {s["id"]: s["status"] for s in row["servers"]} == {
             "jf-1": "markers_written",
             "plex-1": "markers_written",
         }
-        assert built[-1].busy_promised() == set()
         assert self._retries(engine.jm) == []
 
     def test_a_held_files_rerun_waits_briefly_for_plex_until_its_last(self, engine, setup):
@@ -1018,9 +1038,7 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
 
         monkeypatch.setattr(job_runner, "build_context", build)
         built = contexts()
-        monkeypatch.setattr(pipeline, "WORKER_FILE_WAIT_S", 0.0)
-        taken = self._lock_taken(monkeypatch)
-        self._busy_then(publishers["plex-1"], taken.set)
+        publishers["plex-1"].write.side_effect = errors.plex_busy_error(121)
         job_id = self._job(setup, publishers, source="inspector", force=True)
 
         assert len(self._hold_lines(engine.jm, job_id)) == 3
@@ -1045,6 +1063,112 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
                 publisher.write.assert_not_called()
         [row] = engine.jm.get_file_results(job_id)
         assert [s["id"] for s in row["servers"]] == [pin]
+
+
+class TestTwoJobsOnOneFile(_JobsThroughThePipeline):
+    """A second job meets the file while the first job's worker is reading it."""
+
+    @pytest.fixture
+    def first(self, engine, setup, monkeypatch):
+        """Job one, blocked in its read of the file; ``finish`` lets it end."""
+        # Two workers: job one keeps one, so job two has one to be turned away by.
+        get_settings_manager().set("worker_groups", groups_from_legacy({"cpu_threads": 2, "gpu_config": []}))
+        _, publishers = setup.make([("plex-1", ServerType.PLEX)])
+        started, release = threading.Event(), threading.Event()
+        reads: list[str] = []
+
+        def detect(file, **kwargs):
+            reads.append(file.canonical_path)
+            started.set()
+            assert release.wait(30)
+            return detector_answer()
+
+        factory = job_runner.build_context
+
+        def build(**kwargs):
+            ctx = factory(**kwargs)
+            ctx.local_detectors = (
+                LocalDetectorSpec(
+                    Source.CREDITS_TEXT, frozenset({MarkerType.CREDITS}), detect, reads_every_answer=True
+                ),
+            )
+            return ctx
+
+        monkeypatch.setattr(job_runner, "build_context", build)
+        threads: dict[str, threading.Thread] = {}
+
+        def start() -> str:
+            job_id = triggers.create_intro_credits_job(
+                library_name="x", priority=2, source="sonarr", file_paths=[setup.path]
+            ).id
+            threads[job_id] = threading.Thread(target=job_runner.run_intro_credits_job, args=(job_id,), daemon=True)
+            threads[job_id].start()
+            return job_id
+
+        def end(job_id: str) -> None:
+            threads[job_id].join(30)
+            assert not threads[job_id].is_alive()
+
+        probe, publisher = self._run_pipeline(publishers)
+        with probe, publisher:
+            job_id = start()
+            assert started.wait(20)
+
+            def finish() -> None:
+                engine.jm.request_resume(job_id, only_paused_by_schedule=True)
+                release.set()
+                end(job_id)
+
+            yield SimpleNamespace(id=job_id, start=start, end=end, finish=finish, reads=reads)
+            finish()
+
+    @staticmethod
+    def _wait_until_held(job_id: str):
+        from media_preview_generator.jobs.dispatcher import get_dispatcher
+
+        def held() -> bool:
+            tracker = get_dispatcher()._trackers.get(job_id)
+            return tracker is not None and bool(tracker.held) and not tracker.active_processing
+
+        wait_for(held, timeout=20, what="the second job to keep the file aside")
+        return get_dispatcher()
+
+    def _assert_up_to_date_after_one_read(self, engine, setup, first, second) -> None:
+        job = engine.jm.get_job(second)
+        assert (job.status, job.error) == (JobStatus.COMPLETED, None)
+        assert _outcome(engine.jm, second) == {FileOutcome.UP_TO_DATE.value: 1}
+        assert first.reads == [setup.path]
+        assert self._retries(engine.jm) == []
+
+    def test_the_second_job_waits_without_a_worker_and_finds_the_file_done(self, engine, setup, first):
+        second = first.start()
+        dispatcher = self._wait_until_held(second)
+
+        tracker = dispatcher._trackers[second]
+        assert tracker.progress_message() == "1 file waiting for another job · 0/1 completed"
+        assert sum(1 for w in dispatcher.worker_pool.snapshot_workers() if w.is_busy) == 1  # job one's alone
+        assert self._retries(engine.jm) == []
+
+        first.finish()
+        first.end(second)
+        self._assert_up_to_date_after_one_read(engine, setup, first, second)
+
+    def test_the_second_job_waits_behind_a_first_job_its_schedule_paused(self, engine, setup, first, monkeypatch):
+        second = first.start()
+        self._wait_until_held(second)
+        looks: list = []
+        real = pipeline_item.PATH_LOCKS.is_held
+        monkeypatch.setattr(pipeline_item.PATH_LOCKS, "is_held", lambda key: looks.append(1) or real(key))
+
+        assert engine.jm.request_pause(first.id, by_schedule=True)
+        # The dispatch loop has looked again since the pause, and still keeps the file.
+        wait_for(lambda: len(looks) >= 3, timeout=20, what="the second job to look at the file")
+        assert engine.jm.get_job(second).status is JobStatus.RUNNING
+        assert _outcome(engine.jm, second) == {}
+
+        first.finish()
+        first.end(second)
+        self._assert_up_to_date_after_one_read(engine, setup, first, second)
 
 
 class TestCheckServersThroughThePipeline(_JobsThroughThePipeline):

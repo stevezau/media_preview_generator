@@ -140,8 +140,8 @@ def _redo_older_of(config: object) -> dict[str, Any]:
 
 def _force_of(config: dict, busy: bool) -> dict[str, Any]:
     """``create_intro_credits_job``'s ``force`` for a retry of a forced job: only when it lists a file another job was
-    running (``FILE_BUSY``), which the forced run never reached. Every other file had its forced run, so its retry
-    only delivers what that found. Empty otherwise."""
+    running (``FILE_BUSY``, saved by a parked job), which the forced run never reached. Every other file had its forced
+    run, so its retry only delivers what that found. Empty otherwise."""
     return {"force": True} if busy and config.get("force") else {}
 
 
@@ -153,9 +153,8 @@ def retry_reason(row: object) -> str | None:
 
     Returns:
         The reason code of a waiting row the job retries (the server hasn't indexed the file yet, Plex didn't answer
-        its Plex Pass check, its Plex database node is down or paused, or another job kept running the file past the
-        worker's wait), or ``PLEX_DB_BUSY`` for a failed row whose write gave up waiting for Plex's database; None for
-        any other row.
+        its Plex Pass check, or its Plex database node is down or paused), or ``PLEX_DB_BUSY`` for a failed row whose
+        write gave up waiting for Plex's database; None for any other row.
     """
     if not isinstance(row, dict):
         return None
@@ -176,6 +175,7 @@ _RETRY_WORDS = {
     PLEX_PASS_UNKNOWN: "not checked on Plex",
     PLEX_DB_BUSY: "not written to Plex's busy database",
     PLEX_DB_NODE_AWAY: "not written through the Plex database node",
+    # Only a parked job's checkpoint names it.
     FILE_BUSY: "not released by another job",
 }
 
@@ -1217,12 +1217,11 @@ def _file_result_callback(
 
     def on_file_result(file_path, outcome, reason, worker, servers=None):
         # Any server that can take the file later, even when another server was written. Check servers
-        # retries only a write Plex's busy database refused, one its Plex database node wasn't there for or a
-        # file another job kept running (its next run is a day away), and the files whose old item a server
-        # confirmed gone (below).
+        # retries only a write Plex's busy database refused or one its Plex database node wasn't there for (its
+        # next run is a day away), and the files whose old item a server confirmed gone (below).
         codes = {code for row in servers or [] if (code := retry_reason(row))}
         if listing is not None:
-            codes &= {PLEX_DB_BUSY, PLEX_DB_NODE_AWAY, FILE_BUSY}
+            codes &= {PLEX_DB_BUSY, PLEX_DB_NODE_AWAY}
         for code in codes:
             waiting.setdefault(code, set()).add(file_path)
         if not codes and retries_missing_files and outcome == FileOutcome.FILE_NOT_FOUND.value:
