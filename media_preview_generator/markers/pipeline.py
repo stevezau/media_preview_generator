@@ -100,7 +100,7 @@ from .pipeline_facts import (
     publishing_owners,
 )
 from .pipeline_item import (
-    PATH_LOCKS,
+    WORKER_RUNS,
     FileReplacedError,
     ItemServers,
     end_as_held,
@@ -935,7 +935,7 @@ def _run(
     worker and its GPU in the file's job log lines.
 
     Raises:
-        FileMustWait: Another job is running the file a worker was handed.
+        FileMustWait: Another job's worker is running the file.
     """
     started = ctx.monotonic()
     if cancel_check and cancel_check():
@@ -949,21 +949,25 @@ def _run(
         log_closing(ctx, item.canonical_path, RunNotes(), EXTRAS_NOT_CHECKED)
         return ItemOutcome(FileOutcome.SKIPPED.value, EXTRAS_NOT_CHECKED)
     path = item.canonical_path
+
+    def cancelled() -> bool:
+        return bool(cancel_check and cancel_check())
+
     notes: RunNotes | None = None
     for _ in range(MAX_ATTEMPTS):
         try:
-            with file_run_lock(path) as held:
+            with file_run_lock(path, cancelled=cancelled if local else None) as held:
                 if not held:
                     if not local:
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
                         return None
                     kept = ctx._run_notes.get(path)
-                    if not (cancel_check and cancel_check()):
+                    if not cancelled():
                         if path not in ctx._said_waiting:
                             ctx._said_waiting.add(path)
                             title = (kept.title if kept is not None else "") or display_name(path)
                             write_line(titled(title, waiting_line("detecting this file's markers")))
-                        raise another_job_wait(lambda: PATH_LOCKS.is_held(path))
+                        raise another_job_wait(lambda: WORKER_RUNS.is_held(path))
                     # What this job already sent stays the file's result.
                     forget_run(ctx, path)
                     return early_outcome(kept) or ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
@@ -1090,8 +1094,8 @@ def process_item(
 
     A job paused on its own doesn't block here: the running file finishes (holding a worker for it would keep previews
     from it). Everything paused, or the job's schedule's stop time, freezes the detectors' running ffmpeg where it is,
-    as it freezes previews' (``ctx.freeze_check``). A file another job is running is handed back to the job
-    (``FileMustWait``).
+    as it freezes previews' (``ctx.freeze_check``). A file another job's worker is running is handed back to the job
+    (``FileMustWait``); anything shorter that holds it (a checking stage, a save) is waited for here, until a cancel.
 
     Args:
         item: The file.
@@ -1116,7 +1120,7 @@ def process_item(
         The item's outcome.
 
     Raises:
-        FileMustWait: Another job is running the file.
+        FileMustWait: Another job's worker is running the file.
     """
     outcome = cast(
         ItemOutcome,

@@ -732,7 +732,7 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
 
     @pytest.fixture
     def lock_taken(self, monkeypatch, request):
-        """An event and a list. Once the event is set, another job takes the file's run lock as soon as this job's run
+        """An event and a list. Once the event is set, another job's worker run takes the file as soon as this job's run
         lets go of it, and lets go once a run of this job on a worker was turned away. The list gets one entry per turn
         away."""
         taken, turned_away = threading.Event(), []
@@ -744,13 +744,18 @@ class TestBusyFileHeldInTheRunningJob(_JobsThroughThePipeline):
             while other:
                 other.pop().__exit__(None, None, None)
 
+        def take(path) -> None:
+            # A worker run holds both of the file's locks.
+            for held_by_them in (pipeline_item.WORKER_RUNS.hold(path), pipeline_item.PATH_LOCKS.hold(path)):
+                held_by_them.__enter__()
+                other.insert(0, held_by_them)
+
         @contextmanager
         def lock(path, **kwargs):
             with real(path, **kwargs) as held:
                 yield held
             if held and taken.is_set() and not other:
-                other.append(pipeline_item.PATH_LOCKS.hold(path))
-                other[0].__enter__()
+                take(path)
 
         def process(*args, **kwargs):
             try:
@@ -1157,8 +1162,8 @@ class TestTwoJobsOnOneFile(_JobsThroughThePipeline):
         second = first.start()
         self._wait_until_held(second)
         looks: list = []
-        real = pipeline_item.PATH_LOCKS.is_held
-        monkeypatch.setattr(pipeline_item.PATH_LOCKS, "is_held", lambda key: looks.append(1) or real(key))
+        real = pipeline_item.WORKER_RUNS.is_held
+        monkeypatch.setattr(pipeline_item.WORKER_RUNS, "is_held", lambda key: looks.append(1) or real(key))
 
         assert engine.jm.request_pause(first.id, by_schedule=True)
         # The dispatch loop has looked again since the pause, and still keeps the file.

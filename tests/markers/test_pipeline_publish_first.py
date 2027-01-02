@@ -322,7 +322,7 @@ def test_a_file_another_job_holds_at_the_worker_stage_ends_published_and_counts_
     # Not cancelled as the run starts; cancelled, in that case, from the look at the file's lock on.
     answers = iter([False])
 
-    with pipeline_item.PATH_LOCKS.hold(media):
+    with pipeline_item.WORKER_RUNS.hold(media):
         if cancelled:
             out, _ = _run(ctx, media, publisher, stage="process", cancel_check=lambda: next(answers, True))
         else:

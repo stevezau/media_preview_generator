@@ -19,7 +19,7 @@ from ..utils import log_swallowed, redact_secrets
 from . import pipeline_context
 from .external_ids import ServerIdentity, server_identity
 from .job_log import RunNotes
-from .locks import FILE_RUN_LOCKS
+from .locks import FILE_RUN_LOCKS, WORKER_RUNS
 from .pipeline_context import PipelineContext
 from .pipeline_facts import Owning
 from .sources.server_markers import read_server_markers
@@ -27,22 +27,37 @@ from .titles import NO_TITLE, title_of
 
 # A job's whole run of one file (``locks.FILE_RUN_LOCKS``).
 PATH_LOCKS = FILE_RUN_LOCKS
+# How long a worker waits for a short holder of a file's run lock between asking whether its job was cancelled.
+_PATH_LOCK_SLICE_S = 0.5
 
 
 @contextmanager
-def file_run_lock(path: str) -> Iterator[bool]:
+def file_run_lock(path: str, *, cancelled: Callable[[], bool] | None = None) -> Iterator[bool]:
     """Hold a file's run lock (``PATH_LOCKS``) for the block; yields whether it is held.
 
-    Another job's worker can hold it for minutes, so the lock is tried once.
+    The checking stage tries once. A worker run also holds ``WORKER_RUNS``: it gives up at once when another worker run
+    has the file, which can take minutes, and waits in slices for any other holder.
 
     Args:
         path: The file.
+        cancelled: A worker run's cancel check, asked between slices; None for the checking stage.
 
     Yields:
         True while holding the lock; False when it wasn't taken.
     """
-    with PATH_LOCKS.try_hold(path, 0) as held:
-        yield held
+    if cancelled is None:
+        with PATH_LOCKS.try_hold(path, 0) as held:
+            yield held
+        return
+    with WORKER_RUNS.try_hold(path, 0) as only_worker_run:
+        if not only_worker_run:
+            yield False
+            return
+        while True:
+            with PATH_LOCKS.try_hold(path, _PATH_LOCK_SLICE_S) as held:
+                if held or cancelled():
+                    yield held
+                    return
 
 
 def end_as_held(ctx: PipelineContext, path: str, notes: RunNotes, *, error: str = "") -> ItemOutcome:

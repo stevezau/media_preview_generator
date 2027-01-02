@@ -14,9 +14,9 @@ WAIT_POLL_S = 0.1
 class KeyedLocks:
     """One lock per key, kept only while a caller holds or waits for it.
 
-    Lock order used by Intro & Credits, never taken the other way round: a path's lock (the whole run on one file), then
-    an item's lock (one server item's publish), then a file's fingerprint lock, then Plex's database lock (inside the
-    publisher), then markers.db's own lock (every store call).
+    Lock order used by Intro & Credits, never taken the other way round: a path's worker run lock, then a path's lock
+    (the whole run on one file), then an item's lock (one server item's publish), then a file's fingerprint lock, then
+    Plex's database lock (inside the publisher), then markers.db's own lock (every store call).
     """
 
     def __init__(self, lock_factory: Callable[[], Any] = threading.Lock) -> None:
@@ -86,7 +86,8 @@ class KeyedLocks:
         """Hold ``key``'s lock for the block when it can be taken within ``timeout``.
 
         For callers that must not wait on a job (a web request can't block a thread behind a file whose run may take
-        minutes), or that wait in slices they can stop between (a job's worker, on a cancel).
+        minutes, and a checking thread or a worker hands the file on instead), or that wait in slices they can stop
+        between (a worker behind a short holder, on a cancel).
 
         Args:
             key: The lock's key.
@@ -108,3 +109,7 @@ class KeyedLocks:
 # and a webhook after a replacement) take turns, so an answer gathered for the old file can never be written over the
 # new file's; the missing-file checks outside a job skip a file a job holds (``missing``).
 FILE_RUN_LOCKS = KeyedLocks()
+# One lock per file path, held by a job's worker run of the file around ``FILE_RUN_LOCKS``, and by nothing else. A
+# worker that finds it taken gives the file back to its job; behind any other holder of the file it waits in place,
+# since two jobs giving a file back for each other's checks would never get to it. Taken before ``FILE_RUN_LOCKS``.
+WORKER_RUNS = KeyedLocks()
