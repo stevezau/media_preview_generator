@@ -81,7 +81,7 @@ Inside `media_preview_generator/`, start here:
   at Plex, a file keeps its worker for up to 30 seconds first, which slows a big scan down to Plex's pace.
 - **One job of a kind works on a file at a time.** Previews, Intro & Credits, loudness and voice activity all hold a file
   that another job of the same kind has, with `FileMustWait`, and check it again when that job is done with it, after
-  10 minutes at the latest. A preview or Intro & Credits CPU rerun waits on its worker.
+  10 minutes at the latest. A preview's CPU rerun waits on its worker.
 - **Atomic writes.** A preview is built beside its target and renamed over it, so a crash leaves the old one.
 - **Skip what is current.** The `.meta` note beside an Emby or Jellyfin preview records the source file's identity. Plex's
   path comes from the file's hash, so a changed file lands at a new path.

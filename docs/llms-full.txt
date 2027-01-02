@@ -2220,10 +2220,14 @@ Your pauses and schedule pauses are separate:
 
 ### Two jobs on the same file
 
-Only one job of a type (previews, Intro & Credits, loudness or voice activity) works on a file at a time. A second job of
-that type waits, and shows **1 file waiting for another job**. Its workers take other files meanwhile. It then checks the
-file again and does only what is left. It waits while the first job is paused too, so it stays open until that job
-resumes. While it is open, its own schedule doesn't start another job of that type.
+Only one job of a type (previews, Intro & Credits, loudness or voice activity) works on a file at a time. In a second job
+of that type, the file waits and the workers take other files. When only waiting files are left, the job shows, for
+example, **1 file waiting for another job**. It then checks the file again and does only what is left, unless you asked
+it to redo the file.
+
+If a schedule's stop time, a [pause schedule](https://mediapreviewgenerator.dev/guides/#pause-schedule) window or the Workers **Pause** stops the first job part
+way through the file, the second job waits until the first resumes. While it waits, the **Whole library** schedule that
+started it doesn't start another job of that type.
 
 ### Schedules
 
