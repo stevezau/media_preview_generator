@@ -1625,7 +1625,7 @@ You can also [share chapter times and times you set](https://mediapreviewgenerat
   and with the same priorities as previews.
 
 When another Intro & Credits job is already detecting a file's markers, this job waits for it and checks the file again
-after it has finished that file. See
+once that job has finished with it. See
 [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 After an update improves detection, older results are kept unless you choose to redo them. See
@@ -1704,7 +1704,7 @@ New files in enabled libraries get a loudness job from webhooks. A schedule make
 
 The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
 
-When another loudness job is already analysing a file, this job waits for it and checks the file again after it has finished that file.
+When another loudness job is already analysing a file, this job waits for it and checks the file again once that job has finished with it.
 See [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 | To analyse | On the Dashboard |
@@ -1855,7 +1855,7 @@ New files in enabled libraries get a voice activity job from webhooks. A schedul
 
 The job doesn't wait for the file's previews. A webhook's job first waits for the webhook delay.
 
-When another voice activity job is already analysing a file, this job waits for it and checks the file again after it has finished that file.
+When another voice activity job is already analysing a file, this job waits for it and checks the file again once that job has finished with it.
 See [Two jobs on the same file](https://mediapreviewgenerator.dev/guides/#two-jobs-on-the-same-file).
 
 | To process | On the Dashboard |
@@ -2228,7 +2228,7 @@ of that type, the file waits and the workers take other files. When only waiting
 example, **1 file waiting for another job**. It then checks the file again and does only what is left, unless you chose
 **Regenerate all** (previews) or **Check files again** (Intro & Credits).
 
-If a schedule's stop time, a [pause schedule](https://mediapreviewgenerator.dev/guides/#pause-schedule) window or the Workers **Pause** stops the first job part
+If a schedule's stop time, a [Pause schedule](https://mediapreviewgenerator.dev/guides/#pause-schedule) window or the Workers **Pause** stops the first job part
 way through the file, the second job waits until the first resumes. While it waits, the **Whole library** schedule that
 started it doesn't start another job of that type.
 

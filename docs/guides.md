@@ -179,7 +179,7 @@ of that type, the file waits and the workers take other files. When only waiting
 example, **1 file waiting for another job**. It then checks the file again and does only what is left, unless you chose
 **Regenerate all** (previews) or **Check files again** (Intro & Credits).
 
-If a schedule's stop time, a [pause schedule](#pause-schedule) window or the Workers **Pause** stops the first job part
+If a schedule's stop time, a [Pause schedule](#pause-schedule) window or the Workers **Pause** stops the first job part
 way through the file, the second job waits until the first resumes. While it waits, the **Whole library** schedule that
 started it doesn't start another job of that type.
 

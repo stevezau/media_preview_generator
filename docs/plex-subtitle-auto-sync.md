@@ -29,7 +29,7 @@ New files in enabled libraries get a voice activity job from webhooks. A schedul
 
 The job doesn't wait for the file's previews. A webhook's job first waits for the webhook delay.
 
-When another voice activity job is already analysing a file, this job waits for it and checks the file again after it has finished that file.
+When another voice activity job is already analysing a file, this job waits for it and checks the file again once that job has finished with it.
 See [Two jobs on the same file](guides.md#two-jobs-on-the-same-file).
 
 | To process | On the Dashboard |

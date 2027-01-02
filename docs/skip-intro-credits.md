@@ -86,7 +86,7 @@ You can also [share chapter times and times you set](guides.md#sharing-with-thei
   and with the same priorities as previews.
 
 When another Intro & Credits job is already detecting a file's markers, this job waits for it and checks the file again
-after it has finished that file. See
+once that job has finished with it. See
 [Two jobs on the same file](guides.md#two-jobs-on-the-same-file).
 
 After an update improves detection, older results are kept unless you choose to redo them. See
