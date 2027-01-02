@@ -192,10 +192,15 @@ def test_a_held_file_that_fell_back_to_the_cpu_both_times_counts_once(make_dispa
             raise CodecNotSupportedError("the GPU can't decode this")
         return answers.pop(0)
 
-    tracker = _submit(dispatcher, process, "/m/a.mkv")
-    assert tracker.wait(timeout=10)
+    with patch("media_preview_generator.jobs.worker.get_gpu_fallback_tracker") as gpu_streak:
+        tracker = _submit(dispatcher, process, "/m/a.mkv")
+        assert tracker.wait(timeout=10)
+    (worker,) = dispatcher.worker_pool.workers
     assert answers == []
     assert tracker.cpu_fallback_files == 1
+    gpu_streak.return_value.record.assert_called_once_with(  # one file, however often it was held
+        "cuda:0", worker.gpu_label, fell_back=True, reason="the GPU can't decode this"
+    )
 
 
 def test_a_cpu_rerun_that_has_to_wait_frees_its_worker_and_counts_once(make_dispatcher, records):
@@ -216,7 +221,9 @@ def test_a_cpu_rerun_that_has_to_wait_frees_its_worker_and_counts_once(make_disp
         wait_for(_is_held(tracker), timeout=10)
         (worker,) = dispatcher.worker_pool.workers
         assert not dispatcher.worker_pool.has_busy_workers()
-        assert worker.last_task_wait is not None and worker.last_task_wait.waits_for == "another job"
+        wait = worker.last_task_wait
+        assert wait is not None and wait.waits_for == "another job"
+        assert (wait.__traceback__, wait.__context__) == (None, None)  # the GPU run's frames aren't kept
         assert records == [] and (tracker.successful, tracker.failed) == (0, 0)
         assert tracker.cpu_fallback_files == 1
         gpu_streak.return_value.record.assert_not_called()
@@ -228,7 +235,9 @@ def test_a_cpu_rerun_that_has_to_wait_frees_its_worker_and_counts_once(make_disp
     assert records == [("/m/a.mkv", "markers_published")]
     assert (tracker.successful, tracker.failed) == (1, 0)
     assert tracker.cpu_fallback_files == 1
-    gpu_streak.return_value.record.assert_called_once()  # the run that finished the file
+    gpu_streak.return_value.record.assert_called_once_with(  # the run that finished the file
+        "cuda:0", worker.gpu_label, fell_back=True, reason="the GPU can't decode this"
+    )
     assert worker.last_task_wait is None
 
 
