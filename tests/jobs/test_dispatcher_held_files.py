@@ -192,13 +192,32 @@ def test_a_held_file_that_fell_back_to_the_cpu_both_times_counts_once(make_dispa
             raise CodecNotSupportedError("the GPU can't decode this")
         return answers.pop(0)
 
-    with patch("media_preview_generator.jobs.worker.get_gpu_fallback_tracker") as gpu_streak:
-        tracker = _submit(dispatcher, process, "/m/a.mkv")
-        assert tracker.wait(timeout=10)
-    (worker,) = dispatcher.worker_pool.workers
+    tracker = _submit(dispatcher, process, "/m/a.mkv")
+    assert tracker.wait(timeout=10)
     assert answers == []
     assert tracker.cpu_fallback_files == 1
-    gpu_streak.return_value.record.assert_called_once_with(  # one file, however often it was held
+
+
+def test_a_gpu_fallback_held_for_a_busy_database_is_recorded_by_the_held_run(make_dispatcher, records):
+    # The checking stage usually finishes such a file, so no later run on a worker would record it.
+    gpus = [("nvidia", "cuda:0", {"name": "GPU 0"})]
+    dispatcher = make_dispatcher(counted_pool(cpu_workers=0, gpu_workers=1, selected_gpus=gpus))
+    checks = [None, _done()]
+    runs = []
+
+    def process(item, *, gpu, **kwargs):
+        runs.append(gpu)
+        if gpu is not None:
+            raise CodecNotSupportedError("the GPU can't decode this")
+        return _busy(0)
+
+    with patch("media_preview_generator.jobs.worker.get_gpu_fallback_tracker") as gpu_streak:
+        tracker = _submit(dispatcher, process, "/m/a.mkv", check_fn=lambda item, *, cancel_check: checks.pop(0))
+        assert tracker.wait(timeout=10)
+    (worker,) = dispatcher.worker_pool.workers
+    assert checks == [] and runs == ["nvidia", None]
+    assert (tracker.successful, tracker.cpu_fallback_files) == (1, 1)
+    gpu_streak.return_value.record.assert_called_once_with(
         "cuda:0", worker.gpu_label, fell_back=True, reason="the GPU can't decode this"
     )
 

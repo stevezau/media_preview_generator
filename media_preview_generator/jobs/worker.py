@@ -1024,8 +1024,8 @@ class Worker:
         self.last_task_cpu_fallback = self.fallback_active
         if self.gpu_error is not None:
             return  # the GPU didn't run the file this time; its first try already counted
-        if self.last_task_held is not None and self.gpu_blame_reason is not None:
-            return  # the file isn't finished: its last run counts the fallback, once however often it was held
+        if self.last_task_wait is not None and self.gpu_blame_reason is not None:
+            return  # a file waiting for another job runs on a worker again, which tries the GPU and counts then
         fell_back = self.gpu_blame_reason is not None
         if not (fell_back or gpu_decoded):
             return
@@ -1135,8 +1135,8 @@ class Worker:
             gpu_decoded = not (outcome.outcome_key == "failed" or self.rerunning_on_cpu or self.gpu_lacked_format)
             if outcome.retry_in_s is not None and not (cancelled or (self.cancel_check and self.cancel_check())):
                 # The file isn't finished: its last run counts it and writes its row.
-                self.last_task_held = outcome.retry_in_s
                 self._record_gpu_file(gpu_decoded=gpu_decoded, cancelled=False)
+                self.last_task_held = outcome.retry_in_s
                 return
             # Counters first: nothing below may skip them, or the job's outcome breakdown drops this item.
             self._count_outcome(outcome.outcome_key, failed=outcome.failed)
