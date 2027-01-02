@@ -1024,8 +1024,6 @@ class Worker:
         self.last_task_cpu_fallback = self.fallback_active
         if self.gpu_error is not None:
             return  # the GPU didn't run the file this time; its first try already counted
-        if self.last_task_wait is not None and self.gpu_blame_reason is not None:
-            return  # a file waiting for another job runs on a worker again, which tries the GPU and counts then
         fell_back = self.gpu_blame_reason is not None
         if not (fell_back or gpu_decoded):
             return

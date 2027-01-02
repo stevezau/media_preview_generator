@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -245,7 +245,8 @@ def test_a_cpu_rerun_that_has_to_wait_frees_its_worker_and_counts_once(make_disp
         assert (wait.__traceback__, wait.__context__) == (None, None)  # the GPU run's frames aren't kept
         assert records == [] and (tracker.successful, tracker.failed) == (0, 0)
         assert tracker.cpu_fallback_files == 1
-        gpu_streak.return_value.record.assert_not_called()
+        fallback = call("cuda:0", worker.gpu_label, fell_back=True, reason="the GPU can't decode this")
+        assert gpu_streak.return_value.record.call_args_list == [fallback]  # each failed GPU try, when it happens
 
         held[0] = False
         assert tracker.wait(timeout=10)
@@ -254,9 +255,7 @@ def test_a_cpu_rerun_that_has_to_wait_frees_its_worker_and_counts_once(make_disp
     assert records == [("/m/a.mkv", "markers_published")]
     assert (tracker.successful, tracker.failed) == (1, 0)
     assert tracker.cpu_fallback_files == 1
-    gpu_streak.return_value.record.assert_called_once_with(  # the run that finished the file
-        "cuda:0", worker.gpu_label, fell_back=True, reason="the GPU can't decode this"
-    )
+    assert gpu_streak.return_value.record.call_args_list == [fallback, fallback]
     assert worker.last_task_wait is None
 
 
