@@ -178,3 +178,24 @@ def test_while_waiting_is_never_asked_for_a_free_key():
     with locks.hold("a", while_waiting=lambda: pytest.fail("asked while the key was free")):
         assert locks._locks["a"][1] == 1
     assert "a" not in locks._locks
+
+
+def test_is_held_only_while_a_caller_holds_the_key():
+    locks = KeyedLocks()
+    assert locks.is_held("a") is False
+    with locks.hold("a"):
+        assert locks.is_held("a") is True
+        assert locks.is_held("b") is False
+        second: list[bool] = []
+
+        def other():
+            with locks.try_hold("a", 0) as taken:
+                second.append(taken)
+
+        t = threading.Thread(target=other)
+        t.start()
+        t.join(5)
+        assert second == [False]
+        assert locks._locks["a"][1] == 1  # asking counts no caller
+    assert locks.is_held("a") is False
+    assert locks._locks == {}

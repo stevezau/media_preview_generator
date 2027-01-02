@@ -4,6 +4,7 @@ and restart."""
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,7 +27,9 @@ from media_preview_generator.web.job_models import JobStatus, is_user_visible_jo
 from media_preview_generator.web.jobs import JobManager
 from tests.audio_jobs import lifecycle as audio_lifecycle
 from tests.audio_jobs.lifecycle import AudioLifecycle, lifecycle_env, wire_audio_job
+from tests.helpers.waiting import wait_for
 from tests.voice.conftest import execute, query
+from tests.voice.job_env import _cfg
 
 
 @dataclass(kw_only=True)
@@ -82,8 +85,10 @@ class Lifecycle(AudioLifecycle):
 
 
 @pytest.fixture
-def lifecycle(plex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    with lifecycle_env(Lifecycle, tmp_path, monkeypatch, plex=plex) as env:
+def lifecycle(request, plex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """``indirect`` parametrising sets the number of CPU workers (one by default)."""
+    cpu_workers = getattr(request, "param", 1)
+    with lifecycle_env(Lifecycle, tmp_path, monkeypatch, cpu_workers=cpu_workers, plex=plex) as env:
         plex.db.verify_parts = env.verify_parts
         wire_audio_job(env, monkeypatch, job, MagicMock(), voice={"enabled": True, "library_ids": None})
         monkeypatch.setattr(job, "create_voice_db", lambda *args, **kwargs: plex.db)
@@ -142,6 +147,117 @@ def test_cancelling_a_running_job_removes_its_ledger(lifecycle):
     job.run_voice_job(parent.id)
     assert parent.status is JobStatus.CANCELLED
     assert not lifecycle.ledger(parent.id).exists()
+
+
+def _two_jobs_one_file(lifecycle, first_error: Exception | None = None):
+    """Job one blocked in its analysis and job two holding the same file; returns both with their threads."""
+    lifecycle.api_ready = True
+    path = lifecycle.add_file("a.mkv")
+    started, release = threading.Event(), threading.Event()
+
+    def on_analysis() -> None:
+        if len(lifecycle.analyses) > 1:
+            return
+        started.set()
+        assert release.wait(20)
+        if first_error:
+            raise first_error
+
+    lifecycle.on_analysis = on_analysis
+    first = lifecycle.create([path])
+    first_thread = lifecycle.run_in_thread(first.id)
+    assert started.wait(20)
+    second = lifecycle.create([path])
+    second_thread = lifecycle.run_in_thread(second.id)
+    lifecycle.wait_until_held(second.id)
+    return path, release, (first, first_thread), (second, second_thread)
+
+
+def _join(thread: threading.Thread) -> None:
+    thread.join(20)
+    assert not thread.is_alive()
+
+
+def _outcome(entry) -> dict[str, int]:
+    return {key: count for key, count in entry.progress.outcome.items() if count}
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_two_jobs_on_one_file_analyse_it_once(lifecycle):
+    path, release, (first, first_thread), (second, second_thread) = _two_jobs_one_file(lifecycle)
+    release.set()
+    _join(first_thread)
+    _join(second_thread)
+    assert lifecycle.analyses == [(path, 1)]
+    assert first.status is JobStatus.COMPLETED, first.error
+    assert second.status is JobStatus.COMPLETED, second.error
+    assert _outcome(first) == {job.WRITTEN: 1}
+    assert _outcome(second) == {job.UP_TO_DATE: 1}
+
+
+def test_a_job_that_checked_before_the_other_finished_does_not_analyse_again(lifecycle, monkeypatch):
+    lifecycle.api_ready = True
+    path = lifecycle.add_file("a.mkv")
+    at_the_lock, take_it = threading.Event(), threading.Event()
+    real_try_hold = audio_runner._ANALYSING.try_hold
+
+    def try_hold(key, timeout):
+        # Job one's worker stops short of the file's lock, so job two's check sees the file free and reads Plex.
+        if not at_the_lock.is_set():
+            at_the_lock.set()
+            assert take_it.wait(20)
+        return real_try_hold(key, timeout)
+
+    monkeypatch.setattr(audio_runner._ANALYSING, "try_hold", try_hold)
+    first = lifecycle.create([path])
+    first_thread = lifecycle.run_in_thread(first.id)
+    assert at_the_lock.wait(20)
+    second = lifecycle.create([path])
+    second_thread = lifecycle.run_in_thread(second.id)
+
+    def checked_and_queued() -> bool:
+        tracker = lifecycle.dispatcher._trackers.get(second.id)
+        return tracker is not None and bool(tracker.item_queue) and not tracker.active_checks
+
+    try:
+        wait_for(checked_and_queued, what="the second job to queue the file for the one worker")
+        assert lifecycle.analyses == []
+    finally:
+        take_it.set()
+    _join(first_thread)
+    _join(second_thread)
+    assert lifecycle.analyses == [(path, 1)]
+    assert first.status is JobStatus.COMPLETED, first.error
+    assert second.status is JobStatus.COMPLETED, second.error
+    assert _outcome(second) == {job.UP_TO_DATE: 1}
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_a_cancelled_job_with_a_held_file_ends(lifecycle):
+    path, release, (first, first_thread), (second, second_thread) = _two_jobs_one_file(lifecycle)
+    try:
+        lifecycle.manager.request_cancellation(second.id)
+        _join(second_thread)
+        assert second.status is JobStatus.CANCELLED
+        assert first_thread.is_alive()
+    finally:
+        release.set()
+    _join(first_thread)
+    assert first.status is JobStatus.COMPLETED, first.error
+    assert lifecycle.analyses == [(path, 1)]
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_a_held_file_is_analysed_when_the_first_job_fails(lifecycle):
+    error = job.analyze.VoiceError("boom")
+    path, release, (first, first_thread), (second, second_thread) = _two_jobs_one_file(lifecycle, error)
+    release.set()
+    _join(first_thread)
+    _join(second_thread)
+    assert lifecycle.analyses == [(path, 1), (path, 1)]
+    assert first.status is JobStatus.FAILED
+    assert second.status is JobStatus.COMPLETED, second.error
+    assert _outcome(second) == {job.WRITTEN: 1}
 
 
 def test_retention_sweep_keeps_the_ledger_of_a_voice_job_that_can_still_resume(lifecycle):
@@ -240,3 +356,22 @@ def test_restart_revives(lifecycle, monkeypatch):
         assert finished.progress.outcome[job.UP_TO_DATE] == 1
     finally:
         restored.close()
+
+
+def test_dropping_cached_reads_shows_what_another_job_recorded(lifecycle):
+    ctx = job.VoiceContext(registry=MagicMock(), ffmpeg="ffmpeg")
+    cfg = _cfg("plex")
+    assert ctx.records() == {}
+    assert ctx.blob_ids(cfg) == frozenset()
+    assert job.written.record("plex", "abc", "sha")
+    execute(
+        lifecycle.plex.blobs,
+        "INSERT INTO blobs (blob, linked_type, linked_id, blob_type) VALUES (x'00', 'media_part', 7, 8)",
+    )
+    assert ctx.records() == {}  # kept for the job until dropped
+    assert ctx.blob_ids(cfg) == frozenset()
+
+    ctx.forget_cached_reads()
+
+    assert set(ctx.records()) == {("plex", "abc")}
+    assert ctx.blob_ids(cfg) == {7}

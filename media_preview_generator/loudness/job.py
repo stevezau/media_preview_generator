@@ -144,6 +144,15 @@ class LoudnessContext(PlexAudioContext):
             self._undecodable = read
         return self._undecodable
 
+    def forget_cached_reads(self) -> None:
+        """Read this app's records again at their next use: another job has written to them."""
+        with self._silent_lock:
+            self._silent = None
+        with self._measured_lock:
+            self._measured = None
+        with self._undecodable_lock:
+            self._undecodable = None
+
     def silent_keys(self) -> frozenset[tuple[str, int, str]]:
         """The ``(part hash, stream index, codec)`` keys already measured silent over their whole length."""
         with self._silent_lock:
@@ -835,6 +844,7 @@ def kind_handlers(
     """The loudness kind's handlers for one job."""
     return audio_handlers(
         ctx,
+        LOUDNESS_KIND,
         check=lambda item, **kwargs: check_item(item, **kwargs),
         process=lambda item, **kwargs: process_item(item, **kwargs),
         outcome_keys=OUTCOME_KEYS,

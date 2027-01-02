@@ -8,11 +8,16 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .publish_results import MultiServerResult
 
+# How long a file is kept aside for another job that is working on it, before a worker looks again. The job's lock
+# coming free ends the wait, so this is only a fallback: long enough that a running job is rarely asked again.
+OTHER_JOB_LIMIT_S = 600.0
+
 
 class FileMustWait(Exception):
     """The file waits for something no worker can speed up; its job keeps it aside and the worker takes another.
 
-    Raised by ``process_canonical_path(may_wait=True)`` only.
+    Raised by ``process_canonical_path(may_wait=True)`` and by an audio job's process stage
+    (``audio_jobs.runner.audio_handlers``).
 
     Attributes:
         waits_for: What the file waits for, as the job says it: "1 file waiting for Plex".

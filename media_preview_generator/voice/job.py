@@ -149,6 +149,17 @@ class VoiceContext(PlexAudioContext):
             if known is not None:
                 self._blob_ids[cfg.id] = (known[0] | {part_id}, known[1])
 
+    def forget_cached_reads(self) -> None:
+        """Read the blob lists and this app's records again at their next use: another job has written to them."""
+        with self._locks_lock:
+            locks = list(self._blob_locks.items())
+        for server_id, lock in locks:
+            # Under the server's lock, so a read already under way can't put the old list back.
+            with lock:
+                self._blob_ids.pop(server_id, None)
+        with self._records_lock:
+            self._records = None
+
     def records(self) -> dict[written.Key, tuple[int, str]]:
         """The ``(results version, blob sha256)`` recorded for each ``(server id, part hash)`` this app wrote; server
         ``""`` holds the rows from before records were per server."""
@@ -575,6 +586,7 @@ def kind_handlers(
     """The voice activity kind's handlers for one job."""
     return audio_handlers(
         ctx,
+        VOICE_KIND,
         check=lambda item, **kwargs: check_item(item, **kwargs),
         process=lambda item, **kwargs: process_item(item, **kwargs),
         outcome_keys=OUTCOME_KEYS,

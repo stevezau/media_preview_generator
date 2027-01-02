@@ -28,7 +28,7 @@ from .ffmpeg_exits import (
     gpu_fallback_announcement,
     working_folder_failure,
 )
-from .file_waits import FileMustWait
+from .file_waits import OTHER_JOB_LIMIT_S, FileMustWait
 from .frame_cache import FrameCache, get_frame_cache
 from .generator import generate_images
 from .preview_sources import SourceFile, frame_extraction_key
@@ -41,8 +41,6 @@ if TYPE_CHECKING:
 # Where a set of frames came from, as each publisher's result reports it to the Job UI.
 EXTRACTED = "extracted"
 CACHE_HIT = "cache_hit"
-# How long a file is kept aside for another job that is making its previews, before a worker looks again.
-OTHER_JOB_LIMIT_S = 600.0
 
 
 @dataclass(frozen=True)

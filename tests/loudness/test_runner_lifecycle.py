@@ -21,6 +21,7 @@ from media_preview_generator.jobs import lifecycle as job_lifecycle
 from media_preview_generator.jobs.lifecycle import FILES_SEALED, SlotWait
 from media_preview_generator.jobs.worker import is_job_thread_for
 from media_preview_generator.loudness import job
+from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import ServerConfig, ServerType
 from media_preview_generator.web.job_models import RETRY_HELD_UNTIL, RETRY_WAIT_LEFT, Job, JobStatus
 
@@ -355,3 +356,84 @@ def test_a_start_of_a_finished_job_runs_nothing(lifecycle: Lifecycle, monkeypatc
 
     thread.assert_not_called()
     assert claimed == set()
+
+
+@pytest.mark.parametrize("lifecycle", [2], indirect=True)
+def test_two_jobs_on_one_file_analyse_it_once(lifecycle: Lifecycle, monkeypatch) -> None:
+    lifecycle.api_ready = True
+    path = lifecycle.add_file("a.mkv")
+    started, release = threading.Event(), threading.Event()
+
+    def blocked_popen(command: list[str], **kwargs: object) -> SimpleNamespace:
+        # Only the analysis: a check starts processes too (plexapi's first import, ffmpeg -version), and job one
+        # blocked there holds no lock and keeps the one checking thread from job two.
+        if "-map" in command:
+            started.set()
+            assert release.wait(20)
+        return lifecycle.popen(command, **kwargs)
+
+    monkeypatch.setattr(job.analyze.subprocess, "Popen", blocked_popen)
+    first = lifecycle.create([path])
+    first_thread = lifecycle.run_in_thread(first.id)
+    assert started.wait(20)
+    second = lifecycle.create([path])
+    second_thread = lifecycle.run_in_thread(second.id)
+    lifecycle.wait_until_held(second.id)
+    release.set()
+    for thread in (first_thread, second_thread):
+        thread.join(20)
+        assert not thread.is_alive()
+
+    assert lifecycle.analyses == [(path, 1)]
+    assert first.status is JobStatus.COMPLETED, first.error
+    assert second.status is JobStatus.COMPLETED, second.error
+    assert {k: n for k, n in second.progress.outcome.items() if n} == {job.UP_TO_DATE: 1}
+
+
+def test_dropping_cached_reads_shows_what_another_job_recorded(lifecycle: Lifecycle) -> None:
+    ctx = job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")
+    assert ctx.measured_records() == {}
+    assert ctx.silent_keys() == frozenset()
+    assert job.measured.record("plex", "abc", 1, "aac", fingerprint="f")
+    assert job.silent.record("abc", 2, "aac")
+    assert ctx.measured_records() == {}  # kept for the job until dropped
+    assert ctx.silent_keys() == frozenset()
+
+    ctx.forget_cached_reads()
+
+    assert set(ctx.measured_records()) == {("plex", "abc", 1, "aac")}
+    assert ctx.silent_keys() == {("abc", 2, "aac")}
+
+
+def test_a_job_reads_each_of_its_records_again_once_another_job_finished_a_file(monkeypatch, tmp_path) -> None:
+    reads: list[str] = []
+
+    def reading(name: str, value: object):
+        def read(*args: object) -> object:
+            reads.append(name)
+            return value
+
+        return read
+
+    monkeypatch.setattr(job.silent, "read_keys", reading("silent", frozenset()))
+    monkeypatch.setattr(job.measured, "read_records", reading("measured", {}))
+    monkeypatch.setattr(job.undecodable, "read_skipped_keys", reading("undecodable", frozenset()))
+    monkeypatch.setattr(job.undecodable, "ffmpeg_identity", lambda _binary: "ffmpeg 8")
+
+    def check_item(item, *, ctx) -> None:
+        ctx.silent_keys()
+        ctx.measured_records()
+        ctx.undecodable_keys()
+
+    monkeypatch.setattr(job, "check_item", check_item)
+    monkeypatch.setattr(job, "process_item", lambda item, **kwargs: ItemOutcome(job.WRITTEN, ""))
+    mine, other = (job.kind_handlers(job.LoudnessContext(registry=MagicMock(), ffmpeg="ffmpeg")) for _ in range(2))
+    item = ProcessableItem(canonical_path=str(tmp_path / "a.mkv"), server_id="", title="a")
+    mine.check_fn(item)
+    mine.check_fn(item)
+    assert sorted(reads) == ["measured", "silent", "undecodable"]
+
+    other.process_fn(item)
+    mine.check_fn(item)
+
+    assert sorted(reads) == ["measured", "measured", "silent", "silent", "undecodable", "undecodable"]

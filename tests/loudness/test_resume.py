@@ -7,6 +7,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -320,7 +321,7 @@ def test_handler_commits_before_returning_an_outcome(tmp_path, selected, monkeyp
     ledger = CompletionLedger(tmp_path, "ordering", **KEYS)
     result = outcome()
     monkeypatch.setattr(job, "check_item", lambda item, **kwargs: result)
-    handlers = job.kind_handlers(None, completion_ledger=ledger)
+    handlers = job.kind_handlers(SimpleNamespace(forget_cached_reads=lambda: None), completion_ledger=ledger)
     try:
         assert handlers.check_fn(selected) is result
         # Reopen before any dispatcher callback/credit exists.

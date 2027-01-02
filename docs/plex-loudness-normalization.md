@@ -64,6 +64,8 @@ New files in enabled libraries get a loudness job from webhooks. A schedule make
 
 The job doesn't wait for the file's previews or Intro & Credits. A webhook's job first waits for the webhook delay.
 
+When another loudness job is already analysing a file, this job waits for it and checks the file again once that job has finished. A file that job analysed is not analysed again.
+
 | To analyse | On the Dashboard |
 |---|---|
 | Whole libraries | **Start new job**, then **Plex loudness** |
